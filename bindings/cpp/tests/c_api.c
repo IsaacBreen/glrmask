@@ -14,12 +14,12 @@ int main(void) {
     glrmask_vocab* vocab=NULL;glrmask_grammar* grammar=NULL;glrmask_constraint* constraint=NULL;glrmask_state* state=NULL;
     const uint8_t a[]={'a'};const glrmask_vocab_entry entries[]={{0,a,1},{31,a,1}};
     CHECK(glrmask_abi_version()==9);CHECK(strcmp(glrmask_version(),GLRMASK_TEST_EXPECTED_VERSION)==0);
-    CHECK(glrmask_vocab_new(NULL,1,&vocab)==GLRMASK_INVALID_INPUT);CHECK(vocab==NULL);
+    CHECK(glrmask_vocab_new(NULL,1,&vocab)==GLRMASK_ERROR_INVALID_INPUT);CHECK(vocab==NULL);
     CHECK(glrmask_vocab_new(entries,2,&vocab)==GLRMASK_OK);
     {
         const char* rejected[]={"start: <[1]>","start: <[1,3-8]>","start: <[]>","start: <[^0]>","start: <[*]>","start: @token(7)"};
         for (size_t i=0;i<sizeof(rejected)/sizeof(rejected[0]);i++){
-            CHECK(glrmask_grammar_from_lark(rejected[i],strlen(rejected[i]),&grammar)==GLRMASK_SYNTAX);
+            CHECK(glrmask_grammar_from_lark(rejected[i],strlen(rejected[i]),&grammar)==GLRMASK_ERROR_SYNTAX);
             CHECK(grammar==NULL);
             CHECK(strstr(glrmask_error_message(),"token IDs can't appear in grammar source")!=NULL);
         }
@@ -32,7 +32,7 @@ int main(void) {
     {
         glrmask_compile_options wrong; CHECK(glrmask_compile_options_init(&wrong,sizeof(wrong))==GLRMASK_OK);
         wrong.reserved[1]=1;
-        CHECK(glrmask_grammar_compile(grammar,vocab,&wrong,&constraint)==GLRMASK_INVALID_INPUT);
+        CHECK(glrmask_grammar_compile(grammar,vocab,&wrong,&constraint)==GLRMASK_ERROR_INVALID_INPUT);
         CHECK(strcmp(glrmask_error_message(),"reserved compile-options fields must be zero")==0);
     }
     {
@@ -40,7 +40,7 @@ int main(void) {
         for (uint32_t old=1;old<=2;old++){
             glrmask_compile_options wrong; CHECK(glrmask_compile_options_init(&wrong,sizeof(wrong))==GLRMASK_OK);
             wrong.mask_strategy=old;
-            CHECK(glrmask_grammar_compile(grammar,vocab,&wrong,&constraint)==GLRMASK_INVALID_INPUT && constraint==NULL);
+            CHECK(glrmask_grammar_compile(grammar,vocab,&wrong,&constraint)==GLRMASK_ERROR_INVALID_INPUT && constraint==NULL);
         }
         const uint32_t modes[]={GLRMASK_MASK_STRATEGY_AUTO,GLRMASK_MASK_STRATEGY_FAST_COMPILE,GLRMASK_MASK_STRATEGY_FAST_MASKS};
         for(size_t i=0;i<3;i++){
@@ -52,7 +52,7 @@ int main(void) {
             CHECK(glrmask_constraint_start(constraint,&probe)==GLRMASK_OK);
             CHECK(glrmask_state_mask_bit_len(probe,&m)==GLRMASK_OK && n==m);
             CHECK(glrmask_state_fill_mask(probe,words,(n+31)/32)==GLRMASK_OK && words[0]==0x80000001);
-            CHECK(glrmask_state_fill_mask(probe,words,0)==GLRMASK_BUFFER_TOO_SMALL);
+            CHECK(glrmask_state_fill_mask(probe,words,0)==GLRMASK_ERROR_BUFFER_TOO_SMALL);
             CHECK(glrmask_state_fill_mask(probe,words,2)==GLRMASK_OK && words[1]==0);
             glrmask_bytes* forced=NULL;const uint8_t* data=NULL;size_t count=0;
             CHECK(glrmask_state_forced_bytes(probe,&forced)==GLRMASK_OK);
@@ -124,7 +124,7 @@ int main(void) {
         CHECK(old.guard==UINT64_MAX);
         CHECK(glrmask_grammar_compile(grammar,vocab,(const glrmask_compile_options*)&old.opts,&constraint)==GLRMASK_OK);
         glrmask_constraint_free(constraint); constraint=NULL;
-        CHECK(glrmask_compile_options_init(NULL,sizeof(options))==GLRMASK_INVALID_INPUT);
+        CHECK(glrmask_compile_options_init(NULL,sizeof(options))==GLRMASK_ERROR_INVALID_INPUT);
     }
     {
         struct { glrmask_compile_options opts; uint64_t trailing; } future;
@@ -132,18 +132,18 @@ int main(void) {
         CHECK(glrmask_grammar_compile(grammar,vocab,&future.opts,&constraint)==GLRMASK_OK);
         glrmask_constraint_free(constraint);constraint=NULL;
         future.trailing=1;
-        CHECK(glrmask_grammar_compile(grammar,vocab,&future.opts,&constraint)==GLRMASK_INVALID_INPUT && constraint==NULL);
+        CHECK(glrmask_grammar_compile(grammar,vocab,&future.opts,&constraint)==GLRMASK_ERROR_INVALID_INPUT && constraint==NULL);
 
         CHECK(strlen(glrmask_error_message())>0);
-        allowed=true; CHECK(glrmask_state_commit_token(NULL,0,&allowed)==GLRMASK_INVALID_INPUT && allowed==0);
+        allowed=true; CHECK(glrmask_state_commit_token(NULL,0,&allowed)==GLRMASK_ERROR_INVALID_INPUT && allowed==0);
 
         CHECK(glrmask_abi_version()==9);
         CHECK(!strlen(glrmask_error_message()));
         size_t zero=99;
-        CHECK(glrmask_constraint_mask_bit_len(NULL,&zero)==GLRMASK_INVALID_INPUT && zero==0);
+        CHECK(glrmask_constraint_mask_bit_len(NULL,&zero)==GLRMASK_ERROR_INVALID_INPUT && zero==0);
     }
     options.struct_size=0;
-    CHECK(glrmask_grammar_compile(grammar,vocab,&options,&constraint)==GLRMASK_INVALID_INPUT);CHECK(constraint==NULL);
+    CHECK(glrmask_grammar_compile(grammar,vocab,&options,&constraint)==GLRMASK_ERROR_INVALID_INPUT);CHECK(constraint==NULL);
     CHECK(glrmask_grammar_compile(grammar,vocab,NULL,&constraint)==GLRMASK_OK);
     /* Canonical Module/Expr handles own snapshots across source destruction. */
     glrmask_module *module=NULL,*loaded=NULL;glrmask_expr* expr=NULL;glrmask_bytes* saved=NULL;
@@ -151,14 +151,14 @@ int main(void) {
     {
         glrmask_constraint* sentinel=(glrmask_constraint*)(uintptr_t)1;
         glrmask_externs* ext=(glrmask_externs*)(uintptr_t)1;
-        CHECK(glrmask_module_compile(NULL,vocab,NULL,&sentinel)==GLRMASK_INVALID_INPUT && sentinel==NULL);
-        CHECK(glrmask_grammar_externs(NULL,&ext)==GLRMASK_INVALID_INPUT && ext==NULL);
+        CHECK(glrmask_module_compile(NULL,vocab,NULL,&sentinel)==GLRMASK_ERROR_INVALID_INPUT && sentinel==NULL);
+        CHECK(glrmask_grammar_externs(NULL,&ext)==GLRMASK_ERROR_INVALID_INPUT && ext==NULL);
         ext=(glrmask_externs*)(uintptr_t)1;
-        CHECK(glrmask_grammar_unbound_externs(NULL,&ext)==GLRMASK_INVALID_INPUT && ext==NULL);
+        CHECK(glrmask_grammar_unbound_externs(NULL,&ext)==GLRMASK_ERROR_INVALID_INPUT && ext==NULL);
         ext=(glrmask_externs*)(uintptr_t)1;
-        CHECK(glrmask_module_externs(NULL,&ext)==GLRMASK_INVALID_INPUT && ext==NULL);
+        CHECK(glrmask_module_externs(NULL,&ext)==GLRMASK_ERROR_INVALID_INPUT && ext==NULL);
         ext=(glrmask_externs*)(uintptr_t)1;
-        CHECK(glrmask_module_unbound_externs(NULL,&ext)==GLRMASK_INVALID_INPUT && ext==NULL);
+        CHECK(glrmask_module_unbound_externs(NULL,&ext)==GLRMASK_ERROR_INVALID_INPUT && ext==NULL);
         const char open[]="start s extern grammar child nt s = child";
         glrmask_grammar* open_g=NULL; glrmask_module* open_m=NULL;
         CHECK(glrmask_grammar_from_glrm(open,strlen(open),&open_g)==GLRMASK_OK);
@@ -174,9 +174,9 @@ int main(void) {
         const uint8_t z[]={'z'}; const glrmask_vocab_entry wrong_entries[]={{0,z,1}};
         glrmask_vocab* wrong=NULL; glrmask_constraint* bad=NULL;
         CHECK(glrmask_vocab_new(wrong_entries,1,&wrong)==GLRMASK_OK);
-        CHECK(glrmask_module_precompile(module,wrong,&module_options)==GLRMASK_VOCAB_MISMATCH);
+        CHECK(glrmask_module_precompile(module,wrong,&module_options)==GLRMASK_ERROR_VOCAB_MISMATCH);
         CHECK(strstr(glrmask_error_message(),"vocabular")!=NULL);
-        CHECK(glrmask_module_compile(module,wrong,&module_options,&bad)==GLRMASK_VOCAB_MISMATCH && bad==NULL);
+        CHECK(glrmask_module_compile(module,wrong,&module_options,&bad)==GLRMASK_ERROR_VOCAB_MISMATCH && bad==NULL);
         CHECK(strstr(glrmask_error_message(),"vocabular")!=NULL);
         glrmask_vocab_free(wrong);
     }
@@ -195,7 +195,7 @@ int main(void) {
         glrmask_expr* cases[]={expr,nested};
         for (size_t i=0;i<2;i++) {
             glrmask_grammar* bad=(glrmask_grammar*)(uintptr_t)1;
-            CHECK(glrmask_grammar_from_expr(cases[i],&bad)==GLRMASK_INVALID_INPUT && bad==NULL);
+            CHECK(glrmask_grammar_from_expr(cases[i],&bad)==GLRMASK_ERROR_INVALID_INPUT && bad==NULL);
             CHECK(strcmp(glrmask_error_message(),"a Grammar expression cannot contain a Module")==0);
             CHECK(glrmask_module_new(parent,&outer)==GLRMASK_OK);
             CHECK(glrmask_module_bind_expr(outer,"item",4,cases[i])==GLRMASK_OK);
@@ -207,7 +207,7 @@ int main(void) {
         const glrmask_expr_operand token_operand={GLRMASK_OPERAND_TOKEN_SET,tokens};
         CHECK(glrmask_expr_sequence(&token_operand,1,&leaf)==GLRMASK_OK);
         glrmask_grammar* bad=NULL;
-        CHECK(glrmask_grammar_from_expr(leaf,&bad)==GLRMASK_INVALID_INPUT && bad==NULL);
+        CHECK(glrmask_grammar_from_expr(leaf,&bad)==GLRMASK_ERROR_INVALID_INPUT && bad==NULL);
         CHECK(glrmask_module_new(parent,&outer)==GLRMASK_OK);
         CHECK(glrmask_module_bind_expr(outer,"item",4,leaf)==GLRMASK_OK);
         glrmask_module_free(outer);glrmask_expr_free(leaf);glrmask_token_set_free(tokens);
@@ -283,9 +283,9 @@ int main(void) {
     CHECK(glrmask_constraint_start(constraint,&state)==GLRMASK_OK);
     glrmask_constraint_free(constraint);glrmask_grammar_free(grammar);glrmask_vocab_free(vocab);
     uint32_t words[3]={123,123,123};
-    CHECK(glrmask_state_fill_mask(state,words,0)==GLRMASK_BUFFER_TOO_SMALL);CHECK(words[0]==123);
-    CHECK(glrmask_state_fill_mask(state,(uint32_t*)((uint8_t*)words+1),1)==GLRMASK_INVALID_INPUT);
-    CHECK(glrmask_state_fill_mask(state,NULL,1)==GLRMASK_INVALID_INPUT);
+    CHECK(glrmask_state_fill_mask(state,words,0)==GLRMASK_ERROR_BUFFER_TOO_SMALL);CHECK(words[0]==123);
+    CHECK(glrmask_state_fill_mask(state,(uint32_t*)((uint8_t*)words+1),1)==GLRMASK_ERROR_INVALID_INPUT);
+    CHECK(glrmask_state_fill_mask(state,NULL,1)==GLRMASK_ERROR_INVALID_INPUT);
     CHECK(glrmask_state_fill_mask(state,words,3)==GLRMASK_OK);
     CHECK(words[0]==(UINT32_C(1)|UINT32_C(0x80000000)) && words[1]==0 && words[2]==0);
     bool terminated=0;
@@ -296,15 +296,15 @@ int main(void) {
     glrmask_state* copy=NULL;CHECK(glrmask_state_clone(state,&copy)==GLRMASK_OK);
     glrmask_state_free(state);CHECK(glrmask_state_is_accepting(copy,&accepting)==GLRMASK_OK && accepting==1);
     CHECK(glrmask_state_is_terminated(copy,&terminated)==GLRMASK_OK && terminated==1);
-    allowed=true; CHECK(glrmask_state_commit_token(NULL,0,&allowed)==GLRMASK_INVALID_INPUT && allowed==0);CHECK(strlen(glrmask_error_message())>0);
+    allowed=true; CHECK(glrmask_state_commit_token(NULL,0,&allowed)==GLRMASK_ERROR_INVALID_INPUT && allowed==0);CHECK(strlen(glrmask_error_message())>0);
     CHECK(glrmask_state_commit_token(copy,0,&allowed)==GLRMASK_OK && allowed==0);CHECK(strlen(glrmask_error_message())==0);
-    allowed=true; CHECK(glrmask_state_commit_bytes(NULL,NULL,0,&allowed)==GLRMASK_INVALID_INPUT && allowed==0);CHECK(strlen(glrmask_error_message())>0);
+    allowed=true; CHECK(glrmask_state_commit_bytes(NULL,NULL,0,&allowed)==GLRMASK_ERROR_INVALID_INPUT && allowed==0);CHECK(strlen(glrmask_error_message())>0);
     glrmask_state_free(copy);glrmask_state_free(NULL);
     const char bad_utf8[]={(char)255};grammar=(glrmask_grammar*)(uintptr_t)1;
-    CHECK(glrmask_grammar_from_lark(bad_utf8,1,&grammar)==GLRMASK_INVALID_INPUT);CHECK(grammar==NULL);
-    CHECK(glrmask_constraint_load(NULL,1,NULL,&constraint)==GLRMASK_INVALID_INPUT);CHECK(constraint==NULL);
+    CHECK(glrmask_grammar_from_lark(bad_utf8,1,&grammar)==GLRMASK_ERROR_INVALID_INPUT);CHECK(grammar==NULL);
+    CHECK(glrmask_constraint_load(NULL,1,NULL,&constraint)==GLRMASK_ERROR_INVALID_INPUT);CHECK(constraint==NULL);
     const uint8_t* invalid_data=(const uint8_t*)(uintptr_t)1; size_t invalid_len=123;
-    CHECK(glrmask_bytes_data(NULL,&invalid_data,&invalid_len)==GLRMASK_INVALID_INPUT);
+    CHECK(glrmask_bytes_data(NULL,&invalid_data,&invalid_len)==GLRMASK_ERROR_INVALID_INPUT);
     CHECK(invalid_data==NULL && invalid_len==0);
     {
         const size_t lengths[]={0,33,63,64};
@@ -318,7 +318,7 @@ int main(void) {
             CHECK(glrmask_constraint_start(constraint,&state)==GLRMASK_OK);
             CHECK(glrmask_state_mask_bit_len(state,&sn)==GLRMASK_OK && sn==n);
             uint32_t out[4]={123,123,123,123};
-            if(w){CHECK(glrmask_state_fill_mask(state,out,w-1)==GLRMASK_BUFFER_TOO_SMALL);CHECK(out[0]==123);}
+            if(w){CHECK(glrmask_state_fill_mask(state,out,w-1)==GLRMASK_ERROR_BUFFER_TOO_SMALL);CHECK(out[0]==123);}
             CHECK(glrmask_state_fill_mask(state,out,w)==GLRMASK_OK);
             if(n) CHECK(out[(n-1)/32] & (UINT32_C(1)<<((n-1)%32)));
             CHECK(glrmask_state_fill_mask(state,out,w+2)==GLRMASK_OK);
@@ -326,6 +326,53 @@ int main(void) {
             if(n){CHECK(glrmask_state_commit_token(state,(uint32_t)(n-1),&allowed)==GLRMASK_OK && allowed==1);CHECK(glrmask_state_fill_mask(state,out,w)==GLRMASK_OK);for(size_t j=0;j<w;j++)CHECK(out[j]==0);}
             glrmask_state_free(state);glrmask_constraint_free(constraint);glrmask_grammar_free(grammar);glrmask_vocab_free(vocab);
         }
+    }
+    {
+        /* Cross-binding error category table */
+        glrmask_vocab *v1=NULL, *v2=NULL;
+        const glrmask_vocab_entry e1={0,(const uint8_t*)"a",1}, e2={0,(const uint8_t*)"z",1};
+        CHECK(glrmask_vocab_new(&e1,1,&v1)==GLRMASK_OK);
+        CHECK(glrmask_vocab_new(&e2,1,&v2)==GLRMASK_OK);
+
+        glrmask_grammar *bad_g=NULL;
+        const char *syn="start s nt s = )";
+        CHECK(glrmask_grammar_from_glrm(syn,strlen(syn),&bad_g)==GLRMASK_ERROR_SYNTAX && bad_g==NULL);
+
+        const char *ext_src="start s extern token E nt s = E";
+        glrmask_grammar *ext_g=NULL; glrmask_module *ext_m=NULL; glrmask_token_set *ts=NULL;
+        uint32_t zero_id=0;
+        CHECK(glrmask_grammar_from_glrm(ext_src,strlen(ext_src),&ext_g)==GLRMASK_OK);
+        CHECK(glrmask_module_new(ext_g,&ext_m)==GLRMASK_OK);
+        CHECK(glrmask_token_set_new(&zero_id,1,&ts)==GLRMASK_OK);
+        CHECK(glrmask_module_bind_tokens(ext_m,"missing",7,ts)==GLRMASK_ERROR_INVALID_INPUT);
+        glrmask_token_set_free(ts); glrmask_module_free(ext_m); glrmask_grammar_free(ext_g);
+
+        glrmask_expr *expr=NULL;
+        CHECK(glrmask_expr_literal((const uint8_t*)"a",1,&expr)==GLRMASK_OK);
+        for(int i=0;i<70;i++){
+            glrmask_expr *next=NULL;
+            glrmask_expr_operand op={GLRMASK_OPERAND_EXPR,expr};
+            CHECK(glrmask_expr_sequence(&op,1,&next)==GLRMASK_OK);
+            glrmask_expr_free(expr); expr=next;
+        }
+        CHECK(glrmask_grammar_from_expr(expr,&bad_g)==GLRMASK_ERROR_RESOURCE_LIMIT && bad_g==NULL);
+        glrmask_expr_free(expr);
+
+        glrmask_module *bad_m=NULL;
+        CHECK(glrmask_module_load((const uint8_t*)"bad",3,&bad_m)==GLRMASK_ERROR_SERIALIZATION && bad_m==NULL);
+
+        const char *simple_lark="start: \"a\"";
+        glrmask_grammar *sg=NULL; glrmask_module *sm=NULL; glrmask_constraint *sc=NULL; glrmask_state *ss=NULL;
+        CHECK(glrmask_grammar_from_lark(simple_lark,strlen(simple_lark),&sg)==GLRMASK_OK);
+        CHECK(glrmask_module_new(sg,&sm)==GLRMASK_OK);
+        CHECK(glrmask_module_precompile(sm,v1,NULL)==GLRMASK_OK);
+        CHECK(glrmask_module_compile(sm,v2,NULL,&sc)==GLRMASK_ERROR_VOCAB_MISMATCH && sc==NULL);
+        CHECK(glrmask_module_compile(sm,v1,NULL,&sc)==GLRMASK_OK);
+        CHECK(glrmask_constraint_start(sc,&ss)==GLRMASK_OK);
+        uint32_t word=0;
+        CHECK(glrmask_state_fill_mask(ss,&word,0)==GLRMASK_ERROR_BUFFER_TOO_SMALL);
+        glrmask_state_free(ss); glrmask_constraint_free(sc); glrmask_module_free(sm); glrmask_grammar_free(sg);
+        glrmask_vocab_free(v2); glrmask_vocab_free(v1);
     }
     puts("C ABI regression checks passed");return 0;
 }

@@ -140,7 +140,7 @@ export declare class ConstraintState implements Disposable {
 
   /** Packed uint32 words: token i is bit i % 32 of word Math.floor(i / 32). */
   mask(): Uint32Array;
-  /** Like `mask()`, but writes the words into `output`. Throws `GLRMaskError` with code `GLRMASK_BUFFER_TOO_SMALL` if `output` has fewer than `Math.ceil(maskBitLength / 32)` elements. */
+  /** Like `mask()`, but writes the words into `output`. Throws `GLRMaskError` with `kind === 'buffer_too_small'` if `output` has fewer than `Math.ceil(maskBitLength / 32)` elements. */
   fillMask(output: Uint32Array): void;
   /** The mask's length in bits (max token ID plus one). */
   readonly maskBitLength: number;
@@ -185,9 +185,27 @@ export interface Extern {
   readonly kind: 'token' | 'grammar';
 }
 
-export type ErrorCode = 'GLRMASK_SYNTAX' | 'GLRMASK_INVALID_INPUT' | 'GLRMASK_COMPILATION' | 'GLRMASK_RESOURCE_LIMIT' | 'GLRMASK_STRATEGY_UNSUPPORTED' | 'GLRMASK_SERIALIZATION' | 'GLRMASK_INTERNAL' | 'GLRMASK_BUFFER_TOO_SMALL' | 'GLRMASK_CLOSED' | 'GLRMASK_VOCAB_MISMATCH';
+export type ErrorKind =
+  /** The grammar source (GLRM or Lark) or JSON Schema can't be parsed. */
+  | 'syntax'
+  /** An invalid argument, binding or token ID. */
+  | 'invalid_input'
+  /** A valid grammar that GLRMask can't compile. */
+  | 'compilation'
+  /** A resource limit, such as a size, memory or work budget, was exceeded. */
+  | 'resource_limit'
+  /** The chosen mask strategy can't handle this grammar; another strategy may work. */
+  | 'strategy_unsupported'
+  /** Saved bytes are corrupt or from another GLRMask version. */
+  | 'serialization'
+  /** A compiled artifact or module belongs to another vocabulary. */
+  | 'vocab_mismatch'
+  /** The supplied output buffer is too small. */
+  | 'buffer_too_small'
+  /** A bug in GLRMask. */
+  | 'internal';
 export declare class GLRMaskError extends Error {
   /** The category of this error. */
-  readonly code: ErrorCode;
-  constructor(code: ErrorCode, message: string, options?: ErrorOptions);
+  readonly kind: ErrorKind;
+  constructor(kind: ErrorKind, message: string, options?: ErrorOptions);
 }

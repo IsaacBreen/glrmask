@@ -30,7 +30,11 @@ g.compile(v, {optimisation: 'auto'});
 // @ts-expect-error States are obtained from a compiled Constraint, not constructed.
 new api.ConstraintState();
 s[Symbol.dispose](); c.dispose();
-void [range, accepted];
+const err = new api.GLRMaskError('syntax', 'bad');
+const kind: api.ErrorKind = err.kind;
+// @ts-expect-error GLRMaskError uses kind, not code.
+void err.code;
+void [range, accepted, kind];
 
 const precompiled = new api.Module(g); await precompiled.precompile(v, {maskStrategy: api.MaskStrategy.FastMasks});
 const precompiledAsync: Promise<void> = precompiled.precompile(v);

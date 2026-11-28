@@ -117,7 +117,7 @@ test('Module: rebinding error, :: error and open-child error',async()=>{
 
   // Qualified paths rejected
   const p2=new Module(host());
-  assert.throws(()=>p2.bind('foo::bar',source()),e=>e instanceof GLRMaskError && e.code==='GLRMASK_INVALID_INPUT' && e.message==='there is no extern named "foo::bar"');
+  assert.throws(()=>p2.bind('foo::bar',source()),e=>e instanceof GLRMaskError && e.kind==='invalid_input' && e.message==='there is no extern named "foo::bar"');
 
   // Open-child error
   const openChild=new Module(Grammar.fromGlrm('glrm 1; start root; extern grammar inner; nt root = inner;'));
@@ -217,7 +217,7 @@ test('Expr: choice, sequence, literal and plain string errors',async()=>{
 test('Module: asynchronous precompile rejects a stale completion atomically',async()=>{
   const v=vocab(),parent=new Module(host());const pending=parent.precompile(v);
   parent.bind('child',source());
-  await assert.rejects(pending,e=>e.code==="GLRMASK_INVALID_INPUT" && /changed during precompile/.test(e.message));await accept(parent,v,[4]);
+  await assert.rejects(pending,e=>e.kind==="invalid_input" && /changed during precompile/.test(e.message));await accept(parent,v,[4]);
 });
 
 test('Grammar.clone and Module.clone return independent copies', async() => {
@@ -254,7 +254,7 @@ test('Externs snapshots survive bind and owner disposal',async()=>{
 test('Grammar rejects direct and nested module expressions; Module.bind still accepts',async()=>{
   const v=vocab(), parent=()=>Grammar.fromGlrm('start s extern grammar item nt s = item');
   const prepared=new Module(source());(await prepared.precompile(v));
-  const error=e=>e.code==='GLRMASK_INVALID_INPUT' && e.message==="a Grammar expression cannot contain a Module";
+  const error=e=>e.kind==='invalid_input' && e.message==="a Grammar expression cannot contain a Module";
   for(const m of [new Module(source()),prepared]){
     assert.throws(()=>Grammar.fromExpr(m),TypeError);
     for(const expr of [Expr.sequence(m),Expr.sequence(Expr.choice(m),Expr.literal(''))]){
@@ -274,7 +274,7 @@ test('Grammar: reject direct and nested TokenSet; Module accepts',async()=>{
   for(const value of [token,Expr.choice(token,Expr.literal('x')),Expr.sequence(Expr.literal(''),token),Expr.sequence(Expr.choice(token,Expr.literal('x')),Expr.literal(''))]){
     if(value instanceof TokenSet) assert.throws(()=>Grammar.fromExpr(value),TypeError);
     for(const call of value instanceof Expr ? [()=>Grammar.fromExpr(value)] : []){
-      assert.throws(call, e=>e.code==='GLRMASK_INVALID_INPUT' && /a Grammar expression cannot contain a TokenSet/.test(e.message));
+      assert.throws(call, e=>e.kind==='invalid_input' && /a Grammar expression cannot contain a TokenSet/.test(e.message));
     }
     assert.equal(g.externs.unbound.size,1);
     const m=new Module(g);m.bind('VALUE',value);

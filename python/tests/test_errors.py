@@ -40,3 +40,17 @@ def test_resource_limit():
     with pytest.raises(glrmask.GLRMaskError) as exc:
         glrmask.Grammar.from_expr(expr)
     assert exc.value.kind == "resource_limit"
+
+def test_vocab_mismatch_and_buffer_too_small():
+    import numpy as np
+    v1 = glrmask.Vocab({0: b"a"})
+    v2 = glrmask.Vocab({0: b"z"})
+    m = glrmask.Module(glrmask.Grammar.from_lark('start: "a"'))
+    m.precompile(v1)
+    with pytest.raises(glrmask.GLRMaskError) as exc:
+        m.compile(v2)
+    assert exc.value.kind == "vocab_mismatch"
+    s = m.compile(v1).start()
+    with pytest.raises(glrmask.GLRMaskError) as exc:
+        s.fill_mask(np.empty(0, dtype=np.uint32))
+    assert exc.value.kind == "buffer_too_small"

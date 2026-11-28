@@ -272,8 +272,8 @@
     }
   },
   "native_guides": {
-    "bindings/cpp/README.md": "ec41388b4b20a0476fb5368bb92e726d8fd3d54c5c6e52c5c3eccc506f3ccdf0",
-    "bindings/node/README.md": "02e4d6f4792dfb4e0be52f1889f4b649225f11c72bc14cb1a8074cc1fdb785b2",
+    "bindings/cpp/README.md": "486809e11b61df91816dbf483fba880a4e516ea730d2570a93c474d37a20a175",
+    "bindings/node/README.md": "a675a6e6263982b9d364123cb0f984942cee5d72cb6553ef7fe9433938cd587a",
     "docs/content/releases/0.3/cpp.md": "be210c50b92906fe2a988af24d798b46585857275b1072d9ae874a918ec8be7c",
     "docs/content/releases/0.3/javascript.md": "4a8891a7013c9e1461b7818759705f1ca8d2a594838701f160aa556663c4cace"
   },
@@ -281,5 +281,5 @@
     "python": "https://glrmask.com/api/python/",
     "rust": "https://docs.rs/glrmask/latest/glrmask/"
   },
-  "content_sha256": "68bed2633bd85ef8957873fa80f1f2c631d96b926801abc2352e02a90e2afeaf"
+  "content_sha256": "d83ccf349fe09ef255865e86b83e7c933fa776e0ba3568fd99fe6c6f1bfced53"
 }

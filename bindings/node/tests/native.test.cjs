@@ -13,7 +13,7 @@ const b=s=>Buffer.from(s);
 const vocab=()=>new Vocab([[0,b('a')],[1,b('b')],[31,b('ab')],[32,b('a')],[65,b('z')]]);
 const simple=()=>Grammar.fromLark('start: "a" "b"');
 const allowed=(m,id)=>(m[Math.floor(id/32)] & (1<<(id%32)))!==0;
-const closed=fn=>assert.throws(fn,e=>e instanceof GLRMaskError && e.code==='GLRMASK_CLOSED');
+const closed=fn=>assert.throws(fn,e=>e instanceof GLRMaskError && e.kind==='invalid_input');
 
 for(const {label:maskStrategy,options} of strategies) {
   test(`${maskStrategy}: packed masks, sparse IDs, aliases, forcing, clone and owner disposal`,async()=>{
@@ -36,7 +36,7 @@ for(const {label:maskStrategy,options} of strategies) {
     assert.equal(require("node:util").inspect(c), "<glrmask.Constraint mask_bit_len=66>");
     assert.equal(require("node:util").inspect(s), "<glrmask.ConstraintState accepting=false terminated=false>");
     const short=new Uint32Array([123]);
-    assert.throws(()=>s.fillMask(short),e=>e.code==='GLRMASK_BUFFER_TOO_SMALL');assert.equal(short[0],123);
+    assert.throws(()=>s.fillMask(short),e=>e.kind==='buffer_too_small');assert.equal(short[0],123);
     const copy=s.clone();c.dispose();g.dispose();v.dispose();closed(()=>c.start());
     assert.ok(s.commitToken(31));assert.ok(s.isAccepting());assert.ok(!copy.isAccepting());
     assert.ok(copy.commitToken(0));const before=copy.mask();assert.deepEqual(copy.forcedBytes(),new Uint8Array([98]));assert.deepEqual(copy.mask(),before);assert.ok(!copy.isAccepting());
@@ -88,7 +88,7 @@ test('token sets normalize ranges and expose no inspection accessors',async()=>{
   const copy=t.clone();t.dispose();assert.equal(copy.toString(),'TokenSet[31..=32]');
   const empty=new TokenSet([]);assert.equal(empty.toString(),'TokenSet[]');
   assert.ok(new TokenSet([7,7,3]).equals(new TokenSet([3,7])));
-  assert.throws(()=>TokenSet.fromRanges([{start:32,end:31}]),e=>e.code==='GLRMASK_INVALID_INPUT');
+  assert.throws(()=>TokenSet.fromRanges([{start:32,end:31}]),e=>e.kind==='invalid_input');
   assert.ok(TokenSet.fromRanges([{start:5,end:5}]).equals(new TokenSet([])));
   assert.ok(TokenSet.fromRanges([{start:0x1000000,end:0x1000000}]).equals(new TokenSet([])));
   assert.equal(TokenSet.fromRanges([{start:0xffffff,end:0x1000000}]).toString(),'TokenSet[16777215..=16777215]');
@@ -171,7 +171,7 @@ test('raw native arguments reject truncation and unsafe typed-array backing',asy
   const initial=s.mask();
   const c=(await g.compile(v,0,0));
   for(const bad of [-1,0.1,NaN,Infinity,4294967296]) {
-    const badArg=e=>e instanceof RangeError || /GLRMASK_INVALID_INPUT/.test(String(e));
+    const badArg=e=>e instanceof RangeError || /GLRMASK_ERROR:invalid_input/.test(String(e));
     assert.throws(()=>c.start().commitToken(bad),badArg);
     assert.throws(()=>new TokenSet([bad]),badArg);
     await assert.rejects(async()=>(await g.compile(v,bad,0)),badArg);
@@ -278,7 +278,7 @@ test('mask bit extent includes gaps, empty and non-word-aligned domains',async()
     }
     if(w){
       const out=new Uint32Array(w-1).fill(123);
-      assert.throws(()=>s.fillMask(out),e=>e.code==='GLRMASK_BUFFER_TOO_SMALL');
+      assert.throws(()=>s.fillMask(out),e=>e instanceof GLRMaskError && e.kind==='buffer_too_small');
       assert.ok(out.every(x=>x===123));
     }
     if(n){assert.ok(s.commitToken(n-1));s.fillMask(packed);assert.deepEqual(packed,s.mask());}
@@ -367,5 +367,29 @@ test('canonical quickstart and composition run with hidden setup', () => {
     execFileSync(process.execPath, ['--input-type=module', '-e', lines.join('\n')], {
       cwd: path.resolve(__dirname, '..'), stdio: 'pipe',
     });
+  }
+});
+
+test('error categories match cross-binding table', async () => {
+  const v1 = new Vocab([[0, b('a')]]);
+  const v2 = new Vocab([[0, b('z')]]);
+  const isKind = (kind) => (e) => e instanceof GLRMaskError && e.kind === kind && e.code === undefined;
+  assert.throws(() => Grammar.fromGlrm('start s nt s = )'), isKind('syntax'));
+  {
+    const g = Grammar.fromGlrm('start s extern token E nt s = E');
+    assert.throws(() => new Module(g).bind('missing', new TokenSet([0])), isKind('invalid_input'));
+  }
+  {
+    let expr = Expr.literal(b('a'));
+    for (let i = 0; i < 70; i++) expr = Expr.sequence(expr);
+    assert.throws(() => Grammar.fromExpr(expr), isKind('resource_limit'));
+  }
+  await assert.rejects(() => Module.load(b('bad')), isKind('serialization'));
+  {
+    const m = new Module(Grammar.fromLark('start: "a"'));
+    await m.precompile(v1);
+    await assert.rejects(() => m.compile(v2), isKind('vocab_mismatch'));
+    const s = (await m.compile(v1)).start();
+    assert.throws(() => s.fillMask(new Uint32Array(0)), isKind('buffer_too_small'));
   }
 });

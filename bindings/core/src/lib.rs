@@ -11,7 +11,7 @@ pub use glrmask;
 // C status codes are fixed by glrmask.h; a new kind needs a new status value there.
 #[repr(i32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ErrorKind { Syntax = 1, InvalidInput = 2, Compilation = 3, ResourceLimit = 4, StrategyUnsupported = 5, Serialization = 6, Internal = 7, BufferTooSmall = 8, Closed = 9, VocabMismatch = 10 }
+pub enum ErrorKind { Syntax = 1, InvalidInput = 2, Compilation = 3, ResourceLimit = 4, StrategyUnsupported = 5, Serialization = 6, Internal = 7, BufferTooSmall = 8, VocabMismatch = 10 }
 
 #[derive(Debug)]
 pub struct Error { pub kind: ErrorKind, pub message: String, panicked: bool }
@@ -20,7 +20,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 impl Error {
     pub fn new(kind: ErrorKind, message: impl Into<String>) -> Self { Self { kind, message: message.into(), panicked: false } }
     pub fn invalid(message: impl Into<String>) -> Self { Self::new(ErrorKind::InvalidInput, message) }
-    pub fn closed() -> Self { Self::new(ErrorKind::Closed, "object has been disposed") }
+    pub fn closed() -> Self { Self::new(ErrorKind::InvalidInput, "object has been disposed") }
 }
 impl fmt::Display for Error { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str(&self.message) } }
 impl std::error::Error for Error {}
@@ -183,5 +183,25 @@ mod tests {
         }
         assert_eq!(token_id(glrmask::__private::MAX_TOKEN_ID).unwrap(), glrmask::__private::MAX_TOKEN_ID);
         assert_eq!(guarded::<()>(|| panic!("test containment")).unwrap_err().kind, ErrorKind::Internal);
+    }
+    #[test]
+    fn error_categories_match_cross_binding_table() {
+        let v1 = glrmask::Vocab::new(vec![(0, b"a".to_vec())]).unwrap();
+        let v2 = glrmask::Vocab::new(vec![(0, b"z".to_vec())]).unwrap();
+        assert_eq!(glrmask::Grammar::from_glrm("start s nt s = )").unwrap_err().kind(), glrmask::ErrorKind::Syntax);
+        let g = glrmask::Grammar::from_glrm("start s extern token E nt s = E").unwrap();
+        let mut m = glrmask::Module::new(&g);
+        assert_eq!(m.bind("missing", glrmask::TokenSet::new([0])).unwrap_err().kind(), glrmask::ErrorKind::InvalidInput);
+        let mut expr = glrmask::Expr::literal(b"a");
+        for _ in 0..70 {
+            expr = glrmask::Expr::sequence([expr.into()]);
+        }
+        assert_eq!(glrmask::Grammar::from_expr(&expr).unwrap_err().kind(), glrmask::ErrorKind::ResourceLimit);
+        assert_eq!(glrmask::Module::load(b"bad").unwrap_err().kind(), glrmask::ErrorKind::Serialization);
+        let mut pm = glrmask::Module::new(&glrmask::Grammar::from_lark("start: \"a\"").unwrap());
+        pm.precompile(&v1).unwrap();
+        assert_eq!(pm.compile(&v2).unwrap_err().kind(), glrmask::ErrorKind::VocabMismatch);
+        let s = State::start(Arc::new(pm.compile(&v1).unwrap())).unwrap();
+        assert_eq!(s.fill_mask(&mut []).unwrap_err().kind, ErrorKind::BufferTooSmall);
     }
 }

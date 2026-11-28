@@ -35,7 +35,6 @@ fn status(kind: core::ErrorKind) -> i32 {
         core::ErrorKind::VocabMismatch => 10,
         core::ErrorKind::Internal => 7,
         core::ErrorKind::BufferTooSmall => 8,
-        core::ErrorKind::Closed => 9,
     }
 }
 

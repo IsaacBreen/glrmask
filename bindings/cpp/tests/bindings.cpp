@@ -15,8 +15,8 @@ using namespace glrmask;
 
 #define CHECK(x) do { if (!(x)) throw std::runtime_error(std::string(__FILE__)+":"+std::to_string(__LINE__)+": " #x); } while(false)
 
-template<class F> void throws(F&& fn, glrmask_status status=-1) {
-    bool thrown=false; try { fn(); } catch(const Error& e) { thrown=true; CHECK(status<0 || e.status()==status); }
+template<class F> void throws(F&& fn, std::optional<ErrorKind> kind = std::nullopt) {
+    bool thrown=false; try { fn(); } catch(const Error& e) { thrown=true; CHECK(!kind || e.kind()==*kind); }
     CHECK(thrown);
 }
 
@@ -37,8 +37,8 @@ void basic() {
         const auto options = strategy_options(i==0?0:i==1?3:4);
         m.precompile(v, options);
         auto wrong = Vocab({{0,"z"}});
-        throws([&]{ m.precompile(wrong, options); }, GLRMASK_VOCAB_MISMATCH);
-        throws([&]{ m.compile(wrong, options); }, GLRMASK_VOCAB_MISMATCH);
+        throws([&]{ m.precompile(wrong, options); }, ErrorKind::VocabMismatch);
+        throws([&]{ m.compile(wrong, options); }, ErrorKind::VocabMismatch);
         auto c = m.compile(v, options);
         auto s = c.start();
         const auto initial = s.mask();
@@ -47,15 +47,15 @@ void basic() {
         std::vector<TokenId> buffer((s.mask_bit_len()+31)/32+2, 0xffffffff);
         s.fill_mask(buffer); CHECK(std::equal(initial.begin(), initial.end(), buffer.begin()));
         CHECK(buffer[3]==0 && buffer[4]==0);
-        std::vector<TokenId> short_buffer(1, 123); throws([&]{ s.fill_mask(short_buffer); }, GLRMASK_BUFFER_TOO_SMALL);
+        std::vector<TokenId> short_buffer(1, 123); throws([&]{ s.fill_mask(short_buffer); }, ErrorKind::BufferTooSmall);
         CHECK(short_buffer[0]==123); CHECK(s.mask()==initial);
         auto copy = s; { auto owned = std::move(c); auto source = std::move(g); auto vocab_owner = std::move(v); }
         CHECK(!s.is_terminated());
         CHECK(s.commit_token(31)); CHECK(s.is_accepting()); CHECK(s.is_terminated()); CHECK(!copy.is_accepting());
         CHECK(copy.commit_token(0)); auto before = copy.mask(); CHECK(copy.forced_bytes()==Bytes{static_cast<uint8_t>('b')}); CHECK(copy.mask()==before);
         CHECK(!copy.is_accepting()); CHECK(copy.commit_token(1)); CHECK(copy.is_accepting()); CHECK(copy.is_terminated());
-        auto moved = std::move(copy); throws([&]{ copy.mask(); }, GLRMASK_CLOSED); CHECK(moved.is_accepting());
-        auto moved_s = std::move(s); throws([&]{ s.mask(); }, GLRMASK_CLOSED); CHECK(moved_s.is_accepting());
+        auto moved = std::move(copy); throws([&]{ copy.mask(); }, ErrorKind::InvalidInput); CHECK(moved.is_accepting());
+        auto moved_s = std::move(s); throws([&]{ s.mask(); }, ErrorKind::InvalidInput); CHECK(moved_s.is_accepting());
     }
 }
 
@@ -69,8 +69,8 @@ void exact_and_unicode() {
         const auto options = strategy_options(i==0?0:i==1?3:4);
         m.precompile(v, options);
         auto wrong = Vocab({{0,"z"}});
-        throws([&]{ m.precompile(wrong, options); }, GLRMASK_VOCAB_MISMATCH);
-        throws([&]{ m.compile(wrong, options); }, GLRMASK_VOCAB_MISMATCH);
+        throws([&]{ m.precompile(wrong, options); }, ErrorKind::VocabMismatch);
+        throws([&]{ m.compile(wrong, options); }, ErrorKind::VocabMismatch);
         auto c = m.compile(v, options);
         auto s = c.start();
         CHECK(allowed(s.mask(),0)); CHECK(allowed(s.mask(),31));
@@ -94,12 +94,12 @@ void exact_and_unicode() {
     }
     auto merged = TokenSet::from_ranges({{31,33}});
     auto duplicate = TokenSet({31,31,32});
-    throws([]{ TokenSet::from_ranges({{2,0}}); }, GLRMASK_INVALID_INPUT);
+    throws([]{ TokenSet::from_ranges({{2,0}}); }, ErrorKind::InvalidInput);
     auto empty = TokenSet::from_ranges({{5,5}});
     Vocab maximum({});
     auto high = TokenSet::from_ranges({{0xffffff, 0xffffff}});
-    throws([]{ TokenSet({0xffffffff}); }, GLRMASK_INVALID_INPUT);
-    throws([]{ TokenSet({4000000000u}); }, GLRMASK_INVALID_INPUT);
+    throws([]{ TokenSet({0xffffffff}); }, ErrorKind::InvalidInput);
+    throws([]{ TokenSet({4000000000u}); }, ErrorKind::InvalidInput);
     auto none = TokenSet(std::vector<TokenId>{});
     (void)merged; (void)duplicate; (void)high; (void)none; (void)empty;
 }
@@ -111,13 +111,13 @@ void reject_module_expr_in_grammar() {
     auto host = Grammar::from_glrm("start s extern grammar item nt s = item");
     auto token = TokenSet({5});
     for (const auto& expr : {Expr::choice({token,Expr::literal("x")}), Expr::sequence({Expr::literal(""),token}), Expr::sequence({Expr::choice({token,Expr::literal("x")}),Expr::literal("")})}) {
-        throws([&]{ (void)Grammar::from_expr(expr); }, GLRMASK_INVALID_INPUT);
+        throws([&]{ (void)Grammar::from_expr(expr); }, ErrorKind::InvalidInput);
         auto outer=Module(host); outer.bind("item",expr);
         auto state=outer.compile(v).start(); CHECK(state.commit_token(5) && state.is_accepting());
     }
     for (const auto& m : {Module(source), prepared}) {
         for (const auto& expr : {Expr::sequence({m}), Expr::sequence({Expr::choice({m}), Expr::literal("")})}) {
-            throws([&]{ (void)Grammar::from_expr(expr); }, GLRMASK_INVALID_INPUT);
+            throws([&]{ (void)Grammar::from_expr(expr); }, ErrorKind::InvalidInput);
             auto g = host;
             CHECK(g.externs().unbound().size()==1);
             auto outer = Module(host); outer.bind("item",expr);
@@ -220,19 +220,19 @@ void threads_and_errors() {
     auto v = vocabulary(); auto c = simple().compile(v); std::atomic<bool> okay{true}; std::vector<std::thread> threads;
     for (int i=0; i<4; ++i) threads.emplace_back([&]{ try { for (int j=0; j<8; ++j) { auto s = c.start(); CHECK(s.commit_token(31)); if (!s.is_accepting()) okay=false; } } catch(...) { okay=false; } });
     for (auto& thread : threads) thread.join(); CHECK(okay);
-    std::size_t ignored = 0; CHECK(glrmask_constraint_mask_bit_len(nullptr, &ignored)==GLRMASK_INVALID_INPUT);
+    std::size_t ignored = 0; CHECK(glrmask_constraint_mask_bit_len(nullptr, &ignored)==GLRMASK_ERROR_INVALID_INPUT);
     const std::string main_error = glrmask_error_message();
-    std::thread other([]{ glrmask_grammar* p = nullptr; const char invalid[] = {char(0xff)}; CHECK(glrmask_grammar_from_lark(invalid, 1, &p) == GLRMASK_INVALID_INPUT); }); other.join();
+    std::thread other([]{ glrmask_grammar* p = nullptr; const char invalid[] = {char(0xff)}; CHECK(glrmask_grammar_from_lark(invalid, 1, &p) == GLRMASK_ERROR_INVALID_INPUT); }); other.join();
     CHECK(main_error==glrmask_error_message());
-    throws([&]{ Vocab duplicate({{0,"a"},{0,"b"}}); }, GLRMASK_INVALID_INPUT);
+    throws([&]{ Vocab duplicate({{0,"a"},{0,"b"}}); }, ErrorKind::InvalidInput);
     throws([]{ Grammar::from_lark("start: ("); });
     for (const auto* source : {"start: <[1]>","start: <[1,3-8]>","start: <[]>","start: <[^0]>","start: <[*]>","start: @token(7)"}) {
-        throws([&]{ Grammar::from_lark(source); }, GLRMASK_SYNTAX);
+        throws([&]{ Grammar::from_lark(source); }, ErrorKind::Syntax);
     }
     throws([]{ Grammar::from_json_schema("{"); });
     throws([]{ Grammar::from_glrm("invalid source"); });
     glrmask_grammar* invalid_source = nullptr;
-    CHECK(glrmask_grammar_from_lark("start: (", 9, &invalid_source) == GLRMASK_SYNTAX);
+    CHECK(glrmask_grammar_from_lark("start: (", 9, &invalid_source) == GLRMASK_ERROR_SYNTAX);
     CHECK(invalid_source == nullptr);
 }
 
@@ -294,7 +294,7 @@ void commit_contract() {
         CHECK(!bytes.commit_token(1));
         auto closed = c.start();
         auto moved_closed = std::move(closed); (void)moved_closed;
-        throws([&]{ (void)closed.commit_token(0); }, GLRMASK_CLOSED);
+        throws([&]{ (void)closed.commit_token(0); }, ErrorKind::InvalidInput);
     }
     // Outcome is the viability of the post-state, including empty input and language.
     {
@@ -322,8 +322,8 @@ void commit_contract() {
     }
     // A negative outcome is OK with allowed=0; null state is an error.
     bool allowed=true;
-    CHECK(glrmask_state_commit_token(nullptr, 0, &allowed) == GLRMASK_INVALID_INPUT && allowed == 0);
-    CHECK(glrmask_state_commit_bytes(nullptr, nullptr, 0, &allowed) == GLRMASK_INVALID_INPUT && allowed == 0);
+    CHECK(glrmask_state_commit_token(nullptr, 0, &allowed) == GLRMASK_ERROR_INVALID_INPUT && allowed == 0);
+    CHECK(glrmask_state_commit_bytes(nullptr, nullptr, 0, &allowed) == GLRMASK_ERROR_INVALID_INPUT && allowed == 0);
     auto c = Module(simple()).compile(v);
     glrmask_state* raw = nullptr;
     CHECK(glrmask_constraint_start(c.native_handle(), &raw) == GLRMASK_OK);
@@ -362,8 +362,8 @@ void artifacts(const std::filesystem::path& directory, bool check) {
         const auto options = strategy_options(i==0?0:i==1?3:4);
         m.precompile(v, options);
         auto wrong = Vocab({{0,"z"}});
-        throws([&]{ m.precompile(wrong, options); }, GLRMASK_VOCAB_MISMATCH);
-        throws([&]{ m.compile(wrong, options); }, GLRMASK_VOCAB_MISMATCH);
+        throws([&]{ m.precompile(wrong, options); }, ErrorKind::VocabMismatch);
+        throws([&]{ m.compile(wrong, options); }, ErrorKind::VocabMismatch);
         auto c = m.compile(v, options);
         const auto path = directory/((check?"node-mode-":"cpp-mode-")+std::to_string(i)+".glr");
         if (check) {
@@ -494,15 +494,15 @@ void precompile_vocab_lock() {
         auto root=Module(Grammar::from_glrm("start s extern grammar BODY extern token END nt s = BODY END"));
         root.precompile(v,options);
         auto m=Module::load(root.save());
-        throws([&]{m.precompile(wrong,options);},GLRMASK_VOCAB_MISMATCH);
+        throws([&]{m.precompile(wrong,options);},ErrorKind::VocabMismatch);
         m.bind("BODY",Grammar::from_lark(R"(start: "a")"));
         m.bind("END",TokenSet({1}));
         auto outer=Module(Grammar::from_glrm("start s extern grammar INNER nt s = INNER"));
         outer.bind("INNER",m);
         auto loaded=Module::load(outer.save());
         for(auto* candidate : {&m,&outer,&loaded}) {
-            throws([&]{candidate->compile(wrong,options);},GLRMASK_VOCAB_MISMATCH);
-            throws([&]{candidate->precompile(wrong,options);},GLRMASK_VOCAB_MISMATCH);
+            throws([&]{candidate->compile(wrong,options);},ErrorKind::VocabMismatch);
+            throws([&]{candidate->precompile(wrong,options);},ErrorKind::VocabMismatch);
             auto state=candidate->compile(v,options).start();
             CHECK(state.commit_token(0)); CHECK(state.commit_token(1)); CHECK(state.is_accepting());
         }
@@ -574,8 +574,43 @@ void mask_bit_domain_lengths() {
             CHECK(std::equal(packed.begin(),packed.end(),out.begin()));
             CHECK(std::all_of(out.begin()+w,out.end(),[](auto x){return x==0;}));
         }
-        if(w){std::vector<TokenId> out(w-1,123);throws([&]{s.fill_mask(out);},GLRMASK_BUFFER_TOO_SMALL);CHECK(std::all_of(out.begin(),out.end(),[](auto x){return x==123;}));CHECK(s.commit_token(static_cast<TokenId>(n-1)));s.fill_mask(packed);CHECK(packed==s.mask());}
+        if(w){std::vector<TokenId> out(w-1,123);throws([&]{s.fill_mask(out);},ErrorKind::BufferTooSmall);CHECK(std::all_of(out.begin(),out.end(),[](auto x){return x==123;}));CHECK(s.commit_token(static_cast<TokenId>(n-1)));s.fill_mask(packed);CHECK(packed==s.mask());}
     }
+}
+
+void error_categories() {
+    Vocab v1({{0, "a"}});
+    Vocab v2({{0, "z"}});
+    // syntax
+    throws([]{ (void)Grammar::from_glrm("start s nt s = )"); }, ErrorKind::Syntax);
+    // invalid_input
+    throws([&]{
+        auto g = Grammar::from_glrm("start s extern token E nt s = E");
+        Module(g).bind("missing", TokenSet(std::vector<TokenId>{0}));
+    }, ErrorKind::InvalidInput);
+    // resource_limit
+    throws([]{
+        Expr expr = Expr::literal("a");
+        for (int i = 0; i < 70; ++i) expr = Expr::sequence({expr});
+        (void)Grammar::from_expr(expr);
+    }, ErrorKind::ResourceLimit);
+    // serialization
+    throws([]{
+        const Bytes bad{'b', 'a', 'd'};
+        (void)Module::load(bad);
+    }, ErrorKind::Serialization);
+    // vocab_mismatch
+    throws([&]{
+        Module m(Grammar::from_lark("start: \"a\""));
+        m.precompile(v1);
+        (void)m.compile(v2);
+    }, ErrorKind::VocabMismatch);
+    // buffer_too_small
+    throws([&]{
+        auto s = Grammar::from_lark("start: \"a\"").compile(v1).start();
+        std::vector<TokenId> empty;
+        s.fill_mask(empty);
+    }, ErrorKind::BufferTooSmall);
 }
 
 int main(int argc, char** argv) {
@@ -599,6 +634,7 @@ int main(int argc, char** argv) {
         composition_and_persistence();
         frontends();
         threads_and_errors();
+        error_categories();
         commit_contract();
         std::cout << "C++ binding regression groups: 8 passed\n"; return 0;
     } catch(const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }

@@ -5,10 +5,10 @@ const key = Symbol('GLRMask owning native handle');
 const handles = new WeakMap();
 
 class GLRMaskError extends Error {
-  constructor(code, message, options) { super(message, options); this.name = 'GLRMaskError'; this.code = code; }
+  constructor(kind, message, options) { super(message, options); this.name = 'GLRMaskError'; this.kind = kind; }
 }
 function normalize(error) {
-  const match = error instanceof Error && /^(GLRMASK_[A-Z_]+): ([\s\S]*)$/.exec(error.message);
+  const match = error instanceof Error && /^GLRMASK_ERROR:([a-z_]+): ([\s\S]*)$/.exec(error.message);
   return match ? new GLRMaskError(match[1], match[2], {cause: error}) : error;
 }
 function invoke(fn) { try { return fn(); } catch (error) { throw normalize(error); } }
@@ -118,7 +118,7 @@ class TokenSet extends Owned {
       if (r === null || typeof r !== 'object') throw new TypeError('A token range must have start and end');
       const {start, end} = r;
       if (![start,end].every(v => Number.isInteger(v) && v >= 0 && v <= MAX_TOKEN_ID + 1)) throw new RangeError('Invalid half-open token range');
-      if (start > end) throw new GLRMaskError('GLRMASK_INVALID_INPUT','range start exceeds end');
+      if (start > end) throw new GLRMaskError('invalid_input','range start exceeds end');
       return {start, end};
     });
     return wrap(TokenSet, invoke(() => native.NativeTokenSet.fromRanges(ranges)));
@@ -220,14 +220,14 @@ class Module extends Owned {
 
   bind(name, value) {
     string(name, 'binding name');
-    if (name.includes('::')) throw new GLRMaskError('GLRMASK_INVALID_INPUT', `there is no extern named ${JSON.stringify(name)}`);
+    if (name.includes('::')) throw new GLRMaskError('invalid_input', `there is no extern named ${JSON.stringify(name)}`);
     invoke(() => {
       const target = handle(this, Module);
       if (value instanceof Grammar) target.bindGrammar(name, handle(value, Grammar));
       else if (value instanceof Module) {
         if (value.externs.unbound.size > 0) {
           const names = Array.from(value.externs.unbound.keys()).map(n => `"${n}"`).join(', ');
-          throw new GLRMaskError('GLRMASK_INVALID_INPUT', `cannot bind "${name}": the value has unbound externs [${names}]`);
+          throw new GLRMaskError('invalid_input', `cannot bind "${name}": the value has unbound externs [${names}]`);
         }
         target.bindModule(name, handle(value, Module));
       }

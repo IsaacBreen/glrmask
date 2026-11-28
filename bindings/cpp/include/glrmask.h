@@ -60,16 +60,15 @@ typedef int32_t glrmask_status;
 /// Treat an unknown non-zero code as a failure.
 enum {
     GLRMASK_OK=0,
-    GLRMASK_SYNTAX=1,
-    GLRMASK_INVALID_INPUT=2, ///< A handle or argument is invalid.
-    GLRMASK_COMPILATION=3,
-    GLRMASK_RESOURCE_LIMIT=4,
-    GLRMASK_STRATEGY_UNSUPPORTED=5, ///< The chosen strategy does not support the grammar.
-    GLRMASK_SERIALIZATION=6, ///< Saved bytes could not be loaded.
-    GLRMASK_INTERNAL=7,
-    GLRMASK_BUFFER_TOO_SMALL=8, ///< The buffer is too small; nothing was written.
-    GLRMASK_VOCAB_MISMATCH=10, ///< Artifact or precompiled module is for another vocabulary.
-    GLRMASK_CLOSED=9 ///< Closed handle (reported by managed wrappers; raw dangling pointers are invalid).
+    GLRMASK_ERROR_SYNTAX=1, ///< The grammar source (GLRM or Lark) or JSON Schema can't be parsed.
+    GLRMASK_ERROR_INVALID_INPUT=2, ///< An invalid argument, binding or token ID.
+    GLRMASK_ERROR_COMPILATION=3, ///< A valid grammar that GLRMask can't compile.
+    GLRMASK_ERROR_RESOURCE_LIMIT=4, ///< A resource limit, such as a size, memory or work budget, was exceeded.
+    GLRMASK_ERROR_STRATEGY_UNSUPPORTED=5, ///< The chosen mask strategy can't handle this grammar; another strategy may work.
+    GLRMASK_ERROR_SERIALIZATION=6, ///< Saved bytes are corrupt or from another GLRMask version.
+    GLRMASK_ERROR_VOCAB_MISMATCH=10, ///< A compiled artifact or module belongs to another vocabulary.
+    GLRMASK_ERROR_BUFFER_TOO_SMALL=8, ///< The supplied output buffer is too small.
+    GLRMASK_ERROR_INTERNAL=7 ///< A bug in GLRMask.
 };
 /// Controls how the constraint is compiled.
 enum {
@@ -222,7 +221,7 @@ GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_state_mask_bit_len(const gl
 GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_state_is_accepting(const glrmask_state* state,bool* out);
 /// Packed uint32 words: token i is bit i % 32 of word i / 32.
 /// Writes the words into `out`. Returns
-/// `GLRMASK_BUFFER_TOO_SMALL`, writing nothing, if `word_count` is below (N + 31) / 32,
+/// `GLRMASK_ERROR_BUFFER_TOO_SMALL`, writing nothing, if `word_count` is below (N + 31) / 32,
 /// where N is the state mask bit length.
 GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_state_fill_mask(const glrmask_state* state,uint32_t* out,size_t word_count);
 /// Whether nothing more can be committed. Writes a boolean to `out`.

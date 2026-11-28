@@ -450,6 +450,22 @@ JSON Schema supports drafts 4, 6, 7, 2019-09 and 2020-12. Generated JSON follows
 
 See the [GLRM format](docs/glrm-format.md) and [Lark dialect](docs/lark-dialect.md) for grammar syntax and extensions.
 
+## Errors
+
+Fallible operations report an error category with the same meaning across all bindings (Rust `ErrorKind`, Python `GLRMaskError.kind`, Node/TS `GLRMaskError.kind`, C `GLRMASK_ERROR_*`, C++ `glrmask::ErrorKind`):
+
+| Category | Meaning |
+| --- | --- |
+| `syntax` | The grammar source (GLRM or Lark) or JSON Schema can't be parsed. |
+| `invalid_input` | An invalid argument, binding or token ID. |
+| `compilation` | A valid grammar that GLRMask can't compile. |
+| `resource_limit` | A resource limit, such as a size, memory or work budget, was exceeded. |
+| `strategy_unsupported` | The chosen mask strategy can't handle this grammar; another strategy may work. |
+| `serialization` | Saved bytes are corrupt or from another GLRMask version. |
+| `vocab_mismatch` | A compiled artifact or module belongs to another vocabulary. |
+| `buffer_too_small` | The supplied output buffer is too small. |
+| `internal` | A bug in GLRMask. |
+
 ## How it works
 
 GLRMask maintains a GLR parser state for the generated prefix. A precomputed deterministic weighted automaton computes the next-token mask by reading each parser stack, intersecting Boolean vocabulary masks along each traversal and unioning alternative paths.

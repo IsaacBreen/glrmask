@@ -109,20 +109,21 @@ Empty ranges are no-ops; reversed ranges are invalid. Bindings capture their val
 
 ## Errors
 
-Operations that can fail throw `glrmask::Error`, a `std::runtime_error`. `what()` is the message. `status()` is one of:
+Operations that can fail throw `glrmask::Error`, a `std::runtime_error`. `what()` is the message. `kind()` is a `glrmask::ErrorKind` (matching C `GLRMASK_ERROR_*`):
 
-| Status | |
-| --- | --- |
-| `GLRMASK_SYNTAX` | Invalid grammar syntax. |
-| `GLRMASK_INVALID_INPUT` | A handle or argument is invalid. |
-| `GLRMASK_COMPILATION` | Compilation failed. |
-| `GLRMASK_RESOURCE_LIMIT` | A resource limit was exceeded. |
-| `GLRMASK_STRATEGY_UNSUPPORTED` | The chosen strategy does not support the grammar. |
-| `GLRMASK_SERIALIZATION` | Saved bytes could not be loaded. |
-| `GLRMASK_VOCAB_MISMATCH` | Compiled for a different vocabulary. |
-| `GLRMASK_INTERNAL` | |
-| `GLRMASK_BUFFER_TOO_SMALL` | The buffer passed to `fill_mask` is shorter than `(mask_bit_len() + 31) / 32`. |
-| `GLRMASK_CLOSED` | The object was moved from. |
+| C++ (`glrmask::ErrorKind`) | C (`glrmask_status`) | |
+| --- | --- | --- |
+| `ErrorKind::Syntax` | `GLRMASK_ERROR_SYNTAX` | The grammar source (GLRM or Lark) or JSON Schema can't be parsed. |
+| `ErrorKind::InvalidInput` | `GLRMASK_ERROR_INVALID_INPUT` | An invalid argument, binding or token ID. |
+| `ErrorKind::Compilation` | `GLRMASK_ERROR_COMPILATION` | A valid grammar that GLRMask can't compile. |
+| `ErrorKind::ResourceLimit` | `GLRMASK_ERROR_RESOURCE_LIMIT` | A resource limit, such as a size, memory or work budget, was exceeded. |
+| `ErrorKind::StrategyUnsupported` | `GLRMASK_ERROR_STRATEGY_UNSUPPORTED` | The chosen mask strategy can't handle this grammar; another strategy may work. |
+| `ErrorKind::Serialization` | `GLRMASK_ERROR_SERIALIZATION` | Saved bytes are corrupt or from another GLRMask version. |
+| `ErrorKind::VocabMismatch` | `GLRMASK_ERROR_VOCAB_MISMATCH` | A compiled artifact or module belongs to another vocabulary. |
+| `ErrorKind::BufferTooSmall` | `GLRMASK_ERROR_BUFFER_TOO_SMALL` | The supplied output buffer is too small. |
+| `ErrorKind::Internal` | `GLRMASK_ERROR_INTERNAL` | A bug in GLRMask. |
+
+Using a moved-from C++ object throws `ErrorKind::InvalidInput`.
 
 ## Objects and threads
 

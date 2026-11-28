@@ -356,5 +356,15 @@ class Extern:
 
 class GLRMaskError(Exception):
     """An error raised by GLRMask."""
-    kind: Literal["syntax", "invalid_input", "compilation", "resource_limit", "strategy_unsupported", "serialization", "vocab_mismatch", "buffer_too_small", "internal"]
+    kind: Literal[
+        "syntax",                # The grammar source (GLRM or Lark) or JSON Schema can't be parsed.
+        "invalid_input",         # An invalid argument, binding or token ID.
+        "compilation",           # A valid grammar that GLRMask can't compile.
+        "resource_limit",        # A resource limit, such as a size, memory or work budget, was exceeded.
+        "strategy_unsupported",  # The chosen mask strategy can't handle this grammar; another strategy may work.
+        "serialization",         # Saved bytes are corrupt or from another GLRMask version.
+        "vocab_mismatch",        # A compiled artifact or module belongs to another vocabulary.
+        "buffer_too_small",      # The supplied output buffer is too small.
+        "internal",              # A bug in GLRMask.
+    ]
     """The category of this error."""

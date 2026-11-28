@@ -290,22 +290,21 @@ Empty ranges are no-ops; reversed ranges are invalid. Bindings capture their val
 ## Errors
 
 Arguments of the wrong type throw `TypeError`. Native GLRMask errors throw a
-`GLRMaskError`, whose `code` is one of:
+`GLRMaskError`, whose `kind` is one of:
 
-| Code | |
+| Kind | |
 | --- | --- |
-| `GLRMASK_SYNTAX` | Invalid grammar syntax. |
-| `GLRMASK_INVALID_INPUT` | A handle or argument is invalid. |
-| `GLRMASK_COMPILATION` | Compilation failed. |
-| `GLRMASK_RESOURCE_LIMIT` | A resource limit was exceeded. |
-| `GLRMASK_STRATEGY_UNSUPPORTED` | The chosen strategy does not support the grammar. |
-| `GLRMASK_SERIALIZATION` | Saved bytes could not be loaded. |
-| `GLRMASK_VOCAB_MISMATCH` | Compiled for a different vocabulary. |
-| `GLRMASK_INTERNAL` | |
-| `GLRMASK_BUFFER_TOO_SMALL` | The array passed to `fillMask` is shorter than `Math.ceil(maskBitLength / 32)`. |
-| `GLRMASK_CLOSED` | The object was disposed. |
+| `'syntax'` | The grammar source (GLRM or Lark) or JSON Schema can't be parsed. |
+| `'invalid_input'` | An invalid argument, binding or token ID. |
+| `'compilation'` | A valid grammar that GLRMask can't compile. |
+| `'resource_limit'` | A resource limit, such as a size, memory or work budget, was exceeded. |
+| `'strategy_unsupported'` | The chosen mask strategy can't handle this grammar; another strategy may work. |
+| `'serialization'` | Saved bytes are corrupt or from another GLRMask version. |
+| `'vocab_mismatch'` | A compiled artifact or module belongs to another vocabulary. |
+| `'buffer_too_small'` | The supplied output buffer is too small. |
+| `'internal'` | A bug in GLRMask. |
 
-If the module changes during asynchronous precompile, it rejects with `GLRMASK_INVALID_INPUT`. Async methods reject with the same errors. Out-of-u32 commit arguments raise RangeError without changing the state.
+Using a disposed object throws `'invalid_input'`. If the module changes during asynchronous precompile, it rejects with `'invalid_input'`. Async methods reject with the same errors. Out-of-u32 commit arguments raise RangeError without changing the state.
 
 ## Freeing memory
 

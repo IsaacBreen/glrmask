@@ -16,4 +16,6 @@ await module.precompile(v, {maskStrategy: tokenTrie});
 const expr = Expr.choice(module, Grammar.fromLark('start: "a"'));
 const restored = await Module.load(await module.save());
 const canonical: api.Constraint = await restored.compile(v, {maskStrategy: MaskStrategy.FastCompile});
-void [sameVocab, words, expr, canonical];
+const err = new api.GLRMaskError('invalid_input', 'bad');
+const kind: api.ErrorKind = err.kind;
+void [sameVocab, words, expr, canonical, kind];

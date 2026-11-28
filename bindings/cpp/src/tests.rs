@@ -170,7 +170,7 @@ fn status_codes_distinguish_error_kinds() {
     assert_eq!(status(core::ErrorKind::Serialization), 6);
     assert_eq!(status(core::ErrorKind::Internal), 7);
     assert_eq!(status(core::ErrorKind::BufferTooSmall), 8);
-    assert_eq!(status(core::ErrorKind::Closed), 9);
+    assert_eq!(status(core::ErrorKind::VocabMismatch), 10);
     let source = "start: (";
     unsafe {
         let mut grammar = ptr::null_mut();

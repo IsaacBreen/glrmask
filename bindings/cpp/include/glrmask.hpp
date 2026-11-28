@@ -20,11 +20,16 @@ using TokenId = std::uint32_t;
 using TokenRange = glrmask_token_range;
 using Bytes = std::vector<std::uint8_t>;
 
+struct CompileOptions;
+namespace detail {
+inline glrmask_compile_options native_compile_options(const CompileOptions& options) noexcept;
+} // namespace detail
+
 /// Controls how the constraint is compiled.
 class MaskStrategy {
     std::uint32_t value_;
     explicit constexpr MaskStrategy(std::uint32_t value) noexcept : value_(value) {}
-    friend struct CompileOptions;
+    friend glrmask_compile_options detail::native_compile_options(const CompileOptions&) noexcept;
     friend struct std::hash<MaskStrategy>;
 public:
     /// The default; currently `FastMasks`.
@@ -59,12 +64,34 @@ enum class ExternKind : std::uint32_t {
     Grammar = GLRMASK_EXTERN_GRAMMAR
 };
 
+/// The category of an error.
+enum class ErrorKind : std::int32_t {
+    /// The grammar source (GLRM or Lark) or JSON Schema can't be parsed.
+    Syntax = GLRMASK_ERROR_SYNTAX,
+    /// An invalid argument, binding or token ID.
+    InvalidInput = GLRMASK_ERROR_INVALID_INPUT,
+    /// A valid grammar that GLRMask can't compile.
+    Compilation = GLRMASK_ERROR_COMPILATION,
+    /// A resource limit, such as a size, memory or work budget, was exceeded.
+    ResourceLimit = GLRMASK_ERROR_RESOURCE_LIMIT,
+    /// The chosen mask strategy can't handle this grammar; another strategy may work.
+    StrategyUnsupported = GLRMASK_ERROR_STRATEGY_UNSUPPORTED,
+    /// Saved bytes are corrupt or from another GLRMask version.
+    Serialization = GLRMASK_ERROR_SERIALIZATION,
+    /// A compiled artifact or module belongs to another vocabulary.
+    VocabMismatch = GLRMASK_ERROR_VOCAB_MISMATCH,
+    /// The supplied output buffer is too small.
+    BufferTooSmall = GLRMASK_ERROR_BUFFER_TOO_SMALL,
+    /// A bug in GLRMask.
+    Internal = GLRMASK_ERROR_INTERNAL,
+};
+
 class Error : public std::runtime_error {
-    glrmask_status status_;
+    ErrorKind kind_;
 public:
-    Error(glrmask_status status, const std::string& message) : std::runtime_error(message), status_(status) {}
-    /// The status code for this error.
-    glrmask_status status() const noexcept { return status_; }
+    Error(ErrorKind kind, const std::string& message) : std::runtime_error(message), kind_(kind) {}
+    /// The category of this error.
+    ErrorKind kind() const noexcept { return kind_; }
 };
 
 /// A named placeholder in a grammar.
@@ -130,12 +157,6 @@ public:
 struct CompileOptions {
     /// Defaults to `MaskStrategy::Auto`.
     MaskStrategy mask_strategy = MaskStrategy::Auto;
-    glrmask_compile_options native() const noexcept {
-        glrmask_compile_options options{};
-        options.struct_size = sizeof(options);
-        options.mask_strategy = mask_strategy.value_;
-        return options;
-    }
 };
 
 /// One vocabulary entry: a token ID and its exact bytes.
@@ -147,8 +168,28 @@ struct VocabEntry {
 };
 
 namespace detail {
+inline glrmask_compile_options native_compile_options(const CompileOptions& options) noexcept {
+    glrmask_compile_options native{};
+    native.struct_size = sizeof(native);
+    native.mask_strategy = options.mask_strategy.value_;
+    return native;
+}
+inline ErrorKind error_kind(glrmask_status status) noexcept {
+    switch (status) {
+        case GLRMASK_ERROR_SYNTAX: return ErrorKind::Syntax;
+        case GLRMASK_ERROR_INVALID_INPUT: return ErrorKind::InvalidInput;
+        case GLRMASK_ERROR_COMPILATION: return ErrorKind::Compilation;
+        case GLRMASK_ERROR_RESOURCE_LIMIT: return ErrorKind::ResourceLimit;
+        case GLRMASK_ERROR_STRATEGY_UNSUPPORTED: return ErrorKind::StrategyUnsupported;
+        case GLRMASK_ERROR_SERIALIZATION: return ErrorKind::Serialization;
+        case GLRMASK_ERROR_VOCAB_MISMATCH: return ErrorKind::VocabMismatch;
+        case GLRMASK_ERROR_BUFFER_TOO_SMALL: return ErrorKind::BufferTooSmall;
+        case GLRMASK_ERROR_INTERNAL: return ErrorKind::Internal;
+        default: return ErrorKind::Internal;
+    }
+}
 inline void check(glrmask_status status) {
-    if (status != GLRMASK_OK) throw Error(status, glrmask_error_message());
+    if (status != GLRMASK_OK) throw Error(error_kind(status), glrmask_error_message());
 }
 template<class H, void(*Free)(H*), glrmask_status(*Clone)(const H*, H**)>
 class Owned {
@@ -164,11 +205,11 @@ public:
     Owned& operator=(Owned&&) noexcept = default;
     /// Borrows the live native handle; do not free it or retain it beyond this object.
     const H* native_handle() const {
-        if (!handle_) throw Error(GLRMASK_CLOSED, "object has been moved from");
+        if (!handle_) throw Error(ErrorKind::InvalidInput, "object has been moved from");
         return handle_.get();
     }
     H* native_handle() {
-        if (!handle_) throw Error(GLRMASK_CLOSED, "object has been moved from");
+        if (!handle_) throw Error(ErrorKind::InvalidInput, "object has been moved from");
         return handle_.get();
     }
 };
@@ -363,7 +404,7 @@ public:
 
     /// Compiles what it can now, even with externs unbound. Further compilation must use the same `vocab`.
     void precompile(const Vocab& vocab, const CompileOptions& options = {}) {
-        const glrmask_compile_options native = options.native();
+        const glrmask_compile_options native = detail::native_compile_options(options);
         detail::check(glrmask_module_precompile(native_handle(), vocab.native_handle(), &native));
     }
     /// Finishes compiling the module into a constraint.
@@ -410,14 +451,14 @@ public:
 inline ExprOperand::ExprOperand(const Constraint& value) : owner_(std::make_shared<Constraint>(value)), kind_(GLRMASK_OPERAND_CONSTRAINT) {}
 
 inline glrmask_expr_operand ExprOperand::native() const {
-    if (!owner_) throw Error(GLRMASK_CLOSED, "object has been moved from");
+    if (!owner_) throw Error(ErrorKind::InvalidInput, "object has been moved from");
     switch (kind_) {
         case GLRMASK_OPERAND_GRAMMAR: return {kind_, static_cast<const Grammar*>(owner_.get())->native_handle()};
         case GLRMASK_OPERAND_MODULE: return {kind_, static_cast<const Module*>(owner_.get())->native_handle()};
         case GLRMASK_OPERAND_EXPR: return {kind_, static_cast<const Expr*>(owner_.get())->native_handle()};
         case GLRMASK_OPERAND_TOKEN_SET: return {kind_, static_cast<const TokenSet*>(owner_.get())->native_handle()};
         case GLRMASK_OPERAND_CONSTRAINT: return {kind_, static_cast<const Constraint*>(owner_.get())->native_handle()};
-        default: throw Error(GLRMASK_INVALID_INPUT, "invalid expression operand");
+        default: throw Error(ErrorKind::InvalidInput, "invalid expression operand");
     }
 }
 
@@ -457,11 +498,11 @@ public:
 };
 
 inline Constraint Grammar::compile(const Vocab& vocab, const CompileOptions& options) const {
-    const auto native = options.native(); glrmask_constraint* p = nullptr;
+    const auto native = detail::native_compile_options(options); glrmask_constraint* p = nullptr;
     detail::check(glrmask_grammar_compile(native_handle(), vocab.native_handle(), &native, &p)); return Constraint(p);
 }
 inline Constraint Module::compile(const Vocab& vocab, const CompileOptions& options) const {
-    const auto native = options.native(); glrmask_constraint* p = nullptr;
+    const auto native = detail::native_compile_options(options); glrmask_constraint* p = nullptr;
     detail::check(glrmask_module_compile(native_handle(), vocab.native_handle(), &native, &p)); return Constraint(p);
 }
 inline ConstraintState Constraint::start() const {
