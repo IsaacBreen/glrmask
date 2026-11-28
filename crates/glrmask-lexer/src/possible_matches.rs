@@ -118,33 +118,29 @@ impl<'a> PossibleMatchesComputer<'a> {
         // Retain the shared configuration coordinate across an entire edge.
         // Scalar dispatch keeps its direct row action; cold PM-only callers
         // keep the ordinary state-set representation without forcing a memo.
-        let mut config = if self.scalar_deterministic_scan {
-            None
-        } else {
-            self.state_action.as_mut().map(|action| action.intern_boundary(&states))
-        };
-        let tokenizer = self.tokenizer;
+        if !self.scalar_deterministic_scan {
+            if let Some(action) = &mut self.state_action {
+                let mut config = action.intern_boundary(&states);
+                for &byte in bytes {
+                    config = action.step(config, byte);
+                    if action.states(config).is_empty() { break; }
+                    for &(terminal, _) in action.finalizers(config) {
+                        merge_token_ids(result.entry(terminal).or_default(), reachable);
+                    }
+                }
+                return TokenizerStateSet::from_slice(action.states(config));
+            }
+        }
         for &byte in bytes {
-            let observed = if let Some(config) = &mut config {
-                let action = self.state_action.as_mut().expect("shared configuration action");
-                *config = action.step(*config, byte);
-                action.states(*config)
-            } else {
-                states = self.advance(&states, byte);
-                states.as_slice()
-            };
-            if observed.is_empty() { break; }
-            for &state in observed {
-                for terminal in tokenizer.matched_terminals_iter(state) {
+            states = self.advance(&states, byte);
+            if states.is_empty() { break; }
+            for &state in &states {
+                for terminal in self.tokenizer.matched_terminals_iter(state) {
                     merge_token_ids(result.entry(terminal).or_default(), reachable);
                 }
             }
         }
-        if let Some(config) = config {
-            TokenizerStateSet::from_slice(self.state_action.as_ref().unwrap().states(config))
-        } else {
-            states
-        }
+        states
     }
 
     fn project_boundary(&self, mut states: TokenizerStateSet) -> TokenizerStateSet {

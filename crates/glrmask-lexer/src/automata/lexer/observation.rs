@@ -2,6 +2,7 @@
 use std::sync::Arc;
 use super::{Lexer, tokenizer::{Tokenizer, TokenizerStateSet}};
 use smallvec::SmallVec;
+use crate::grammar::flat::TerminalID;
 /// An exact byte action on the represented alphabet. Dense physical rows and
 /// finite-vocabulary quotient rows differ only in their column map. The rows
 /// always exist; derived transposes must never stand in for missing topology.
@@ -561,6 +562,7 @@ pub struct LexicalStateAction<'a> {
     tokenizer: &'a Tokenizer,
     memo: ConfigActionCache,
     closed: Vec<bool>,
+    finalizers: Vec<Option<Box<[(TerminalID, u32)]>>>,
     raw_start: Vec<u32>,
 }
 
@@ -570,6 +572,7 @@ impl<'a> LexicalStateAction<'a> {
             tokenizer,
             memo: ConfigActionCache::new_lazy(0..=u8::MAX, |byte| byte as usize),
             closed: Vec::new(),
+            finalizers: Vec::new(),
             raw_start: vec![ConfigActionCache::DEAD; tokenizer.num_states() as usize],
         }
     }
@@ -577,6 +580,23 @@ impl<'a> LexicalStateAction<'a> {
     pub fn states(&self, config: u32) -> &[u32] {
         if config == ConfigActionCache::DEAD { &[] }
         else { &self.memo.configs()[config as usize] }
+    }
+
+    /// Ordered, unrestricted terminal/end-state relation of a configuration.
+    /// Consumers independently project active labels or forget endpoints.
+    pub fn finalizers(&mut self, config: u32) -> &[(TerminalID, u32)] {
+        if config == ConfigActionCache::DEAD { return &[]; }
+        let index = config as usize;
+        if self.finalizers.len() <= index {
+            self.finalizers.resize_with(index + 1, || None);
+        }
+        if self.finalizers[index].is_none() {
+            let entries = self.states(config).iter().flat_map(|&state|
+                self.tokenizer.matched_terminals_iter(state).map(move |terminal| (terminal, state))
+            ).collect();
+            self.finalizers[index] = Some(entries);
+        }
+        self.finalizers[index].as_deref().unwrap()
     }
 
     fn publish(&mut self, id: u32, inserted: bool, closed: bool) -> u32 {

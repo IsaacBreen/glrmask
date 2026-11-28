@@ -99,13 +99,12 @@ impl CursorSource for RawCursorSource<'_> {
 }
 
 /// Ordered longest-match projection over the same source-pinned action used
-/// by possible-match pruning. The active-terminal observation cache belongs
-/// to this projection, not to the unrestricted epsilon action. Raw TSIDs
+/// by possible-match pruning. Active-label filtering is a projection of the
+/// shared configuration finalizer relation. Raw TSIDs
 /// remain the NWA coordinate; configuration IDs are local memo keys.
 struct NfaTrieScanCache<'tok> {
     tokenizer: &'tok Tokenizer,
     active_terminals: Option<Vec<bool>>,
-    observations: Vec<Option<Box<[(TerminalID, u32)]>>>,
     match_seen_stamp: Vec<u32>,
     match_width: Vec<usize>,
     match_end_states: Vec<SmallVec<[u32; 1]>>,
@@ -120,7 +119,6 @@ impl<'tok> NfaTrieScanCache<'tok> {
         Self {
             tokenizer,
             active_terminals,
-            observations: Vec::new(),
             match_seen_stamp: vec![0; terminal_count],
             match_width: vec![0; terminal_count],
             match_end_states: (0..terminal_count).map(|_| SmallVec::new()).collect(),
@@ -131,33 +129,6 @@ impl<'tok> NfaTrieScanCache<'tok> {
             )
             .is_some(),
         }
-    }
-
-    fn ensure_observations(&mut self, action: &LexicalStateAction<'_>, config: u32) {
-        let config_index = config as usize;
-        if config_index >= self.observations.len() {
-            self.observations.resize_with(config_index + 1, || None);
-        }
-        if self.observations[config_index].is_some() {
-            return;
-        }
-        let mut observations = Vec::<(TerminalID, u32)>::new();
-        for &state in action.states(config) {
-            observations.extend(
-                self.tokenizer
-                    .matched_terminals_iter(state)
-                    .filter(|&terminal| {
-                        self.active_terminals.as_ref().is_none_or(|active| {
-                            active
-                                .get(terminal as usize)
-                                .copied()
-                                .unwrap_or(false)
-                        })
-                    })
-                    .map(|terminal| (terminal, state)),
-            );
-        }
-        self.observations[config_index] = Some(observations.into_boxed_slice());
     }
 
     #[inline]
@@ -248,12 +219,12 @@ impl<'tok> NfaTrieScanCache<'tok> {
                     alive = false;
                     break;
                 }
-                self.ensure_observations(action, config);
-                let observations = self.observations[config as usize]
-                    .as_ref().expect("configuration observations initialized").len();
-                for i in 0..observations {
-                    let (terminal, state) = self.observations[config as usize].as_ref().unwrap()[i];
-                    self.record_match(terminal, state, width, stamp);
+                for &(terminal, state) in action.finalizers(config) {
+                    if self.active_terminals.as_ref().is_none_or(|active|
+                        active.get(terminal as usize).copied().unwrap_or(false))
+                    {
+                        self.record_match(terminal, state, width, stamp);
+                    }
                 }
             }
         }
