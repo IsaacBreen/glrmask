@@ -3,7 +3,7 @@
 //! Cyclic inputs are rejected and must be handled by the caller.
 
 use std::collections::{BTreeMap, VecDeque, hash_map::Entry as HashMapEntry};
-use std::time::Instant;
+use glrmask_invariant::Instant;
 use std::sync::Arc;
 
 use rayon::prelude::*;

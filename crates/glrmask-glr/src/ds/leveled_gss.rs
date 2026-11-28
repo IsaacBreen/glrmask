@@ -8242,7 +8242,7 @@ mod tests {
         ]);
 
         let iterations = 100_000u32;
-        let start = std::time::Instant::now();
+        let start = glrmask_invariant::Instant::now();
         let mut shifted = None;
         for _ in 0..iterations {
             shifted = Some(std::hint::black_box(&gss).apply_top_pure_shifts(std::hint::black_box([

@@ -2,7 +2,7 @@ use glrmask_vocab::__private::VocabExt as _;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Instant;
+use glrmask_invariant::Instant;
 
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
@@ -16124,7 +16124,7 @@ mod tests {
         let mut optimized = Vec::new();
         for pair in 0..8 {
             for fast in if pair % 2 == 0 { [false, true] } else { [true, false] } {
-                let started = std::time::Instant::now();
+                let started = glrmask_invariant::Instant::now();
                 let result = if fast { super::max_repeat_translation_over_vocab_suffixes(&automaton, &vocab) }
                     else { super::max_repeat_translation_over_vocab_suffixes_exhaustive(&automaton, &vocab) };
                 let elapsed = started.elapsed().as_secs_f64() * 1e3;

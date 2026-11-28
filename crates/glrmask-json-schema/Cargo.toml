@@ -12,6 +12,7 @@ default = []
 internal-api = []
 
 [dependencies]
+glrmask-invariant = { version = "=0.3.0", path = "../glrmask-invariant" }
 derivre = { version = "=0.3.8", default-features = false, features = ["compress"] }
 glrmask-grammar = { version = "=0.4.0", path = "../glrmask-grammar", features = ["internal-api"] }
 glrmask-lexer = { version = "=0.4.0", path = "../glrmask-lexer", features = ["internal-api"] }

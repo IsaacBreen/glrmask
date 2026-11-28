@@ -180,7 +180,7 @@ pub(crate) fn compose_owned(mut parent: Constraint, children: Vec<(String, Arc<C
             .map_err(fail)?;
     }
     parser.embedding = Some(Arc::new(embedding));
-    let metadata_started = std::time::Instant::now();
+    let metadata_started = glrmask_invariant::Instant::now();
     parser.link_grammar = super::link_grammar::LinkGrammar::compose(&components, &terminal_offsets, &slots)
         .map_err(fail)?;
     if let Some(grammar) = parser.link_grammar.as_mut() {

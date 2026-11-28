@@ -33,9 +33,16 @@ fn overrides() -> std::sync::MutexGuard<'static, HashMap<OsString, Option<OsStri
 
 fn snapshot() -> &'static HashMap<OsString, OsString> {
     SNAPSHOT.get_or_init(|| {
-        std::env::vars_os()
-            .filter(|(key, _)| is_cached(key))
-            .collect()
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            std::env::vars_os()
+                .filter(|(key, _)| is_cached(key))
+                .collect()
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            HashMap::new()
+        }
     })
 }
 

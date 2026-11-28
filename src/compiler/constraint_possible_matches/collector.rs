@@ -8,7 +8,7 @@
 use crate::automata::lexer::Lexer;
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::Instant;
+use glrmask_invariant::Instant;
 
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;

@@ -816,20 +816,20 @@ pub fn find_state_equivalence_classes_kbounded(
     }
 
     let profile_enabled = max_length_profile_enabled();
-    let total_started_at = profile_enabled.then(std::time::Instant::now);
+    let total_started_at = profile_enabled.then(glrmask_invariant::Instant::now);
     let dfa = tokenizer.dfa();
-    let active_bytes_started_at = profile_enabled.then(std::time::Instant::now);
+    let active_bytes_started_at = profile_enabled.then(glrmask_invariant::Instant::now);
     let active_bytes = active_byte_representatives(relevant_bytes, byte_to_class);
     let active_bytes_ms = active_bytes_started_at
         .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
     let full_state_query = is_full_state_query(states, dfa.states.len());
-    let compute_started_at = profile_enabled.then(std::time::Instant::now);
+    let compute_started_at = profile_enabled.then(glrmask_invariant::Instant::now);
     let (blocks, block_count, iterations_run) =
         compute_kbounded_partition(dfa, k, active_groups, &active_bytes, full_state_query);
     let compute_ms = compute_started_at
         .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
 
-    let mapping_started_at = profile_enabled.then(std::time::Instant::now);
+    let mapping_started_at = profile_enabled.then(glrmask_invariant::Instant::now);
     let mapping = build_subset_mapping(states, &blocks);
     let mapping_ms = mapping_started_at
         .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);

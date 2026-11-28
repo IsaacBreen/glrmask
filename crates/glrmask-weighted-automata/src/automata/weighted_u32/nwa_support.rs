@@ -4,7 +4,7 @@
 //! backward weight push. It makes no token-determinism assumption and performs
 //! no state merging. All weights remain in their original correlated domain.
 
-use std::time::Instant;
+use glrmask_invariant::Instant;
 
 use super::nwa::NWA;
 use crate::ds::weight::{ScopedWeightOpCache, Weight};

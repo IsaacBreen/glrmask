@@ -8,7 +8,7 @@ pub mod max_length;
 
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, OnceLock};
-use std::time::Instant;
+use glrmask_invariant::Instant;
 
 use range_set_blaze::RangeSetBlaze;
 use rayon::prelude::*;
@@ -5796,7 +5796,7 @@ fn build_l1_terminal_dwa(
     flat_trans: &[u32],
     exact_profile_reuse: Option<&L1ExactProfileReuse>,
 ) -> Option<(DWA, L1TerminalBuildProfile)> {
-    let total_started_at = std::time::Instant::now();
+    let total_started_at = glrmask_invariant::Instant::now();
     let internal_vocab_ms = 0.0;
     let sorted_entries = vocab_order.token_entries_sorted.as_ref();
     let token_buckets = &vocab_order.token_buckets;

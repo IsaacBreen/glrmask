@@ -2,7 +2,7 @@ use glrmask_vocab::__private::VocabExt as _;
 use crate::automata::lexer::Lexer;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, OnceLock};
-use std::time::Instant;
+use glrmask_invariant::Instant;
 
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;

@@ -3525,12 +3525,12 @@ fn lower_with_resolved_terminal_exprs_impl(
 ) -> Result<GrammarDef, GlrMaskError> {
     let profile_enabled = std::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
         || std::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some();
-    let validate_started_at = profile_enabled.then(std::time::Instant::now);
+    let validate_started_at = profile_enabled.then(glrmask_invariant::Instant::now);
     validate_expr_nfa_placement(grammar)?;
     let validate_ms = validate_started_at
         .map(|started_at| started_at.elapsed().as_secs_f64() * 1000.0);
 
-    let setup_started_at = profile_enabled.then(std::time::Instant::now);
+    let setup_started_at = profile_enabled.then(glrmask_invariant::Instant::now);
     let mut lowerer = Lowerer::new();
     lowerer.parser_cfg_shape = parser_cfg_shape;
     const COMPOUND_EXPR_CACHE_NODE_THRESHOLD: usize = 2048;
@@ -3548,7 +3548,7 @@ fn lower_with_resolved_terminal_exprs_impl(
         );
     }
     let setup_detail_profile = std::env::var_os("GLRMASK_PROFILE_AST_LOWER_DETAIL").is_some();
-    let named_exprs_started_at = setup_detail_profile.then(std::time::Instant::now);
+    let named_exprs_started_at = setup_detail_profile.then(glrmask_invariant::Instant::now);
     lowerer.named_rule_exprs = grammar
         .rules
         .iter()
@@ -3557,7 +3557,7 @@ fn lower_with_resolved_terminal_exprs_impl(
     let named_exprs_ms = named_exprs_started_at
         .map(|started_at| started_at.elapsed().as_secs_f64() * 1000.0)
         .unwrap_or(0.0);
-    let named_terminal_started_at = setup_detail_profile.then(std::time::Instant::now);
+    let named_terminal_started_at = setup_detail_profile.then(glrmask_invariant::Instant::now);
     lowerer.named_rule_is_terminal = grammar
         .rules
         .iter()
@@ -3566,14 +3566,14 @@ fn lower_with_resolved_terminal_exprs_impl(
     let named_terminal_ms = named_terminal_started_at
         .map(|started_at| started_at.elapsed().as_secs_f64() * 1000.0)
         .unwrap_or(0.0);
-    let nullable_started_at = setup_detail_profile.then(std::time::Instant::now);
+    let nullable_started_at = setup_detail_profile.then(glrmask_invariant::Instant::now);
     lowerer.rule_nullable = compute_rule_nullability(grammar);
     let nullable_ms = nullable_started_at
         .map(|started_at| started_at.elapsed().as_secs_f64() * 1000.0)
         .unwrap_or(0.0);
 
     // Collect internal terminal names for validation.
-    let internal_names_started_at = setup_detail_profile.then(std::time::Instant::now);
+    let internal_names_started_at = setup_detail_profile.then(glrmask_invariant::Instant::now);
     lowerer.internal_terminal_names = grammar
         .rules
         .iter()
@@ -3584,7 +3584,7 @@ fn lower_with_resolved_terminal_exprs_impl(
         .map(|started_at| started_at.elapsed().as_secs_f64() * 1000.0)
         .unwrap_or(0.0);
 
-    let named_ids_started_at = setup_detail_profile.then(std::time::Instant::now);
+    let named_ids_started_at = setup_detail_profile.then(glrmask_invariant::Instant::now);
     for rule in &grammar.rules {
         if rule.is_terminal && rule.is_internal {
             continue; // don't allocate nonterminal IDs for internal terminals
@@ -3596,7 +3596,7 @@ fn lower_with_resolved_terminal_exprs_impl(
         .unwrap_or(0.0);
 
     // Build a map of terminal rule bodies for resolving Ref nodes inside terminal exprs.
-    let terminal_bodies_started_at = setup_detail_profile.then(std::time::Instant::now);
+    let terminal_bodies_started_at = setup_detail_profile.then(glrmask_invariant::Instant::now);
     lowerer.terminal_bodies = grammar
         .rules
         .iter()
@@ -3613,7 +3613,7 @@ fn lower_with_resolved_terminal_exprs_impl(
     let setup_ms = setup_started_at
         .map(|started_at| started_at.elapsed().as_secs_f64() * 1000.0);
 
-    let rule_lowering_started_at = profile_enabled.then(std::time::Instant::now);
+    let rule_lowering_started_at = profile_enabled.then(glrmask_invariant::Instant::now);
     let detail_profile = std::env::var_os("GLRMASK_PROFILE_AST_LOWER_DETAIL").is_some();
     let mut terminal_rule_ms = 0.0f64;
     let mut expr_nfa_rule_ms = 0.0f64;
@@ -3685,7 +3685,7 @@ fn lower_with_resolved_terminal_exprs_impl(
             .collect()
     };
     for (rule_index, rule) in grammar.rules.iter().enumerate() {
-        let rule_started_at = detail_profile.then(std::time::Instant::now);
+        let rule_started_at = detail_profile.then(glrmask_invariant::Instant::now);
         // Terminal rules: convert the entire body to a single Terminal::Expr.
         // Refs to other terminal rules are resolved via Expr::Shared.
         if rule.is_terminal {
@@ -3810,7 +3810,7 @@ fn lower_with_resolved_terminal_exprs_impl(
     let rule_lowering_ms = rule_lowering_started_at
         .map(|started_at| started_at.elapsed().as_secs_f64() * 1000.0);
 
-    let finish_started_at = profile_enabled.then(std::time::Instant::now);
+    let finish_started_at = profile_enabled.then(glrmask_invariant::Instant::now);
     let start = lowerer
         .nonterminal_ids
         .get(&grammar.start)
@@ -3881,7 +3881,7 @@ fn lower_with_resolved_terminal_exprs_impl(
         }
     }
 
-    let dedup_started_at = detail_profile.then(std::time::Instant::now);
+    let dedup_started_at = detail_profile.then(glrmask_invariant::Instant::now);
     dedup_rules_preserving_first_occurrence(&mut lowerer.rules);
     let dedup_ms = dedup_started_at
         .map(|started_at| started_at.elapsed().as_secs_f64() * 1000.0)

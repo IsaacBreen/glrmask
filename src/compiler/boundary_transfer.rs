@@ -43,7 +43,7 @@ mod admission;
 mod direct_program;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::Instant;
+use glrmask_invariant::Instant;
 
 use glrmask_parser_dwa::__private::resolve_negatives::resolve_negative_codes_in_nwa;
 
@@ -2016,7 +2016,7 @@ pub(crate) fn compile_signed_shard_parser(
         std::fs::create_dir_all(&directory).expect("create compiled parser diagnostics");
         let bytes = bincode::serialize(&(context.total_scoped_states,start_component,&result.parser_dwa))
             .expect("serialize compiled parser diagnostics");
-        let compressed = zstd::stream::encode_all(bytes.as_slice(),1).expect("compress parser diagnostics");
+        let compressed = crate::zstd::stream::encode_all(bytes.as_slice(),1).expect("compress parser diagnostics");
         std::fs::write(directory.join(format!("component-{start_component}.bin.zst")),compressed)
             .expect("write compiled parser diagnostics");
     }

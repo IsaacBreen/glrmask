@@ -9,7 +9,7 @@ use crate::compiler::glr::labels::{DEFAULT_LABEL,is_negative_label};
 use glrmask_weight::__private::Weight;
 use glrmask_weighted_automata::weighted_u32::{dwa::DWA,nwa::NWA};
 use std::collections::{BTreeMap,BTreeSet,VecDeque};
-use std::time::Instant;
+use glrmask_invariant::Instant;
 use rustc_hash::FxHashMap;
 
 type Lanes=BTreeMap<u32,Weight>;

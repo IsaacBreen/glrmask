@@ -225,10 +225,10 @@ where
     Right: FnOnce() -> B + Send,
 {
     if compile_profile_uses_serial_partition_schedule() {
-        let left_started = std::time::Instant::now();
+        let left_started = glrmask_invariant::Instant::now();
         let left = left();
         let left_ms = left_started.elapsed().as_secs_f64() * 1000.0;
-        let right_started = std::time::Instant::now();
+        let right_started = glrmask_invariant::Instant::now();
         let right = right();
         let right_ms = right_started.elapsed().as_secs_f64() * 1000.0;
         report_macro_item_timings(label, &[left_ms, right_ms]);

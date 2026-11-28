@@ -9,5 +9,12 @@ pub(crate) const DEEP_STACK_SIZE: usize = 16 * 1024 * 1024;
 /// rayon workers), and rayon work stealing can stack several such calls on one
 /// thread, so each entry point checks again.
 pub(crate) fn with_deep_stack<T>(work: impl FnOnce() -> T) -> T {
-    stacker::maybe_grow(DEEP_STACK_RED_ZONE, DEEP_STACK_SIZE, work)
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        stacker::maybe_grow(DEEP_STACK_RED_ZONE, DEEP_STACK_SIZE, work)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        work()
+    }
 }

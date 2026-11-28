@@ -7,7 +7,7 @@
 use glrmask_vocab::__private::VocabExt as _;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
-use std::time::Instant;
+use glrmask_invariant::Instant;
 
 use crate::automata::lexer::Lexer;
 use crate::automata::lexer::tokenizer::Tokenizer;

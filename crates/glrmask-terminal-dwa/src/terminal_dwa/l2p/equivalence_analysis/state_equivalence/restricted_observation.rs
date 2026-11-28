@@ -12,7 +12,7 @@ use crate::automata::lexer::Lexer;
 use crate::automata::lexer::tokenizer::Tokenizer;
 use rustc_hash::FxHashMap;
 use std::collections::VecDeque;
-use std::time::Instant;
+use glrmask_invariant::Instant;
 
 use crate::compiler::stages::equiv_types::ManyToOneIdMap;
 

@@ -4,7 +4,8 @@
 //! the vocabulary byte trie while advancing the lexer and GLR parser directly.
 
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use glrmask_invariant::Instant;
+use std::time::{Duration};
 use std::hash::{Hash, Hasher};
 
 use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
@@ -1615,7 +1616,7 @@ impl FullWalkTransitionTable for FullWalkConfigTransitions<'_, '_> {
             };
         }
         let cell = if let Some(raw_source) = raw_state {
-            let transition_started = self.profile.then(std::time::Instant::now);
+            let transition_started = self.profile.then(glrmask_invariant::Instant::now);
             let raw_target = self.cache.transition(raw_source, byte);
             if let Some(started) = transition_started {
                 let elapsed = started.elapsed().as_nanos() as u64;
@@ -1648,7 +1649,7 @@ impl FullWalkTransitionTable for FullWalkConfigTransitions<'_, '_> {
                         has_finalizer: (packed >> 32) & 1 != 0,
                     }
                 } else {
-                    let config_started = self.profile.then(std::time::Instant::now);
+                    let config_started = self.profile.then(glrmask_invariant::Instant::now);
                     match self.cache.config_for_raw_start(raw_target) {
                         Ok(target) => {
                             if let Some(started) = config_started {
@@ -1656,7 +1657,7 @@ impl FullWalkTransitionTable for FullWalkConfigTransitions<'_, '_> {
                                     .raw_config_for_start_ns
                                     .saturating_add(started.elapsed().as_nanos() as u64);
                             }
-                            let finalizer_started = self.profile.then(std::time::Instant::now);
+                            let finalizer_started = self.profile.then(glrmask_invariant::Instant::now);
                             let has_finalizer = self.cache.config_has_finalizer(target);
                             if let Some(started) = finalizer_started {
                                 self.raw_has_finalizer_ns = self
@@ -1808,7 +1809,7 @@ impl FullWalkTransitionTable for FullWalkConfigTransitions<'_, '_> {
     }
 
     fn single_finalizer_continues(&mut self, state: u32) -> bool {
-        let started = self.profile.then(std::time::Instant::now);
+        let started = self.profile.then(glrmask_invariant::Instant::now);
         if self.profile {
             self.single_finalizer_continues_calls += 1;
         }
@@ -1836,7 +1837,7 @@ impl FullWalkTransitionTable for FullWalkConfigTransitions<'_, '_> {
         if let Some(&cached) = self.future_contains_cache.get(&(state, terminal)) {
             return cached;
         }
-        let started = self.profile.then(std::time::Instant::now);
+        let started = self.profile.then(glrmask_invariant::Instant::now);
         if self.profile {
             self.future_contains_calls += 1;
             *self.future_contains_by_terminal.entry(terminal).or_default() += 1;
@@ -1853,7 +1854,7 @@ impl FullWalkTransitionTable for FullWalkConfigTransitions<'_, '_> {
     }
 
     fn future_intersects(&mut self, state: u32, terminals: &BitSet) -> bool {
-        let started = self.profile.then(std::time::Instant::now);
+        let started = self.profile.then(glrmask_invariant::Instant::now);
         if self.profile {
             self.future_intersects_calls += 1;
         }
@@ -5069,7 +5070,7 @@ fn try_full_walk_mask_with_table<
                             "GLRMASK_PROFILE_DYNAMIC_PROOF_PHASES",
                         )
                         .is_some()
-                        .then(std::time::Instant::now);
+                        .then(glrmask_invariant::Instant::now);
                         let symbolic = full_walk_dense::virtual_residual_safe_repeat_radius(
                             &state.constraint.tokenizer,
                             source,
@@ -7598,7 +7599,7 @@ impl<'a> DynamicNfaScanCache<'a> {
                     .profile_transition_work
                     .then(|| self.tokenizer.virtual_residual_terminal_for_state(state))
                     .flatten();
-                let transition_started = self.profile_transition_work.then(std::time::Instant::now);
+                let transition_started = self.profile_transition_work.then(glrmask_invariant::Instant::now);
                 let target = self.transition(state, byte);
                 if let Some(started) = transition_started {
                     let elapsed = started.elapsed().as_nanos() as u64;
@@ -9141,7 +9142,7 @@ fn with_recursive_vocab_mask_cache(
 
     let started = lookup_query
         .as_ref()
-        .map(|_| std::time::Instant::now());
+        .map(|_| glrmask_invariant::Instant::now());
     let filled = evaluate(mask)?;
     if filled
         && let Some((hash, ref query)) = lookup_query
@@ -9752,8 +9753,8 @@ fn fill_mask_dynamic_impl(
     let vocab = state.constraint.dynamic_mask_vocab_for_runtime();
     let profile = dynamic_mask_profile_enabled(state.generation());
     let profile_prewalk = dynamic_mask_prewalk_profile_enabled();
-    let prewalk_profile_start = profile_prewalk.then(std::time::Instant::now);
-    let total_started_at = profile.then(std::time::Instant::now);
+    let prewalk_profile_start = profile_prewalk.then(glrmask_invariant::Instant::now);
+    let total_started_at = profile.then(glrmask_invariant::Instant::now);
     static CACHE_KEY_ONLY: OnceLock<bool> = OnceLock::new();
     let cache_key_only = *CACHE_KEY_ONLY
         .get_or_init(|| crate::env::var_os("GLRMASK_EXPERIMENT_DYNAMIC_MASK_CACHE_KEY_ONLY").is_some());
@@ -9775,7 +9776,7 @@ fn fill_mask_dynamic_impl(
     });
 
     let cache_enabled = !additive_static_baseline && dynamic_mask_cache_enabled();
-    let key_started_at = profile.then(std::time::Instant::now);
+    let key_started_at = profile.then(glrmask_invariant::Instant::now);
     let lookup_query = cache_enabled.then(|| dynamic_mask_lookup_query(state)).flatten();
     let cache_hash = lookup_query.as_ref().map(|(hash, _)| *hash);
     let key_ms = key_started_at.map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
@@ -9798,7 +9799,7 @@ fn fill_mask_dynamic_impl(
         && lookup_query.is_some()
         && !cache_key_only
         && !cache_lookup_only)
-        .then(std::time::Instant::now);
+        .then(glrmask_invariant::Instant::now);
 
     let exact_initial_tsid = state.constraint.tokenizer.initial_state();
     let initial_tsid = vocab.mask_runtime_state(exact_initial_tsid);
@@ -9928,7 +9929,7 @@ fn fill_mask_dynamic_impl(
     }
     let mut partitioned_seed_entries =
         SmallVec::<[(u32, u32, ParserStacks, TerminalsDisallowed); 16]>::new();
-    let partition_profile_start = profile_prewalk.then(std::time::Instant::now);
+    let partition_profile_start = profile_prewalk.then(glrmask_invariant::Instant::now);
     for (_, gss, seeds) in seed_groups {
         deadline_poll.check()?;
         for (stacks, terminals_disallowed) in gss.partition_by_accumulator() {
@@ -9945,7 +9946,7 @@ fn fill_mask_dynamic_impl(
     let partition_profile_ms = partition_profile_start
         .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
 
-    let root_profile_start = profile_prewalk.then(std::time::Instant::now);
+    let root_profile_start = profile_prewalk.then(glrmask_invariant::Instant::now);
     for (tokenizer_state, projected_tokenizer_state, stacks, terminals_disallowed) in
         partitioned_seed_entries
     {
@@ -10293,7 +10294,7 @@ fn fill_mask_dynamic_impl(
     }
 
     let prewalk_ms = total_started_at.map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
-    let full_walk_started_at = profile.then(std::time::Instant::now);
+    let full_walk_started_at = profile.then(glrmask_invariant::Instant::now);
     // Additive composition used to carry `repair_used` through a second trie
     // recognizer so it could enumerate only B-minus-A. The strict walker is
     // already an exact complete-vocabulary evaluator of the composed parser
@@ -11689,7 +11690,7 @@ mod tests {
         let iters = 20_000;
 
         // 1. Transient query construction
-        let start = std::time::Instant::now();
+        let start = glrmask_invariant::Instant::now();
         let mut sink_hash = 0u64;
         for _ in 0..iters {
             if let Some((hash, _)) = dynamic_mask_lookup_query(&state) {
@@ -11699,7 +11700,7 @@ mod tests {
         let transient_ns = start.elapsed().as_nanos() as f64 / iters as f64;
 
         // 2. Materialized owned state key
-        let start = std::time::Instant::now();
+        let start = glrmask_invariant::Instant::now();
         let mut sink_len = 0usize;
         for _ in 0..iters {
             if let Some(key) = dynamic_mask_state_key(&state) {
@@ -11715,7 +11716,7 @@ mod tests {
         let mut mask_buf = vec![0u32; state.constraint.body_mask_len()];
         dyn_vocab.cache_mask(owned_key, hash, &mask_buf, false);
 
-        let start = std::time::Instant::now();
+        let start = glrmask_invariant::Instant::now();
         let mut hits = 0;
         for _ in 0..iters {
             if dyn_vocab.copy_cached_mask_with_predicate(hash, |cand| query.matches_state(cand), &mut mask_buf) {

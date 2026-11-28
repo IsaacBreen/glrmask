@@ -39,6 +39,9 @@ pub(crate) use compile::compile_owned;
 mod terminal_ended_characterization_tests;
 
 pub(crate) fn macro_parallelism_disabled() -> bool {
+    if cfg!(target_arch = "wasm32") {
+        return true;
+    }
     crate::env::var("GLRMASK_DISABLE_MACRO_PARALLELISM")
         .map(|value| {
             let normalized = value.trim().to_ascii_lowercase();
@@ -93,10 +96,10 @@ where
     Right: FnOnce() -> B + Send,
 {
     if !parallel || macro_parallelism_disabled() {
-        let left_started = std::time::Instant::now();
+        let left_started = glrmask_invariant::Instant::now();
         let left = left();
         let left_ms = left_started.elapsed().as_secs_f64() * 1000.0;
-        let right_started = std::time::Instant::now();
+        let right_started = glrmask_invariant::Instant::now();
         let right = right();
         let right_ms = right_started.elapsed().as_secs_f64() * 1000.0;
         report_macro_item_timings(label, &[left_ms, right_ms]);

@@ -7,7 +7,7 @@ use glrmask_vocab::__private::VocabExt as _;
 use crate::automata::lexer::Lexer;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
-use std::time::Instant;
+use glrmask_invariant::Instant;
 
 use range_set_blaze::RangeSetBlaze;
 use rayon::prelude::*;
@@ -914,7 +914,7 @@ impl<'tok, 'pm, 'nwa> TerminalNwaBuilder<'tok, 'pm, 'nwa> {
     }
 
     pub fn flush_transition_buffer(&mut self) {
-        let flush_start = std::time::Instant::now();
+        let flush_start = glrmask_invariant::Instant::now();
         let mut leaf_transition_buckets: Vec<FxHashMap<i32, BufferedLeafTransition>> =
             (0..self.nwa.states().len()).map(|_| FxHashMap::default()).collect();
 
@@ -981,7 +981,7 @@ impl<'tok, 'pm, 'nwa> TerminalNwaBuilder<'tok, 'pm, 'nwa> {
         }
 
         let future_buf_count = self.future_leaf_buffer.len();
-        let flush_future_start = std::time::Instant::now();
+        let flush_future_start = glrmask_invariant::Instant::now();
         let buffer = std::mem::take(&mut self.future_leaf_buffer);
 
         // Pre-compute terminal lookups to avoid repeated clone+find_map (157K→~100 unique keys)
@@ -1022,7 +1022,7 @@ impl<'tok, 'pm, 'nwa> TerminalNwaBuilder<'tok, 'pm, 'nwa> {
         }
         let flush_future_ms = flush_future_start.elapsed().as_secs_f64() * 1000.0;
 
-        let flush_weight_start = std::time::Instant::now();
+        let flush_weight_start = glrmask_invariant::Instant::now();
         let mut epsilon_entries: Vec<_> = std::mem::take(&mut self.epsilon_buffer).into_iter().collect();
         epsilon_entries.sort_unstable_by_key(|((from, target), _)| (*from, *target));
         for ((from, target), weight) in epsilon_entries {
@@ -1117,7 +1117,7 @@ impl<'tok, 'pm, 'nwa> TerminalNwaBuilder<'tok, 'pm, 'nwa> {
         // Phase 1: Walk all (token, state) pairs.
         // Group alive pairs by (representative_state, ending_state) to batch future leaves.
         let mut future_groups: HashMap<(u32, u32), Vec<u32>> = HashMap::new();
-        let phase1_start = std::time::Instant::now();
+        let phase1_start = glrmask_invariant::Instant::now();
         for &(internal_token_id, ref bytes) in internal_vocab {
             for (representative_state, source_nodes) in roots_by_tokenizer_state.iter() {
                 if source_nodes.is_empty() {
@@ -1170,7 +1170,7 @@ impl<'tok, 'pm, 'nwa> TerminalNwaBuilder<'tok, 'pm, 'nwa> {
 
         // Phase 2: Process future leaves in batch using pre-computed weights.
         // Convert each group's token_ids to a Weight ONCE, then distribute.
-        let phase2_start = std::time::Instant::now();
+        let phase2_start = glrmask_invariant::Instant::now();
         let num_groups = future_groups.len();
         for ((representative_state, ending_state), token_ids) in future_groups {
             let source_nodes =
@@ -1214,7 +1214,7 @@ impl<'tok, 'pm, 'nwa> TerminalNwaBuilder<'tok, 'pm, 'nwa> {
             return;
         }
 
-        let self_loop_started_at = self.profile_timing.then(std::time::Instant::now);
+        let self_loop_started_at = self.profile_timing.then(glrmask_invariant::Instant::now);
         let mut recursive_nodes = NodesByTokenizerState::new();
         let mut self_loop_only_nodes = NodesByTokenizerState::new();
         for (tokenizer_state, source_nodes) in assoc_by_state.iter() {
@@ -1278,7 +1278,7 @@ impl<'tok, 'pm, 'nwa> TerminalNwaBuilder<'tok, 'pm, 'nwa> {
 
             for (tokenizer_state, source_nodes) in nodes_at_offset {
                 let remaining = &segment_bytes[offset..];
-                let execute_started_at = self.profile_timing.then(std::time::Instant::now);
+                let execute_started_at = self.profile_timing.then(glrmask_invariant::Instant::now);
                 let end_states = if self.has_epsilon_transitions {
                     self.nfa_scan_cache
                         .as_mut()
@@ -1356,7 +1356,7 @@ impl<'tok, 'pm, 'nwa> TerminalNwaBuilder<'tok, 'pm, 'nwa> {
                     self.profile.trie_matches += matches_buf.len() as u64;
                 }
 
-                let end_state_started_at = self.profile_timing.then(std::time::Instant::now);
+                let end_state_started_at = self.profile_timing.then(glrmask_invariant::Instant::now);
                 for &end_state in &end_states {
                     if child_node.has_token() {
                         self.add_future_leaf_token_from_sources(
@@ -1374,7 +1374,7 @@ impl<'tok, 'pm, 'nwa> TerminalNwaBuilder<'tok, 'pm, 'nwa> {
                     self.profile.trie_end_states += end_states.len() as u64;
                 }
 
-                let match_process_started_at = self.profile_timing.then(std::time::Instant::now);
+                let match_process_started_at = self.profile_timing.then(glrmask_invariant::Instant::now);
                 for matched in &matches_buf {
                     let next_offset = offset + matched.width;
 
@@ -1404,7 +1404,7 @@ impl<'tok, 'pm, 'nwa> TerminalNwaBuilder<'tok, 'pm, 'nwa> {
                         }
 
                     let continuation_weight_started_at =
-                        self.profile_timing.then(std::time::Instant::now);
+                        self.profile_timing.then(glrmask_invariant::Instant::now);
                     let continuation_weight = self.continuation_weight_for_match(
                         child_node,
                         leaf_token_id,
@@ -1789,7 +1789,7 @@ pub fn build_nwa_via_trie_walk<'a>(
             bins[index].push(child);
         }
 
-        let parallel_started_at = std::time::Instant::now();
+        let parallel_started_at = glrmask_invariant::Instant::now();
         let fragments = bins
             .into_par_iter()
             .map(|children| {
@@ -1810,7 +1810,7 @@ pub fn build_nwa_via_trie_walk<'a>(
                     num_tokenizer_states,
                     shared_flat_transitions,
                 );
-                let trie_started_at = std::time::Instant::now();
+                let trie_started_at = glrmask_invariant::Instant::now();
                 for (segment_bytes, child_node) in children {
                     let next_level_nodes =
                         local_builder.process_child_segment(segment_bytes, child_node, roots);
@@ -1876,7 +1876,7 @@ pub fn build_nwa_via_trie_walk<'a>(
             merged_buffers.deferred_uncolored_future_leaf_buffer;
         flush_builder.transition_buffer = merged_buffers.transition_buffer;
         flush_builder.epsilon_buffer = merged_buffers.epsilon_buffer;
-        let flush_started_at = std::time::Instant::now();
+        let flush_started_at = glrmask_invariant::Instant::now();
         flush_builder.flush_transition_buffer();
         profile.future_terminal_additions += flush_builder.profile.future_terminal_additions;
         profile.flush_ms = flush_started_at.elapsed().as_secs_f64() * 1000.0;
@@ -1905,12 +1905,12 @@ pub fn build_nwa_via_trie_walk<'a>(
             num_tokenizer_states,
             shared_flat_transitions,
         );
-        let trie_start = std::time::Instant::now();
+        let trie_start = glrmask_invariant::Instant::now();
         builder.build_from_trie(vocab_tree_root, roots);
         let trie_ms = trie_start.elapsed().as_secs_f64() * 1000.0;
         builder.profile.trie_walk_ms = trie_ms;
 
-        let flush_start = std::time::Instant::now();
+        let flush_start = glrmask_invariant::Instant::now();
         builder.flush_transition_buffer();
         let flush_ms = flush_start.elapsed().as_secs_f64() * 1000.0;
         builder.profile.flush_ms = flush_ms;

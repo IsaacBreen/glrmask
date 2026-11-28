@@ -948,12 +948,12 @@ fn compute_cancellations_reverse_topological_parallel(
     if rayon::current_num_threads() <= 1 {
         return None;
     }
-    let started = std::time::Instant::now();
+    let started = glrmask_invariant::Instant::now();
     let layers = reverse_topological_source_layers(nwa)?;
     let layer_ms = started.elapsed().as_secs_f64() * 1000.0;
     let mut completed: DerivedEpsilons =
         vec![SmallTargetWeights::Empty; nwa.states().len()];
-    let solve_started = std::time::Instant::now();
+    let solve_started = glrmask_invariant::Instant::now();
     let mut parallel_sources = 0usize;
     let mut max_width = 0usize;
     let contiguous_runs = layers.iter().map(|layer| {
@@ -1901,7 +1901,7 @@ pub fn apply_finality_fixpoint(nwa: &mut NWA) {
     }
     let profile_enabled = std::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
         || std::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some();
-    let preds_started_at = profile_enabled.then(std::time::Instant::now);
+    let preds_started_at = profile_enabled.then(glrmask_invariant::Instant::now);
     let (preds, outdegree) = build_finality_preds_and_outdegree(nwa);
     let finality_edge_count = preds.iter().map(Vec::len).sum::<usize>();
     let preds_ms = preds_started_at.map(|started_at| started_at.elapsed().as_secs_f64() * 1000.0);
@@ -1937,7 +1937,7 @@ pub fn apply_finality_fixpoint(nwa: &mut NWA) {
             wide_weight_ptrs.len(),
         )
     });
-    let topo_started_at = profile_enabled.then(std::time::Instant::now);
+    let topo_started_at = profile_enabled.then(glrmask_invariant::Instant::now);
     let reverse_topo_order = build_finality_reverse_topo_order(&preds, outdegree);
     let topo_ms = topo_started_at.map(|started_at| started_at.elapsed().as_secs_f64() * 1000.0);
     let acyclic = reverse_topo_order.is_some();
@@ -1967,7 +1967,7 @@ pub fn apply_finality_fixpoint(nwa: &mut NWA) {
                 &counts[..counts.len().min(16)],
             );
         }
-    let initial_started_at = profile_enabled.then(std::time::Instant::now);
+    let initial_started_at = profile_enabled.then(glrmask_invariant::Instant::now);
     let mut reachable_final_weights = collect_initial_final_weights(nwa);
     let initial_ms = initial_started_at.map(|started_at| started_at.elapsed().as_secs_f64() * 1000.0);
     let mut weight_ops = ScopedWeightOpCache::default();
@@ -1998,7 +1998,7 @@ pub fn apply_finality_fixpoint(nwa: &mut NWA) {
         && !direct_acyclic_finality_disabled
         && (n >= DIRECT_ACYCLIC_FINALITY_MIN_STATES
             || std::env::var_os("GLRMASK_FORCE_DIRECT_ACYCLIC_FINALITY").is_some());
-    let solve_started_at = profile_enabled.then(std::time::Instant::now);
+    let solve_started_at = profile_enabled.then(glrmask_invariant::Instant::now);
     if let Some(reverse_topo_order) = reverse_topo_order.as_deref() {
         if use_dedup_parallel_waves {
             apply_finality_fixpoint_acyclic_parallel_dedup_waves(
@@ -2037,7 +2037,7 @@ pub fn apply_finality_fixpoint(nwa: &mut NWA) {
     }
     let solve_ms = solve_started_at.map(|started_at| started_at.elapsed().as_secs_f64() * 1000.0);
 
-    let write_started_at = profile_enabled.then(std::time::Instant::now);
+    let write_started_at = profile_enabled.then(glrmask_invariant::Instant::now);
     write_final_weights(nwa, reachable_final_weights);
     if let (
         Some(preds_ms),
@@ -2324,7 +2324,7 @@ fn resolve_negative_codes_in_nwa_impl(
         && nwa.states().len() < DIRECT_ACYCLIC_FINALITY_MIN_STATES
         && std::env::var_os("GLRMASK_DISABLE_PRECOMPUTED_FINALITY").is_none();
 
-    let cancellation_started_at = profile_enabled.then(std::time::Instant::now);
+    let cancellation_started_at = profile_enabled.then(glrmask_invariant::Instant::now);
     let state_count = nwa.states().len() as u32;
     let use_parallel_reverse_topo =
         std::env::var_os("GLRMASK_EXPERIMENT_PARALLEL_REVERSE_TOPO_CANCELLATION").is_some()
@@ -2365,7 +2365,7 @@ fn resolve_negative_codes_in_nwa_impl(
     let cancellation_ms = cancellation_started_at
         .map(|started_at| started_at.elapsed().as_secs_f64() * 1000.0);
 
-    let finality_started_at = profile_enabled.then(std::time::Instant::now);
+    let finality_started_at = profile_enabled.then(glrmask_invariant::Instant::now);
     let used_precomputed_finality = finality_plan.is_some();
     if let Some(plan) = finality_plan.as_ref() {
         apply_finality_fixpoint_precomputed_acyclic(nwa, plan);
@@ -2380,7 +2380,7 @@ fn resolve_negative_codes_in_nwa_impl(
     });
     let finality_ms = finality_started_at
         .map(|started_at| started_at.elapsed().as_secs_f64() * 1000.0);
-    let remove_negative_started_at = profile_enabled.then(std::time::Instant::now);
+    let remove_negative_started_at = profile_enabled.then(glrmask_invariant::Instant::now);
     let fused_cleanup = std::env::var_os(
         "GLRMASK_EXPERIMENT_FUSED_NEGATIVE_DEFAULT_CLEANUP",
     )
@@ -2393,7 +2393,7 @@ fn resolve_negative_codes_in_nwa_impl(
     };
     let remove_negative_ms = remove_negative_started_at
         .map(|started_at| started_at.elapsed().as_secs_f64() * 1000.0);
-    let prune_defaults_started_at = profile_enabled.then(std::time::Instant::now);
+    let prune_defaults_started_at = profile_enabled.then(glrmask_invariant::Instant::now);
     if let Some(initial_terminal_states) = initial_terminal_states {
         remove_redundant_default_transitions_with_initial(nwa, initial_terminal_states);
     } else {

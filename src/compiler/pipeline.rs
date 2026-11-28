@@ -3,7 +3,7 @@ use crate::ErrorExt as _;
 use crate::automata::lexer::Lexer;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use glrmask_invariant::Instant;
 
 use once_cell::sync::Lazy;
 use range_set_blaze::RangeSetBlaze;
@@ -2298,7 +2298,7 @@ mod lexer_partition_plan_tests {
             &grammar,
             &vocab,
             false,
-            std::time::Instant::now(),
+            glrmask_invariant::Instant::now(),
             false,
             false,
         )

@@ -874,7 +874,7 @@ fn try_build_compact_direct_regular_table(grammar: &AnalyzedGrammar) -> Option<G
     if automaton.states.is_empty() || automaton.start_states.is_empty() {
         return None;
     }
-    let started_at = std::time::Instant::now();
+    let started_at = glrmask_invariant::Instant::now();
     let mut parents = vec![Vec::<u32>::new(); automaton.states.len()];
     let mut remaining_children = Vec::<u32>::with_capacity(automaton.states.len());
     let mut ready = VecDeque::<u32>::new();
@@ -1064,7 +1064,7 @@ fn try_build_direct_regular_table(grammar: &AnalyzedGrammar) -> Option<GLRTable>
     // closure of its corresponding root, reusing one generation-marked DFS
     // workspace rather than allocating and retaining every closure.
     let profile = std::env::var_os("GLRMASK_PROFILE_COMPILE").is_some();
-    let total_started_at = profile.then(std::time::Instant::now);
+    let total_started_at = profile.then(glrmask_invariant::Instant::now);
     if profile {
         let mut epsilon_edges = 0usize;
         let mut epsilon_forward = 0usize;
@@ -1132,7 +1132,7 @@ fn try_build_direct_regular_table(grammar: &AnalyzedGrammar) -> Option<GLRTable>
             epsilon_topological_states == automaton.states.len(),
         );
     }
-    let row_started_at = profile.then(std::time::Instant::now);
+    let row_started_at = profile.then(glrmask_invariant::Instant::now);
     let dag_rows = direct_regular_dag_rows_enabled()
         .then(|| direct_regular_dag_rows(grammar))
         .flatten();
@@ -1164,7 +1164,7 @@ fn try_build_direct_regular_table(grammar: &AnalyzedGrammar) -> Option<GLRTable>
             (initial, rows)
         };
     let row_ms = row_started_at.map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
-    let descriptor_started_at = profile.then(std::time::Instant::now);
+    let descriptor_started_at = profile.then(glrmask_invariant::Instant::now);
     let mut widest_candidates = Vec::<(u32, TerminalID, usize)>::new();
     if let Some((terminal, width)) = initial_widest {
         widest_candidates.push((0, terminal, width));
@@ -1374,7 +1374,7 @@ fn build_table_with_direct_regular_policy(
     default_construction: GlrTableConstruction,
     allow_compact_direct_regular: bool,
 ) -> GLRTable {
-    let t1 = std::time::Instant::now();
+    let t1 = glrmask_invariant::Instant::now();
     let construction_override = glr_table_construction_override();
     if construction_override.is_none()
         && allow_compact_direct_regular
@@ -1416,14 +1416,14 @@ fn build_table_with_direct_regular_policy(
     let mut lr1_ms = 0.0;
     let mut table = match construction {
         GlrTableConstruction::LegacyRowBisim => {
-            let t0 = std::time::Instant::now();
+            let t0 = glrmask_invariant::Instant::now();
             let (item_sets, transitions) = build_lr1_item_sets(grammar);
             lr1_ms = t0.elapsed().as_secs_f64() * 1000.0;
             build_legacy_row_bisim_table(grammar, &item_sets, &transitions)
         }
         GlrTableConstruction::Lalr => build_lalr_table(grammar),
         GlrTableConstruction::ExperimentalCoreMerged => {
-            let t0 = std::time::Instant::now();
+            let t0 = glrmask_invariant::Instant::now();
             let (item_sets, transitions) = build_lr1_item_sets(grammar);
             lr1_ms = t0.elapsed().as_secs_f64() * 1000.0;
             build_experimental_core_merged_table(grammar, &item_sets, &transitions)
@@ -1442,9 +1442,9 @@ fn build_table_with_direct_regular_policy(
         "none"
     };
     let row_bisim_quotient_enabled = row_bisim_quotient_skip_reason == "none";
-    let t2 = std::time::Instant::now();
+    let t2 = glrmask_invariant::Instant::now();
     let merge_identical1_ms = if row_bisim_quotient_enabled {
-        let merge1_started_at = std::time::Instant::now();
+        let merge1_started_at = glrmask_invariant::Instant::now();
         table.merge_identical_rows();
         merge1_started_at.elapsed().as_secs_f64() * 1000.0
     } else {
@@ -1467,7 +1467,7 @@ fn build_table_with_direct_regular_policy(
         "none"
     };
     let unit_collapse_enabled = unit_collapse_skip_reason == "none";
-    let collapse_started_at = std::time::Instant::now();
+    let collapse_started_at = glrmask_invariant::Instant::now();
     let unit_collapse_report = if unit_collapse_enabled {
         Some(
             table.collapse_sr_unit_reductions_with_compatible_gotos_except(
@@ -1487,7 +1487,7 @@ fn build_table_with_direct_regular_policy(
         }
     }
     let unit_collapse_ms = collapse_started_at.elapsed().as_secs_f64() * 1000.0;
-    let prune_started_at = std::time::Instant::now();
+    let prune_started_at = glrmask_invariant::Instant::now();
     let states_before_prune = table.num_states;
     table.prune_unreachable_states();
     let prune_ms = prune_started_at.elapsed().as_secs_f64() * 1000.0;
@@ -1497,7 +1497,7 @@ fn build_table_with_direct_regular_policy(
     let merge_identical2_needed = row_bisim_quotient_enabled
         && (unit_collapse_enabled || table.num_states != states_before_prune);
     let merge_identical2_ms = if merge_identical2_needed {
-        let merge2_started_at = std::time::Instant::now();
+        let merge2_started_at = glrmask_invariant::Instant::now();
         let use_incremental = incremental_row_merge_enabled()
             && table.num_states == states_before_prune
             && unit_collapse_report.as_ref().is_some_and(|report| {
@@ -1519,8 +1519,8 @@ fn build_table_with_direct_regular_policy(
     };
     let merge_ms = t2.elapsed().as_secs_f64() * 1000.0;
 
-    let t3 = std::time::Instant::now();
-    let stack_shift_canon_started_at = std::time::Instant::now();
+    let t3 = glrmask_invariant::Instant::now();
+    let stack_shift_canon_started_at = glrmask_invariant::Instant::now();
     // The downstream parser and template builders already merge equivalent
     // artifacts. Running the recognizer-only equivalence pass here costs more
     // on large schemas than it saves in later phases.
@@ -1528,7 +1528,7 @@ fn build_table_with_direct_regular_policy(
         table.canonicalize_stack_shift_predecessors_except(&grammar.protected_shift_terminals);
     }
     let stack_shift_canon_ms = stack_shift_canon_started_at.elapsed().as_secs_f64() * 1000.0;
-    let suffix_quotient_started_at = std::time::Instant::now();
+    let suffix_quotient_started_at = glrmask_invariant::Instant::now();
     if construction == GlrTableConstruction::LegacyRowBisim {
         table.quotient_recognizer_stack_suffixes_except(&grammar.protected_shift_terminals);
     }
@@ -2217,13 +2217,13 @@ fn compute_lalr_item_lookaheads(
 ) -> Vec<Vec<BitSet>> {
     let profile = std::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
         || std::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some();
-    let total_started = profile.then(std::time::Instant::now);
+    let total_started = profile.then(glrmask_invariant::Instant::now);
     let lookahead_len = grammar.num_terminals as usize + 1;
-    let suffix_started = profile.then(std::time::Instant::now);
+    let suffix_started = profile.then(glrmask_invariant::Instant::now);
     let suffix_first = rule_suffix_first_sets(grammar);
     let suffix_ms = suffix_started.map_or(0.0, |s| s.elapsed().as_secs_f64() * 1000.0);
 
-    let index_started = profile.then(std::time::Instant::now);
+    let index_started = profile.then(glrmask_invariant::Instant::now);
     let mut offsets = Vec::with_capacity(states.len() + 1);
     offsets.push(0usize);
     for state in states {
@@ -2242,7 +2242,7 @@ fn compute_lalr_item_lookaheads(
     }
     let index_ms = index_started.map_or(0.0, |s| s.elapsed().as_secs_f64() * 1000.0);
 
-    let alloc_started = profile.then(std::time::Instant::now);
+    let alloc_started = profile.then(glrmask_invariant::Instant::now);
     let mut lookaheads = vec![BitSet::new(lookahead_len); total_nodes];
     let mut edges = vec![Vec::<usize>::new(); total_nodes];
     let mut worklist = VecDeque::<usize>::new();
@@ -2257,7 +2257,7 @@ fn compute_lalr_item_lookaheads(
         queued[start_node] = true;
     }
 
-    let graph_started = profile.then(std::time::Instant::now);
+    let graph_started = profile.then(glrmask_invariant::Instant::now);
     let mut spontaneous_updates = 0usize;
     for (state_id, state) in states.iter().enumerate() {
         for (item_index, item) in state.closure.iter().enumerate() {
@@ -2310,7 +2310,7 @@ fn compute_lalr_item_lookaheads(
     }
     let graph_ms = graph_started.map_or(0.0, |s| s.elapsed().as_secs_f64() * 1000.0);
 
-    let dedup_started = profile.then(std::time::Instant::now);
+    let dedup_started = profile.then(glrmask_invariant::Instant::now);
     for targets in &mut edges {
         targets.sort_unstable();
         targets.dedup();
@@ -2322,7 +2322,7 @@ fn compute_lalr_item_lookaheads(
         0
     };
 
-    let propagation_started = profile.then(std::time::Instant::now);
+    let propagation_started = profile.then(glrmask_invariant::Instant::now);
     let mut propagation_pops = 0usize;
     let mut propagation_updates = 0usize;
     while let Some(source_node) = worklist.pop_front() {
@@ -2342,7 +2342,7 @@ fn compute_lalr_item_lookaheads(
     let propagation_ms = propagation_started
         .map_or(0.0, |s| s.elapsed().as_secs_f64() * 1000.0);
 
-    let collect_started = profile.then(std::time::Instant::now);
+    let collect_started = profile.then(glrmask_invariant::Instant::now);
     let mut flat_lookaheads = lookaheads.into_iter();
     let result = states
         .iter()
@@ -2519,8 +2519,8 @@ fn build_lalr_table_impl(
 ) -> GLRTable {
     let profile = std::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
         || std::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some();
-    let total_started = profile.then(std::time::Instant::now);
-    let started = profile.then(std::time::Instant::now);
+    let total_started = profile.then(glrmask_invariant::Instant::now);
+    let started = profile.then(glrmask_invariant::Instant::now);
     let (states, transitions) = build_lr0_item_sets(grammar);
     let lr0_ms = started.map_or(0.0, |s| s.elapsed().as_secs_f64() * 1000.0);
 
@@ -2533,11 +2533,11 @@ fn build_lalr_table_impl(
         })
         .unwrap_or(true);
 
-    let started = profile.then(std::time::Instant::now);
+    let started = profile.then(glrmask_invariant::Instant::now);
     let (mut pending, goto, forwarded_shifts) = initialize_pending_and_goto(&transitions);
     let init_ms = started.map_or(0.0, |s| s.elapsed().as_secs_f64() * 1000.0);
 
-    let reduce_started = profile.then(std::time::Instant::now);
+    let reduce_started = profile.then(glrmask_invariant::Instant::now);
     let mut selected_slr = false;
     let mut slr_conflict = false;
     let mut lookahead_ms = 0.0;
@@ -2549,14 +2549,14 @@ fn build_lalr_table_impl(
         }
     }
     if !selected_slr {
-        let started = profile.then(std::time::Instant::now);
+        let started = profile.then(glrmask_invariant::Instant::now);
         let lookaheads = compute_lalr_item_lookaheads(grammar, &states, &transitions);
         lookahead_ms = started.map_or(0.0, |s| s.elapsed().as_secs_f64() * 1000.0);
         add_completed_lr0_reductions(grammar, &states, Some(&lookaheads), &mut pending);
     }
 
     let reduce_ms = reduce_started.map_or(0.0, |s| s.elapsed().as_secs_f64() * 1000.0);
-    let finish_started = profile.then(std::time::Instant::now);
+    let finish_started = profile.then(glrmask_invariant::Instant::now);
     let table = if early_identity_quotient {
         finish_table_with_early_identity_quotient(
             grammar,
@@ -3150,7 +3150,7 @@ fn build_lr1_item_sets_impl<const CACHE_EMISSIONS: bool>(
         // State expansion is independent within a BFS frontier. Interning
         // remains serial below in the old source/symbol order, preserving
         // canonical state numbering and artifact layout.
-        let expand_started_at = profile_enabled.then(std::time::Instant::now);
+        let expand_started_at = profile_enabled.then(glrmask_invariant::Instant::now);
         let expanded = frontier
             .par_iter()
             .map(|&state_id| {
@@ -3169,7 +3169,7 @@ fn build_lr1_item_sets_impl<const CACHE_EMISSIONS: bool>(
             expand_ms += started_at.elapsed().as_secs_f64() * 1000.0;
         }
 
-        let intern_started_at = profile_enabled.then(std::time::Instant::now);
+        let intern_started_at = profile_enabled.then(glrmask_invariant::Instant::now);
         let mut next_frontier = Vec::new();
         for (state_id, successors) in expanded {
             for successor in successors {
@@ -3541,7 +3541,7 @@ fn build_lr1_table(
 ) -> GLRTable {
     let profile_enabled = std::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
         || std::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some();
-    let init_started_at = profile_enabled.then(std::time::Instant::now);
+    let init_started_at = profile_enabled.then(glrmask_invariant::Instant::now);
     let (mut pending, goto, forwarded_shifts) = initialize_pending_and_goto(transitions);
     let init_ms = init_started_at
         .map(|started_at| started_at.elapsed().as_secs_f64() * 1000.0)
@@ -3550,7 +3550,7 @@ fn build_lr1_table(
     // Replace flags are now carried in the transitions map from
     // build_lr1_item_sets, so we don't need to recompute them here.
 
-    let reductions_started_at = profile_enabled.then(std::time::Instant::now);
+    let reductions_started_at = profile_enabled.then(glrmask_invariant::Instant::now);
     // Each state's pending reduce/accept actions depend only on that state's
     // items, so populate the rows in parallel. Shifts were already filled in by
     // `initialize_pending_and_goto`; we only append reduces/accepts here.
@@ -3589,7 +3589,7 @@ fn build_lr1_table(
     // Grouped LR(1) lookahead sets delay scalar fanout until pending-action
     // emission. The old local-forward path is written for scalar LR1 items,
     // so keep replace handling conservative here rather than approximating.
-    let finish_started_at = profile_enabled.then(std::time::Instant::now);
+    let finish_started_at = profile_enabled.then(glrmask_invariant::Instant::now);
     let table = finish_table(
         grammar,
         pending,
@@ -4021,7 +4021,7 @@ fn build_legacy_row_bisim_table(
 ) -> GLRTable {
     let profile_enabled = std::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
         || std::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some();
-    let canonical_started_at = profile_enabled.then(std::time::Instant::now);
+    let canonical_started_at = profile_enabled.then(glrmask_invariant::Instant::now);
     let canonical = build_lr1_table(grammar, item_sets, transitions);
     let canonical_ms = canonical_started_at
         .map(|started_at| started_at.elapsed().as_secs_f64() * 1000.0);
@@ -4037,11 +4037,11 @@ fn build_legacy_row_bisim_table(
         return canonical;
     }
 
-    let core_keys_started_at = profile_enabled.then(std::time::Instant::now);
+    let core_keys_started_at = profile_enabled.then(glrmask_invariant::Instant::now);
     let core_keys = item_sets.par_iter().map(lr1_core_key).collect::<Vec<_>>();
     let core_keys_ms = core_keys_started_at
         .map(|started_at| started_at.elapsed().as_secs_f64() * 1000.0);
-    let merge_started_at = profile_enabled.then(std::time::Instant::now);
+    let merge_started_at = profile_enabled.then(glrmask_invariant::Instant::now);
     let table = merge_same_core_lr1_states(canonical, &core_keys);
     if let (Some(canonical_ms), Some(core_keys_ms), Some(merge_started_at)) =
         (canonical_ms, core_keys_ms, merge_started_at)

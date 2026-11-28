@@ -14,6 +14,7 @@ internal-api = []
 slow-tests = []
 
 [dependencies]
+glrmask-invariant = { version = "=0.3.0", path = "../glrmask-invariant" }
 bincode = "1"
 glrmask-finite-automata = { version = "=0.3.0", path = "../glrmask-finite-automata" }
 glrmask-vocab = { version = "=0.4.0", path = "../glrmask-vocab", features = ["internal-api"] }

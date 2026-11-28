@@ -537,7 +537,7 @@ fn with_provider_and_baseline(
     evaluate: impl FnOnce(&mut RecursiveConfigTransitions<'_, '_>) -> Result<bool, String>,
 ) -> Result<bool, String> {
     let profile = crate::env::var_os("GLRMASK_PROFILE_RECURSIVE_PHASES").is_some();
-    let setup_start = profile.then(std::time::Instant::now);
+    let setup_start = profile.then(glrmask_invariant::Instant::now);
     let routing = RecursiveFullWalkTransitions::new_for_parser_routing(&state.constraint)
         .ok_or_else(|| "recursive composition has no valid scoped lexer/parser layout".to_owned())?;
     let mut scans = routing.leaves.iter()
@@ -575,7 +575,7 @@ fn with_provider_and_baseline(
     if let Some(start) = setup_start {
         eprintln!("[glrmask/profile][recursive_phases] setup_ns={}", start.elapsed().as_nanos());
     }
-    let walk_start = profile.then(std::time::Instant::now);
+    let walk_start = profile.then(glrmask_invariant::Instant::now);
     let result = evaluate(&mut provider);
     if let Some(start) = walk_start {
         eprintln!("[glrmask/profile][recursive_phases] walk_ns={}", start.elapsed().as_nanos());
@@ -583,7 +583,7 @@ fn with_provider_and_baseline(
     if let Some(counts) = &provider.support_profile {
         eprintln!("[closed-support] generation={} enabled={} {:?}", state.generation(), provider.support_enabled, counts);
     }
-    let finish_start = profile.then(std::time::Instant::now);
+    let finish_start = profile.then(glrmask_invariant::Instant::now);
     provider.finish()?;
     drop(scans);
     if let Some(start) = finish_start {

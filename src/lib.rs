@@ -241,6 +241,35 @@ mod terminal_ended_rescue_tests;
 #[cfg(test)]
 mod tokentrie_reduce_cycle_tests;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use ::zstd;
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) mod zstd {
+    pub mod bulk {
+        pub fn compress(_data: &[u8], _level: i32) -> std::io::Result<Vec<u8>> {
+            Err(std::io::Error::other("zstd compression is not supported on wasm32"))
+        }
+        pub fn decompress(_data: &[u8], _capacity: usize) -> std::io::Result<Vec<u8>> {
+            Err(std::io::Error::other("zstd decompression is not supported on wasm32"))
+        }
+    }
+    pub mod stream {
+        pub fn encode_all<R: std::io::Read>(_source: R, _level: i32) -> std::io::Result<Vec<u8>> {
+            Err(std::io::Error::other("zstd stream compression is not supported on wasm32"))
+        }
+        pub fn decode_all<R: std::io::Read>(_source: R) -> std::io::Result<Vec<u8>> {
+            Err(std::io::Error::other("zstd stream decompression is not supported on wasm32"))
+        }
+        pub fn copy_decode<R: std::io::Read, W: std::io::Write>(
+            _source: R,
+            _destination: W,
+        ) -> std::io::Result<()> {
+            Err(std::io::Error::other("zstd stream decompression is not supported on wasm32"))
+        }
+    }
+}
+
 pub(crate) use error::ErrorExt;
 
 /// Compile a Constraint from a serialized GrammarDef JSON + vocab.

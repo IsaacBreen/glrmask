@@ -1076,7 +1076,7 @@ pub mod artifact_serde {
             let meta_offset = pos;
 
             let decode_action = || {
-                let started = profile.then(std::time::Instant::now);
+                let started = profile.then(glrmask_invariant::Instant::now);
                 let result = decode_action_rows(action);
                 if let Some(started) = started {
                     eprintln!(
@@ -1088,7 +1088,7 @@ pub mod artifact_serde {
                 result
             };
             let decode_goto = || {
-                let started = profile.then(std::time::Instant::now);
+                let started = profile.then(glrmask_invariant::Instant::now);
                 let result = bincode::deserialize::<Vec<GotoRow>>(goto)
                     .map_err(|err| err.to_string());
                 if let Some(started) = started {
@@ -1101,7 +1101,7 @@ pub mod artifact_serde {
                 result
             };
             let decode_advance = || {
-                let started = profile.then(std::time::Instant::now);
+                let started = profile.then(glrmask_invariant::Instant::now);
                 let result = bincode::deserialize::<CompactAdvance>(advance)
                     .map_err(|err| err.to_string());
                 if let Some(started) = started {
@@ -1114,7 +1114,7 @@ pub mod artifact_serde {
                 result
             };
             let decode_meta = || {
-                let started = profile.then(std::time::Instant::now);
+                let started = profile.then(glrmask_invariant::Instant::now);
                 let meta_backing = backing.as_ref().map(|(backing, table_start)| {
                     (
                         std::sync::Arc::clone(backing),

@@ -10,7 +10,7 @@ use glrmask_vocab::__private::VocabExt as _;
 use std::collections::{BTreeMap, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
-use std::time::Instant;
+use glrmask_invariant::Instant;
 
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHasher};

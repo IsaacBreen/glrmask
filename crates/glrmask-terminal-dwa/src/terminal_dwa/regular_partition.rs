@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Instant;
+use glrmask_invariant::Instant;
 
 use regex_syntax::utf8::Utf8Sequences;
 

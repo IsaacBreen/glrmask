@@ -2078,8 +2078,8 @@ fn build_bounded_analysis_topology_impl_with_expansion(
     use_frontier_expansion: bool,
 ) -> Result<(TokenBoundedAnalysisTopology, TokenBoundedAnalysisWork), TokenBoundedAnalysisWork> {
     let profile_timing = std::env::var_os("GLRMASK_PROFILE_COMPILE").is_some();
-    let total_started_at = profile_timing.then(std::time::Instant::now);
-    let setup_started_at = profile_timing.then(std::time::Instant::now);
+    let total_started_at = profile_timing.then(glrmask_invariant::Instant::now);
+    let setup_started_at = profile_timing.then(glrmask_invariant::Instant::now);
     let raw_state_count = tokenizer.num_states() as usize;
     let mut config_ids = FxHashMap::<Vec<u32>, u32>::default();
     let mut configs = Vec::<Box<[u32]>>::new();
@@ -2138,7 +2138,7 @@ fn build_bounded_analysis_topology_impl_with_expansion(
     let mut transitions = vec![u32::MAX; configs.len() * 256];
     let mut known_transitions = vec![0u8; transitions.len()];
     let setup_ms = setup_started_at.map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
-    let trie_started_at = profile_timing.then(std::time::Instant::now);
+    let trie_started_at = profile_timing.then(glrmask_invariant::Instant::now);
     let common_first_byte = factor_common_first_byte
         .then(|| {
             let first = tokens.first()?.first().copied()?;
@@ -2176,7 +2176,7 @@ fn build_bounded_analysis_topology_impl_with_expansion(
         )
     });
     let trie_ms = trie_started_at.map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
-    let expansion_started_at = profile_timing.then(std::time::Instant::now);
+    let expansion_started_at = profile_timing.then(glrmask_invariant::Instant::now);
     let mut target_marks = vec![0u32; raw_state_count];
     let mut target_generation = 0u32;
     let mut seeded_configs = raw_start_states
@@ -3327,7 +3327,7 @@ pub fn compute_state_map_from_prebuilt_sparse_powerset(
 
     if matches!(depth, RefinementDepth::Stable) {
         let profile_timing = std::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some();
-        let started_at = std::time::Instant::now();
+        let started_at = glrmask_invariant::Instant::now();
         let refined = refine_prebuilt_sparse_powerset_worklist(
             &classes,
             &start_configs,
@@ -3652,7 +3652,7 @@ pub fn compute_state_map(
         }
 
         let profile_timing = std::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some();
-        let started_at = std::time::Instant::now();
+        let started_at = glrmask_invariant::Instant::now();
         let refined = refine_prebuilt_sparse_powerset_worklist(
             &classes,
             &start_configs,

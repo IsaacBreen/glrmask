@@ -1,5 +1,5 @@
 use crate::automata::lexer::Lexer;
-use std::time::Instant;
+use glrmask_invariant::Instant;
 
 use crate::Vocab;
 use crate::automata::lexer::tokenizer::Tokenizer;

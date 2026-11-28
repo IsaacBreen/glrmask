@@ -573,19 +573,19 @@ impl Nfa {
     /// of transient byte transitions for large regular graphs.
     pub(super) fn to_minimized_dfa(&self) -> DFA {
         let profile = std::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some();
-        let total_started_at = profile.then(std::time::Instant::now);
-        let determinize_started_at = profile.then(std::time::Instant::now);
+        let total_started_at = profile.then(glrmask_invariant::Instant::now);
+        let determinize_started_at = profile.then(glrmask_invariant::Instant::now);
         let (dfa, class_members) = self.determinize_impl(false);
         let determinize_ms = determinize_started_at
             .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
         let pre_minimize_states = dfa.num_states();
         let pre_minimize_transitions = dfa.transition_count();
-        let minimize_started_at = profile.then(std::time::Instant::now);
+        let minimize_started_at = profile.then(glrmask_invariant::Instant::now);
         let mut minimized = dfa.minimize();
         let minimize_ms = minimize_started_at
             .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
         let class_transition_count = minimized.transition_count();
-        let expand_started_at = profile.then(std::time::Instant::now);
+        let expand_started_at = profile.then(glrmask_invariant::Instant::now);
         if let Some(class_members) = class_members {
             expand_byte_class_transitions(&mut minimized, &class_members);
         }
@@ -610,7 +610,7 @@ impl Nfa {
 
     fn determinize_impl(&self, expand_byte_classes: bool) -> (DFA, Option<Vec<Vec<u8>>>) {
         let profile = std::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some();
-        let total_started_at = profile.then(std::time::Instant::now);
+        let total_started_at = profile.then(glrmask_invariant::Instant::now);
         let group_count = self
             .states
             .iter()
@@ -619,7 +619,7 @@ impl Nfa {
             .map(|group| *group as usize + 1)
             .unwrap_or(0);
 
-        let reachable_started_at = profile.then(std::time::Instant::now);
+        let reachable_started_at = profile.then(glrmask_invariant::Instant::now);
         let reachable_groups = compute_reachable_groups(self, group_count);
         let reachable_ms = reachable_started_at
             .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
@@ -635,16 +635,16 @@ impl Nfa {
         let mut dfa = DFA::new(1);
         dfa.ensure_group_capacity(group_count);
 
-        let classes_started_at = profile.then(std::time::Instant::now);
+        let classes_started_at = profile.then(glrmask_invariant::Instant::now);
         let (class_map, num_classes, class_members) = self.compute_equivalence_classes();
         let classes_ms = classes_started_at
             .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
-        let remap_started_at = profile.then(std::time::Instant::now);
+        let remap_started_at = profile.then(glrmask_invariant::Instant::now);
         let remapped_transitions = build_remapped_transitions(self, &class_map);
         let remap_ms = remap_started_at
             .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
 
-        let compact_started_at = profile.then(std::time::Instant::now);
+        let compact_started_at = profile.then(glrmask_invariant::Instant::now);
         let compact_nfa = self.build_compact_nfa();
         let compact_ms = compact_started_at
             .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
@@ -653,7 +653,7 @@ impl Nfa {
             .map(|state| compact_nfa.epsilon_offsets[state + 1] - compact_nfa.epsilon_offsets[state])
             .collect();
 
-        let closure_precompute_started_at = profile.then(std::time::Instant::now);
+        let closure_precompute_started_at = profile.then(glrmask_invariant::Instant::now);
         let retained_states = self
             .states
             .iter()
@@ -727,7 +727,7 @@ impl Nfa {
         let mut seen_class = vec![false; num_classes];
         let mut scratch_closure = CompressedStateSet::new();
 
-        let loop_started_at = profile.then(std::time::Instant::now);
+        let loop_started_at = profile.then(glrmask_invariant::Instant::now);
         let mut total_subset_members = 0usize;
         let mut max_subset_members = 0usize;
         let mut total_used_classes = 0usize;
@@ -747,7 +747,7 @@ impl Nfa {
                 total_subset_members += members;
                 max_subset_members = max_subset_members.max(members);
             }
-            let collect_started_at = profile.then(std::time::Instant::now);
+            let collect_started_at = profile.then(glrmask_invariant::Instant::now);
             collect_closed_transition_targets(
                 &current_set,
                 &remapped_transitions,
@@ -775,7 +775,7 @@ impl Nfa {
             for &class_id in &used_classes {
                 let target_set = &transition_targets[class_id];
 
-                let compress_started_at = profile.then(std::time::Instant::now);
+                let compress_started_at = profile.then(glrmask_invariant::Instant::now);
                 CompressedStateSet::reuse_from_sparse(target_set, &mut scratch_closure);
                 if profile {
                     let members = target_set
@@ -797,7 +797,7 @@ impl Nfa {
                     max_target_words = max_target_words.max(scratch_closure.words.len());
                 }
 
-                let lookup_started_at = profile.then(std::time::Instant::now);
+                let lookup_started_at = profile.then(glrmask_invariant::Instant::now);
                 let next_dfa_state = if let Some(&existing) = subset_map.get(&scratch_closure) {
                     existing
                 } else {
@@ -806,7 +806,7 @@ impl Nfa {
                     // Transfer the scratch allocation into the key instead of
                     // cloning every sparse word into a second allocation.
                     let key = Arc::new(std::mem::take(&mut scratch_closure));
-                    let metadata_started_at = profile.then(std::time::Instant::now);
+                    let metadata_started_at = profile.then(glrmask_invariant::Instant::now);
                     let (finalizers, future) = compute_subset_metadata(
                         self,
                         &key,
@@ -828,7 +828,7 @@ impl Nfa {
                     lookup_duration += started.elapsed();
                 }
 
-                let transition_started_at = profile.then(std::time::Instant::now);
+                let transition_started_at = profile.then(glrmask_invariant::Instant::now);
                 if expand_byte_classes {
                     for &byte in &class_members[class_id] {
                         dfa_transitions_vec.push((byte, next_dfa_state));
@@ -841,7 +841,7 @@ impl Nfa {
                 }
             }
 
-            let transition_started_at = profile.then(std::time::Instant::now);
+            let transition_started_at = profile.then(glrmask_invariant::Instant::now);
             if dfa_transitions_vec.len() > 1 {
                 dfa_transitions_vec.sort_unstable_by_key(|entry| entry.0);
             }

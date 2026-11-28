@@ -148,7 +148,7 @@ impl<'a> Lowerer<'a> {
         let profile_enabled = assertions.any_of.len() >= 32
             && (std::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
                 || std::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some());
-        let profile_started_at = profile_enabled.then(std::time::Instant::now);
+        let profile_started_at = profile_enabled.then(glrmask_invariant::Instant::now);
         if schema.location.ends_with("/additionalProperties")
             && self.any_of_has_self_recursive_ref_branch(&assertions.any_of)?
         {
@@ -1110,7 +1110,7 @@ impl<'a> Lowerer<'a> {
         branches: &[Schema],
     ) -> ImportResult<Vec<Schema>> {
         let profile = std::env::var_os("GLRMASK_PROFILE_COMPILE").is_some();
-        let started = profile.then(std::time::Instant::now);
+        let started = profile.then(glrmask_invariant::Instant::now);
         // Object-anyOf factoring needs short alias chains such as
         // `$ref -> allOf([$ref -> allOf(...)])` to expose their object branches.
         // Keep this bounded and local to factoring so general ref lowering stays conservative.
@@ -1468,7 +1468,7 @@ impl<'a> Lowerer<'a> {
         let profile_enabled = std::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
             || (branches.len() >= 32
                 && std::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some());
-        let profile_started_at = profile_enabled.then(std::time::Instant::now);
+        let profile_started_at = profile_enabled.then(glrmask_invariant::Instant::now);
         let keep = branches
             .iter()
             .enumerate()

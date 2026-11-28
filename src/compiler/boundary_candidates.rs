@@ -763,7 +763,7 @@ fn compute_summary(
             );
         }
     };
-    let fingerprint_started = profiling.then(std::time::Instant::now);
+    let fingerprint_started = profiling.then(glrmask_invariant::Instant::now);
     let fp = match fingerprint(constraint, vocab, rules) {
         Ok(fp) => fp,
         Err(reason) => return (BoundaryCandidateSummary::Unknown { reason }, stats),

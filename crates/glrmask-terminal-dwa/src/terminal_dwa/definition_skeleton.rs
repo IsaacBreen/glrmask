@@ -14,7 +14,8 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use glrmask_invariant::Instant;
+use std::time::{Duration};
 
 use crate::automata::lexer::compile::{
     compile_terminal_expr_dfa, extract_augmented_singleton_dispatch_components,

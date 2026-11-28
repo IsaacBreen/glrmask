@@ -10,7 +10,7 @@
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::Instant;
+use glrmask_invariant::Instant;
 
 use rustc_hash::FxHashSet;
 

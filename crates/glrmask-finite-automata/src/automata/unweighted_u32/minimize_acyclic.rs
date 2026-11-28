@@ -235,8 +235,8 @@ fn minimize_acyclic_unchecked(dfa: &DFA) -> DFA {
 
     let profile = std::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
         && dfa.states.len() >= 1024;
-    let total_started = profile.then(std::time::Instant::now);
-    let topo_started = profile.then(std::time::Instant::now);
+    let total_started = profile.then(glrmask_invariant::Instant::now);
+    let topo_started = profile.then(glrmask_invariant::Instant::now);
     let topo = reverse_topological_order(dfa);
     let topo_ms = topo_started
         .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
@@ -253,7 +253,7 @@ fn minimize_acyclic_unchecked(dfa: &DFA) -> DFA {
     let mut class_representatives = vec![None];
     let mut next_class_id = 1usize;
 
-    let classify_started = profile.then(std::time::Instant::now);
+    let classify_started = profile.then(glrmask_invariant::Instant::now);
     for &state_id in &topo {
         let signature = state_signature(
             state_id,
@@ -276,7 +276,7 @@ fn minimize_acyclic_unchecked(dfa: &DFA) -> DFA {
     let classify_ms = classify_started
         .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
 
-    let build_started = profile.then(std::time::Instant::now);
+    let build_started = profile.then(glrmask_invariant::Instant::now);
     let minimized = build_minimized_acyclic_dfa(
         dfa,
         &class_of_state,

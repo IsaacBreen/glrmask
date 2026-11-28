@@ -166,7 +166,7 @@ impl PopLabelClasses {
     pub fn compile_positive_dwa(
         &self, symbolic: crate::automata::weighted::dwa::DWA, edge_budget: usize,
     ) -> Result<crate::automata::weighted::dwa::DWA, String> {
-        let started=std::time::Instant::now();
+        let started=glrmask_invariant::Instant::now();
         let count=symbolic.states().len();
         if count==0 || count>1_000_000 || symbolic.start_state() as usize>=count
             || symbolic.num_transitions()>edge_budget {
@@ -206,7 +206,7 @@ impl PopLabelClasses {
         minimize: impl FnOnce(crate::automata::weighted::dwa::DWA) -> crate::automata::weighted::dwa::DWA,
     ) -> Result<crate::automata::weighted::dwa::DWA, String>
     {
-        let started = std::time::Instant::now();
+        let started = glrmask_invariant::Instant::now();
         let graph = self.trim_positive(graph)?;
         let input_states = graph.states().len();
         let symbolic = if !graph.states().is_empty() && graph.is_acyclic() {

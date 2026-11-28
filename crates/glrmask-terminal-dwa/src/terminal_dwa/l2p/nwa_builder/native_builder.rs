@@ -649,7 +649,7 @@ impl<'tok, 'pm, 'nwa> TerminalNwaBuilder<'tok, 'pm, 'nwa> {
         if self.batch_leaf_flush && !self.use_terminal_coloring && self.future_leaf_buffer.is_empty(){
             self.flush_factored_leaf_outputs();return;
         }
-        let flush_start = std::time::Instant::now();
+        let flush_start = glrmask_invariant::Instant::now();
         let mut leaf_transition_buckets: Vec<FxHashMap<i32, BufferedLeafTransition>> =
             (0..self.nwa.states_len()).map(|_| FxHashMap::default()).collect();
 
@@ -704,7 +704,7 @@ impl<'tok, 'pm, 'nwa> TerminalNwaBuilder<'tok, 'pm, 'nwa> {
         }
 
         let future_buf_count = self.future_leaf_buffer.len();
-        let flush_future_start = std::time::Instant::now();
+        let flush_future_start = glrmask_invariant::Instant::now();
         let buffer = std::mem::take(&mut self.future_leaf_buffer);
 
         // Pre-compute terminal lookups to avoid repeated clone+find_map (157K→~100 unique keys)
@@ -745,7 +745,7 @@ impl<'tok, 'pm, 'nwa> TerminalNwaBuilder<'tok, 'pm, 'nwa> {
         }
         let flush_future_ms = flush_future_start.elapsed().as_secs_f64() * 1000.0;
 
-        let flush_weight_start = std::time::Instant::now();
+        let flush_weight_start = glrmask_invariant::Instant::now();
         let mut epsilon_entries: Vec<_> = std::mem::take(&mut self.epsilon_buffer).into_iter().collect();
         epsilon_entries.sort_unstable_by_key(|((from, target), _)| (*from, *target));
         for ((from, target), weight) in epsilon_entries {
@@ -799,7 +799,7 @@ impl<'tok, 'pm, 'nwa> TerminalNwaBuilder<'tok, 'pm, 'nwa> {
     /// every source/terminal pair. Only the (source,label,coefficient-ID) keys
     /// are sorted. Exact union and final edge order are unchanged.
     fn flush_factored_leaf_outputs(&mut self) {
-        let started=std::time::Instant::now();
+        let started=glrmask_invariant::Instant::now();
         let mut coefficients=Vec::<Weight>::new();
         let mut entries=Vec::<(u32,u32,u32)>::new();
         if self.leaf_token_ids_buffer.len()>100_000{self.leaf_flush_failed=true;return}
@@ -868,7 +868,7 @@ impl<'tok, 'pm, 'nwa> TerminalNwaBuilder<'tok, 'pm, 'nwa> {
             return;
         }
 
-        let self_loop_started_at = self.profile_timing.then(std::time::Instant::now);
+        let self_loop_started_at = self.profile_timing.then(glrmask_invariant::Instant::now);
         let mut recursive_nodes = NodesByTokenizerState::new();
         let mut self_loop_only_nodes = NodesByTokenizerState::new();
         for (tokenizer_state, source_nodes) in assoc_by_state.iter() {
@@ -948,7 +948,7 @@ impl<'tok, 'pm, 'nwa> TerminalNwaBuilder<'tok, 'pm, 'nwa> {
             // borrowing changes storage lifetime, not discovery/event order.
             for (tokenizer_state, source_nodes) in nodes_at_offset.iter() {
                 let remaining = &segment_bytes[offset..];
-                let execute_started_at = self.profile_timing.then(std::time::Instant::now);
+                let execute_started_at = self.profile_timing.then(glrmask_invariant::Instant::now);
                 let end_states = if self.has_epsilon_transitions {
                     let raw=self.original_state(tokenizer_state);
                     let cache=self.nfa_scan_cache.as_mut().expect("epsilon tokenizer must initialize NFA trie scan cache");
@@ -1037,7 +1037,7 @@ impl<'tok, 'pm, 'nwa> TerminalNwaBuilder<'tok, 'pm, 'nwa> {
                     self.profile.trie_matches += matches_buf.len() as u64;
                 }
 
-                let end_state_started_at = self.profile_timing.then(std::time::Instant::now);
+                let end_state_started_at = self.profile_timing.then(glrmask_invariant::Instant::now);
                 for &end_state in &end_states {
                     if child_node.has_token() {
                         self.add_future_leaf_token_from_sources(
@@ -1057,7 +1057,7 @@ impl<'tok, 'pm, 'nwa> TerminalNwaBuilder<'tok, 'pm, 'nwa> {
                     self.profile.trie_end_states += end_states.len() as u64;
                 }
 
-                let match_process_started_at = self.profile_timing.then(std::time::Instant::now);
+                let match_process_started_at = self.profile_timing.then(glrmask_invariant::Instant::now);
                 for matched in &matches_buf {
                     let next_offset = offset + matched.width;
 
@@ -1087,7 +1087,7 @@ impl<'tok, 'pm, 'nwa> TerminalNwaBuilder<'tok, 'pm, 'nwa> {
                         }
 
                     let continuation_weight_started_at =
-                        self.profile_timing.then(std::time::Instant::now);
+                        self.profile_timing.then(glrmask_invariant::Instant::now);
                     let continuation_weight = self.continuation_weight_for_match(
                         child_node,
                         leaf_token_id,
@@ -1243,7 +1243,7 @@ fn build_impl<'a>(tokenizer:&'a Tokenizer,coloring:&TerminalColoring,ignore:Opti
    && (std::env::var_os("GLRMASK_L2P_PARALLEL_ROOT_TRIE").is_some()||tree.reachable_token_ids().len()>=512);
  if parallel||tree.reachable_token_ids().is_empty()||tree.reachable_token_ids().iter().any(|id|id>=512)
    ||map.map_or(tokenizer.num_states()as usize,|m|m.len())>=16384||active.len()>65536||num_tsids==0{return None}
- let started=std::time::Instant::now();let mut sink=match seed{NativeSeedInput::Generic(seed)=>NWA::from_seed(seed,num_tsids)?,
+ let started=glrmask_invariant::Instant::now();let mut sink=match seed{NativeSeedInput::Generic(seed)=>NWA::from_seed(seed,num_tsids)?,
   NativeSeedInput::Direct{max_token,classes}=>NWA::from_ordered_singleton_seeds(num_tsids,max_token,classes)?};
  let mut initial=vec![false;sink.states_len()];for(_,sources)in roots.iter(){for &s in sources{*initial.get_mut(s as usize)?=true;}}
  let mut pm=PossibleMatchesComputer::new(tokenizer);
@@ -1262,14 +1262,14 @@ fn build_impl<'a>(tokenizer:&'a Tokenizer,coloring:&TerminalColoring,ignore:Opti
   }
   builder.lean_frontiers=true;
  }
- let t=std::time::Instant::now();builder.build_from_trie(tree,roots);builder.profile.trie_walk_ms=t.elapsed().as_secs_f64()*1000.;
+ let t=glrmask_invariant::Instant::now();builder.build_from_trie(tree,roots);builder.profile.trie_walk_ms=t.elapsed().as_secs_f64()*1000.;
  if std::env::var_os("GLRMASK_PROFILE_NATIVE_BUILDER").is_some(){
   let slots=builder.leaf_token_ids_buffer.len();
   let live=builder.leaf_token_ids_buffer.values().filter(|x|!x.is_empty()).count();
   eprintln!("[glrmask/profile][native_builder_buffers] sparse_leaf_slots={slots} nonempty_leaf_slots={live} estimated_entry_bytes={} transitions={} epsilons={}",slots*std::mem::size_of::<LeafTokenIds>(),builder.transition_buffer.len()+builder.compact_buffer.as_ref().map_or(0,|b|b.len()),builder.epsilon_buffer.len());
  }
  if builder.mapping_failed||builder.borrowed_cursor.as_ref().is_some_and(|c|c.failed.get())||builder.compact_buffer.as_ref().is_some_and(|b|b.failed){return None}
- let t=std::time::Instant::now();builder.flush_transition_buffer();if builder.leaf_flush_failed{return None}builder.profile.flush_ms=t.elapsed().as_secs_f64()*1000.;
+ let t=glrmask_invariant::Instant::now();builder.flush_transition_buffer();if builder.leaf_flush_failed{return None}builder.profile.flush_ms=t.elapsed().as_secs_f64()*1000.;
  if std::env::var_os("GLRMASK_PROFILE_NATIVE_BUILDER").is_some(){
   eprintln!("[glrmask/profile][native_event_details] future_absence_hits={} walk_ms={:.3} flush_ms={:.3} scan_ms={:.3} match_filter_ms={:.3} end_state_ms={:.3} match_process_ms={:.3} continuation_ms={:.3} scan_calls={} scan_bytes={} matches={}",
    builder.future_absence_hits,builder.profile.trie_walk_ms,builder.profile.flush_ms,

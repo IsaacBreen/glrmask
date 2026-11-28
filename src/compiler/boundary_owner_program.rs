@@ -36,7 +36,7 @@ pub(super) fn assemble(
             if pop_only{return Ok(None);}
         }}
     }
-    let started=std::time::Instant::now();
+    let started=glrmask_invariant::Instant::now();
     let owners=context.state_offsets.len();
     let depths=context.closure.max_controls_per_gap as usize+1;
     let vertices=lexical.states().len();
@@ -78,7 +78,7 @@ pub(super) fn assemble(
     }
     while let Some(q)=queue.pop_front(){if productive[q]{continue;}productive[q]=true;queue.extend(reverse[q].iter().copied());}
     let mut live=reachable.iter().zip(&productive).map(|(a,b)|*a&&*b).collect::<Vec<_>>();
-    let flow_started=std::time::Instant::now();
+    let flow_started=glrmask_invariant::Instant::now();
     let mut summaries=BTreeMap::new();
     let mut structural_templates=BTreeMap::new();
     let owner_tops=(0..owners).map(|owner| {

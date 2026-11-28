@@ -12,7 +12,7 @@ use glrmask_vocab::__private::VocabExt as _;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, OnceLock};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::time::Instant;
+use glrmask_invariant::Instant;
 use smallvec::SmallVec;
 
 use range_set_blaze::RangeSetBlaze;
@@ -32742,7 +32742,7 @@ table: &child_table,
     fn debug_minimal_terminal_boundary_subtraction_selected10() {
         use std::fs;
         use std::sync::Arc;
-        use std::time::Instant;
+        use glrmask_invariant::Instant;
 
 
 
@@ -34873,7 +34873,7 @@ table: &dispatch.table,
             if crate::env::var_os("GLRMASK_MINBOUND_TEMPLATE_STORAGE").is_some() {
                 let active_raw = bincode::serialize(&old_transported)
                     .expect("serialize active transported parser templates");
-                let active_zstd = zstd::stream::encode_all(active_raw.as_slice(), 1)
+                let active_zstd = crate::zstd::stream::encode_all(active_raw.as_slice(), 1)
                     .expect("compress active transported parser templates");
                 let all_started = Instant::now();
                 let all_selected = vec![true; composed_table.table.num_terminals as usize];
@@ -34893,7 +34893,7 @@ table: &dispatch.table,
                     .sum::<usize>();
                 let all_raw = bincode::serialize(&all_transported)
                     .expect("serialize all transported parser templates");
-                let all_zstd = zstd::stream::encode_all(all_raw.as_slice(), 1)
+                let all_zstd = crate::zstd::stream::encode_all(all_raw.as_slice(), 1)
                     .expect("compress all transported parser templates");
                 eprintln!(
                     "MINBOUND OUTER_TEMPLATE_STORAGE active_templates={} active_raw_bytes={} active_zstd_bytes={} all_templates={} all_states={} all_transitions={} all_raw_bytes={} all_zstd_bytes={} rebuild_all_ms={:.3}",

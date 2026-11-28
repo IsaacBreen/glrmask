@@ -144,7 +144,7 @@ pub(crate) fn install(constraint: &mut Constraint, vocab: &Vocab) -> Result<()> 
     let layout = constraint.recursive_parser_layout().map_err(fail)?
         .ok_or_else(|| fail("static template boundary has no scoped layout"))?;
     let profile = crate::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some();
-    let started = std::time::Instant::now();
+    let started = glrmask_invariant::Instant::now();
     if profile { eprintln!("[glrmask/profile][static_template_boundary] phase=begin leaves={} links={} stack_symbols={}",
         layout.leaves.len(), layout.links.len(), layout.total_states); }
     let certificate = if layout.links.iter().any(|link| link.child_start_nullable) {
@@ -259,7 +259,7 @@ pub(crate) fn install(constraint: &mut Constraint, vocab: &Vocab) -> Result<()> 
         .filter(|grammar| grammar.terminal_count == layout.total_leaf_terminals);
     let context = metadata.map_or_else(|| crate::template_parser::static_compile::lexical_context(
         layout.total_leaf_terminals), |grammar| grammar.analyze(constraint.terminal_display_names.clone()));
-    let follow_started = std::time::Instant::now();
+    let follow_started = glrmask_invariant::Instant::now();
     let follows = if metadata.is_some() {
         super::pipeline::compute_disallowed_follows(&context)
     } else {

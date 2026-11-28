@@ -87,7 +87,7 @@ fn try_terminal_observation_quotient_commit_reuse(
     cache_right: u32,
     visited_nodes: usize,
     byte_steps: usize,
-    started: Option<std::time::Instant>,
+    started: Option<glrmask_invariant::Instant>,
 ) -> bool {
     let Some(quotient_relevant) = vocab.terminal_observation_equivalent_for_live_admitted(
         left_source,
@@ -701,7 +701,7 @@ fn advance_parser_stacks_profiled(
         return (advanced, AdvanceProfile::default());
     }
 
-    let template_start = std::time::Instant::now();
+    let template_start = glrmask_invariant::Instant::now();
     if let Some(advanced) = constraint.advance_compact_segmented_parser(stack, terminal) {
         let elapsed = template_start.elapsed().as_nanos() as u64;
         return (
@@ -994,7 +994,7 @@ fn advance_parser_stacks_profiled_if_possible(
     stack: &ParserGSS,
     terminal: u32,
 ) -> ProfiledAdvanceAttempt {
-    use std::time::Instant;
+    use glrmask_invariant::Instant;
 
     let mut may_ns = 0;
     if constraint.parser_admission_policy() == AdmissionPolicy::RowPresenceExact {
@@ -1262,7 +1262,7 @@ fn advance_special_token_paths_profiled(
     token_id: u32,
     mut per_advance: Option<&mut Vec<PerAdvanceEntry>>,
 ) -> SpecialTokenAdvanceProfile {
-    use std::time::Instant;
+    use glrmask_invariant::Instant;
 
     let mut result = SpecialTokenAdvanceProfile::default();
 
@@ -3934,7 +3934,7 @@ fn simulate_language_commit_observed<O: CommitObserver>(
 
     queue_scratch.clear();
     for (&tokenizer_state, gss) in state.iter() {
-        let started = profile.is_some().then(std::time::Instant::now);
+        let started = profile.is_some().then(glrmask_invariant::Instant::now);
         let components = template_runtime.language_components_from_gss(gss)?;
         if let (Some(profile), Some(started)) = (profile.as_deref_mut(), started) {
             profile.canonicalize_ns += started.elapsed().as_nanos() as u64;
@@ -4006,7 +4006,7 @@ fn simulate_language_commit_observed<O: CommitObserver>(
                 let (advanced_language, advanced_accumulator) = if matched.ignored {
                     (entry.language, entry.accumulator.clone())
                 } else {
-                    let started = profile.is_some().then(std::time::Instant::now);
+                    let started = profile.is_some().then(glrmask_invariant::Instant::now);
                     let advanced = template_runtime.advance_language(
                         constraint,
                         matched.terminal_id,
@@ -4062,7 +4062,7 @@ fn simulate_language_commit_observed<O: CommitObserver>(
             if !tokenizer_scratch.states.is_empty() {
                 let mut fallback_gss = None;
                 for &end_state in &tokenizer_scratch.states {
-                    let check_started = profile.is_some().then(std::time::Instant::now);
+                    let check_started = profile.is_some().then(glrmask_invariant::Instant::now);
                     let language_viable = language_end_state_may_advance(
                         constraint,
                         template_runtime,
@@ -4076,7 +4076,7 @@ fn simulate_language_commit_observed<O: CommitObserver>(
                         Some(viable) => viable,
                         None => {
                             let reconstruct_started =
-                                profile.is_some().then(std::time::Instant::now);
+                                profile.is_some().then(glrmask_invariant::Instant::now);
                             let gss = fallback_gss.get_or_insert_with(|| {
                                 template_runtime.gss_from_language(
                                     entry.language,
@@ -4231,7 +4231,7 @@ fn commit_bytes_language_small_queue_fast_path_observed<O: CommitObserver>(
         return None;
     }
 
-    let total_started = profile_enabled.then(std::time::Instant::now);
+    let total_started = profile_enabled.then(glrmask_invariant::Instant::now);
     let mut profile = LanguageCommitSimulationProfile::default();
     template_runtime.begin_commit();
     let simulation = simulate_language_commit_observed(
@@ -4278,7 +4278,7 @@ fn commit_bytes_language_small_queue_fast_path_observed<O: CommitObserver>(
     let mut final_reconstruct_ns = 0u64;
     let mut new_state = ParserStateMap::default();
     for entry in pending {
-        let started = profile_enabled.then(std::time::Instant::now);
+        let started = profile_enabled.then(glrmask_invariant::Instant::now);
         let gss = template_runtime.gss_from_language(entry.language, entry.accumulator);
         if let Some(started) = started {
             final_reconstruct_ns += started.elapsed().as_nanos() as u64;
@@ -5030,7 +5030,7 @@ fn commit_bytes_direct_linear_fast_path_observed<O: CommitObserver>(
     let mut tokenizer_state = start_tokenizer_state;
 
     while offset < bytes.len() {
-        let choose_start = profile.as_ref().map(|_| std::time::Instant::now());
+        let choose_start = profile.as_ref().map(|_| glrmask_invariant::Instant::now());
         let carried_top_state = carried_stack.as_ref().and_then(|stack| stack.top().copied());
         let Some(step) = choose_direct_linear_step(
             constraint,
@@ -5040,7 +5040,7 @@ fn commit_bytes_direct_linear_fast_path_observed<O: CommitObserver>(
             carried_top_state,
         ) else {
             if let Some(stack) = carried_stack.take() {
-                let materialize_start = profile.as_ref().map(|_| std::time::Instant::now());
+                let materialize_start = profile.as_ref().map(|_| glrmask_invariant::Instant::now());
                 gss = stack.into_gss();
                 if let (Some(profile), Some(start)) = (profile.as_deref_mut(), materialize_start) {
                     profile.linear_fast_path_materialize_ns += start.elapsed().as_nanos() as u64;
@@ -5059,7 +5059,7 @@ fn commit_bytes_direct_linear_fast_path_observed<O: CommitObserver>(
         let keep_carried = if let Some(end_state) = step.end_state
             && let Some(stack) = carried_stack.as_ref()
         {
-            let carried_gate_start = profile.as_ref().map(|_| std::time::Instant::now());
+            let carried_gate_start = profile.as_ref().map(|_| glrmask_invariant::Instant::now());
             let keep_carried = stack.top().copied().is_some_and(|top_state| {
                 end_state != constraint.runtime_commit_initial_state()
                     && !constraint.parser_advance_row_intersects(
@@ -5083,7 +5083,7 @@ fn commit_bytes_direct_linear_fast_path_observed<O: CommitObserver>(
         if step.end_state.is_some()
             && !keep_carried
                 && let Some(stack) = carried_stack.take() {
-                    let materialize_start = profile.as_ref().map(|_| std::time::Instant::now());
+                    let materialize_start = profile.as_ref().map(|_| glrmask_invariant::Instant::now());
                     gss = stack.into_gss();
                     if let (Some(profile), Some(start)) = (profile.as_deref_mut(), materialize_start) {
                         profile.linear_fast_path_materialize_ns += start.elapsed().as_nanos() as u64;
@@ -5091,7 +5091,7 @@ fn commit_bytes_direct_linear_fast_path_observed<O: CommitObserver>(
                 }
 
         if let Some(end_state) = step.end_state {
-            let carried_gate_start = profile.as_ref().map(|_| std::time::Instant::now());
+            let carried_gate_start = profile.as_ref().map(|_| glrmask_invariant::Instant::now());
             let should_restart = end_state_may_advance(constraint, &gss, end_state);
             if let (Some(profile), Some(start)) = (profile.as_deref_mut(), carried_gate_start) {
                 let elapsed = start.elapsed().as_nanos() as u64;
@@ -5100,7 +5100,7 @@ fn commit_bytes_direct_linear_fast_path_observed<O: CommitObserver>(
             }
             if should_restart {
                 if let Some(stack) = carried_stack.take() {
-                    let materialize_start = profile.as_ref().map(|_| std::time::Instant::now());
+                    let materialize_start = profile.as_ref().map(|_| glrmask_invariant::Instant::now());
                     gss = stack.into_gss();
                     if let (Some(profile), Some(start)) = (profile.as_deref_mut(), materialize_start) {
                         profile.linear_fast_path_materialize_ns += start.elapsed().as_nanos() as u64;
@@ -5127,7 +5127,7 @@ fn commit_bytes_direct_linear_fast_path_observed<O: CommitObserver>(
 
             let mut shifted_carried_stack = false;
             let mut carried_apply_elapsed_ns = 0u64;
-            let action_lookup_start = profile.as_ref().map(|_| std::time::Instant::now());
+            let action_lookup_start = profile.as_ref().map(|_| glrmask_invariant::Instant::now());
             let carried_action = if let Some(stack) = carried_stack.as_ref()
                 && let Some(top_state) = stack.top().copied()
                 && step.end_state.is_none_or(|end_state| {
@@ -5150,7 +5150,7 @@ fn commit_bytes_direct_linear_fast_path_observed<O: CommitObserver>(
                 profile.linear_fast_path_action_lookup_ns += start.elapsed().as_nanos() as u64;
             }
             if let Some(action) = carried_action {
-                let apply_action_start = profile.as_ref().map(|_| std::time::Instant::now());
+                let apply_action_start = profile.as_ref().map(|_| glrmask_invariant::Instant::now());
                 if !template_advance_selected(constraint)
                     && let Some(stack) = carried_stack.as_mut()
                 {
@@ -5164,7 +5164,7 @@ fn commit_bytes_direct_linear_fast_path_observed<O: CommitObserver>(
             }
             if shifted_carried_stack {
                 if let Some(profile) = profile.as_deref_mut() {
-                    let bookkeeping_start = std::time::Instant::now();
+                    let bookkeeping_start = glrmask_invariant::Instant::now();
                     let advance_profile = fast_action_advance_profile(
                         &gss,
                         carried_action.unwrap(),
@@ -5187,13 +5187,13 @@ fn commit_bytes_direct_linear_fast_path_observed<O: CommitObserver>(
             }
 
             if let Some(stack) = carried_stack.take() {
-                let materialize_start = profile.as_ref().map(|_| std::time::Instant::now());
+                let materialize_start = profile.as_ref().map(|_| glrmask_invariant::Instant::now());
                 gss = stack.into_gss();
                 if let (Some(profile), Some(start)) = (profile.as_deref_mut(), materialize_start) {
                     profile.linear_fast_path_materialize_ns += start.elapsed().as_nanos() as u64;
                 }
             }
-            let advance_start = profile.as_ref().map(|_| std::time::Instant::now());
+            let advance_start = profile.as_ref().map(|_| glrmask_invariant::Instant::now());
             let advanced = if !template_advance_selected(constraint)
                 && let Some(top_state) = gss.single_exclusive_top_value()
                 && let Some(action) = constraint.table.action(top_state, step.terminal)
@@ -5214,7 +5214,7 @@ fn commit_bytes_direct_linear_fast_path_observed<O: CommitObserver>(
                     if advanced.is_empty() {
                         return None;
                     }
-                    let bookkeeping_start = std::time::Instant::now();
+                    let bookkeeping_start = glrmask_invariant::Instant::now();
                     profile.advance_core_ns += advance_profile.total_ns;
                     apply_advance_profile(profile, &advance_profile);
                     profile.linear_fast_path_profile_bookkeeping_ns +=
@@ -5244,7 +5244,7 @@ fn commit_bytes_direct_linear_fast_path_observed<O: CommitObserver>(
                 end_state: step.end_state.into_iter().collect(),
                 matches: Vec::new(),
             };
-            let future_start = profile.as_ref().map(|_| std::time::Instant::now());
+            let future_start = profile.as_ref().map(|_| glrmask_invariant::Instant::now());
             gss = apply_future_terminal_disallow(
                 constraint,
                 &exec_result,
@@ -5271,13 +5271,13 @@ fn commit_bytes_direct_linear_fast_path_observed<O: CommitObserver>(
     }
 
     if let Some(stack) = carried_stack.take() {
-        let materialize_start = profile.as_ref().map(|_| std::time::Instant::now());
+        let materialize_start = profile.as_ref().map(|_| glrmask_invariant::Instant::now());
         gss = stack.into_gss();
         if let (Some(profile), Some(start)) = (profile.as_deref_mut(), materialize_start) {
             profile.linear_fast_path_materialize_ns += start.elapsed().as_nanos() as u64;
         }
     }
-    let fuse_start = profile.as_ref().map(|_| std::time::Instant::now());
+    let fuse_start = profile.as_ref().map(|_| glrmask_invariant::Instant::now());
     let fused = if constraint.direct_regular_wide_frontier_for_gss(&gss).is_some() {
         gss
     } else {
@@ -5312,7 +5312,7 @@ fn record_per_advance_entry(
     match_bytes: &[u8],
     profile: AdvanceProfile,
 ) -> u64 {
-    use std::time::Instant;
+    use glrmask_invariant::Instant;
 
     let summary_start = Instant::now();
     let gss_stacks_before = parser_stacks_only(before_gss);
@@ -5347,7 +5347,7 @@ fn commit_bytes_fast_path_profiled(
     advances: Option<&mut Vec<PerAdvanceEntry>>,
     profile: &mut CommitProfile,
 ) -> Option<Result<(), String>> {
-    use std::time::Instant;
+    use glrmask_invariant::Instant;
 
     let total_start = Instant::now();
     let gss = state.values().next().unwrap();
@@ -5613,7 +5613,7 @@ fn commit_bytes_impl_profiled_inner(
     // Profiling and the authoritative queue operate on the persistent map/GSS
     // representation, not the bounded duplicate-key flat frontier.
     state.normalize_duplicate_keys();
-    use std::time::Instant;
+    use glrmask_invariant::Instant;
 
     let total_start = Instant::now();
     let mut profile = CommitProfile {
@@ -6438,7 +6438,7 @@ fn commit_bytes_linear_fast_path_profiled(
     mut advances: Option<&mut Vec<PerAdvanceEntry>>,
     profile: &mut CommitProfile,
 ) -> LinearFastPathResult {
-    use std::time::Instant;
+    use glrmask_invariant::Instant;
 
     let total_start = Instant::now();
     let ignore_terminal = constraint.ignore_terminal;
@@ -8991,7 +8991,7 @@ impl ConstraintState {
         .unwrap_or(2_048);
         let started = crate::env::var_os("GLRMASK_PROFILE_DYNAMIC_MASK_COMMIT_REUSE")
             .is_some()
-            .then(std::time::Instant::now);
+            .then(glrmask_invariant::Instant::now);
         let mut stack = vec![(0u32, *left_source, *right_source)];
         let mut visited_nodes = 0usize;
         let mut byte_steps = 0usize;
@@ -9259,12 +9259,12 @@ impl ConstraintState {
 
     pub(crate) fn commit_token_timed_ns(&mut self, token_id: u32) -> Result<u64, String> {
         if self.terminated() || !self.constraint.end_tokens.is_empty() {
-            let policy_started = std::time::Instant::now();
+            let policy_started = glrmask_invariant::Instant::now();
             if let Some(result) = self.commit_end_token(token_id) {
                 return result.map(|()| policy_started.elapsed().as_nanos() as u64);
             }
         }
-        use std::time::Instant;
+        use glrmask_invariant::Instant;
 
         let constraint = self.constraint.clone();
         let bytes = token_bytes_for_id(&constraint, token_id);
@@ -9310,7 +9310,7 @@ impl ConstraintState {
         let equivalence_reference = (assertion_flags & COMMIT_ASSERT_FAST_PATH_EQUIVALENCE != 0)
             .then(|| self.state.clone());
         let mask_state_before_commit = self.snapshot_current_mask_state();
-        let total_started_at = std::time::Instant::now();
+        let total_started_at = glrmask_invariant::Instant::now();
         let result = self.commit_transaction(|this, buffers| {
             expand_runtime_product_states(&constraint, &mut this.state);
             let special = if has_special {
@@ -9381,7 +9381,7 @@ impl ConstraintState {
         let equivalence_reference = (assertion_flags & COMMIT_ASSERT_FAST_PATH_EQUIVALENCE != 0)
             .then(|| self.state.clone());
         let mask_state_before_commit = self.snapshot_current_mask_state();
-        let total_started_at = std::time::Instant::now();
+        let total_started_at = glrmask_invariant::Instant::now();
         let mut advances = Vec::new();
         let result = self.commit_transaction(|this, buffers| {
             expand_runtime_product_states(&constraint, &mut this.state);
@@ -10297,7 +10297,7 @@ mod tests {
     #[test]
     #[ignore]
     fn debug_selected10_iterated_mask_factor() {
-        use std::time::Instant;
+        use glrmask_invariant::Instant;
 
         let fast_path = crate::env::var("GLRMASK_DEBUG_ARTIFACT").unwrap();
         let full_path = crate::env::var("GLRMASK_DEBUG_FULL_ARTIFACT").unwrap();

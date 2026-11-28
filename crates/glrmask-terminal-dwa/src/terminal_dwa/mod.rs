@@ -34,7 +34,7 @@ pub mod types;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Instant;
+use glrmask_invariant::Instant;
 
 use crate::automata::lexer::tokenizer::Tokenizer;
 use crate::automata::regex::Expr;

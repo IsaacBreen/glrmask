@@ -2,7 +2,7 @@
 
 use glrmask_vocab::__private::VocabExt as _;
 use std::sync::Arc;
-use std::time::Instant;
+use glrmask_invariant::Instant;
 
 use rustc_hash::FxHashMap;
 

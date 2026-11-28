@@ -217,7 +217,7 @@ pub(crate) fn lower_document_with_runtime_pruning(
 ) -> ImportResult<JsonSchemaNamedGrammar> {
     let profile_enabled = std::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
         || std::env::var_os("GLRMASK_PROFILE_DYNAMIC_TOP").is_some();
-    let started_at = profile_enabled.then(std::time::Instant::now);
+    let started_at = profile_enabled.then(glrmask_invariant::Instant::now);
     let lowerer = Lowerer::new_with_name_provenance(document, config, collect_name_provenance);
     let setup_ms = started_at
         .map(|started_at| started_at.elapsed().as_secs_f64() * 1000.0)
@@ -613,7 +613,7 @@ impl<'a> Lowerer<'a> {
     fn finish_with_early_rule_pruning(mut self, early_prune: bool) -> ImportResult<JsonSchemaNamedGrammar> {
         let profile_enabled = std::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
             || std::env::var_os("GLRMASK_PROFILE_DYNAMIC_TOP").is_some();
-        let root_started_at = profile_enabled.then(std::time::Instant::now);
+        let root_started_at = profile_enabled.then(glrmask_invariant::Instant::now);
         let root_rule = self.fresh_rule_name("schema_root");
         self.definition_rules.insert("#".to_string(), root_rule.clone());
         let root_expr = self.lower_schema(&self.document.root)?;
@@ -665,7 +665,7 @@ impl<'a> Lowerer<'a> {
                 entries,
             );
         }
-        let simplify_started_at = profile_enabled.then(std::time::Instant::now);
+        let simplify_started_at = profile_enabled.then(glrmask_invariant::Instant::now);
         let mut grammar = NamedGrammar {
             rules: self.rules,
             start: "start".to_string(),
@@ -685,23 +685,23 @@ impl<'a> Lowerer<'a> {
         if early_prune {
             prune_generated_rules_in_place(&mut grammar.rules, &grammar.start);
         }
-        let terminal_simplify_started_at = profile_enabled.then(std::time::Instant::now);
+        let terminal_simplify_started_at = profile_enabled.then(glrmask_invariant::Instant::now);
         simplify_terminal_rules(&mut grammar.rules);
         let terminal_simplify_ms = terminal_simplify_started_at
             .map(|started_at| started_at.elapsed().as_secs_f64() * 1000.0)
             .unwrap_or(0.0);
-        let expr_simplify_started_at = profile_enabled.then(std::time::Instant::now);
+        let expr_simplify_started_at = profile_enabled.then(glrmask_invariant::Instant::now);
         simplify_named_grammar_expressions(&mut grammar);
         let expr_simplify_ms = expr_simplify_started_at
             .map(|started_at| started_at.elapsed().as_secs_f64() * 1000.0)
             .unwrap_or(0.0);
-        let resolve_started_at = profile_enabled.then(std::time::Instant::now);
+        let resolve_started_at = profile_enabled.then(glrmask_invariant::Instant::now);
         let resolved_terminals = resolved_named_terminal_exprs(&grammar)
             .map_err(|error| SchemaImportError::new(error.to_string()))?;
         let resolve_ms = resolve_started_at
             .map(|started_at| started_at.elapsed().as_secs_f64() * 1000.0)
             .unwrap_or(0.0);
-        let partition_started_at = profile_enabled.then(std::time::Instant::now);
+        let partition_started_at = profile_enabled.then(glrmask_invariant::Instant::now);
         grammar.lexer_partitions = build_json_lexer_partition_classes(
             &grammar,
             &self.terminal_partition_classes,
@@ -711,12 +711,12 @@ impl<'a> Lowerer<'a> {
         let partition_ms = partition_started_at
             .map(|started_at| started_at.elapsed().as_secs_f64() * 1000.0)
             .unwrap_or(0.0);
-        let repeat_audit_started_at = profile_enabled.then(std::time::Instant::now);
+        let repeat_audit_started_at = profile_enabled.then(glrmask_invariant::Instant::now);
         emit_repeated_single_byte_terminal_warnings(&grammar, &resolved_terminals);
         let repeat_audit_ms = repeat_audit_started_at
             .map(|started_at| started_at.elapsed().as_secs_f64() * 1000.0)
             .unwrap_or(0.0);
-        let literals_started_at = profile_enabled.then(std::time::Instant::now);
+        let literals_started_at = profile_enabled.then(glrmask_invariant::Instant::now);
         let literals = grammar.emitted_anonymous_literals();
         grammar.set_literal_lexer_partition(JSON_LITERAL_LEXER_PARTITION, literals);
         let literals_ms = literals_started_at

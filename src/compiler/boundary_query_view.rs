@@ -10,7 +10,7 @@ use glrmask_vocab::__private::VocabExt as _;
 use crate::automata::lexer::tokenizer::{Lexer,Tokenizer,TokenizerObservationView};
 use crate::compiler::stages::id_map_and_terminal_dwa::scope::BoundaryAnalysisScope;
 use crate::Vocab;
-use std::time::Instant;
+use glrmask_invariant::Instant;
 
 mod fast;
 

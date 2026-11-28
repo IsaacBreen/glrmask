@@ -192,16 +192,16 @@ fn append_end_token_choice(grammar: &mut ast::NamedGrammar, end_token_ids: &[u32
     grammar.start = generated_start;
 }
 
-fn emit_import_phase_start(name: &'static str) -> Option<std::time::Instant> {
+fn emit_import_phase_start(name: &'static str) -> Option<glrmask_invariant::Instant> {
     if !compile_profile_enabled() {
         return None;
     }
 
     eprintln!("[glrmask/profile][import-phase-start] name={}", name);
-    Some(std::time::Instant::now())
+    Some(glrmask_invariant::Instant::now())
 }
 
-fn emit_import_phase_end(name: &'static str, started_at: Option<std::time::Instant>) {
+fn emit_import_phase_end(name: &'static str, started_at: Option<glrmask_invariant::Instant>) {
     if let Some(started_at) = started_at {
         eprintln!(
             "[glrmask/profile][import-phase-end] name={} elapsed_ms={:.3}",
@@ -376,7 +376,7 @@ fn compile_from_source(
     end_token_ids: &[u32],
 ) -> crate::Result<Constraint> {
     let compile_from_source_started_at = emit_import_phase_start("compile_from_source");
-    let parse_started_at = std::time::Instant::now();
+    let parse_started_at = glrmask_invariant::Instant::now();
     let grammar = lower_factored_named_grammar(source, parse, transform, end_token_ids)?;
     let import_ms = parse_started_at.elapsed().as_secs_f64() * 1000.0;
     #[cfg(test)]
@@ -410,7 +410,7 @@ pub(crate) fn compile_from_named_grammar(
     default_table_construction: GlrTableConstruction,
     end_token_ids: &[u32],
 ) -> crate::Result<Constraint> {
-    let import_started_at = std::time::Instant::now();
+    let import_started_at = glrmask_invariant::Instant::now();
     let grammar = lower_static_named_grammar(named, end_token_ids)?;
     let import_ms = import_started_at.elapsed().as_secs_f64() * 1000.0;
     #[cfg(test)]
@@ -494,11 +494,11 @@ fn dynamic_named_alternatives(
     end_token_ids: &[u32],
 ) -> crate::Result<Vec<ast::NamedGrammar>> {
     let profile_top = crate::env::var_os("GLRMASK_PROFILE_DYNAMIC_TOP").is_some();
-    let parse_started = profile_top.then(std::time::Instant::now);
+    let parse_started = profile_top.then(glrmask_invariant::Instant::now);
     let named = parse(source)?;
     let parse_ms = parse_started
         .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
-    let alternatives_started = profile_top.then(std::time::Instant::now);
+    let alternatives_started = profile_top.then(glrmask_invariant::Instant::now);
     let alternatives = dynamic_named_alternatives_from_named(named, transform, end_token_ids)?;
     if let Some(started) = alternatives_started {
         eprintln!(
@@ -516,18 +516,18 @@ fn dynamic_named_alternatives_from_named(
     end_token_ids: &[u32],
 ) -> crate::Result<Vec<ast::NamedGrammar>> {
     let profile_top = crate::env::var_os("GLRMASK_PROFILE_DYNAMIC_TOP").is_some();
-    let factor_started = profile_top.then(std::time::Instant::now);
+    let factor_started = profile_top.then(glrmask_invariant::Instant::now);
     let mut factored = factor_named_grammar(named);
     let factor_ms = factor_started
         .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
-    let transform_started = profile_top.then(std::time::Instant::now);
+    let transform_started = profile_top.then(glrmask_invariant::Instant::now);
     if let Some(transform) = transform {
         transform(&mut factored)?;
     }
     let transform_ms = transform_started
         .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
 
-    let extract_started = profile_top.then(std::time::Instant::now);
+    let extract_started = profile_top.then(glrmask_invariant::Instant::now);
 
     let start_index = factored
         .rules
@@ -853,8 +853,8 @@ fn compile_dynamic_from_source(
 ) -> crate::Result<DynamicConstraint> {
     let backend = crate::runtime::parser_backend::DynamicParserBackend::LrTable;
     let profile_top = crate::env::var_os("GLRMASK_PROFILE_DYNAMIC_TOP").is_some();
-    let total_started = profile_top.then(std::time::Instant::now);
-    let import_started = profile_top.then(std::time::Instant::now);
+    let total_started = profile_top.then(glrmask_invariant::Instant::now);
+    let import_started = profile_top.then(glrmask_invariant::Instant::now);
     let alternatives = dynamic_named_alternatives(source, parse, transform, end_token_ids)?;
     let import_ms = import_started
         .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
@@ -862,11 +862,11 @@ fn compile_dynamic_from_source(
     let mut lower_ms = 0.0;
     let mut compile_ms = 0.0;
     for alternative in alternatives {
-        let lower_started = profile_top.then(std::time::Instant::now);
+        let lower_started = profile_top.then(glrmask_invariant::Instant::now);
         let grammar = ast::lower(&alternative).map_err(crate::error::from_grammar)?;
         lower_ms += lower_started
             .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
-        let compile_started = profile_top.then(std::time::Instant::now);
+        let compile_started = profile_top.then(glrmask_invariant::Instant::now);
         compiled.push(compile_dynamic_owned_with_backend(
             grammar,
             vocab,
@@ -876,7 +876,7 @@ fn compile_dynamic_from_source(
         compile_ms += compile_started
             .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
     }
-    let wrap_started = profile_top.then(std::time::Instant::now);
+    let wrap_started = profile_top.then(glrmask_invariant::Instant::now);
     let result = DynamicConstraint::from_alternatives(compiled);
     let wrap_ms = wrap_started
         .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
@@ -929,18 +929,18 @@ fn compile_dynamic_serialized_from_source_profiled(
     vocab_partition: bool,
 ) -> crate::Result<(Vec<u8>, u64, u64)> {
     let backend = crate::runtime::parser_backend::DynamicParserBackend::LrTable;
-    let wall_started = std::time::Instant::now();
+    let wall_started = glrmask_invariant::Instant::now();
     let profile = compile_profile_enabled() || compile_top_profile_enabled();
-    let total_started = profile.then(std::time::Instant::now);
-    let import_started = profile.then(std::time::Instant::now);
+    let total_started = profile.then(glrmask_invariant::Instant::now);
+    let import_started = profile.then(glrmask_invariant::Instant::now);
     let alternatives = dynamic_named_alternatives(source, parse, transform, end_token_ids)?;
     let import_ms = import_started
         .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
-    let compile_started = profile.then(std::time::Instant::now);
+    let compile_started = profile.then(glrmask_invariant::Instant::now);
     let mut compiled = Vec::with_capacity(alternatives.len());
     let mut lower_ms = 0.0;
     for alternative in alternatives {
-        let lower_started = profile.then(std::time::Instant::now);
+        let lower_started = profile.then(glrmask_invariant::Instant::now);
         let grammar = ast::lower(&alternative).map_err(crate::error::from_grammar)?;
         lower_ms += lower_started
             .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
@@ -1013,7 +1013,7 @@ fn compile_dynamic_serialized_from_source_profiled(
             let mut dynamic_mask_vocab = std::mem::take(&mut constraint.inner.dynamic_mask_vocab);
             let ((result, proof_elapsed_ms), observation_classes) = rayon::join(
                 || {
-                    let started = std::time::Instant::now();
+                    let started = glrmask_invariant::Instant::now();
                     let result = dynamic_mask_vocab.prepare_master_provers_from_residual_coordinates(
                         &constraint.inner.tokenizer,
                         source_state_count,
@@ -1063,8 +1063,8 @@ fn compile_dynamic_serialized_from_source_profiled(
     let compile_ms = compile_started
         .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
     let compile_ns = wall_started.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64;
-    let serialize_wall_started = std::time::Instant::now();
-    let serialize_started = profile.then(std::time::Instant::now);
+    let serialize_wall_started = glrmask_invariant::Instant::now();
+    let serialize_started = profile.then(glrmask_invariant::Instant::now);
     let bytes = DynamicConstraint::from_alternatives(compiled).into_saved();
     let serialize_ns = serialize_wall_started
         .elapsed()
@@ -1124,7 +1124,7 @@ pub fn __profile_json_schema_import(schema_json: &str) -> crate::Result<()> {
 
 pub(crate) fn parse_json_schema_to_named(schema_json: &str) -> crate::Result<ast::NamedGrammar> {
     let profile_top = crate::env::var_os("GLRMASK_PROFILE_DYNAMIC_TOP").is_some();
-    let parse_top_started = profile_top.then(std::time::Instant::now);
+    let parse_top_started = profile_top.then(glrmask_invariant::Instant::now);
     let json_parse_started_at = emit_import_phase_start("serde_json_from_str");
     let schema: serde_json::Value = serde_json::from_str(schema_json)
         .map_err(|e| crate::Error::Syntax(format!("invalid JSON: {e}")))?;
@@ -1132,7 +1132,7 @@ pub(crate) fn parse_json_schema_to_named(schema_json: &str) -> crate::Result<ast
     let parse_top_ms = parse_top_started
         .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
 
-    let lower_top_started = profile_top.then(std::time::Instant::now);
+    let lower_top_started = profile_top.then(glrmask_invariant::Instant::now);
     let schema_to_named_started_at = emit_import_phase_start("schema_to_named_grammar");
     let named = json_schema::schema_to_named_grammar(&schema);
     emit_import_phase_end("schema_to_named_grammar", schema_to_named_started_at);

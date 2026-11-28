@@ -1003,7 +1003,7 @@ impl DFA {
     pub(super) fn minimize_with_state_mapping_preserve_unreachable(mut self) -> (DFA, Vec<u32>) {
         let orig_n = self.states().len();
         let profile = std::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some();
-        let total_started = std::time::Instant::now();
+        let total_started = glrmask_invariant::Instant::now();
         if self.has_epsilon_transitions() {
             return (self, (0..orig_n as u32).collect());
         }
@@ -1024,7 +1024,7 @@ impl DFA {
         // follows in one reverse-topological pass; avoid constructing inverse
         // edges and running repeated Hopcroft splitters in that case. General
         // cyclic or multi-terminal automata retain the established path.
-        let acyclic_started = std::time::Instant::now();
+        let acyclic_started = glrmask_invariant::Instant::now();
         if std::env::var_os("GLRMASK_DISABLE_FINITE_MASK_ACYCLIC_MINIMIZE").is_none()
             && let Some(partition) = acyclic_single_group_flat_partition_impl::<{ u64::MAX }>(&self)
         {
@@ -1037,23 +1037,23 @@ impl DFA {
             return result;
         }
 
-        let partition_started = std::time::Instant::now();
+        let partition_started = glrmask_invariant::Instant::now();
         let (partition, blocks) = partition_by_finalizers(&self);
         let partition_ms = partition_started.elapsed().as_secs_f64() * 1000.0;
 
-        let hopcroft_started = std::time::Instant::now();
+        let hopcroft_started = glrmask_invariant::Instant::now();
         let inverse = InverseTransitions::build(&self);
         let mut blocks =
             hopcroft_refine_partition_impl::<true>(&self, partition, blocks, &inverse);
         let hopcroft_ms = hopcroft_started.elapsed().as_secs_f64() * 1000.0;
-        let canonicalize_started = std::time::Instant::now();
+        let canonicalize_started = glrmask_invariant::Instant::now();
         canonicalize_partition_blocks(&mut blocks);
         let canonicalize_ms = canonicalize_started.elapsed().as_secs_f64() * 1000.0;
-        let future_started = std::time::Instant::now();
+        let future_started = glrmask_invariant::Instant::now();
         let single_group_reachability =
             (self.num_groups() == 1).then(|| can_reach_accepting_from_inverse(&self, &inverse));
         let future_ms = future_started.elapsed().as_secs_f64() * 1000.0;
-        let rebuild_started = std::time::Instant::now();
+        let rebuild_started = glrmask_invariant::Instant::now();
         let result = self.rebuild_owned_from_blocks_with_mapping_impl(
             blocks,
             single_group_reachability.as_deref(),
@@ -1797,7 +1797,7 @@ mod tests {
     #[test]
     #[ignore = "manual exact partition diagnostic; not whole-engine BUILD qualification"]
     fn acyclic_representative_signature_microbenchmark() {
-        use std::time::Instant;
+        use glrmask_invariant::Instant;
         let fixtures = [("tiny", 12, 4, false), ("chain", 20_000, 1, false),
             ("layered_sparse", 392, 96, false), ("layered_wide", 256, 96, true)];
         for (name, layers, width, wide) in fixtures {

@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8" /><title>GLRMask WASM Bench</title></head>
+<body>
+  <pre id="out">Ready</pre>
+  <script type="module">
+    import { init, Vocab, Grammar } from '../index.js';
+
+    function percentile(sorted, p) {
+      if (!sorted.length) return 0;
+      const idx = Math.min(sorted.length - 1, Math.floor((p / 100) * sorted.length));
+      return sorted[idx];
+    }
+
+    function stats(samples) {
+      const sorted = [...samples].sort((a, b) => a - b);
+      const sum = sorted.reduce((a, b) => a + b, 0);
+      return {
+        count: sorted.length,
+        mean: sum / sorted.length,
+        p50: percentile(sorted, 50),
+        p90: percentile(sorted, 90),
+        p99: percentile(sorted, 99),
+        max: sorted[sorted.length - 1],
+      };
+    }
+
+    window.runWasmBench = async ({ vocabEntries, schemas, trajectories }) => {
+      const tInit0 = performance.now();
+      await init();
+      const initMs = performance.now() - tInit0;
+
+      const tVocab0 = performance.now();
+      const vocab = new Vocab(vocabEntries.map(([id, arr]) => [id, new Uint8Array(arr)]));
+      const vocabMs = performance.now() - tVocab0;
+
+      const compileTimesMs = [];
+      const maskTimesUs = [];
+      const tbmTimesUs = [];
+
+      for (let i = 0; i < schemas.length; i++) {
+        const schema = schemas[i];
+        const tc0 = performance.now();
+        const grammar = Grammar.fromJsonSchema(schema);
+        const constraint = await grammar.compile(vocab);
+        const tc1 = performance.now();
+        compileTimesMs.push(tc1 - tc0);
+        grammar.dispose();
+
+        const maskBuf = new Uint32Array(Math.ceil(constraint.maskBitLength / 32));
+        const traj = trajectories[i];
+        const state = constraint.start();
+        for (const tokenId of traj) {
+          const tm0 = performance.now();
+          state.fillMask(maskBuf);
+          const ok = state.commitToken(tokenId);
+          const tm1 = performance.now();
+          tbmTimesUs.push((tm1 - tm0) * 1000);
+          if (!ok) throw new Error(`Trajectory rejected token ${tokenId} on schema ${i}`);
+        }
+        // Final mask at end of trajectory
+        const tm0 = performance.now();
+        state.fillMask(maskBuf);
+        const tm1 = performance.now();
+        tbmTimesUs.push((tm1 - tm0) * 1000);
+
+        state.dispose();
+        constraint.dispose();
+      }
+      vocab.dispose();
+
+      return {
+        initMs,
+        vocabMs,
+        compileMs: stats(compileTimesMs),
+        tbmUs: stats(tbmTimesUs),
+      };
+    };
+  </script>
+</body>
+</html>

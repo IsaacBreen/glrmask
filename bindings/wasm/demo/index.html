@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>GLRMask WebAssembly Browser Demo</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; max-width: 900px; margin: 2rem auto; padding: 0 1rem; line-height: 1.5; color: #1a1a1a; }
+    textarea { width: 100%; height: 180px; font-family: ui-monospace, monospace; font-size: 13px; padding: 0.5rem; box-sizing: border-box; }
+    button { padding: 0.45rem 0.9rem; margin: 0.25rem 0.25rem 0.25rem 0; cursor: pointer; border: 1px solid #ccc; border-radius: 4px; background: #f8f8f8; }
+    button:hover { background: #eee; }
+    .token-btn { font-family: ui-monospace, monospace; font-size: 12px; }
+    pre { background: #f4f4f6; padding: 0.75rem; border-radius: 4px; overflow-x: auto; font-size: 13px; }
+    .row { display: flex; gap: 1rem; flex-wrap: wrap; align-items: center; margin: 0.75rem 0; }
+    .badge { display: inline-block; padding: 0.15rem 0.5rem; border-radius: 999px; font-size: 12px; background: #e8eef7; }
+    .badge.ok { background: #dcfce7; color: #166534; }
+    .badge.no { background: #fee2e2; color: #991b1b; }
+  </style>
+</head>
+<body>
+  <h1>GLRMask WebAssembly Browser Demo</h1>
+  <p id="status">Initializing WebAssembly module...</p>
+
+  <h2>JSON Schema</h2>
+  <textarea id="schema">{
+  "type": "object",
+  "properties": {
+    "color": { "enum": ["red", "green", "blue"] },
+    "count": { "type": "integer", "minimum": 1, "maximum": 9 }
+  },
+  "required": ["color", "count"],
+  "additionalProperties": false
+}</textarea>
+  <div class="row">
+    <button id="compileBtn" disabled>Compile Schema</button>
+    <button id="resetBtn" disabled>Reset State</button>
+    <button id="autoStepBtn" disabled>Auto-Step 5 Tokens</button>
+    <span id="compileInfo"></span>
+  </div>
+
+  <h2>Generated Output &amp; State</h2>
+  <div class="row">
+    <span>Accepting: <span id="accepting" class="badge">-</span></span>
+    <span>Terminated: <span id="terminated" class="badge">-</span></span>
+    <span>Mask bits: <span id="maskBits" class="badge">-</span></span>
+    <span>Forced bytes: <code id="forced">-</code></span>
+  </div>
+  <pre id="output">(not started)</pre>
+
+  <h2>Allowed Tokens (click to commit)</h2>
+  <div id="tokens"></div>
+
+  <script type="module">
+    import { init, Vocab, Grammar, version } from '../index.js';
+
+    const statusEl = document.getElementById('status');
+    const schemaEl = document.getElementById('schema');
+    const compileBtn = document.getElementById('compileBtn');
+    const resetBtn = document.getElementById('resetBtn');
+    const autoStepBtn = document.getElementById('autoStepBtn');
+    const compileInfoEl = document.getElementById('compileInfo');
+    const acceptingEl = document.getElementById('accepting');
+    const terminatedEl = document.getElementById('terminated');
+    const maskBitsEl = document.getElementById('maskBits');
+    const forcedEl = document.getElementById('forced');
+    const outputEl = document.getElementById('output');
+    const tokensEl = document.getElementById('tokens');
+
+    const encoder = new TextEncoder();
+    const decoder = new TextDecoder('utf-8', { fatal: false });
+
+    // Small demo vocab: 256 byte tokens + a few multi-byte JSON tokens.
+    const vocabEntries = [];
+    for (let i = 0; i < 256; i++) {
+      vocabEntries.push([i, new Uint8Array([i])]);
+    }
+    const extraTokens = [
+      '{"color": "',
+      '"color"',
+      '"count"',
+      '": "',
+      'red',
+      'green',
+      'blue',
+      '", "count": ',
+      '"}',
+    ];
+    extraTokens.forEach((tok, idx) => {
+      vocabEntries.push([256 + idx, encoder.encode(tok)]);
+    });
+
+    const tokenLabels = new Map(vocabEntries.map(([id, bytes]) => [id, decoder.decode(bytes)]));
+
+    let vocab = null;
+    let constraint = null;
+    let state = null;
+    let committed = [];
+
+    function renderState() {
+      if (!state) return;
+      const acc = state.isAccepting();
+      const term = state.isTerminated();
+      acceptingEl.textContent = String(acc);
+      acceptingEl.className = 'badge ' + (acc ? 'ok' : 'no');
+      terminatedEl.textContent = String(term);
+      terminatedEl.className = 'badge ' + (term ? 'no' : 'ok');
+      maskBitsEl.textContent = String(state.maskBitLength);
+      const forced = state.forcedBytes();
+      forcedEl.textContent = forced.length ? JSON.stringify(decoder.decode(forced)) : '(none)';
+
+      const allBytes = [];
+      for (const id of committed) {
+        const entry = vocabEntries[id];
+        if (entry) allBytes.push(...entry[1]);
+      }
+      outputEl.textContent = allBytes.length ? decoder.decode(new Uint8Array(allBytes)) : '(empty)';
+
+      const t0 = performance.now();
+      const mask = state.mask();
+      const maskUs = (performance.now() - t0) * 1000;
+
+      tokensEl.innerHTML = '';
+      let allowedCount = 0;
+      for (let id = 0; id < vocabEntries.length; id++) {
+        if ((mask[id >>> 5] >>> (id & 31)) & 1) {
+          allowedCount++;
+          const btn = document.createElement('button');
+          btn.className = 'token-btn';
+          const label = tokenLabels.get(id);
+          btn.textContent = `${id}: ${JSON.stringify(label)}`;
+          btn.onclick = () => {
+            state.commitToken(id);
+            committed.push(id);
+            renderState();
+          };
+          tokensEl.appendChild(btn);
+        }
+      }
+      if (allowedCount === 0) {
+        tokensEl.textContent = '(no tokens allowed; sequence complete or terminated)';
+      }
+      compileInfoEl.dataset.lastMaskUs = maskUs.toFixed(1);
+    }
+
+    function resetState() {
+      if (!constraint) return;
+      if (state) state.dispose();
+      state = constraint.start();
+      committed = [];
+      renderState();
+    }
+
+    compileBtn.onclick = async () => {
+      try {
+        if (state) { state.dispose(); state = null; }
+        if (constraint) { constraint.dispose(); constraint = null; }
+        const t0 = performance.now();
+        const grammar = Grammar.fromJsonSchema(schemaEl.value);
+        constraint = await grammar.compile(vocab);
+        grammar.dispose();
+        const elapsed = performance.now() - t0;
+        compileInfoEl.textContent = `Compiled in ${elapsed.toFixed(2)} ms (${vocabEntries.length} tokens)`;
+        resetBtn.disabled = false;
+        autoStepBtn.disabled = false;
+        resetState();
+      } catch (err) {
+        compileInfoEl.textContent = 'Error: ' + err.message;
+      }
+    };
+
+    resetBtn.onclick = resetState;
+
+    autoStepBtn.onclick = () => {
+      if (!state) return;
+      for (let step = 0; step < 5; step++) {
+        const mask = state.mask();
+        // Prefer multi-byte tokens if allowed, otherwise first allowed printable token.
+        let chosen = -1;
+        for (let id = vocabEntries.length - 1; id >= 0; id--) {
+          if ((mask[id >>> 5] >>> (id & 31)) & 1) {
+            chosen = id;
+            break;
+          }
+        }
+        if (chosen < 0) break;
+        state.commitToken(chosen);
+        committed.push(chosen);
+      }
+      renderState();
+    };
+
+    await init();
+    vocab = new Vocab(vocabEntries);
+    statusEl.textContent = `Ready (GLRMask ${version()}, ${vocabEntries.length}-token demo vocab).`;
+    compileBtn.disabled = false;
+    compileBtn.click();
+  </script>
+</body>
+</html>

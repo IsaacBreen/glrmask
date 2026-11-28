@@ -13,7 +13,7 @@
 //! return None; the caller must use its unchanged exact implementation.
 
 use std::collections::{BTreeMap, VecDeque};
-use std::time::Instant;
+use glrmask_invariant::Instant;
 use rustc_hash::{FxHashMap,FxHasher};
 use std::hash::{Hash,Hasher};
 use crate::automata::weighted::dwa::{DWA, DWAState};

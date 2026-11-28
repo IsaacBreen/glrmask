@@ -1522,7 +1522,7 @@ fn precollapse_master_decision(
             let source = branch
                 .exact_tokenizer_state
                 .expect("precollapse proof requires exact source");
-            let admitted_started = profile_proof.then(std::time::Instant::now);
+            let admitted_started = profile_proof.then(glrmask_invariant::Instant::now);
             let admitted = parser_cache
                 .admitted(&state.constraint, root_parser_nodes[root_index])
                 .clone();
@@ -1596,7 +1596,7 @@ fn precollapse_master_decision(
                         let Some(partition_dfa) = crate::compiler::stages::id_map_and_terminal_dwa::classify::vocab_partition_effective_dfa(partition) else {
                             continue;
                         };
-                        let started = std::time::Instant::now();
+                        let started = glrmask_invariant::Instant::now();
                         let result = residual_regex_slice_prefix_contained(
                             &state.constraint.tokenizer,
                             source,
@@ -1612,7 +1612,7 @@ fn precollapse_master_decision(
                             result,
                             started.elapsed().as_secs_f64() * 1e6,
                         );
-                        let projected_started = std::time::Instant::now();
+                        let projected_started = glrmask_invariant::Instant::now();
                         let projected = vocab.projected_terminal_slice_contained(
                             terminal,
                             source,
@@ -1643,7 +1643,7 @@ fn precollapse_master_decision(
                 {
                     continue;
                 }
-                let proof_started = profile_proof.then(std::time::Instant::now);
+                let proof_started = profile_proof.then(glrmask_invariant::Instant::now);
                 let virtual_proof = virtual_residual_slice_prefix_contained(
                     &state.constraint.tokenizer,
                     source,
@@ -1719,7 +1719,7 @@ fn precollapse_master_decision(
                 {
                     continue;
                 }
-                let proof_started = profile_proof.then(std::time::Instant::now);
+                let proof_started = profile_proof.then(glrmask_invariant::Instant::now);
                 let quotient_proof = vocab.projected_terminal_slice_contained(
                     terminal,
                     source,
@@ -1755,7 +1755,7 @@ fn precollapse_master_decision(
         let mut answers = Vec::<Option<u32>>::new();
         for (source, terminals) in &safe_radius_candidates {
                 for &terminal in terminals {
-                    let projected_started = profile_proof.then(std::time::Instant::now);
+                    let projected_started = profile_proof.then(glrmask_invariant::Instant::now);
                     let projected_radius = vocab
                         .prepared_safe_radius(*source, terminal)
                         .map(u32::from)
@@ -1778,7 +1778,7 @@ fn precollapse_master_decision(
                             started.elapsed().as_secs_f64() * 1e3,
                         );
                     }
-                    let virtual_started = profile_proof.then(std::time::Instant::now);
+                    let virtual_started = profile_proof.then(glrmask_invariant::Instant::now);
                     let virtual_radius = virtual_residual_safe_repeat_radius(
                         &state.constraint.tokenizer,
                         *source,
@@ -1966,7 +1966,7 @@ pub(super) fn try_scalar_dispatch(
     } else {
         false
     };
-    let master_started = profile.then(std::time::Instant::now);
+    let master_started = profile.then(glrmask_invariant::Instant::now);
     // A single exact root does not need a pre-collapse certificate: no lexer
     // provenance is about to be lost, and the later single-root master path can
     // prove the same slice directly (including the cheap virtual bounded-radius
@@ -2142,7 +2142,7 @@ pub(super) fn try_scalar_dispatch(
         extension: Arc::clone(&extension),
     };
 
-    let transform_started = profile.then(std::time::Instant::now);
+    let transform_started = profile.then(glrmask_invariant::Instant::now);
     let mut physical = SmallVec::<[u32; 8]>::new();
     let mut transformed = DynamicBranches::new();
     for branch in root_branches {
@@ -2207,7 +2207,7 @@ pub(super) fn try_scalar_dispatch(
 
     // Run into scratch so an unexpected structural decline can still fall back
     // to the ordinary NFA walker without exposing a partial mask.
-    let walk_started = profile.then(std::time::Instant::now);
+    let walk_started = profile.then(glrmask_invariant::Instant::now);
     let mut scratch = vec![0u32; buf.len()];
     let result = if transformed.len() == 1 {
         try_full_walk_mask_with_table_from_initial_in_output_scope::<_, true>(
@@ -2293,7 +2293,7 @@ pub(super) fn try_flat16<const HOT_SINGLE_ROOT: bool>(
         let mut scratch = vec![0u32; buf.len()];
         for branch in root_branches {
             scratch.fill(0);
-            let blocked_started = profile.then(std::time::Instant::now);
+            let blocked_started = profile.then(glrmask_invariant::Instant::now);
             let blocked = branch
                 .initial_prune_guard
                 .blocked_output_mask(&state.constraint, buf.len())?;
@@ -2309,7 +2309,7 @@ pub(super) fn try_flat16<const HOT_SINGLE_ROOT: bool>(
             let mut unguarded = branch.clone();
             unguarded.initial_prune_guard = InitialPruneGuard::Passed;
             one.push(unguarded);
-            let root_started = profile.then(std::time::Instant::now);
+            let root_started = profile.then(glrmask_invariant::Instant::now);
             if !try_flat16::<HOT_SINGLE_ROOT>(
                 state,
                 vocab,
@@ -2343,7 +2343,7 @@ pub(super) fn try_flat16<const HOT_SINGLE_ROOT: bool>(
     }
 
     let profile_flat16 = dynamic_mask_flat16_profile_enabled();
-    let proof_started = profile_flat16.then(std::time::Instant::now);
+    let proof_started = profile_flat16.then(glrmask_invariant::Instant::now);
     // A single root cannot lose exact-source provenance through root
     // collapsing. Let the ordinary one-root proof below use the active dense
     // transition table directly before considering the heavier projected
@@ -2485,7 +2485,7 @@ pub(super) fn try_flat16<const HOT_SINGLE_ROOT: bool>(
             Some(cached)
         } else {
             {
-                let started = std::time::Instant::now();
+                let started = glrmask_invariant::Instant::now();
                 let built = FullWalkSubset16::build(
                     lexer_scan_cache.tokenizer(),
                     transitions,
@@ -2539,7 +2539,7 @@ pub(super) fn try_flat16<const HOT_SINGLE_ROOT: bool>(
             );
         }
     }
-    let walk_started = profile_flat16.then(std::time::Instant::now);
+    let walk_started = profile_flat16.then(glrmask_invariant::Instant::now);
     let result = try_full_walk_mask_with_table::<_, HOT_SINGLE_ROOT>(
         state,
         vocab,
@@ -3580,7 +3580,7 @@ impl FullWalkParserCache {
     fn admitted(&mut self, constraint: &Constraint, node: u32) -> &BitSet {
         let index = node as usize;
         if self.nodes[index].admitted.is_none() {
-            let started = self.profile.then(std::time::Instant::now);
+            let started = self.profile.then(glrmask_invariant::Instant::now);
             let admitted = parser_admission_with_root_memo(
                 constraint, &self.nodes[index].gss, &self.nodes[index].shared_root_admission,
             );
@@ -5970,7 +5970,7 @@ fn try_full_walk_mask_with_table_from_initial_in_output_scope<
         .ok()
         .and_then(|value| value.parse::<u64>().ok())
         == Some(state.generation());
-    let kernel_started = profile_kernel.then(std::time::Instant::now);
+    let kernel_started = profile_kernel.then(glrmask_invariant::Instant::now);
 
     let (mut parser_cache, root_parser_nodes) = FullWalkParserCache::from_roots(
         root_branches,
@@ -7245,7 +7245,7 @@ fn try_full_walk_mask_with_table_from_initial_in_output_scope<
     let mut output_scope_skips = 0usize;
     let mut output_scope_saved_ops = 0usize;
     let scope_build_after = if cfg!(test) { 0 } else { 1024 };
-    let walk_started = profile_kernel.then(std::time::Instant::now);
+    let walk_started = profile_kernel.then(glrmask_invariant::Instant::now);
     'walk: loop {
         if sparse_root_range.is_some() {
             let current_op = walk_ops.len() - remaining_ops.as_slice().len();

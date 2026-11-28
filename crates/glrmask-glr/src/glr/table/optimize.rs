@@ -220,7 +220,7 @@ impl UnitInlineUndo {
 }
 
 struct UnitInlineBudget {
-    started_at: std::time::Instant,
+    started_at: glrmask_invariant::Instant,
     max_ms: u128,
     max_iterations: usize,
     max_cells: usize,
@@ -305,7 +305,7 @@ impl UnitInlineBudget {
     fn from_env() -> Self {
         use std::sync::atomic::{AtomicU8, AtomicUsize};
         Self {
-            started_at: std::time::Instant::now(),
+            started_at: glrmask_invariant::Instant::now(),
             max_ms: env_u128(UNIT_INLINE_WORK_MAX_WALL_MS_ENV, DEFAULT_UNIT_INLINE_WORK_MAX_WALL_MS),
             max_iterations: env_usize(
                 UNIT_INLINE_WORK_MAX_ITERATIONS_ENV,
@@ -347,7 +347,7 @@ impl UnitInlineBudget {
     fn exact_control_elimination() -> Self {
         use std::sync::atomic::{AtomicU8, AtomicUsize};
         Self {
-            started_at: std::time::Instant::now(),
+            started_at: glrmask_invariant::Instant::now(),
             max_ms: EXACT_CONTROL_ELIMINATION_MAX_WALL_MS,
             max_iterations: usize::MAX,
             max_cells: usize::MAX,
@@ -672,7 +672,7 @@ impl GLRTable {
         loop {
             iteration += 1;
             let states_before = self.num_states;
-            let scan_started_at = profile_detail.then(std::time::Instant::now);
+            let scan_started_at = profile_detail.then(glrmask_invariant::Instant::now);
             // Almost every row fingerprint is unique. Keep the first
             // representative inline and allocate a collision list only when a
             // fingerprint actually contains distinct rows. This preserves the
@@ -753,7 +753,7 @@ impl GLRTable {
                 break;
             }
 
-            let remap_started_at = profile_detail.then(std::time::Instant::now);
+            let remap_started_at = profile_detail.then(glrmask_invariant::Instant::now);
             // Build old_to_new: compose remap (merge) with sequential renumbering
             let mut new_id = 0u32;
             let mut rep_to_new: FxHashMap<u32, u32> = FxHashMap::default();
@@ -855,7 +855,7 @@ impl GLRTable {
 
         loop {
             iteration += 1;
-            let iteration_started_at = profile_detail.then(std::time::Instant::now);
+            let iteration_started_at = profile_detail.then(glrmask_invariant::Instant::now);
             let mut fingerprint_to_first_group: FxHashMap<u64, u32> = FxHashMap::default();
             let mut collision_groups: FxHashMap<u64, Vec<u32>> = FxHashMap::default();
             let mut group_to_next_group = vec![0u32; representatives.len()];
@@ -980,7 +980,7 @@ impl GLRTable {
             return;
         }
 
-        let apply_started_at = profile_detail.then(std::time::Instant::now);
+        let apply_started_at = profile_detail.then(glrmask_invariant::Instant::now);
         debug_assert!(representatives.windows(2).all(|pair| pair[0] < pair[1]));
         let mut keep = vec![false; states_before];
         for &state in &representatives {
@@ -1052,8 +1052,8 @@ impl GLRTable {
             .map(|value| value == "1")
             .unwrap_or(false);
         let has_advance_rows = self.advance.len() == nstates;
-        let setup_started_at = profile_detail.then(std::time::Instant::now);
-        let reverse_started_at = profile_detail.then(std::time::Instant::now);
+        let setup_started_at = profile_detail.then(glrmask_invariant::Instant::now);
+        let reverse_started_at = profile_detail.then(glrmask_invariant::Instant::now);
 
         let mut reverse = vec![SmallVec::<[u32; 2]>::new(); nstates];
         let mut targets = Vec::new();
@@ -1073,7 +1073,7 @@ impl GLRTable {
         let reverse_ms = reverse_started_at
             .map(|started_at| started_at.elapsed().as_secs_f64() * 1000.0)
             .unwrap_or(0.0);
-        let init_started_at = profile_detail.then(std::time::Instant::now);
+        let init_started_at = profile_detail.then(glrmask_invariant::Instant::now);
         let mut parent = (0..nstates as u32).collect::<Vec<_>>();
         // The exact quotient starts with singleton classes. Keep those
         // inline: only the handful of classes that actually merge need spill
@@ -1131,7 +1131,7 @@ impl GLRTable {
 
         while !active.is_empty() {
             iteration += 1;
-            let iteration_started_at = profile_detail.then(std::time::Instant::now);
+            let iteration_started_at = profile_detail.then(glrmask_invariant::Instant::now);
             let active_now = std::mem::take(&mut active);
             let active_count = active_now.len();
             let mut active_representatives = BTreeSet::new();
@@ -1252,7 +1252,7 @@ impl GLRTable {
             return false;
         }
 
-        let apply_started_at = profile_detail.then(std::time::Instant::now);
+        let apply_started_at = profile_detail.then(glrmask_invariant::Instant::now);
         let representatives = (0..nstates as u32)
             .filter(|&state| parent[state as usize] == state)
             .collect::<Vec<_>>();
@@ -1956,10 +1956,10 @@ impl GLRTable {
         // so link tests can assert the counter does not move across the link.
         CONTROL_ELIMINATION_RUNS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
 
-        let started_at = std::time::Instant::now();
+        let started_at = glrmask_invariant::Instant::now();
         let source = self.clone();
         let controls = source.control_terminals.clone();
-        let predecessor_started_at = std::time::Instant::now();
+        let predecessor_started_at = glrmask_invariant::Instant::now();
         let predecessor_free = control_elimination_has_known_tops(&source, &controls);
         let predecessors = if predecessor_free {
             Vec::new()
@@ -1983,7 +1983,7 @@ impl GLRTable {
         let profile_control = std::env::var_os("GLRMASK_PROFILE_CONTROL_ELIMINATION").is_some();
 
         for origin_state in 0..source.num_states {
-            let row_started_at = profile_control.then(std::time::Instant::now);
+            let row_started_at = profile_control.then(glrmask_invariant::Instant::now);
             let visits_before = budget.stack_effect_visits();
             let source_row = &source.action[origin_state as usize];
             if !controls
@@ -2193,7 +2193,7 @@ impl GLRTable {
         use std::sync::atomic::{AtomicU8, AtomicUsize};
 
         let budget = UnitInlineBudget {
-            started_at: std::time::Instant::now(),
+            started_at: glrmask_invariant::Instant::now(),
             max_ms: u128::MAX,
             max_iterations: usize::MAX,
             max_cells: usize::MAX,
@@ -2235,11 +2235,11 @@ impl GLRTable {
         debug_assert_eq!(protected_terminals.len(), self.num_terminals as usize);
         let profile_enabled = std::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
             || std::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some();
-        let journal_started_at = profile_enabled.then(std::time::Instant::now);
+        let journal_started_at = profile_enabled.then(glrmask_invariant::Instant::now);
         let mut undo = UnitInlineUndo::new(self);
         let journal_ms = journal_started_at
             .map(|started_at| started_at.elapsed().as_secs_f64() * 1000.0);
-        let inner_started_at = profile_enabled.then(std::time::Instant::now);
+        let inner_started_at = profile_enabled.then(glrmask_invariant::Instant::now);
         let budget = UnitInlineBudget::from_env();
         self.collapse_sr_unit_reductions_with_compatible_gotos_inner(
             &budget,
@@ -2322,7 +2322,7 @@ impl GLRTable {
             let using_worklist = worklist.is_some();
             let cells_before = budget.cells();
             let visits_before = budget.stack_effect_visits();
-            let refresh_started_at = profile_enabled.then(std::time::Instant::now);
+            let refresh_started_at = profile_enabled.then(glrmask_invariant::Instant::now);
             if !using_worklist && !dirty_original_states.is_empty() {
                 refresh_merged_states_depending_on(
                     self,
@@ -2342,7 +2342,7 @@ impl GLRTable {
             let refresh_ms = refresh_started_at
                 .map(|started_at| started_at.elapsed().as_secs_f64() * 1000.0)
                 .unwrap_or(0.0);
-            let predecessors_started_at = profile_enabled.then(std::time::Instant::now);
+            let predecessors_started_at = profile_enabled.then(glrmask_invariant::Instant::now);
             if !using_worklist {
                 cached_predecessors = Some(build_runtime_state_predecessors(
                     self,
@@ -2370,7 +2370,7 @@ impl GLRTable {
             });
             let synthetic_states_before_scan = self.num_states;
             let mut pending_updates: Vec<(usize, TerminalID, CellUpdate)> = Vec::new();
-            let scan_started_at = profile_enabled.then(std::time::Instant::now);
+            let scan_started_at = profile_enabled.then(glrmask_invariant::Instant::now);
 
             // Phase 1 (parallel, read-only): stack-shift inlining is a pure
             // function of the stable table snapshot and the predecessors graph.
@@ -2397,7 +2397,7 @@ impl GLRTable {
                     })
                     .collect::<Vec<_>>()
             };
-            let stack_phase_started_at = profile_enabled.then(std::time::Instant::now);
+            let stack_phase_started_at = profile_enabled.then(glrmask_invariant::Instant::now);
             let isolate_state_stack_effect_budget =
                 self.construction == GlrTableConstruction::ExperimentalCoreMerged;
             let state_stack_effect_visit_limit = unit_inline_state_max_stack_effect_visits();
@@ -2514,7 +2514,7 @@ impl GLRTable {
                 }
                 break;
             }
-            let unit_phase_started_at = profile_enabled.then(std::time::Instant::now);
+            let unit_phase_started_at = profile_enabled.then(glrmask_invariant::Instant::now);
             let mut stack_effect_candidates = 0usize;
             let mut unit_candidates = 0usize;
             let mut stack_effect_resolved = 0usize;
@@ -2671,7 +2671,7 @@ impl GLRTable {
             let scan_ms = scan_started_at
                 .map(|started_at| started_at.elapsed().as_secs_f64() * 1000.0)
                 .unwrap_or(0.0);
-            let apply_started_at = profile_enabled.then(std::time::Instant::now);
+            let apply_started_at = profile_enabled.then(glrmask_invariant::Instant::now);
             let mut changed_cells = Vec::with_capacity(update_count);
             let mut predecessor_edges_changed = 0usize;
             for (state, tid, update) in pending_updates {
@@ -5032,7 +5032,7 @@ fn build_control_elimination_predecessors_demand(
     table: &GLRTable,
     origins: &[u32],
 ) -> Result<RuntimePredecessors, String> {
-    let started_at = std::time::Instant::now();
+    let started_at = glrmask_invariant::Instant::now();
     let state_count = table.num_states as usize;
     let mut direct = vec![PredecessorSet::new(); state_count];
     let mut copy_sources = vec![PredecessorSet::new(); state_count];
@@ -5236,7 +5236,7 @@ fn build_control_elimination_predecessors_demand(
             if closure_added {
                 continue;
             }
-            let materialize_started_at = std::time::Instant::now();
+            let materialize_started_at = glrmask_invariant::Instant::now();
             let mut result = vec![PredecessorSet::new(); state_count];
             let mut predecessor_edges = 0usize;
             let mut max_predecessors = 0usize;
@@ -5301,7 +5301,7 @@ fn build_control_elimination_predecessors_demand(
 fn build_control_elimination_predecessors(
     table: &GLRTable,
 ) -> Result<RuntimePredecessors, String> {
-    let started_at = std::time::Instant::now();
+    let started_at = glrmask_invariant::Instant::now();
     let mut predecessors = vec![PredecessorSet::new(); table.num_states as usize];
     let mut pop_one_destinations = vec![PredecessorSet::new(); table.num_states as usize];
     let mut deep_rules = Vec::<(u32, u32, u32)>::new();
@@ -5369,13 +5369,13 @@ fn build_control_elimination_predecessors(
     // propagate predecessor bitsets once over the condensation DAG. This turns
     // hundreds of thousands of individual sorted-vector insertions into dense
     // word-wise unions while preserving the exact least fixed point.
-    let scc_started_at = std::time::Instant::now();
+    let scc_started_at = glrmask_invariant::Instant::now();
     let (state_to_component, component_edges, topological_order) =
         condense_pop_one_predecessor_graph(&pop_one_destinations);
     let component_count = topological_order.len();
     let scc_ms = scc_started_at.elapsed().as_secs_f64() * 1000.0;
 
-    let matrix_started_at = std::time::Instant::now();
+    let matrix_started_at = glrmask_invariant::Instant::now();
     let mut component_predecessors =
         DensePredecessorMatrix::new(component_count, table.num_states as usize);
     let mut dirty_components = vec![false; component_count];
@@ -5433,7 +5433,7 @@ fn build_control_elimination_predecessors(
         }
 
         if changed_deep_rules == 0 {
-            let materialize_started_at = std::time::Instant::now();
+            let materialize_started_at = glrmask_invariant::Instant::now();
             let mut result = Vec::with_capacity(table.num_states as usize);
             let mut predecessor_edges = 0usize;
             let mut max_predecessors = 0usize;
@@ -7230,7 +7230,7 @@ mod tests {
 
     fn default_unit_inline_budget() -> UnitInlineBudget {
         UnitInlineBudget {
-            started_at: std::time::Instant::now(),
+            started_at: glrmask_invariant::Instant::now(),
             max_ms: DEFAULT_UNIT_INLINE_WORK_MAX_WALL_MS,
             max_iterations: DEFAULT_UNIT_INLINE_WORK_MAX_ITERATIONS,
             max_cells: DEFAULT_UNIT_INLINE_WORK_MAX_CELLS,
@@ -9545,7 +9545,7 @@ fn refine_same_core_partition(table: &GLRTable, core_keys: &[Vec<Item>]) -> Vec<
     let profile_detail = std::env::var("GLRMASK_PROFILE_GLR_CORE_MERGE_DETAIL")
         .map(|value| value == "1")
         .unwrap_or(false);
-    let core_classes_started_at = profile_detail.then(std::time::Instant::now);
+    let core_classes_started_at = profile_detail.then(glrmask_invariant::Instant::now);
     let nstates = table.num_states as usize;
     let has_advance_rows = table.advance.len() == nstates;
     let core_class_of = core_classes(core_keys);
@@ -9561,7 +9561,7 @@ fn refine_same_core_partition(table: &GLRTable, core_keys: &[Vec<Item>]) -> Vec<
             return partition;
         }
         iteration += 1;
-        let iteration_started_at = profile_detail.then(std::time::Instant::now);
+        let iteration_started_at = profile_detail.then(glrmask_invariant::Instant::now);
         let mut active_states = members_by_class
             .values()
             .flat_map(|members| members.iter().copied())

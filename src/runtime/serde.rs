@@ -725,7 +725,7 @@ struct CompositionMetadataSplitParts<'a> {
 fn encode_composition_metadata_part(raw: Vec<u8>) -> (usize, Vec<u8>, bool) {
     let raw_len = raw.len();
     if raw_len >= COMPOSITION_METADATA_COMPRESS_MIN_BYTES {
-        let compressed = zstd::bulk::compress(&raw, 1)
+        let compressed = crate::zstd::bulk::compress(&raw, 1)
             .expect("composition metadata compression should succeed");
         if compressed.len() < raw_len {
             return (raw_len, compressed, true);
@@ -778,7 +778,7 @@ fn decode_composition_metadata_part<'a>(
     if raw_len == 0 || wire.is_empty() {
         return Err("invalid compressed split composition metadata section".to_owned());
     }
-    let raw = zstd::bulk::decompress(wire, raw_len).map_err(|err| err.to_string())?;
+    let raw = crate::zstd::bulk::decompress(wire, raw_len).map_err(|err| err.to_string())?;
     if raw.len() != raw_len {
         return Err("invalid decompressed split composition metadata length".to_owned());
     }
@@ -1147,7 +1147,7 @@ fn decode_composition_metadata(input: &[u8]) -> Result<ConstraintCompositionMeta
     {
         Cow::Borrowed(body)
     } else {
-        let raw = zstd::bulk::decompress(body, raw_len).map_err(|err| err.to_string())?;
+        let raw = crate::zstd::bulk::decompress(body, raw_len).map_err(|err| err.to_string())?;
         if raw.len() != raw_len {
             return Err("invalid decompressed composition metadata length".to_owned());
         }
@@ -1587,7 +1587,7 @@ fn encode_token_mask_cache(constraint: &Constraint) -> Vec<u8> {
         return Vec::new();
     }
     let profile = crate::env::var_os("GLRMASK_PROFILE_SERIALIZATION").is_some();
-    let tail_started = profile.then(std::time::Instant::now);
+    let tail_started = profile.then(glrmask_invariant::Instant::now);
     let mut tail = Vec::with_capacity(32 * 1024);
     // Deduplicating tiny seed maps costs more bookkeeping than it saves. Large
     // seed tables, however, commonly repeat the same dense token mask across
@@ -1644,7 +1644,7 @@ fn encode_token_mask_cache(constraint: &Constraint) -> Vec<u8> {
     if total_len > MAX_CACHE_BYTES {
         return encode_word_sparse_token_mask_cache(constraint);
     }
-    let prefix_started = profile.then(std::time::Instant::now);
+    let prefix_started = profile.then(glrmask_invariant::Instant::now);
     let mut out = Vec::with_capacity(total_len);
     out.extend_from_slice(if compact_seed { b"TMC7" } else { b"TMC6" });
     for value in [tail.len(), mask_words, word_groups, word_entries, prefix_rows] {
@@ -1806,7 +1806,7 @@ fn decode_token_mask_cache_impl(
             return Err("invalid fast token-mask prefix padding".to_owned());
         }
         let profile = crate::env::var_os("GLRMASK_PROFILE_SERIALIZATION").is_some();
-        let tail_started = profile.then(std::time::Instant::now);
+        let tail_started = profile.then(glrmask_invariant::Instant::now);
         let tail_bytes = input
             .get(FAST_HEADER_LEN..tail_end)
             .ok_or_else(|| "truncated fast token-mask cache tail".to_owned())?;
@@ -1820,7 +1820,7 @@ fn decode_token_mask_cache_impl(
         };
         let tail_ms = tail_started
             .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
-        let body_started = profile.then(std::time::Instant::now);
+        let body_started = profile.then(glrmask_invariant::Instant::now);
         let mut offsets = Vec::<u32>::with_capacity(word_groups + 1);
         for bytes in input[offsets_start..entries_start].as_chunks::<4>().0.iter() {
             offsets.push(u32::from_le_bytes(*bytes));
@@ -1932,7 +1932,7 @@ fn decode_token_mask_cache_impl(
         .checked_add(tail_len)
         .ok_or_else(|| "token-mask cache tail overflow".to_owned())?;
     let profile = crate::env::var_os("GLRMASK_PROFILE_SERIALIZATION").is_some();
-    let tail_started = profile.then(std::time::Instant::now);
+    let tail_started = profile.then(glrmask_invariant::Instant::now);
     let tail = decode_bincode::<TokenMaskCacheTail>(
         input
             .get(HEADER_LEN..tail_end)
@@ -1941,7 +1941,7 @@ fn decode_token_mask_cache_impl(
     .map_err(|err| err.to_string())?;
     let tail_ms = tail_started
         .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
-    let prefix_started = profile.then(std::time::Instant::now);
+    let prefix_started = profile.then(glrmask_invariant::Instant::now);
     let mut pos = tail_end;
     let word_group_prefix_buf_masks =
         decode_cache_u32_rows(input, &mut pos, prefix_rows, mask_words)?;
@@ -5101,7 +5101,7 @@ impl Constraint {
         }
         let profile = crate::env::var_os("GLRMASK_PROFILE_SERIALIZATION").is_some();
         if crate::env::var_os("GLRMASK_PROFILE_CACHE_ARTIFACT").is_some() {
-            let started = std::time::Instant::now();
+            let started = glrmask_invariant::Instant::now();
             let cache_sizes = [
                 ("word_sparse", bincode::serialized_size(&self.word_group_sparse_masks).unwrap_or(0)),
                 ("word_prefix", bincode::serialized_size(&self.word_group_prefix_buf_masks).unwrap_or(0)),
@@ -5156,7 +5156,7 @@ impl Constraint {
                 cache_a.len() + cache_b.len(),
             );
         }
-        let total_started = profile.then(std::time::Instant::now);
+        let total_started = profile.then(glrmask_invariant::Instant::now);
         const PARALLEL_ASSEMBLY_MAX_PACKED_DWA_BYTES: usize = 1024 * 1024;
         let packed_dwa_wire_len = self
             .packed_parser_dwa
@@ -5207,7 +5207,7 @@ impl Constraint {
         let ((token_bytes, (original_token_map, (tokenizer, internal_token_buf_masks))), ((weight_pool, core), (dwa, table, runtime, token_mask_cache, composition_metadata))) = rayon::join(
             || rayon::join(
                 || {
-                    let started = profile.then(std::time::Instant::now);
+                    let started = profile.then(glrmask_invariant::Instant::now);
                     // Saved artifacts never carry the vocabulary: the loader
                     // supplies it and checks the envelope fingerprint.
                     let bytes = std::sync::Arc::new(Vec::new());
@@ -5222,7 +5222,7 @@ impl Constraint {
                 },
                 || rayon::join(
                     || {
-                        let started = profile.then(std::time::Instant::now);
+                        let started = profile.then(glrmask_invariant::Instant::now);
                         let bytes =
                             crate::runtime::artifact::original_token_map_artifact_serde::to_fast_bytes(
                                 self.original_token_map(),
@@ -5238,7 +5238,7 @@ impl Constraint {
                     },
                     || rayon::join(
                         || {
-                            let started = profile.then(std::time::Instant::now);
+                            let started = profile.then(glrmask_invariant::Instant::now);
                             let bytes = if preserve_compressed_tokenizer {
                                 crate::automata::lexer::tokenizer::artifact_serde::build_huge_bytes(
                                     &self.tokenizer,
@@ -5269,7 +5269,7 @@ impl Constraint {
                             bytes
                         },
                         || {
-                            let started = profile.then(std::time::Instant::now);
+                            let started = profile.then(glrmask_invariant::Instant::now);
                             let bytes = encode_internal_token_buf_masks(self);
                             if let Some(started) = started {
                                 eprintln!(
@@ -5285,7 +5285,7 @@ impl Constraint {
             ),
             || rayon::join(
             || {
-                let branch_started = profile.then(std::time::Instant::now);
+                let branch_started = profile.then(glrmask_invariant::Instant::now);
                 let weights = if self.packed_non_dwa_weights.is_some() {
                     Vec::new()
                 } else {
@@ -5293,7 +5293,7 @@ impl Constraint {
                 };
                 let (weight_pool, encoded) = rayon::join(
                     || {
-                        let weights_started = profile.then(std::time::Instant::now);
+                        let weights_started = profile.then(glrmask_invariant::Instant::now);
                         let weight_pool = self.packed_non_dwa_weights.as_ref().map_or_else(
                             || crate::ds::weight::pack_pooled_weights(&weights),
                             |packed| packed.pool.packed_bytes().to_vec(),
@@ -5337,7 +5337,7 @@ impl Constraint {
                         let previous_external_token_bytes =
                             crate::runtime::artifact::token_bytes_artifact_serde::set_external(true);
                         let _external_template_programs = crate::runtime::parser_backend::wire::core_programs::externalize(self.has_template_parser());
-                        let started = profile.then(std::time::Instant::now);
+                        let started = profile.then(glrmask_invariant::Instant::now);
                         // `bincode::serialize` first runs `serialized_size` and
                         // then serializes again. Custom compact serializers
                         // (especially the tokenizer) do real packing work in
@@ -5440,7 +5440,7 @@ impl Constraint {
                         rayon::join(
                     || {
                         let Some(_packed) = self.packed_parser_dwa.as_ref() else {
-                            let started = profile.then(std::time::Instant::now);
+                            let started = profile.then(glrmask_invariant::Instant::now);
                             let bytes = self.parser_dwa.artifact_packed_bytes();
                             if let Some(started) = started {
                                 eprintln!(
@@ -5457,7 +5457,7 @@ impl Constraint {
                         Vec::new()
                     },
                     || {
-                        let started = profile.then(std::time::Instant::now);
+                        let started = profile.then(glrmask_invariant::Instant::now);
                         let bytes = if let Some(parser) = &self.template_parser {
                             crate::runtime::parser_backend::wire::encode_external(parser, &self.template_dfas_by_terminal, self.artifact_vocab_digest())
                         } else if self.table.is_present() {
@@ -5493,7 +5493,7 @@ impl Constraint {
                     || rayon::join(
                         || rayon::join(
                         || {
-                            let started = profile.then(std::time::Instant::now);
+                            let started = profile.then(glrmask_invariant::Instant::now);
                             let packed_dwa_dense_masks = &self.packed_dwa_token_dense_masks;
                             let static_virtual_residual_wire = {
                                 self.dynamic_mask_vocab
@@ -5538,7 +5538,7 @@ impl Constraint {
                             bytes
                         },
                         || {
-                            let started = profile.then(std::time::Instant::now);
+                            let started = profile.then(glrmask_invariant::Instant::now);
                             let bytes = encode_token_mask_cache(self);
                             if let Some(started) = started {
                                 eprintln!(
@@ -5551,7 +5551,7 @@ impl Constraint {
                         },
                         ),
                         || {
-                            let started = profile.then(std::time::Instant::now);
+                            let started = profile.then(glrmask_invariant::Instant::now);
                             let bytes = encode_composition_metadata_for_save(self);
                             if let Some(started) = started {
                                 eprintln!(
@@ -5659,7 +5659,7 @@ impl Constraint {
         };
         let token_mask_cache_section_len =
             token_mask_cache_leading_padding + token_mask_cache_wire.len();
-        let assemble_started = profile.then(std::time::Instant::now);
+        let assemble_started = profile.then(glrmask_invariant::Instant::now);
         let payload_len = V30_SECTION_HEADER_LEN
             + weight_pool_wire.len()
             + dwa_wire_len
@@ -5813,7 +5813,7 @@ impl Constraint {
                 };
                 let write_tokenizer = || {
                     if let Some(destination) = direct_tokenizer_destination {
-                        let started = profile.then(std::time::Instant::now);
+                        let started = profile.then(glrmask_invariant::Instant::now);
                         crate::automata::lexer::tokenizer::artifact_serde::write_fast_bytes_with_layout(
                             &self.tokenizer,
                             fast_tokenizer_layout.expect("direct tokenizer write requires a fast layout"),
@@ -5833,7 +5833,7 @@ impl Constraint {
                     if let (Some(packed), Some(destination)) =
                         (direct_runtime_dwa, direct_dwa_destination)
                     {
-                        let started = profile.then(std::time::Instant::now);
+                        let started = profile.then(glrmask_invariant::Instant::now);
                         packed
                             .write_direct_fast_wire_bytes(destination)
                             .expect("direct DWA length should match final section");
@@ -5911,7 +5911,7 @@ impl Constraint {
         let dwa_start = bytes.len();
         if let Some(packed) = &self.packed_parser_dwa {
             debug_assert!(dwa.is_empty());
-            let started = profile.then(std::time::Instant::now);
+            let started = profile.then(glrmask_invariant::Instant::now);
             packed.append_fast_wire_bytes(&mut bytes);
             if let Some(started) = started {
                 eprintln!(
@@ -6283,7 +6283,7 @@ impl Constraint {
             || rayon::join(
                 || rayon::join(
                     || {
-                        let started = profile.then(std::time::Instant::now);
+                        let started = profile.then(glrmask_invariant::Instant::now);
                         let result = if uses_external_runtime_sections(version) {
                             let decoded = if dwa_section.starts_with(b"DWF3")
                                 || dwa_section.starts_with(b"DWF4")
@@ -6345,7 +6345,7 @@ impl Constraint {
                     || {
                         rayon::join(
                             || {
-                                let started = profile.then(std::time::Instant::now);
+                                let started = profile.then(glrmask_invariant::Instant::now);
                                 if version == EXTERNAL_TEMPLATE_CONSTRAINT_VERSION {
                                     let seed = if let Some(vocab) = external_vocab {
                                         crate::runtime::parser_backend::wire::decode_external(table_section, vocab)
@@ -6427,7 +6427,7 @@ impl Constraint {
                                 let Some(runtime_section) = runtime_section else {
                                     return Ok(None);
                                 };
-                                let started = profile.then(std::time::Instant::now);
+                                let started = profile.then(glrmask_invariant::Instant::now);
                                 let result = if matches!(version, CONSTRAINT_VERSION | TEMPLATE_CONSTRAINT_VERSION | EXTERNAL_TEMPLATE_CONSTRAINT_VERSION | EXTERNAL_LR_CONSTRAINT_VERSION) {
                                     current_backing
                                         .as_ref()
@@ -6485,7 +6485,7 @@ impl Constraint {
                         let Some(section) = tokenizer_section else {
                             return Ok(None);
                         };
-                        let started = profile.then(std::time::Instant::now);
+                        let started = profile.then(glrmask_invariant::Instant::now);
                         let result = if uses_external_runtime_sections(version) {
                             let backing = current_backing.as_ref().ok_or_else(|| {
                                 "current tokenizer has no artifact backing".to_owned()
@@ -6521,7 +6521,7 @@ impl Constraint {
                         let Some(section) = original_token_map_section else {
                             return Ok(None);
                         };
-                        let started = profile.then(std::time::Instant::now);
+                        let started = profile.then(glrmask_invariant::Instant::now);
                         let result = if uses_external_runtime_sections(version) {
                             let backing = current_backing.as_ref().ok_or_else(|| {
                                 "current original-token map has no artifact backing".to_owned()
@@ -6561,7 +6561,7 @@ impl Constraint {
                             let Some(section) = internal_token_buf_masks_section else {
                                 return Ok(None);
                             };
-                            let started = profile.then(std::time::Instant::now);
+                            let started = profile.then(glrmask_invariant::Instant::now);
                             let backing = current_backing
                                 .as_ref()
                                 .map(|backing| {
@@ -6594,7 +6594,7 @@ impl Constraint {
                             if section.is_empty() {
                                 return Ok(None);
                             }
-                            let started = profile.then(std::time::Instant::now);
+                            let started = profile.then(glrmask_invariant::Instant::now);
                             let result = if let Some(backing) = current_backing.as_ref() {
                                 let base = backing.as_ptr() as usize;
                                 let section_start = (section.as_ptr() as usize)
@@ -6634,7 +6634,7 @@ impl Constraint {
                 ),
                 String,
             > {
-                let section_started = profile.then(std::time::Instant::now);
+                let section_started = profile.then(glrmask_invariant::Instant::now);
                 let weight_count = if uses_external_runtime_sections(version) {
                     Some(crate::ds::weight::PackedRuntimeWeightPool::peek_weight_count(
                         weight_section,
@@ -6649,7 +6649,7 @@ impl Constraint {
                             weight_count,
                         );
                     } else {
-                        let weights_started = profile.then(std::time::Instant::now);
+                        let weights_started = profile.then(glrmask_invariant::Instant::now);
                         let weights = crate::ds::weight::unpack_pooled_weights(weight_section)?;
                         if let Some(started) = weights_started {
                             eprintln!("[glrmask/profile][constraint_section] name=weights ms={:.3}", started.elapsed().as_secs_f64() * 1000.0);
@@ -6688,7 +6688,7 @@ impl Constraint {
                         crate::runtime::artifact::token_bytes_artifact_serde::set_defer_unpack(
                             false,
                         );
-                    let core_started = profile.then(std::time::Instant::now);
+                    let core_started = profile.then(glrmask_invariant::Instant::now);
                     let decoded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| if uses_external_runtime_sections(version) {
                         if core_section.starts_with(&CURRENT_CORE_MAGIC)
                             || core_section.starts_with(&PREVIOUS_CURRENT_CORE_MAGIC)
@@ -6767,7 +6767,7 @@ impl Constraint {
 
                 let (artifact, deferred_token_bytes, packed_weights) =
                     if uses_external_runtime_sections(version) {
-                        let weights_started = profile.then(std::time::Instant::now);
+                        let weights_started = profile.then(glrmask_invariant::Instant::now);
                         // WPL3 current-format runtime indexing is now only
                         // a small linear framing scan + one section copy.
                         // Running that tiny job as another nested Rayon
@@ -6809,7 +6809,7 @@ impl Constraint {
             token_mask_cache_result.map_err(crate::Error::Serialization)?;
         let (artifact, deferred_token_bytes, packed_weights) =
             core_result.map_err(crate::Error::Serialization)?;
-        let token_bytes_started = profile.then(std::time::Instant::now);
+        let token_bytes_started = profile.then(glrmask_invariant::Instant::now);
         let external_token_bytes = if external_layout {
             if !token_bytes_section.is_some_and(<[u8]>::is_empty) {
                 return Err(crate::Error::Serialization("external artifact unexpectedly contains token bytes".into()));
@@ -6855,14 +6855,14 @@ impl Constraint {
                 }
             }
         }
-        let attach_weights_started = profile.then(std::time::Instant::now);
+        let attach_weights_started = profile.then(glrmask_invariant::Instant::now);
         if let Some((pool, ids)) = packed_weights {
             attach_packed_non_dwa_weights(&mut constraint, pool, ids)
                 .map_err(crate::Error::Serialization)?;
         }
         let attach_weights_ms = attach_weights_started
             .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
-        let attach_dwa_started = profile.then(std::time::Instant::now);
+        let attach_dwa_started = profile.then(glrmask_invariant::Instant::now);
         match parser_dwa {
             DecodedParserDwa::Materialized(parser_dwa, inventory) => {
                 constraint.parser_dwa = parser_dwa;
@@ -6882,7 +6882,7 @@ impl Constraint {
         }
         constraint.deferred_table_rules_blob = deferred_table_rules_blob;
         constraint.deferred_table_rules = Default::default();
-        let invert_started = profile.then(std::time::Instant::now);
+        let invert_started = profile.then(glrmask_invariant::Instant::now);
         if !uses_external_runtime_sections(version) {
             constraint.internal_token_to_tokens = invert_original_token_map(
                 &constraint.original_token_to_internal,
@@ -6972,7 +6972,7 @@ impl Constraint {
         budget.charge(bytes.len().checked_mul(2).ok_or_else(|| crate::Error::Serialization("artifact length overflow".into()))?)
             .map_err(crate::Error::Serialization)?;
         let profile = crate::env::var_os("GLRMASK_PROFILE_SERIALIZATION").is_some();
-        let total_started = profile.then(std::time::Instant::now);
+        let total_started = profile.then(glrmask_invariant::Instant::now);
         let decompress_ms = 0.0;
         if bytes.len() < CONSTRAINT_HEADER_LEN || !bytes.starts_with(&CONSTRAINT_MAGIC) {
             return Err(crate::Error::Serialization(
@@ -7024,7 +7024,7 @@ impl Constraint {
         // envelopes, so unsupported historical compressed-envelope decoder
         // branches cannot occupy recursive loader frames.
         let serialized = payload;
-        let deserialize_started = profile.then(std::time::Instant::now);
+        let deserialize_started = profile.then(glrmask_invariant::Instant::now);
         let mut packed_dwa_inventory = None;
         let mut prepared_completion_wire: Option<Arc<[u8]>> = None;
         let mut loaded_packed_dwa_dense_masks = false;
@@ -7108,7 +7108,7 @@ impl Constraint {
                         restore_segmented_runtime_v27(&mut constraint, segmented_runtime, external_vocab.expect("segmented runtime requires its Vocab"), budget)?;
                     }
             }
-            let restore_exprs_started = profile.then(std::time::Instant::now);
+            let restore_exprs_started = profile.then(glrmask_invariant::Instant::now);
             if virtual_runtimes.is_empty() {
                 Arc::make_mut(&mut constraint.tokenizer).restore_terminal_exprs(terminal_exprs)
                     .map_err(crate::Error::Serialization)?;
@@ -7212,7 +7212,7 @@ impl Constraint {
             empty_byte_token_ids.dedup();
             constraint.empty_byte_token_ids = empty_byte_token_ids.into();
         }
-        let rebuild_started = profile.then(std::time::Instant::now);
+        let rebuild_started = profile.then(glrmask_invariant::Instant::now);
         let skip_runtime_rebuild_for_profile = deferred
             || crate::env::var_os("GLRMASK_SKIP_RUNTIME_REBUILD_FOR_PROFILE").is_some();
         if !skip_runtime_rebuild_for_profile {
@@ -7272,7 +7272,7 @@ impl Constraint {
             );
         }
         if let Some(wire)=prepared_completion_wire.filter(|_| !deferred) {
-            let started=std::time::Instant::now();
+            let started=glrmask_invariant::Instant::now();
             let prepared=crate::compiler::boundary_precomputed_completion::PreparedCompletion::load(
                 Arc::clone(&constraint.tokenizer),wire,
             ).map_err(crate::Error::Serialization)?;

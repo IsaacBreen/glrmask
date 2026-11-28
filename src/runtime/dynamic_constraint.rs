@@ -140,11 +140,11 @@ mod compressed_terminal_exprs_serde {
 
     pub fn encode(exprs: &[Expr]) -> Result<Vec<u8>, String> {
         let raw = bincode::serialize(exprs).map_err(|err| err.to_string())?;
-        zstd::bulk::compress(&raw, 1).map_err(|err| err.to_string())
+        crate::zstd::bulk::compress(&raw, 1).map_err(|err| err.to_string())
     }
 
     pub fn decode(compressed: &[u8]) -> Result<Vec<Expr>, String> {
-        let raw = zstd::stream::decode_all(compressed).map_err(|err| err.to_string())?;
+        let raw = crate::zstd::stream::decode_all(compressed).map_err(|err| err.to_string())?;
         bincode::deserialize(&raw).map_err(|err| err.to_string())
     }
 
@@ -1597,7 +1597,7 @@ impl DynamicConstraint {
                 }
                 crate::runtime::DeferredTerminalExprBytes::Owned(_)
                 | crate::runtime::DeferredTerminalExprBytes::Backed { .. } => {
-                    zstd::bulk::compress(blob.as_slice(), 1)
+                    crate::zstd::bulk::compress(blob.as_slice(), 1)
                         .expect("deferred terminal expression compression should succeed")
                 }
             }
@@ -1659,8 +1659,8 @@ impl DynamicConstraint {
         constraint: &Constraint,
     ) -> DynamicConstraintTransferSectionsV12 {
         let profile_transfer = crate::env::var_os("GLRMASK_PROFILE_SERIALIZATION").is_some();
-        let total_started = profile_transfer.then(std::time::Instant::now);
-        let base_started = profile_transfer.then(std::time::Instant::now);
+        let total_started = profile_transfer.then(glrmask_invariant::Instant::now);
+        let base_started = profile_transfer.then(glrmask_invariant::Instant::now);
         let table = Self::compact_table_bytes_for_transfer(constraint);
         let tokenizer = if constraint.tokenizer.has_deterministic_dispatch() {
             // TKF3 serialization is longer than the live scalar-dispatch proof on
@@ -1669,7 +1669,7 @@ impl DynamicConstraint {
             // the old serial path and pay no Rayon scheduling overhead.
             let ((mut tokenizer, tokenizer_ms), (scalar_dispatch, scalar_proof_ms)) = rayon::join(
                 || {
-                    let started = profile_transfer.then(std::time::Instant::now);
+                    let started = profile_transfer.then(glrmask_invariant::Instant::now);
                     let tokenizer = crate::automata::lexer::tokenizer::artifact_serde::to_fast_bytes_with_packed_metadata(
                         &constraint.tokenizer,
                     );
@@ -1677,7 +1677,7 @@ impl DynamicConstraint {
                     (tokenizer, elapsed)
                 },
                 || {
-                    let started = profile_transfer.then(std::time::Instant::now);
+                    let started = profile_transfer.then(glrmask_invariant::Instant::now);
                     let scalar_dispatch = constraint.tokenizer.has_scalar_deterministic_dispatch();
                     let elapsed = started.map_or(0.0, |started| started.elapsed().as_secs_f64() * 1e3);
                     (scalar_dispatch, elapsed)
@@ -1715,7 +1715,7 @@ impl DynamicConstraint {
                 }
                 crate::runtime::DeferredTerminalExprBytes::Owned(_)
                 | crate::runtime::DeferredTerminalExprBytes::Backed { .. } => {
-                    zstd::bulk::compress(blob.as_slice(), 1)
+                    crate::zstd::bulk::compress(blob.as_slice(), 1)
                         .expect("deferred terminal expression compression should succeed")
                 }
             };
@@ -1789,7 +1789,7 @@ impl DynamicConstraint {
                 .virtual_residual_mask_projection_parts()
             {
                 residual_existing = true;
-                let started = profile_transfer.then(std::time::Instant::now);
+                let started = profile_transfer.then(glrmask_invariant::Instant::now);
                 let wire = crate::runtime::serde::encode_static_virtual_residual_mask_wire_with_fallback(
                     &constraint.tokenizer,
                     fallback_exprs,
@@ -1801,14 +1801,14 @@ impl DynamicConstraint {
                 wire
             } else if constraint.tokenizer.has_any_virtual_runtime() {
                 let mut local_vocab = constraint.dynamic_mask_vocab.clone();
-                let started = profile_transfer.then(std::time::Instant::now);
+                let started = profile_transfer.then(glrmask_invariant::Instant::now);
                 constraint.prepare_dynamic_virtual_residual_mask_projection(&mut local_vocab);
                 residual_prepare_ms = started
                     .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
                 if let Some((mask_tokenizer, projections)) =
                     local_vocab.virtual_residual_mask_projection_parts()
                 {
-                    let started = profile_transfer.then(std::time::Instant::now);
+                    let started = profile_transfer.then(glrmask_invariant::Instant::now);
                     let wire = crate::runtime::serde::encode_static_virtual_residual_mask_wire_with_fallback(
                         &constraint.tokenizer,
                         fallback_exprs,
@@ -1855,8 +1855,8 @@ impl DynamicConstraint {
             return self.save_template_alternatives();
         }
         let profile_transfer = crate::env::var_os("GLRMASK_PROFILE_SERIALIZATION").is_some();
-        let total_started = profile_transfer.then(std::time::Instant::now);
-        let sections_started = profile_transfer.then(std::time::Instant::now);
+        let total_started = profile_transfer.then(glrmask_invariant::Instant::now);
+        let sections_started = profile_transfer.then(glrmask_invariant::Instant::now);
         let alternatives = std::iter::once(&self.inner)
             .chain(self.alternatives.iter())
             .map(Self::transfer_sections_v12_from_constraint)
@@ -1966,17 +1966,17 @@ impl DynamicConstraint {
 
     fn load_transfer_v11(bytes: &[u8], vocab: &Vocab) -> crate::Result<Self> {
         let profile = crate::env::var_os("GLRMASK_PROFILE_DYNAMIC_LOAD").is_some();
-        let total_started = profile.then(std::time::Instant::now);
+        let total_started = profile.then(glrmask_invariant::Instant::now);
 
         // `load_with_vocab` is a borrowed API, while the backed table/tokenizer
         // decoders retain views beyond this call. Copy the complete artifact
         // once into one shared backing allocation; importantly, do not allocate
         // separate table/tokenizer/expression Vecs as v10 bincode did.
-        let backing_started = profile.then(std::time::Instant::now);
+        let backing_started = profile.then(glrmask_invariant::Instant::now);
         let backing = Arc::new(bytes.to_vec());
         let backing_ms = backing_started
             .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
-        let framing_started = profile.then(std::time::Instant::now);
+        let framing_started = profile.then(glrmask_invariant::Instant::now);
         let payload_start = DYNAMIC_CONSTRAINT_HEADER_LEN;
         let payload = backing.get(payload_start..).ok_or_else(|| {
             crate::Error::Serialization("missing dynamic v11 transfer payload".to_owned())
@@ -2066,7 +2066,7 @@ impl DynamicConstraint {
         let framing_ms = framing_started
             .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
 
-        let decode_started = profile.then(std::time::Instant::now);
+        let decode_started = profile.then(glrmask_invariant::Instant::now);
         let token_bytes = vocab.entries_arc();
         let mut cursor = descriptor_end;
         let mut alternatives = Vec::with_capacity(alternative_count);
@@ -2082,7 +2082,7 @@ impl DynamicConstraint {
             let recursive_range = section(&mut cursor, lengths[3]);
             let metadata_range = section(&mut cursor, lengths[4]);
 
-            let metadata_started = profile.then(std::time::Instant::now);
+            let metadata_started = profile.then(glrmask_invariant::Instant::now);
             let metadata: DynamicConstraintTransferMetadataV11 =
                 bincode::deserialize(&backing[metadata_range]).map_err(|err| {
                     crate::Error::Serialization(format!(
@@ -2119,7 +2119,7 @@ impl DynamicConstraint {
 
             let table_start = table_range.start;
             let tokenizer_start = tokenizer_range.start;
-            let table_tokenizer_started = profile.then(std::time::Instant::now);
+            let table_tokenizer_started = profile.then(glrmask_invariant::Instant::now);
             let decode_table = || {
                 crate::compiler::glr::table::artifact_serde::from_compact_bytes_deferred_backed(
                     &backing[table_range],
@@ -2176,7 +2176,7 @@ impl DynamicConstraint {
                     .map_err(crate::Error::Serialization)?;
             }
 
-            let assemble_started = profile.then(std::time::Instant::now);
+            let assemble_started = profile.then(glrmask_invariant::Instant::now);
             let dynamic_mask_vocab = Self::dynamic_vocab_from_transfer_artifact(
                 metadata.grammar_quotient_vocab.clone(),
                 vocab,
@@ -2222,7 +2222,7 @@ impl DynamicConstraint {
             }
             let assemble_ms = assemble_started
                 .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
-            let rebuild_started = profile.then(std::time::Instant::now);
+            let rebuild_started = profile.then(glrmask_invariant::Instant::now);
             inner.rebuild_dynamic_runtime_caches();
             let rebuild_ms = rebuild_started
                 .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
@@ -2262,7 +2262,7 @@ impl DynamicConstraint {
 
     fn load_transfer_v12(bytes: &[u8], vocab: &Vocab) -> crate::Result<Self> {
         let profile = crate::env::var_os("GLRMASK_PROFILE_DYNAMIC_LOAD").is_some();
-        let total_started = profile.then(std::time::Instant::now);
+        let total_started = profile.then(glrmask_invariant::Instant::now);
         let version = u16::from_le_bytes([bytes[8], bytes[9]]);
         let payload_header_len = if version == DYNAMIC_TRANSFER_VERSION {
             let digest = bytes.get(DYNAMIC_CONSTRAINT_HEADER_LEN + 8
@@ -2276,11 +2276,11 @@ impl DynamicConstraint {
             DYNAMIC_TRANSFER_V15_PAYLOAD_HEADER_LEN
         } else { DYNAMIC_TRANSFER_V12_PAYLOAD_HEADER_LEN };
 
-        let backing_started = profile.then(std::time::Instant::now);
+        let backing_started = profile.then(glrmask_invariant::Instant::now);
         let backing = Arc::new(bytes.to_vec());
         let backing_ms = backing_started
             .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
-        let framing_started = profile.then(std::time::Instant::now);
+        let framing_started = profile.then(glrmask_invariant::Instant::now);
         let payload_start = DYNAMIC_CONSTRAINT_HEADER_LEN;
         let payload = backing.get(payload_start..).ok_or_else(|| {
             crate::Error::Serialization("missing dynamic v12 transfer payload".to_owned())
@@ -2370,7 +2370,7 @@ impl DynamicConstraint {
         let framing_ms = framing_started
             .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
 
-        let decode_started = profile.then(std::time::Instant::now);
+        let decode_started = profile.then(glrmask_invariant::Instant::now);
         let token_bytes = vocab.entries_arc();
         let mut cursor = descriptor_end;
         let mut alternatives = Vec::with_capacity(alternative_count);
@@ -2387,7 +2387,7 @@ impl DynamicConstraint {
             let metadata_range = section(&mut cursor, lengths[4]);
             let virtual_residual_range = section(&mut cursor, lengths[5]);
 
-            let metadata_started = profile.then(std::time::Instant::now);
+            let metadata_started = profile.then(glrmask_invariant::Instant::now);
             let (metadata, prepared_master_proofs, virtual_residual_master_slice_artifacts) = if version == DYNAMIC_TRANSFER_VERSION {
                 let wire: DynamicConstraintTransferMetadataV13 =
                     bincode::deserialize(&backing[metadata_range]).map_err(|err| {
@@ -2461,7 +2461,7 @@ impl DynamicConstraint {
 
             let table_start = table_range.start;
             let tokenizer_start = tokenizer_range.start;
-            let table_tokenizer_started = profile.then(std::time::Instant::now);
+            let table_tokenizer_started = profile.then(glrmask_invariant::Instant::now);
             let ((table_result, tokenizer_result), ()) = rayon::join(
                 || {
                     rayon::join(
@@ -2501,7 +2501,7 @@ impl DynamicConstraint {
             // by the worker when it built the finite mask projection. Reusing
             // those oracle bytes keeps the source runtime and sparse projection
             // in the same exact coordinate system.
-            let residual_decode_started = profile.then(std::time::Instant::now);
+            let residual_decode_started = profile.then(glrmask_invariant::Instant::now);
             let mut decoded_residual = if virtual_residual_range.is_empty() {
                 None
             } else {
@@ -2518,14 +2518,14 @@ impl DynamicConstraint {
             let mut terminal_expr_decode_ms = 0.0;
             let mut virtual_runtime_restore_ms = 0.0;
             if !metadata.virtual_runtimes.is_empty() {
-                let restore_started = profile.then(std::time::Instant::now);
+                let restore_started = profile.then(glrmask_invariant::Instant::now);
                 let restore_result = if let Some(residual) = decoded_residual.as_ref() {
                     tokenizer.restore_compiled_static_residual_runtimes(
                         &metadata.virtual_runtimes,
                         residual.projections(),
                     )
                 } else {
-                    let expr_started = profile.then(std::time::Instant::now);
+                    let expr_started = profile.then(glrmask_invariant::Instant::now);
                     let expressions = deferred_terminal_exprs
                         .as_ref()
                         .ok_or_else(|| {
@@ -2573,7 +2573,7 @@ impl DynamicConstraint {
                 )
                 .map_err(crate::Error::Serialization)?;
 
-            let assemble_started = profile.then(std::time::Instant::now);
+            let assemble_started = profile.then(glrmask_invariant::Instant::now);
             let dynamic_mask_vocab = Self::dynamic_vocab_from_transfer_artifact(
                 metadata.grammar_quotient_vocab.clone(),
                 vocab,
@@ -2629,7 +2629,7 @@ impl DynamicConstraint {
             }
 
             if let Some(decoded_residual) = decoded_residual.take() {
-                let srm_started = profile.then(std::time::Instant::now);
+                let srm_started = profile.then(glrmask_invariant::Instant::now);
                 decoded_residual.restore_projections(&mut inner)?;
                 if profile {
                     eprintln!(
@@ -2641,7 +2641,7 @@ impl DynamicConstraint {
             }
             let assemble_ms = assemble_started
                 .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
-            let rebuild_started = profile.then(std::time::Instant::now);
+            let rebuild_started = profile.then(glrmask_invariant::Instant::now);
             inner.rebuild_dynamic_runtime_caches();
             let rebuild_ms = rebuild_started
                 .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
@@ -3157,7 +3157,7 @@ impl DynamicConstraint {
             );
         };
         let profile = crate::env::var_os("GLRMASK_PROFILE_DYNAMIC_LOAD").is_some();
-        let from_started = profile.then(std::time::Instant::now);
+        let from_started = profile.then(glrmask_invariant::Instant::now);
         let full_vocab_template =
             crate::compiler::constraint_possible_matches::prepared_runtime_dynamic_vocab_for_vocab(
                 vocab,
@@ -3169,7 +3169,7 @@ impl DynamicConstraint {
         .map_err(crate::Error::Serialization)?;
         let from_ms = from_started
             .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
-        let validate_started = profile.then(std::time::Instant::now);
+        let validate_started = profile.then(glrmask_invariant::Instant::now);
         if quotient.source_vocab_digest()
             != Some(crate::compiler::compile::vocab_content_digest(vocab))
         {
@@ -3252,8 +3252,8 @@ impl DynamicConstraint {
             return Self::load_transfer_v11(bytes, vocab);
         }
         let load_profile = crate::env::var_os("GLRMASK_PROFILE_DYNAMIC_LOAD").is_some();
-        let load_total_started = load_profile.then(std::time::Instant::now);
-        let payload_decode_started = load_profile.then(std::time::Instant::now);
+        let load_total_started = load_profile.then(glrmask_invariant::Instant::now);
+        let payload_decode_started = load_profile.then(glrmask_invariant::Instant::now);
         let exact_virtual_metadata = matches!(
             version,
             LEGACY_DYNAMIC_TRANSFER_VERSION_V5
@@ -3498,7 +3498,7 @@ impl DynamicConstraint {
         };
         let payload_decode_ms = payload_decode_started
             .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
-        let finalize_started = load_profile.then(std::time::Instant::now);
+        let finalize_started = load_profile.then(glrmask_invariant::Instant::now);
         let token_bytes = vocab.entries_arc();
         let mut alternatives = payload_alternatives
             .into_iter()
@@ -3843,8 +3843,8 @@ impl DynamicConstraintState {
             return;
         };
         let profile = dynamic_mask_profile_enabled(first.generation());
-        let total_started = profile.then(std::time::Instant::now);
-        let first_started = profile.then(std::time::Instant::now);
+        let total_started = profile.then(glrmask_invariant::Instant::now);
+        let first_started = profile.then(glrmask_invariant::Instant::now);
         first.fill_mask(buf);
         if profile {
             eprintln!(
@@ -3864,7 +3864,7 @@ impl DynamicConstraintState {
         }
         let mut scratch = vec![0u32; buf.len()];
         for (index, state) in rest.iter().enumerate() {
-            let started = profile.then(std::time::Instant::now);
+            let started = profile.then(glrmask_invariant::Instant::now);
             state.fill_mask(&mut scratch);
             for (target, source) in buf.iter_mut().zip(&scratch) {
                 *target |= *source;

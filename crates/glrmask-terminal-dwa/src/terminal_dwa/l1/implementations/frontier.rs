@@ -5,7 +5,7 @@
 //! weighted-NWA execution without constructing or determinizing that NWA.
 
 use glrmask_vocab::__private::VocabExt as _;
-use std::time::Instant;
+use glrmask_invariant::Instant;
 
 use rustc_hash::FxHashMap;
 

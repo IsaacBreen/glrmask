@@ -5011,7 +5011,7 @@ impl PackedRuntimeWeightPool {
 
 fn unpack_pooled_weights_v1(input: &[u8]) -> Result<Vec<Weight>, String> {
     let profile = std::env::var_os("GLRMASK_PROFILE_SERIALIZATION").is_some();
-    let token_sets_started = profile.then(std::time::Instant::now);
+    let token_sets_started = profile.then(glrmask_invariant::Instant::now);
     if !input.starts_with(b"WPL1") {
         return Err("invalid packed Weight-pool header".to_owned());
     }
@@ -5046,7 +5046,7 @@ fn unpack_pooled_weights_v1(input: &[u8]) -> Result<Vec<Weight>, String> {
     let token_sets_ms = token_sets_started
         .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
 
-    let weights_started = profile.then(std::time::Instant::now);
+    let weights_started = profile.then(glrmask_invariant::Instant::now);
     let weight_count = pooled_take_var_u32(input, &mut pos)? as usize;
     let mut weights = Vec::with_capacity(weight_count);
     let mut weight_entry_count = 0usize;
@@ -5218,7 +5218,7 @@ fn decode_pooled_weight_v3(
 
 fn unpack_pooled_weights_v3(input: &[u8]) -> Result<Vec<Weight>, String> {
     let profile = std::env::var_os("GLRMASK_PROFILE_SERIALIZATION").is_some();
-    let token_sets_started = profile.then(std::time::Instant::now);
+    let token_sets_started = profile.then(glrmask_invariant::Instant::now);
     let mut pos = 4usize;
 
     let token_set_count = pooled_take_var_u32(input, &mut pos)? as usize;
@@ -5247,7 +5247,7 @@ fn unpack_pooled_weights_v3(input: &[u8]) -> Result<Vec<Weight>, String> {
     let token_sets_ms = token_sets_started
         .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
 
-    let weights_started = profile.then(std::time::Instant::now);
+    let weights_started = profile.then(glrmask_invariant::Instant::now);
     let weight_count = pooled_take_var_u32(input, &mut pos)? as usize;
     let weight_bodies = pooled_take_length_prefixed_slices(
         input,
@@ -5363,7 +5363,7 @@ fn decode_pooled_weight_v2(
 
 fn unpack_pooled_weights_v2(input: &[u8]) -> Result<Vec<Weight>, String> {
     let profile = std::env::var_os("GLRMASK_PROFILE_SERIALIZATION").is_some();
-    let token_sets_started = profile.then(std::time::Instant::now);
+    let token_sets_started = profile.then(glrmask_invariant::Instant::now);
     let mut pos = 4usize;
 
     let token_set_count = pooled_take_var_u32(input, &mut pos)? as usize;
@@ -5411,7 +5411,7 @@ fn unpack_pooled_weights_v2(input: &[u8]) -> Result<Vec<Weight>, String> {
             .collect::<Result<Vec<_>, _>>()?
     };
 
-    let weights_started = profile.then(std::time::Instant::now);
+    let weights_started = profile.then(glrmask_invariant::Instant::now);
     let weight_count = pooled_take_var_u32(input, &mut pos)? as usize;
     let weight_bodies = pooled_take_length_prefixed_slices(
         input,

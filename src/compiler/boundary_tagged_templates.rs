@@ -11,7 +11,7 @@ use glrmask_weighted_automata::weighted_u32::{
 };
 use std::collections::{BTreeMap,VecDeque};
 use rustc_hash::FxHashMap;
-use std::time::Instant;
+use glrmask_invariant::Instant;
 
 #[derive(Debug,Default)]
 pub struct Profile {

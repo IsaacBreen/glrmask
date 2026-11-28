@@ -15,7 +15,7 @@ use glrmask_vocab::__private::VocabExt as _;
 use crate::test_modes::MaskMode;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::Instant;
+use glrmask_invariant::Instant;
 
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;

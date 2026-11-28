@@ -36,7 +36,7 @@ pub use terminal_interchangeability::SharedTiTokenizerOutputCache;
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
-use std::time::Instant;
+use glrmask_invariant::Instant;
 
 use crate::automata::lexer::tokenizer::Tokenizer;
 use crate::automata::weighted::determinize::{determinize, determinize_depth2};

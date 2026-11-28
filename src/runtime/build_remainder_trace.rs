@@ -11,7 +11,7 @@ use std::marker::PhantomData;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
-use std::time::Instant;
+use glrmask_invariant::Instant;
 
 thread_local! {
     static CURRENT_SPAN: Cell<Option<u64>> = const { Cell::new(None) };

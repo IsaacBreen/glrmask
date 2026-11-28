@@ -1,7 +1,7 @@
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::sync::OnceLock;
-use std::time::Instant;
+use glrmask_invariant::Instant;
 
 use crate::runtime::constraint::{DeltaReplayProfileStats, DenseToBufProfileStats};
 

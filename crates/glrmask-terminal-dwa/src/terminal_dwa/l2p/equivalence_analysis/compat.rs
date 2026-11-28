@@ -3,7 +3,7 @@
 use crate::automata::lexer::Lexer;
 use crate::ds::u8set::U8Set;
 use std::sync::Arc;
-use std::time::Instant;
+use glrmask_invariant::Instant;
 
 use crate::automata::lexer::tokenizer::Tokenizer;
 use crate::compiler::stages::equiv_types::ManyToOneIdMap;

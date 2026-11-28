@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::hash::{BuildHasher, Hasher};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Instant;
+use glrmask_invariant::Instant;
 
 use super::super::disallowed_follows::normalize_disallowed_follows;
 use crate::ds::bitset::BitSet;
@@ -2882,7 +2882,7 @@ fn log_vocab_pair_verification<S: AsRef<[u8]>>(
         return;
     }
 
-    let started_at = std::time::Instant::now();
+    let started_at = glrmask_invariant::Instant::now();
     let (witness_state, states_checked) = first_distinguishing_state_for_token_pair_with_count(
         dfa,
         strings,
@@ -2921,7 +2921,7 @@ fn run_vocab_row_cert_diag<S: AsRef<[u8]> + Sync>(
     state_group_size_for_batch: impl Fn(usize) -> usize,
     groups: &[Vec<usize>],
 ) {
-    let started_at = std::time::Instant::now();
+    let started_at = glrmask_invariant::Instant::now();
     let rep_token_indices: Vec<usize> = groups.iter().map(|group| group[0]).collect();
     let mut row_keys = vec![Vec::<u64>::with_capacity(rep_token_indices.len()); ordered_states.len()];
 

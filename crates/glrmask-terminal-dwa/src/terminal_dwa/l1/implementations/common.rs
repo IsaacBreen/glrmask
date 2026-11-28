@@ -1,5 +1,5 @@
 use glrmask_vocab::__private::VocabExt as _;
-use std::time::Instant;
+use glrmask_invariant::Instant;
 
 use range_set_blaze::RangeSetBlaze;
 

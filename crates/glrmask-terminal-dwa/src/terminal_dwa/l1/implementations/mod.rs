@@ -22,7 +22,7 @@ mod trie;
 mod verify;
 
 use std::sync::Arc;
-use std::time::Instant;
+use glrmask_invariant::Instant;
 
 use super::L1IdentityVocabOrder;
 use crate::automata::lexer::tokenizer::Tokenizer;

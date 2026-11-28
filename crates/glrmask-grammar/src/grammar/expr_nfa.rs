@@ -139,8 +139,8 @@ impl ExprNFA {
         }
         let profile = std::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
             && self.nfa.states.len() >= 1024;
-        let total_started = profile.then(std::time::Instant::now);
-        let determinize_started = profile.then(std::time::Instant::now);
+        let total_started = profile.then(glrmask_invariant::Instant::now);
+        let determinize_started = profile.then(glrmask_invariant::Instant::now);
         let dfa = self.determinize();
         let determinize_ms = determinize_started
             .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
@@ -150,7 +150,7 @@ impl ExprNFA {
             .iter()
             .map(|state| state.transitions.len())
             .sum::<usize>();
-        let minimize_started = profile.then(std::time::Instant::now);
+        let minimize_started = profile.then(glrmask_invariant::Instant::now);
         if self.is_determinized_and_minimized && dfa.compute_is_acyclic() {
             let minimized = reindex_minimized_acyclic_dfa(&dfa);
             if let Some(total_started) = total_started {

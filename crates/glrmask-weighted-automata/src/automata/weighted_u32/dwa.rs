@@ -3494,7 +3494,7 @@ impl PackedRuntimeDwa {
                 self.direct_fast_wire_len(),
             );
         }
-        let total_started = profile.then(std::time::Instant::now);
+        let total_started = profile.then(glrmask_invariant::Instant::now);
         let runtime_start = out.len();
         if let Some(written) = self.try_append_runtime_shaped_fast_wire_bytes(out) {
             if let Some(total_started) = total_started {
@@ -3675,7 +3675,7 @@ impl PackedRuntimeDwa {
         out.extend_from_slice(b"DWF2");
         put_u32(out, self.start_state);
         put_u32(out, chunk_bodies.len() as u32);
-        let token_started = profile.then(std::time::Instant::now);
+        let token_started = profile.then(glrmask_invariant::Instant::now);
         let token_frame_bytes = chunk_bodies
             .iter()
             .map(|body| 12usize.saturating_add(body.len()))
@@ -3719,7 +3719,7 @@ impl PackedRuntimeDwa {
         }
         let token_ms = token_started.map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
 
-        let geometry_started = profile.then(std::time::Instant::now);
+        let geometry_started = profile.then(glrmask_invariant::Instant::now);
         put_u32(out, self.geometries.len() as u32);
         for geometry in self.geometries.iter() {
             put_u32(out, geometry.len() as u32);
@@ -3738,7 +3738,7 @@ impl PackedRuntimeDwa {
         put_u32s(out, &self.weight_token_ids);
         let geometry_ms = geometry_started.map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
 
-        let pools_started = profile.then(std::time::Instant::now);
+        let pools_started = profile.then(glrmask_invariant::Instant::now);
         put_u32(out, self.label_pool.values.len() as u32);
         put_i32s(out, &self.label_pool.values);
         put_u32(out, self.label_pool.spans.len() as u32);
@@ -3762,7 +3762,7 @@ impl PackedRuntimeDwa {
         }
         let pools_ms = pools_started.map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
 
-        let rows_started = profile.then(std::time::Instant::now);
+        let rows_started = profile.then(glrmask_invariant::Instant::now);
         put_u32(out, self.rows.len() as u32);
         put_rows(out, &self.rows);
         put_u32(out, self.states.len() as u32);
@@ -4234,7 +4234,7 @@ impl PackedRuntimeDwa {
         }
 
         let profile = std::env::var_os("GLRMASK_PROFILE_DWA_RUNTIME").is_some();
-        let total_started = profile.then(std::time::Instant::now);
+        let total_started = profile.then(glrmask_invariant::Instant::now);
         let dwf2 = input.starts_with(b"DWF2");
         if !dwf2 && !input.starts_with(b"DWF1") {
             return Err("invalid fast runtime DWA header".to_owned());
@@ -4242,7 +4242,7 @@ impl PackedRuntimeDwa {
         let mut pos = 4usize;
         let start_state = take_fixed_u32(input, &mut pos)?;
 
-        let scan_started = profile.then(std::time::Instant::now);
+        let scan_started = profile.then(glrmask_invariant::Instant::now);
         let chunk_count = take_fixed_u32(input, &mut pos)? as usize;
         if chunk_count > input.len().saturating_sub(pos) / if dwf2 { 12 } else { 4 } {
             return Err("truncated DWA token chunk headers".into());
@@ -4283,7 +4283,7 @@ impl PackedRuntimeDwa {
             },
         }
         let decode_tokens = || -> Result<(DecodedFastTokenSets, usize, usize, f64), String> {
-            let started = profile.then(std::time::Instant::now);
+            let started = profile.then(glrmask_invariant::Instant::now);
             if dwf2 {
                 let total_sets = chunk_set_counts.iter().try_fold(0usize, |sum, &count| {
                     sum.checked_add(count)
@@ -4383,9 +4383,9 @@ impl PackedRuntimeDwa {
             }
         };
         let decode_other = || -> Result<_, String> {
-            let started = profile.then(std::time::Instant::now);
+            let started = profile.then(glrmask_invariant::Instant::now);
             let mut pos = after_chunks;
-            let geometry_started = profile.then(std::time::Instant::now);
+            let geometry_started = profile.then(glrmask_invariant::Instant::now);
             let geometry_count = take_fixed_u32(input, &mut pos)? as usize;
             if geometry_count > input.len().saturating_sub(pos) / 4 { return Err("truncated DWA geometry headers".into()); }
             let mut geometries = Vec::<Vec<(u32, u32)>>::new();
@@ -4406,7 +4406,7 @@ impl PackedRuntimeDwa {
             let geometry_ms = geometry_started
                 .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
 
-            let weights_started = profile.then(std::time::Instant::now);
+            let weights_started = profile.then(glrmask_invariant::Instant::now);
             let weight_count = take_fixed_u32(input, &mut pos)? as usize;
             let weights = take_weights(input, &mut pos, weight_count)?;
             if weights.iter().any(|weight| {
@@ -4419,7 +4419,7 @@ impl PackedRuntimeDwa {
             let weights_ms = weights_started
                 .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
 
-            let pools_started = profile.then(std::time::Instant::now);
+            let pools_started = profile.then(glrmask_invariant::Instant::now);
             let label_value_count = take_fixed_u32(input, &mut pos)? as usize;
             let label_value_bytes = take_fixed_bytes(
                 input,
@@ -4505,7 +4505,7 @@ impl PackedRuntimeDwa {
             let pools_ms = pools_started
                 .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
 
-            let rows_started = profile.then(std::time::Instant::now);
+            let rows_started = profile.then(glrmask_invariant::Instant::now);
             let row_count = take_fixed_u32(input, &mut pos)? as usize;
             let rows = take_rows(input, &mut pos, row_count)?;
             let state_count = take_fixed_u32(input, &mut pos)? as usize;
@@ -4657,9 +4657,9 @@ impl PackedRuntimeDwa {
     /// RangeSetBlaze token-set Arcs instead of copying every range immediately.
     fn from_shared_dwa_direct(dwa: &DWA) -> Result<Self, String> {
         let profile = std::env::var_os("GLRMASK_PROFILE_DWA_RUNTIME_BUILD").is_some();
-        let total_started = profile.then(std::time::Instant::now);
+        let total_started = profile.then(glrmask_invariant::Instant::now);
 
-        let row_classes_started = profile.then(std::time::Instant::now);
+        let row_classes_started = profile.then(glrmask_invariant::Instant::now);
         let mut row_id_by_ptr = FxHashMap::<usize, u32>::default();
         row_id_by_ptr.reserve(dwa.states.len().min(32_768));
         let mut representative_states = Vec::<usize>::new();
@@ -4679,7 +4679,7 @@ impl PackedRuntimeDwa {
         let row_classes_ms = row_classes_started
             .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
 
-        let rows_started = profile.then(std::time::Instant::now);
+        let rows_started = profile.then(glrmask_invariant::Instant::now);
         let mut local_weight_by_ptr = FxHashMap::<usize, u32>::default();
         local_weight_by_ptr.reserve(32_768);
         let mut weight_refs = Vec::<Weight>::new();
@@ -4728,7 +4728,7 @@ impl PackedRuntimeDwa {
         let rows_ms = rows_started
             .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
 
-        let states_started = profile.then(std::time::Instant::now);
+        let states_started = profile.then(glrmask_invariant::Instant::now);
         let mut states = Vec::<PackedRuntimeState>::with_capacity(dwa.states.len());
         for (state, row) in dwa.states.iter().zip(state_row_ids) {
             let final_weight = state
@@ -4741,7 +4741,7 @@ impl PackedRuntimeDwa {
         let states_ms = states_started
             .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
 
-        let weights_started = profile.then(std::time::Instant::now);
+        let weights_started = profile.then(glrmask_invariant::Instant::now);
         // Keep this identity interner growable: distinct token sets are not bounded by
         // the number of weights, because one weight can reference many different sets.
         let mut token_id_by_ptr = FxHashMap::<usize, u32>::default();
@@ -4800,7 +4800,7 @@ impl PackedRuntimeDwa {
             .iter()
             .map(|tokens| tokens.ranges_len())
             .sum::<usize>();
-        let token_stats_started = profile.then(std::time::Instant::now);
+        let token_stats_started = profile.then(glrmask_invariant::Instant::now);
         // Token-set ranges are runtime data: masking walks them on every
         // relevant weight. Store the compact u16 slab directly when possible
         // instead of retaining RangeSetBlaze Arcs and later rebuilding a wire
@@ -5077,16 +5077,16 @@ impl PackedRuntimeDwa {
             return Self::from_shared_dwa_direct(dwa);
         }
         let profile = std::env::var_os("GLRMASK_PROFILE_DWA_RUNTIME_BUILD").is_some();
-        let total_started = profile.then(std::time::Instant::now);
+        let total_started = profile.then(glrmask_invariant::Instant::now);
 
-        let pooled_started = profile.then(std::time::Instant::now);
+        let pooled_started = profile.then(glrmask_invariant::Instant::now);
         let (token_sets, weight_pool, transition_rows, state_rows, _) =
             dwa.packed_pooled_parts();
         let pooled_ms = pooled_started
             .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
 
         const TOKEN_SET_CHUNK: usize = 1024;
-        let token_started = profile.then(std::time::Instant::now);
+        let token_started = profile.then(glrmask_invariant::Instant::now);
         let build_token_chunk = |sets: &[Arc<RangeSetBlaze<u32>>]| {
             let mut ranges = Vec::<[u32; 2]>::new();
             let mut spans = Vec::<PackedRuntimeTokenSetSpan>::with_capacity(sets.len());
@@ -5142,7 +5142,7 @@ impl PackedRuntimeDwa {
         // allocation/copying into the packed slabs. This deliberately runs
         // after the real token build so it cannot inflate token_ms.
         let (range_iter_ms, range_iter_count, range_iter_checksum) = if profile {
-            let started = std::time::Instant::now();
+            let started = glrmask_invariant::Instant::now();
             let scan_one = |tokens: &Arc<RangeSetBlaze<u32>>| {
                 tokens.ranges().fold((0usize, 0u64), |(count, checksum), range| {
                     (
@@ -5171,7 +5171,7 @@ impl PackedRuntimeDwa {
             (0.0, 0usize, 0u64)
         };
 
-        let weights_started = profile.then(std::time::Instant::now);
+        let weights_started = profile.then(glrmask_invariant::Instant::now);
         let mut geometries = vec![Vec::<(u32, u32)>::new()];
         let mut geometry_ids = FxHashMap::<Vec<(u32, u32)>, u32>::default();
         geometry_ids.insert(Vec::new(), 0);
@@ -5221,7 +5221,7 @@ impl PackedRuntimeDwa {
         let weights_ms = weights_started
             .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
 
-        let rows_started = profile.then(std::time::Instant::now);
+        let rows_started = profile.then(glrmask_invariant::Instant::now);
         let total_row_entries = transition_rows.iter().map(Vec::len).sum::<usize>();
         let mut label_values = Vec::<Label>::with_capacity(total_row_entries);
         let mut target_values = Vec::<u32>::with_capacity(total_row_entries);
@@ -5257,7 +5257,7 @@ impl PackedRuntimeDwa {
         let rows_ms = rows_started
             .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
 
-        let states_started = profile.then(std::time::Instant::now);
+        let states_started = profile.then(glrmask_invariant::Instant::now);
         let mut states = Vec::<PackedRuntimeState>::with_capacity(state_rows.len());
         for &(row, final_weight) in &state_rows {
             if row as usize >= rows.len() {
@@ -5324,8 +5324,8 @@ impl PackedRuntimeDwa {
 
     pub fn from_packed_bytes(input: &[u8]) -> Result<Self, String> {
         let profile_runtime = std::env::var_os("GLRMASK_PROFILE_DWA_RUNTIME").is_some();
-        let total_started = profile_runtime.then(std::time::Instant::now);
-        let scan_started = profile_runtime.then(std::time::Instant::now);
+        let total_started = profile_runtime.then(glrmask_invariant::Instant::now);
+        let scan_started = profile_runtime.then(glrmask_invariant::Instant::now);
         if !input.starts_with(b"DWP6") {
             return Err("invalid packed runtime DWA header".to_owned());
         }
@@ -5452,7 +5452,7 @@ impl PackedRuntimeDwa {
         let scan_ms = scan_started.map_or(0.0, |s| s.elapsed().as_secs_f64() * 1000.0);
 
         let decode_token_sets = || -> Result<Vec<PackedRuntimeTokenSetChunk>, String> {
-            let started = profile_runtime.then(std::time::Instant::now);
+            let started = profile_runtime.then(glrmask_invariant::Instant::now);
             if token_set_chunk_count >= 16 && rayon::current_num_threads() > 1 {
                 let result = token_set_bodies
                     .par_iter()
@@ -5476,7 +5476,7 @@ impl PackedRuntimeDwa {
 
         let decode_other = || -> Result<_, String> {
             let decode_geometry_weights = || -> Result<_, String> {
-                let started = profile_runtime.then(std::time::Instant::now);
+                let started = profile_runtime.then(glrmask_invariant::Instant::now);
                 let geometries: Vec<Vec<(u32, u32)>> =
                     if geometry_count >= 1024 && rayon::current_num_threads() > 1 {
                         geometry_bodies
@@ -5501,7 +5501,7 @@ impl PackedRuntimeDwa {
             };
 
             let decode_rows = || -> Result<_, String> {
-                let started = profile_runtime.then(std::time::Instant::now);
+                let started = profile_runtime.then(glrmask_invariant::Instant::now);
                 match row_source {
                     RowSource::Direct(ref bodies) => {
                         let result = decode_packed_runtime_direct_row_pools(bodies, weight_count);
@@ -7111,8 +7111,8 @@ impl DWA {
         usize,
     ) {
         let profile = std::env::var_os("GLRMASK_PROFILE_DWA_SERIALIZATION").is_some();
-        let total_started = profile.then(std::time::Instant::now);
-        let phase_started = profile.then(std::time::Instant::now);
+        let total_started = profile.then(glrmask_invariant::Instant::now);
+        let phase_started = profile.then(glrmask_invariant::Instant::now);
         let transition_count = self
             .states
             .iter()
@@ -7187,7 +7187,7 @@ impl DWA {
         }
         let row_classes_ms = phase_started
             .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
-        let phase_started = profile.then(std::time::Instant::now);
+        let phase_started = profile.then(glrmask_invariant::Instant::now);
 
         let mut weight_ptr_to_id: FxHashMap<usize, u32> = FxHashMap::default();
         // Small parser DWAs are common in ordinary schema constraints. A fixed
@@ -7211,7 +7211,7 @@ impl DWA {
             })
         };
 
-        let transition_rows_started = profile.then(std::time::Instant::now);
+        let transition_rows_started = profile.then(glrmask_invariant::Instant::now);
         let transition_rows = row_representatives
             .iter()
             .map(|&state_index| {
@@ -7224,7 +7224,7 @@ impl DWA {
             .collect::<Vec<_>>();
         let transition_rows_ms = transition_rows_started
             .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
-        let state_rows_started = profile.then(std::time::Instant::now);
+        let state_rows_started = profile.then(glrmask_invariant::Instant::now);
         let state_rows = self
             .states
             .iter()
@@ -7242,7 +7242,7 @@ impl DWA {
                 state_rows.iter().filter(|(_, final_weight)| final_weight.is_some()).count(),
             );
         }
-        let phase_started = profile.then(std::time::Instant::now);
+        let phase_started = profile.then(glrmask_invariant::Instant::now);
 
         // Weight IDs above are assigned in stable first-encounter order. Walk
         // the unique Weight maps in parallel, then assign token-set IDs in that
@@ -7279,7 +7279,7 @@ impl DWA {
         };
         let weight_materialize_ms = phase_started
             .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
-        let phase_started = profile.then(std::time::Instant::now);
+        let phase_started = profile.then(glrmask_invariant::Instant::now);
 
         let raw_token_set_refs = raw_weight_pool
             .iter()
@@ -7347,13 +7347,13 @@ impl DWA {
 
     fn to_packed_bytes(&self) -> Vec<u8> {
         let profile = std::env::var_os("GLRMASK_PROFILE_DWA_SERIALIZATION").is_some();
-        let total_started = profile.then(std::time::Instant::now);
-        let phase_started = profile.then(std::time::Instant::now);
+        let total_started = profile.then(glrmask_invariant::Instant::now);
+        let phase_started = profile.then(glrmask_invariant::Instant::now);
         let (token_set_arcs, mut weight_pool, transition_rows, state_rows, transition_count) =
             self.packed_pooled_parts();
         let pooled_ms = phase_started
             .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
-        let phase_started = profile.then(std::time::Instant::now);
+        let phase_started = profile.then(glrmask_invariant::Instant::now);
 
         // Adjacent token sets are often almost identical. Sort them
         // lexicographically, remap weight references, and front-code them in
@@ -7375,7 +7375,7 @@ impl DWA {
         };
         let token_set_materialize_ms = phase_started
             .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
-        let phase_started = profile.then(std::time::Instant::now);
+        let phase_started = profile.then(glrmask_invariant::Instant::now);
         // Lexicographic ordering improves front-coding for large token-set
         // pools, but for ordinary schema DWAs the O(n log n) sort/remap cost is
         // a material fraction of the entire save. Preserve stable discovery
@@ -7404,7 +7404,7 @@ impl DWA {
         let mut token_set_slots = token_set_pool.into_iter().map(Some).collect::<Vec<_>>();
         let token_set_sort_remap_ms = phase_started
             .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
-        let phase_started = profile.then(std::time::Instant::now);
+        let phase_started = profile.then(glrmask_invariant::Instant::now);
         let token_set_pool = token_set_order
             .into_iter()
             .map(|old_index| {
@@ -7454,7 +7454,7 @@ impl DWA {
         }
         let geometry_ms = phase_started
             .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
-        let phase_started = profile.then(std::time::Instant::now);
+        let phase_started = profile.then(glrmask_invariant::Instant::now);
 
         // Row pooling was fused into packed_pooled_parts(), before Weight-id
         // translation, so duplicate state rows never become duplicate serde
@@ -7588,7 +7588,7 @@ impl DWA {
         let token_sets_end = out.len();
         let token_set_encode_ms = phase_started
             .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
-        let phase_started = profile.then(std::time::Instant::now);
+        let phase_started = profile.then(glrmask_invariant::Instant::now);
 
         put_var_u32(&mut out, weight_geometries.len() as u32);
         for geometry in &weight_geometries {
@@ -7609,7 +7609,7 @@ impl DWA {
         let weight_geometries_end = out.len();
         let geometry_encode_ms = phase_started
             .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
-        let phase_started = profile.then(std::time::Instant::now);
+        let phase_started = profile.then(glrmask_invariant::Instant::now);
 
         put_var_u32(&mut out, weight_pool.len() as u32);
         for (weight_index, weight) in weight_pool.iter().enumerate() {
@@ -7629,7 +7629,7 @@ impl DWA {
         let weights_end = out.len();
         let weight_encode_ms = phase_started
             .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
-        let phase_started = profile.then(std::time::Instant::now);
+        let phase_started = profile.then(glrmask_invariant::Instant::now);
 
         let unique_row_transition_count = transition_rows.iter().map(Vec::len).sum::<usize>();
         let use_component_rows = unique_row_transition_count >= 100_000
@@ -7848,7 +7848,7 @@ impl DWA {
         let rows_end = out.len();
         let row_encode_ms = phase_started
             .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
-        let phase_started = profile.then(std::time::Instant::now);
+        let phase_started = profile.then(glrmask_invariant::Instant::now);
 
         put_var_u32(&mut out, state_rows.len() as u32);
         for &(row, final_weight) in &state_rows {
@@ -7896,7 +7896,7 @@ impl DWA {
         let mut pos = 4usize;
         let start_state = take_var_u32(input, &mut pos)?;
         let profile = std::env::var_os("GLRMASK_PROFILE_DWA_SERIALIZATION").is_some();
-        let token_sets_started = profile.then(std::time::Instant::now);
+        let token_sets_started = profile.then(glrmask_invariant::Instant::now);
 
         let token_set_count = take_var_u32(input, &mut pos)? as usize;
         let token_set_chunk_count = take_var_u32(input, &mut pos)? as usize;
@@ -7929,7 +7929,7 @@ impl DWA {
         }
         let token_sets_ms = token_sets_started
             .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
-        let geometries_started = profile.then(std::time::Instant::now);
+        let geometries_started = profile.then(glrmask_invariant::Instant::now);
 
         let geometry_count = take_var_u32(input, &mut pos)? as usize;
         let geometry_bodies =
@@ -7947,7 +7947,7 @@ impl DWA {
         };
         let geometries_ms = geometries_started
             .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
-        let weights_started = profile.then(std::time::Instant::now);
+        let weights_started = profile.then(glrmask_invariant::Instant::now);
 
         let weight_count = take_var_u32(input, &mut pos)? as usize;
         let weight_bodies =
@@ -7966,7 +7966,7 @@ impl DWA {
         let w_pool = Arc::<[Weight]>::from(w_pool);
         let weights_ms = weights_started
             .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
-        let rows_started = profile.then(std::time::Instant::now);
+        let rows_started = profile.then(glrmask_invariant::Instant::now);
         let row_mode = *input
             .get(pos)
             .ok_or_else(|| "truncated packed DWA row mode".to_owned())?;
@@ -8135,7 +8135,7 @@ impl DWA {
         // Rewind to the state-count varint and decode compact row/final refs.
         pos = state_count_pos;
         let state_count = take_var_u32(input, &mut pos)? as usize;
-        let state_refs_started = profile.then(std::time::Instant::now);
+        let state_refs_started = profile.then(glrmask_invariant::Instant::now);
         let mut state_refs = Vec::with_capacity(state_count);
         let mut final_weight_used = vec![false; w_pool.len()];
         for _ in 0..state_count {

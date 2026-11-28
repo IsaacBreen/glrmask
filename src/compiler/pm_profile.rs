@@ -4,7 +4,7 @@
 //! computer) and `constraint_possible_matches::collector` (for the dense
 //! Constraint collector). Neither direction depends on the other module.
 
-use std::time::Instant;
+use glrmask_invariant::Instant;
 
 pub(crate) fn profile_summary_enabled() -> bool {
     crate::env::var("GLRMASK_PROFILE_COMPILE_SUMMARY")

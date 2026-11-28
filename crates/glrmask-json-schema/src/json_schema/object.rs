@@ -300,7 +300,7 @@ impl<'a> Lowerer<'a> {
         let profile_enabled = branches.len() >= 32
             && (std::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
                 || std::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some());
-        let profile_started_at = profile_enabled.then(std::time::Instant::now);
+        let profile_started_at = profile_enabled.then(glrmask_invariant::Instant::now);
         if branches.len() < 2 {
             return Ok(None);
         }
@@ -312,7 +312,7 @@ impl<'a> Lowerer<'a> {
             return Ok(Some(expr));
         }
 
-        let collect_started_at = profile_enabled.then(std::time::Instant::now);
+        let collect_started_at = profile_enabled.then(glrmask_invariant::Instant::now);
         let mut variants = Vec::with_capacity(branches.len());
         let mut collection_profile = profile_enabled.then(ClosedAnyOfCollectionProfile::default);
         let mut include_untyped_non_object_alts = false;
@@ -329,7 +329,7 @@ impl<'a> Lowerer<'a> {
 
         let collect_ms = collect_started_at
             .map(|started_at| started_at.elapsed().as_secs_f64() * 1000.0);
-        let build_started_at = profile_enabled.then(std::time::Instant::now);
+        let build_started_at = profile_enabled.then(glrmask_invariant::Instant::now);
         let result = self.lower_closed_any_of_object_variants_expr_nfa(
             &variants,
             include_untyped_non_object_alts,
@@ -367,7 +367,7 @@ impl<'a> Lowerer<'a> {
         let profile_enabled = branches.len() >= 32
             && (std::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
                 || std::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some());
-        let profile_started_at = profile_enabled.then(std::time::Instant::now);
+        let profile_started_at = profile_enabled.then(glrmask_invariant::Instant::now);
         if branches.len() < 2 {
             return Ok(None);
         }
@@ -454,7 +454,7 @@ impl<'a> Lowerer<'a> {
             after_discriminator_key,
         );
         let payload_key_prefix = self.lower_literal_key_colon_with_prefix(b", ", payload_key);
-        let payload_lower_started_at = profile_enabled.then(std::time::Instant::now);
+        let payload_lower_started_at = profile_enabled.then(glrmask_invariant::Instant::now);
         let mut slow_payloads = profile_enabled.then(Vec::new);
         let payload_exprs = self.lower_discriminator_payloads(&cases)?;
         debug_assert_eq!(cases.len(), payload_exprs.len());
@@ -468,7 +468,7 @@ impl<'a> Lowerer<'a> {
                 self.lower_string_literal(&discriminator_value),
                 after_discriminator_value,
             );
-            let payload_started_at = profile_enabled.then(std::time::Instant::now);
+            let payload_started_at = profile_enabled.then(glrmask_invariant::Instant::now);
             if let (Some(payload_started_at), Some(slow_payloads)) =
                 (payload_started_at, slow_payloads.as_mut())
             {
@@ -497,7 +497,7 @@ impl<'a> Lowerer<'a> {
 
         let payload_lower_ms = payload_lower_started_at
             .map(|started_at| started_at.elapsed().as_secs_f64() * 1000.0);
-        let nfa_finalize_started_at = profile_enabled.then(std::time::Instant::now);
+        let nfa_finalize_started_at = profile_enabled.then(glrmask_invariant::Instant::now);
         let rule_name = self.fresh_rule_name("json_anyof_object_body");
         self.add_nonterminal_rule(
             &rule_name,
@@ -605,18 +605,18 @@ impl<'a> Lowerer<'a> {
         branches: &[Schema],
     ) -> ImportResult<Option<GrammarExpr>> {
         let profile = std::env::var_os("GLRMASK_PROFILE_COMPILE").is_some();
-        let total_started = profile.then(std::time::Instant::now);
+        let total_started = profile.then(glrmask_invariant::Instant::now);
         if branches.len() < 2 {
             return Ok(None);
         }
-        let recursive_started = profile.then(std::time::Instant::now);
+        let recursive_started = profile.then(glrmask_invariant::Instant::now);
         if self.has_duplicate_recursive_ref_branches(branches)? {
             return Ok(None);
         }
         let recursive_ms = recursive_started
             .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
 
-        let collect_started = profile.then(std::time::Instant::now);
+        let collect_started = profile.then(glrmask_invariant::Instant::now);
         let mut variants = Vec::with_capacity(branches.len());
         let mut include_untyped_non_object_alts = false;
         for branch in branches {
@@ -631,7 +631,7 @@ impl<'a> Lowerer<'a> {
         let collect_ms = collect_started
             .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
 
-        let lower_started = profile.then(std::time::Instant::now);
+        let lower_started = profile.then(glrmask_invariant::Instant::now);
         let result = self.lower_open_any_of_object_variants_expr_nfa(
             &variants,
             include_untyped_non_object_alts,
@@ -1609,18 +1609,18 @@ impl<'a> Lowerer<'a> {
         for property in &object.properties {
             let simplified_schema = simplify_finite_string_allof_schema(&property.schema);
             let effective_schema = simplified_schema.as_ref().unwrap_or(&property.schema);
-            let lower_started_at = profile.as_ref().map(|_| std::time::Instant::now());
+            let lower_started_at = profile.as_ref().map(|_| glrmask_invariant::Instant::now());
             let value_expr = self.lower_value_schema(effective_schema)?;
             if let (Some(lower_started_at), Some(profile)) = (lower_started_at, profile.as_deref_mut()) {
                 let elapsed_ms = lower_started_at.elapsed().as_secs_f64() * 1000.0;
                 profile.lower_property_ms += elapsed_ms;
             }
-            let identity_started_at = profile.as_ref().map(|_| std::time::Instant::now());
+            let identity_started_at = profile.as_ref().map(|_| glrmask_invariant::Instant::now());
             let value_identity = exact_property_value_identity(effective_schema);
             if let (Some(identity_started_at), Some(profile)) = (identity_started_at, profile.as_deref_mut()) {
                 profile.identity_ms += identity_started_at.elapsed().as_secs_f64() * 1000.0;
             }
-            let clone_started_at = profile.as_ref().map(|_| std::time::Instant::now());
+            let clone_started_at = profile.as_ref().map(|_| glrmask_invariant::Instant::now());
             let item_schema = effective_schema.clone();
             if let (Some(clone_started_at), Some(profile)) = (clone_started_at, profile.as_deref_mut()) {
                 profile.schema_clone_ms += clone_started_at.elapsed().as_secs_f64() * 1000.0;
@@ -2428,7 +2428,7 @@ impl<'a> Lowerer<'a> {
         let mut state_ids = BTreeMap::<AnyOfObjectState, u32>::new();
         let mut queue = VecDeque::<AnyOfObjectState>::new();
         let profile_open = std::env::var_os("GLRMASK_PROFILE_COMPILE").is_some();
-        let graph_started = profile_open.then(std::time::Instant::now);
+        let graph_started = profile_open.then(glrmask_invariant::Instant::now);
         for (variant_idx, _) in variants.iter().enumerate() {
             let shadow_owner = shadow_owners[variant_idx]
                 .map(|owner_idx| ShadowOwnerState::Possible {
@@ -2760,7 +2760,7 @@ impl<'a> Lowerer<'a> {
         let graph_ms = graph_started
             .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
         let rule_name = self.fresh_rule_name("json_anyof_object_body");
-        let determinize_started = profile_open.then(std::time::Instant::now);
+        let determinize_started = profile_open.then(glrmask_invariant::Instant::now);
         let expr_nfa = builder.build().into_determinized_and_minimized();
         let body = GrammarExpr::ExprNFA(Box::new(expr_nfa));
         if let Some(started) = determinize_started {
@@ -2970,9 +2970,9 @@ impl<'a> Lowerer<'a> {
         let profile_started_at = self
             .fixed_object_profile
             .as_ref()
-            .map(|_| std::time::Instant::now());
+            .map(|_| glrmask_invariant::Instant::now());
         let required_count = items.iter().filter(|item| item.required).count();
-        let item_symbols_started_at = profile_started_at.map(|_| std::time::Instant::now());
+        let item_symbols_started_at = profile_started_at.map(|_| glrmask_invariant::Instant::now());
         let mut item_symbols = Vec::with_capacity(items.len());
         for item in items {
             item_symbols.push(Self::split_object_pair_symbols(&item.pair)?);
@@ -3010,7 +3010,7 @@ impl<'a> Lowerer<'a> {
 
             return Ok(seq(vec![lit("{"), r(&rule_name), lit("}")]));
         }
-        let graph_build_started_at = profile_started_at.map(|_| std::time::Instant::now());
+        let graph_build_started_at = profile_started_at.map(|_| glrmask_invariant::Instant::now());
         let mut builder = ExprNfaBuilder::new();
         let optional_count = items.iter().filter(|item| !item.required).count();
         let sparse_direct_nfa = self.config.sparse_large_optional_objects
@@ -3166,7 +3166,7 @@ impl<'a> Lowerer<'a> {
             .map(|started_at| started_at.elapsed().as_secs_f64() * 1000.0)
             .unwrap_or(0.0);
         let determinize_minimize_started_at =
-            profile_started_at.map(|_| std::time::Instant::now());
+            profile_started_at.map(|_| glrmask_invariant::Instant::now());
         let rule_name = self.fresh_rule_name("json_closed_object_body");
         let expr_nfa = if sparse_direct_nfa {
             builder.build().with_embedded_direct_nfa_emission()

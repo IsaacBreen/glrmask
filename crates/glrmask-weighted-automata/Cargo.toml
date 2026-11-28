@@ -8,6 +8,7 @@ license = "MIT OR Apache-2.0"
 repository = "https://github.com/IsaacBreen/glrmask"
 
 [dependencies]
+glrmask-invariant = { version = "=0.3.0", path = "../glrmask-invariant" }
 glrmask-weight = { version = "=0.4.0", path = "../glrmask-weight", features = ["internal-api"] }
 range-set-blaze = "0.8.0"
 rayon = "1"

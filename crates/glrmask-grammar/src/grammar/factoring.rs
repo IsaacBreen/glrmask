@@ -57,7 +57,7 @@ fn colon_literal() -> GrammarExpr {
 pub fn factor_named_grammar(grammar: NamedGrammar) -> NamedGrammar {
     let profile = std::env::var_os("GLRMASK_PROFILE_NAMED_FACTORING").is_some();
     let input_rule_count = grammar.rules.len();
-    let started_at = profile.then(std::time::Instant::now);
+    let started_at = profile.then(glrmask_invariant::Instant::now);
     if factoring_is_provably_noop(&grammar) {
         if let Some(started_at) = started_at {
             eprintln!(
@@ -90,7 +90,7 @@ fn factoring_is_provably_noop(grammar: &NamedGrammar) -> bool {
 fn factor_named_grammar_slow(
     grammar: NamedGrammar,
     input_rule_count: usize,
-    started_at: Option<std::time::Instant>,
+    started_at: Option<glrmask_invariant::Instant>,
 ) -> NamedGrammar {
     let terminal_names = grammar.terminal_names_set();
     let rules = ChoiceFactorer::new(grammar.rules, &terminal_names).factor_all();

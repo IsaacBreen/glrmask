@@ -273,32 +273,32 @@ fn prepare_named_grammar_impl(
 ) -> crate::Result<BTreeMap<String, Expr>> {
     let profile = std::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
         || std::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some();
-    let total_started = profile.then(std::time::Instant::now);
+    let total_started = profile.then(glrmask_invariant::Instant::now);
     let mut simplify_ms = 0.0;
     let mut exact_subtractions_ms = 0.0;
     let mut promote_literals_ms = 0.0;
     if simplify_grammar_enabled() {
-        let started = profile.then(std::time::Instant::now);
+        let started = profile.then(glrmask_invariant::Instant::now);
         simplify_named_grammar(grammar);
         simplify_ms = started
             .map(|started| started.elapsed().as_secs_f64() * 1000.0)
             .unwrap_or(0.0);
     }
     if lower_exact_subtractions_enabled() {
-        let started = profile.then(std::time::Instant::now);
+        let started = profile.then(glrmask_invariant::Instant::now);
         lower_exact_subtractions(grammar)?;
         exact_subtractions_ms = started
             .map(|started| started.elapsed().as_secs_f64() * 1000.0)
             .unwrap_or(0.0);
     }
     if promote_literal_choices_enabled() {
-        let started = profile.then(std::time::Instant::now);
+        let started = profile.then(glrmask_invariant::Instant::now);
         promote_choice_terminals_exact(grammar, false);
         promote_literals_ms = started
             .map(|started| started.elapsed().as_secs_f64() * 1000.0)
             .unwrap_or(0.0);
     }
-    let finalize_started = profile.then(std::time::Instant::now);
+    let finalize_started = profile.then(glrmask_invariant::Instant::now);
     let resolved_terminals =
         finalize_lexer_partitions_with_options(grammar, json_pattern_singletons_enabled())?;
     let finalize_partitions_ms = finalize_started
@@ -807,7 +807,7 @@ fn schema_to_named_grammar_with_config_runtime_impl(
 ) -> Result<JsonSchemaNamedGrammar, GlrMaskError> {
     let profile_enabled = std::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
         || std::env::var_os("GLRMASK_PROFILE_DYNAMIC_TOP").is_some();
-    let total_started_at = profile_enabled.then(std::time::Instant::now);
+    let total_started_at = profile_enabled.then(glrmask_invariant::Instant::now);
     // Enforce policy before typed loading and optimizer shortcuts. Never rewrite
     // assertions inside annotation/instance payloads.
     if config.coerce_one_of_to_any_of {
@@ -818,18 +818,18 @@ fn schema_to_named_grammar_with_config_runtime_impl(
     let dialect_schema = dialect::prepare_document(schema).map_err(GlrMaskError::from)?;
     let imported_schema = acceptance::prepare_document(&dialect_schema).map_err(GlrMaskError::from)?;
     let document_features = scan_document_features(&imported_schema);
-    let preflight_started_at = profile_enabled.then(std::time::Instant::now);
+    let preflight_started_at = profile_enabled.then(glrmask_invariant::Instant::now);
     preflight::check_schema_preflight(&imported_schema).map_err(GlrMaskError::from)?;
     let preflight_ms = preflight_started_at
         .map(|started_at| started_at.elapsed().as_secs_f64() * 1000.0)
         .unwrap_or(0.0);
-    let load_started_at = profile_enabled.then(std::time::Instant::now);
+    let load_started_at = profile_enabled.then(glrmask_invariant::Instant::now);
     let document = load_document_with_features(&imported_schema, &document_features)
         .map_err(GlrMaskError::from)?;
     let load_ms = load_started_at
         .map(|started_at| started_at.elapsed().as_secs_f64() * 1000.0)
         .unwrap_or(0.0);
-    let lower_started_at = profile_enabled.then(std::time::Instant::now);
+    let lower_started_at = profile_enabled.then(glrmask_invariant::Instant::now);
     let lowered = lower::lower_document_with_runtime_pruning(
         &document, config, collect_name_provenance, early_prune,
     ).map_err(GlrMaskError::from)?;

@@ -62,7 +62,7 @@ pub fn materialize_active_tokenizer(
         return None;
     }
     let quotient_states = state_map.num_internal_ids() as usize;
-    let started_at = std::time::Instant::now();
+    let started_at = glrmask_invariant::Instant::now();
     let statistic = max_length::cached_statistic(vocab);
 
     let (compact, full_to_synthesized) = if tokenizer.has_epsilon_transitions() {
@@ -426,7 +426,7 @@ fn map_deterministic_component_states(
     active_terminals: Option<&[bool]>,
 ) -> Option<Vec<u32>> {
     let profile = std::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some();
-    let started_at = profile.then(std::time::Instant::now);
+    let started_at = profile.then(glrmask_invariant::Instant::now);
     let mut label_intern = FxHashMap::<(Vec<u32>, Vec<u32>), u32>::default();
     let synthesized_labels = synthesized_states
         .iter()
@@ -596,7 +596,7 @@ fn certify_deterministic_dispatch_state_map(
     let max_token_len = vocab.max_token_byte_len();
     let vocabulary_bytes = vocab.relevant_bytes();
     let raw_relevant_byte_count = vocabulary_bytes.len();
-    let byte_quotient_started_at = profile.then(std::time::Instant::now);
+    let byte_quotient_started_at = profile.then(glrmask_invariant::Instant::now);
     let relevant_bytes =
         exact_combined_byte_representatives(full, synthesized, &vocabulary_bytes);
     if profile {
@@ -1682,7 +1682,7 @@ pub fn certify_vocabulary_exact_state_candidates(
     }
 
     let profile = std::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some();
-    let started_at = profile.then(std::time::Instant::now);
+    let started_at = profile.then(glrmask_invariant::Instant::now);
     let union = Tokenizer::disjoint_union_for_analysis(full, synthesized);
     let active = active_terminals
         .map(<[bool]>::to_vec)

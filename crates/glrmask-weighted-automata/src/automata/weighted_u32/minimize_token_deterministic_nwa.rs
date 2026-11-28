@@ -7,7 +7,7 @@
 //! a quotient cannot safely collapse them.
 
 use std::collections::BTreeMap;
-use std::time::Instant;
+use glrmask_invariant::Instant;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;

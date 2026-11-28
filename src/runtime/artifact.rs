@@ -5976,7 +5976,7 @@ impl DynamicMaskVocab {
                     })
             })
             .map(|(terminal, quotient, slice_slot, slice)| {
-                let started = std::time::Instant::now();
+                let started = glrmask_invariant::Instant::now();
                 let (transparent, product_pairs) =
                     Self::terminal_partition_all_transparent_states(quotient.as_ref(), slice.as_ref());
                 let mut verified = 0usize;
@@ -7569,7 +7569,7 @@ impl DynamicMaskVocab {
         let verify_rows = *VERIFY.get_or_init(|| {
             crate::env::var_os("GLRMASK_ASSERT_RAW_RADIUS_BATCH_ROWS").is_some()
         });
-        let started = diagnostic.then(std::time::Instant::now);
+        let started = diagnostic.then(glrmask_invariant::Instant::now);
         let mut work = 0usize;
         let mut explored = 0usize;
         let result = (|| {
@@ -9164,8 +9164,8 @@ pub(crate) mod original_token_map_artifact_serde {
             return value.serialize(serializer);
         }
         let profile = crate::env::var_os("GLRMASK_PROFILE_SERIALIZATION").is_some();
-        let total_started = profile.then(std::time::Instant::now);
-        let pack_started = profile.then(std::time::Instant::now);
+        let total_started = profile.then(glrmask_invariant::Instant::now);
+        let pack_started = profile.then(glrmask_invariant::Instant::now);
         let packed = pack_fixed(value);
         let pack_ms = pack_started.map_or(0.0, |s| s.elapsed().as_secs_f64() * 1000.0);
         let wire_bytes = packed.len();
@@ -9199,7 +9199,7 @@ pub(crate) mod original_token_map_artifact_serde {
             return Vec::<u32>::deserialize(deserializer);
         }
         let profile = crate::env::var_os("GLRMASK_PROFILE_SERIALIZATION").is_some();
-        let total_started = profile.then(std::time::Instant::now);
+        let total_started = profile.then(glrmask_invariant::Instant::now);
         let packed = Vec::<u8>::deserialize(deserializer)?;
         let packed_len = packed.len();
         let result = unpack(&packed).map_err(serde::de::Error::custom);
@@ -9795,8 +9795,8 @@ pub(crate) mod token_bytes_artifact_serde {
             return Arc::<BTreeMap<u32, Vec<u8>>>::deserialize(deserializer);
         }
         let profile = crate::env::var_os("GLRMASK_PROFILE_SERIALIZATION").is_some();
-        let total = profile.then(std::time::Instant::now);
-        let packed_started = profile.then(std::time::Instant::now);
+        let total = profile.then(glrmask_invariant::Instant::now);
+        let packed_started = profile.then(glrmask_invariant::Instant::now);
         let packed = Vec::<u8>::deserialize(deserializer)?;
         let packed_len = packed.len();
         let packed_ms = packed_started.map_or(0.0, |s| s.elapsed().as_secs_f64() * 1000.0);
@@ -9808,7 +9808,7 @@ pub(crate) mod token_bytes_artifact_serde {
             }
             return Ok(Arc::new(BTreeMap::new()));
         }
-        let unpack_started = profile.then(std::time::Instant::now);
+        let unpack_started = profile.then(glrmask_invariant::Instant::now);
         let result = if DEFER_UNPACK.with(Cell::get) {
             let deferred = PackedTokenBytes::parse(packed)
                 .map(Arc::new)
@@ -10296,7 +10296,7 @@ impl DeferredTerminalExprBytes {
                 len,
             } => &backing[*start..*start + *len],
             Self::CompressedOwned(bytes) => {
-                raw = zstd::stream::decode_all(bytes.as_ref()).map_err(|err| err.to_string())?;
+                raw = crate::zstd::stream::decode_all(bytes.as_ref()).map_err(|err| err.to_string())?;
                 raw.as_slice()
             }
             Self::CompressedBacked {
@@ -10304,7 +10304,7 @@ impl DeferredTerminalExprBytes {
                 start,
                 len,
             } => {
-                raw = zstd::stream::decode_all(&backing[*start..*start + *len])
+                raw = crate::zstd::stream::decode_all(&backing[*start..*start + *len])
                     .map_err(|err| err.to_string())?;
                 raw.as_slice()
             }
@@ -10325,14 +10325,14 @@ impl DeferredTerminalExprBytes {
                 len,
             } => out.extend_from_slice(&backing[*start..*start + *len]),
             Self::CompressedOwned(bytes) => {
-                zstd::stream::copy_decode(bytes.as_ref(), out).map_err(|err| err.to_string())?;
+                crate::zstd::stream::copy_decode(bytes.as_ref(), out).map_err(|err| err.to_string())?;
             }
             Self::CompressedBacked {
                 backing,
                 start,
                 len,
             } => {
-                zstd::stream::copy_decode(&backing[*start..*start + *len], out)
+                crate::zstd::stream::copy_decode(&backing[*start..*start + *len], out)
                     .map_err(|err| err.to_string())?;
             }
         }

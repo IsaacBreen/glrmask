@@ -12,6 +12,7 @@ default = []
 internal-api = []
 
 [dependencies]
+glrmask-invariant = { version = "=0.3.0", path = "../glrmask-invariant" }
 dashmap = "6"
 once_cell = "1"
 range-set-blaze = "0.8.0"

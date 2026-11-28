@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
-use std::time::Instant;
+use glrmask_invariant::Instant;
 
 use rustc_hash::FxHashSet;
 

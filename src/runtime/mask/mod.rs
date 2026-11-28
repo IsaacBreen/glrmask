@@ -30,7 +30,7 @@ use range_set_blaze::RangeSetBlaze;
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 use std::sync::{Arc, OnceLock};
-use std::time::Instant;
+use glrmask_invariant::Instant;
 
 use self::profile::{
     elapsed_ns,

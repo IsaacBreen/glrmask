@@ -43,3 +43,4 @@ patch_debug*.py
 src.zip
 
 .agents
+bindings/wasm/pkg/

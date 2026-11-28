@@ -7,7 +7,7 @@ use std::sync::{Arc, OnceLock};
 use snapshot_map::SnapshotMap as OrdMap;
 use crate::grammar::glrm::{ExternKind, GlrmExternalDeclarations, ParsedComponent};
 use glrmask_grammar::{LarkDocument,LarkExternKind,LarkTokenSet};
-use std::time::Instant;
+use glrmask_invariant::Instant;
 
 use rayon::prelude::*;
 
@@ -7282,7 +7282,7 @@ mod tiny_cfg_compile_blowup_tests {
 mod module_build_overhead_tests {
     use super::*;
     use crate::__private::VocabExt as _;
-    use std::time::Instant;
+    use glrmask_invariant::Instant;
 
     fn jsb_like_schema(properties: usize) -> String {
         let props = (0..properties)

@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque, hash_map::Entry};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use std::sync::OnceLock;
-use std::time::Instant;
+use glrmask_invariant::Instant;
 
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet, FxHasher};

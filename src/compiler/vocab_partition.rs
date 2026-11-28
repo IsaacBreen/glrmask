@@ -243,7 +243,7 @@ pub(crate) fn compile_vocab_partition_owned(
     strategy: VocabPartitionStrategy,
 ) -> ManyToOneIdMap {
     let profile = crate::compiler::compile::compile_profile_enabled();
-    let prepare_started = std::time::Instant::now();
+    let prepare_started = glrmask_invariant::Instant::now();
     let prepared_grammar = prepare_grammar_for_vocab_partition(grammar);
     let grammar_prepare_ms = prepare_started.elapsed().as_secs_f64() * 1000.0;
 
@@ -254,7 +254,7 @@ pub(crate) fn compile_vocab_partition_owned(
     if crate::env::var_os("GLRMASK_DISABLE_SINGLETON_LITERAL_VOCAB_PARTITION").is_none()
         && let Some(language) = singleton_literal_language_bytes(&prepared_grammar)
     {
-        let started = std::time::Instant::now();
+        let started = glrmask_invariant::Instant::now();
         let result = singleton_literal_vocab_partition(vocab, &language);
         if profile {
             eprintln!(
@@ -294,7 +294,7 @@ pub(crate) fn compile_vocab_partition_owned(
         ) = crate::compiler::macro_join(
             "vocab_partition_frontend",
             || {
-                let context_started = std::time::Instant::now();
+                let context_started = glrmask_invariant::Instant::now();
                 let (
                     tokenizer,
                     initial_state_map,
@@ -303,7 +303,7 @@ pub(crate) fn compile_vocab_partition_owned(
                 ) =
                     build_vocab_partition_compile_context(&prepared_grammar, vocab);
                 if crate::env::var_os("GLRMASK_PROFILE_VOCAB_PROJECTED_QUOTIENTS").is_some() {
-                    let projected_started = std::time::Instant::now();
+                    let projected_started = glrmask_invariant::Instant::now();
                     let quotients = tokenizer
                         .build_shared_component_terminal_projected_quotients(256);
                     eprintln!(
@@ -314,12 +314,12 @@ pub(crate) fn compile_vocab_partition_owned(
                 }
                 let context_ms = context_started.elapsed().as_secs_f64() * 1000.0;
 
-                let flat_started = std::time::Instant::now();
+                let flat_started = glrmask_invariant::Instant::now();
                 let flat_trans: Arc<[u32]> =
                     Arc::from(l1::build_flat_transition_table(&tokenizer));
                 let flat_ms = flat_started.elapsed().as_secs_f64() * 1000.0;
 
-                let max_length_started = std::time::Instant::now();
+                let max_length_started = glrmask_invariant::Instant::now();
                 let global_max_length_state_map = build_global_max_length_state_map_with_initial(
                     &tokenizer,
                     vocab,
@@ -340,7 +340,7 @@ pub(crate) fn compile_vocab_partition_owned(
                 )
             },
             || {
-                let analysis_started = std::time::Instant::now();
+                let analysis_started = glrmask_invariant::Instant::now();
                 let analyzed_grammar = AnalyzedGrammar::from_grammar_def(&prepared_grammar);
                 let disallowed_follows = compute_disallowed_follows(&analyzed_grammar);
                 let analysis_ms = analysis_started.elapsed().as_secs_f64() * 1000.0;
@@ -349,11 +349,11 @@ pub(crate) fn compile_vocab_partition_owned(
         );
 
         if crate::env::var_os("GLRMASK_PROFILE_TERMINAL_OBSERVATION_PARTITIONS").is_some() {
-            let started = std::time::Instant::now();
+            let started = glrmask_invariant::Instant::now();
             let mut total_configs = 0usize;
             let mut total_classes = 0usize;
             for terminal in 0..tokenizer.num_terminals() {
-                let terminal_started = std::time::Instant::now();
+                let terminal_started = glrmask_invariant::Instant::now();
                 match tokenizer.exact_terminal_observation_partition(
                     terminal,
                     1_000_000,
@@ -388,7 +388,7 @@ pub(crate) fn compile_vocab_partition_owned(
             );
         }
 
-        let partition_started = std::time::Instant::now();
+        let partition_started = glrmask_invariant::Instant::now();
         // The dedicated vocab-only relation avoids expensive L2 proofs and
         // terminal-DWA artifacts, which is a substantial win once the lexer
         // has enough state/terminal interaction. On small lexers its own

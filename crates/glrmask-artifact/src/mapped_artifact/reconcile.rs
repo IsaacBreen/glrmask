@@ -1,6 +1,6 @@
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
-use std::time::Instant;
+use glrmask_invariant::Instant;
 
 use range_set_blaze::{CheckSortedDisjointMap, RangeMapBlaze, RangeSetBlaze};
 use rayon::prelude::*;

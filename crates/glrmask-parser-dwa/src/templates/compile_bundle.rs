@@ -1,7 +1,7 @@
 //! Template bundle assembly into a weighted NWA.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::time::Instant;
+use glrmask_invariant::Instant;
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;

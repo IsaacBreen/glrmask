@@ -1614,7 +1614,7 @@ impl BoundedCodeIntersectionOracle {
         canonicalize_coordinates: bool,
     ) -> Option<Self> {
         let profile = std::env::var_os("GLRMASK_PROFILE_DYNAMIC_RESIDUAL").is_some();
-        let total_started = profile.then(std::time::Instant::now);
+        let total_started = profile.then(glrmask_invariant::Instant::now);
         let mut operands = Vec::new();
         flatten_intersection_operands(expr, &mut operands);
         if operands.len() < 2 {
@@ -1690,7 +1690,7 @@ impl BoundedCodeIntersectionOracle {
         {
             return None;
         }
-        let pattern_started = profile.then(std::time::Instant::now);
+        let pattern_started = profile.then(glrmask_invariant::Instant::now);
         let pattern_raw = match pattern_expr {
             Some(pattern_expr) => compile_terminal_expr_dfa(&pattern_expr),
             None => universal_pattern_dfa(),
@@ -1703,7 +1703,7 @@ impl BoundedCodeIntersectionOracle {
         });
         let pattern_ms = pattern_started
             .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
-        let body_started = profile.then(std::time::Instant::now);
+        let body_started = profile.then(glrmask_invariant::Instant::now);
         let body_raw = compile_terminal_expr_dfa(&body_expr);
         let body_precanonical_states = body_raw.num_states();
         let body = Arc::new(if canonicalize_coordinates {
@@ -1791,7 +1791,7 @@ impl BoundedCodeIntersectionOracle {
             exact_powers: Vec::new(),
             prefix_sums: Vec::new(),
         };
-        let one_code_started = profile.then(std::time::Instant::now);
+        let one_code_started = profile.then(glrmask_invariant::Instant::now);
         let one_code = oracle.completion_relation(0).clone();
         let one_code_ms = one_code_started
             .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
@@ -1799,7 +1799,7 @@ impl BoundedCodeIntersectionOracle {
         oracle
             .prefix_sums
             .push(BoolRelation::identity(pattern_states));
-        let powers_started = profile.then(std::time::Instant::now);
+        let powers_started = profile.then(glrmask_invariant::Instant::now);
         oracle.ensure_power(bits.saturating_sub(1));
         let powers_ms = powers_started
             .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
@@ -1890,7 +1890,7 @@ impl BoundedCodeIntersectionOracle {
         let index = body_state as usize;
         if self.completion_relations[index].is_none() {
             let profile = std::env::var_os("GLRMASK_PROFILE_DYNAMIC_RESIDUAL").is_some();
-            let started = profile.then(std::time::Instant::now);
+            let started = profile.then(glrmask_invariant::Instant::now);
             let pattern_states = self.pattern.num_states();
             let rows = (0..pattern_states as u32)
                 .map(|pattern_start| self.compute_completion_row(body_state, pattern_start))
@@ -2543,9 +2543,9 @@ impl PreparedBoundedCodeMaskComponent {
         repeat_horizons: &VocabularyRepeatHorizonCache,
     ) -> Option<(DFA, u32)> {
         let profile = std::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some();
-        let total_started = std::time::Instant::now();
+        let total_started = glrmask_invariant::Instant::now();
         let oracle = self.oracle;
-        let horizon_started = std::time::Instant::now();
+        let horizon_started = glrmask_invariant::Instant::now();
         let crossed_boundaries = repeat_horizons
             .horizon_for_dfa(oracle.body.as_ref(), vocab)
             .unwrap_or_else(|| {
@@ -2569,7 +2569,7 @@ impl PreparedBoundedCodeMaskComponent {
         self,
         max_token_len: usize,
     ) -> Option<(DFA, u32)> {
-        let total_started = std::time::Instant::now();
+        let total_started = glrmask_invariant::Instant::now();
         let oracle = self.oracle;
         let minimum_body_width = oracle.body.min_match_byte_len().unwrap_or(1).max(1);
         let crossed_boundaries = max_token_len
@@ -2582,7 +2582,7 @@ impl PreparedBoundedCodeMaskComponent {
         oracle: BoundedCodeIntersectionOracle,
         crossed_boundaries: usize,
         horizon_ms: f64,
-        total_started: std::time::Instant,
+        total_started: glrmask_invariant::Instant,
     ) -> Option<(DFA, u32)> {
         let profile = std::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some();
         let crossed_boundaries = oracle.finite_mask_stencil_crossings(crossed_boundaries)?;
@@ -2596,7 +2596,7 @@ impl PreparedBoundedCodeMaskComponent {
             .checked_add(crossed_boundaries)?
             .checked_add(1)?;
         let mask_max = oracle.max.min(desired_mask_max);
-        let finite_started = std::time::Instant::now();
+        let finite_started = glrmask_invariant::Instant::now();
         let (mut dfa, segment, root, _dense_to_mask) = oracle.finite_mask_dfa(mask_max)?;
         // `finite_mask_dfa` keeps its minimized transition graph in a compressed
         // sidecar and clears the ordinary DFA rows. Runtime residual projections
@@ -2636,7 +2636,7 @@ pub(crate) fn prepare_bounded_code_mask_component(
     expr: &Expr,
 ) -> Option<PreparedBoundedCodeMaskComponent> {
     let profile = std::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some();
-    let oracle_started = std::time::Instant::now();
+    let oracle_started = glrmask_invariant::Instant::now();
     let oracle = BoundedCodeIntersectionOracle::from_expr(expr)?;
     let oracle_ms = oracle_started.elapsed().as_secs_f64() * 1000.0;
     if profile {
@@ -3373,7 +3373,7 @@ impl BoundedCodeIntersectionOracle {
         mask_max: usize,
     ) -> Option<(DFA, CompressedTransitionSegment, u32, Vec<u32>)> {
         let profile = std::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some();
-        let total_started = std::time::Instant::now();
+        let total_started = glrmask_invariant::Instant::now();
         let pattern_states = self.pattern.num_states();
         let layout = FiniteMaskLayout::new(self, mask_max)?;
         let dense_state_count = layout.dense_state_count;
@@ -3443,7 +3443,7 @@ impl BoundedCodeIntersectionOracle {
             }
         }
 
-        let seeds_started = std::time::Instant::now();
+        let seeds_started = glrmask_invariant::Instant::now();
         let mut dense_to_sparse = vec![u32::MAX; dense_state_count];
         let mut coordinates = Vec::<BoundedCodeOracleCoordinate>::new();
         let mut seed_count = 0usize;
@@ -3470,7 +3470,7 @@ impl BoundedCodeIntersectionOracle {
         }
         let seeds_ms = seeds_started.elapsed().as_secs_f64() * 1000.0;
 
-        let expand_started = std::time::Instant::now();
+        let expand_started = glrmask_invariant::Instant::now();
         let class_transitions = FiniteMaskClassTransitions::new(self, &byte_classes)?;
         let mut dfa = DFA::new(coordinates.len());
         dfa.ensure_group_capacity(1);
@@ -3653,7 +3653,7 @@ impl BoundedCodeIntersectionOracle {
         // Every sparse state is reachable from at least one exact projection
         // seed, but many seeds are intentionally disconnected from state 0.
         // Preserve those roots while quotienting language-equivalent states.
-        let minimize_started = std::time::Instant::now();
+        let minimize_started = glrmask_invariant::Instant::now();
         let (mut dfa, sparse_to_minimized) =
             dfa.minimize_with_state_mapping_preserve_unreachable();
         let minimize_ms = minimize_started.elapsed().as_secs_f64() * 1000.0;
@@ -3705,7 +3705,7 @@ impl BoundedCodeIntersectionOracle {
             entries: CompressedTransitionEntries::from_parts(classes, targets),
             expanded_transition_count,
         };
-        let remap_started = std::time::Instant::now();
+        let remap_started = glrmask_invariant::Instant::now();
         let dense_to_minimized = dense_to_sparse
             .into_iter()
             .map(|sparse| {
@@ -3733,7 +3733,7 @@ impl BoundedCodeIntersectionOracle {
         mask_max: usize,
     ) -> Option<(DFA, CompressedTransitionSegment, u32, Vec<u32>)> {
         let profile = std::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some();
-        let total_started = std::time::Instant::now();
+        let total_started = glrmask_invariant::Instant::now();
         let pattern_states = self.pattern.num_states();
         let layout = FiniteMaskLayout::new(self, mask_max)?;
         let dense_state_count = layout.dense_state_count;
@@ -3803,7 +3803,7 @@ impl BoundedCodeIntersectionOracle {
             }
         }
 
-        let seeds_started = std::time::Instant::now();
+        let seeds_started = glrmask_invariant::Instant::now();
         let mut dense_to_sparse = vec![u32::MAX; dense_state_count];
         let mut coordinates = Vec::<BoundedCodeOracleCoordinate>::new();
         let mut seed_count = 0usize;
@@ -3830,7 +3830,7 @@ impl BoundedCodeIntersectionOracle {
         }
         let seeds_ms = seeds_started.elapsed().as_secs_f64() * 1000.0;
 
-        let expand_started = std::time::Instant::now();
+        let expand_started = glrmask_invariant::Instant::now();
         let class_transitions = FiniteMaskClassTransitions::new(self, &byte_classes)?;
         let mut dfa = DFA::new(coordinates.len());
         dfa.ensure_group_capacity(1);
@@ -3927,7 +3927,7 @@ impl BoundedCodeIntersectionOracle {
         // Every sparse state is reachable from at least one exact projection
         // seed, but many seeds are intentionally disconnected from state 0.
         // Preserve those roots while quotienting language-equivalent states.
-        let minimize_started = std::time::Instant::now();
+        let minimize_started = glrmask_invariant::Instant::now();
         let (mut dfa, sparse_to_minimized) =
             dfa.minimize_with_state_mapping_preserve_unreachable();
         let minimize_ms = minimize_started.elapsed().as_secs_f64() * 1000.0;
@@ -3979,7 +3979,7 @@ impl BoundedCodeIntersectionOracle {
             entries: CompressedTransitionEntries::from_parts(classes, targets),
             expanded_transition_count,
         };
-        let remap_started = std::time::Instant::now();
+        let remap_started = glrmask_invariant::Instant::now();
         let dense_to_minimized = dense_to_sparse
             .into_iter()
             .map(|sparse| {
@@ -4823,7 +4823,7 @@ impl VirtualResidualRuntime {
             return None;
         }
         let profile = std::env::var_os("GLRMASK_PROFILE_DYNAMIC_RESIDUAL").is_some();
-        let arena_started = profile.then(std::time::Instant::now);
+        let arena_started = profile.then(glrmask_invariant::Instant::now);
         let (mut arena, root) = ResidualArena::from_expr(expr)?;
         let arena_ms = arena_started
             .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
@@ -4832,7 +4832,7 @@ impl VirtualResidualRuntime {
             && std::env::var("GLRMASK_DYNAMIC_RESIDUAL_LIVENESS_ORACLE")
                 .ok()
                 .is_none_or(|value| !matches!(value.trim(), "0" | "false" | "no" | "off"));
-        let oracle_started = profile.then(std::time::Instant::now);
+        let oracle_started = profile.then(glrmask_invariant::Instant::now);
         let liveness_oracle = if prebuilt_liveness_oracle.is_some() {
             prebuilt_liveness_oracle
         } else if preserve_oracle_coordinate || build_dynamic_liveness_oracle {
@@ -5898,7 +5898,7 @@ impl VirtualResidualRuntime {
         if store.body_boundary_future_by_completed.is_none() {
             let started = std::env::var_os("GLRMASK_PROFILE_DYNAMIC_PROOF_PHASES")
                 .is_some()
-                .then(std::time::Instant::now);
+                .then(glrmask_invariant::Instant::now);
             let built = store
                 .liveness_oracle
                 .as_ref()
@@ -6251,7 +6251,7 @@ impl VirtualResidualRuntime {
         if at_body_boundary && store.body_boundary_future_by_completed.is_none() {
             let started = std::env::var_os("GLRMASK_PROFILE_DYNAMIC_PROOF_PHASES")
                 .is_some()
-                .then(std::time::Instant::now);
+                .then(glrmask_invariant::Instant::now);
             let built = store
                 .liveness_oracle
                 .as_ref()
@@ -7472,7 +7472,7 @@ mod tests {
     #[test]
     #[ignore = "manual paired finite-mask construction diagnostic; not whole-engine BUILD acceptance"]
     fn finite_mask_body_row_microbenchmark() {
-        use std::time::Instant;
+        use glrmask_invariant::Instant;
         let body = Expr::Choice(vec![
             Expr::U8Class(U8Set::from_bytes(b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_:/?&%=-")),
             bytes("β".as_bytes()), bytes("猫".as_bytes()), bytes("🙂".as_bytes()), bytes(b"\\n"),

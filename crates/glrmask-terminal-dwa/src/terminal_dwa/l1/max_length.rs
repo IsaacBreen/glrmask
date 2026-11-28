@@ -254,7 +254,7 @@ fn find_state_equivalence_classes_kstep_restricted(
         return Vec::new();
     }
 
-    let t0 = std::time::Instant::now();
+    let t0 = glrmask_invariant::Instant::now();
     let dfa = tokenizer.dfa();
     let num_states = dfa.states.len();
 

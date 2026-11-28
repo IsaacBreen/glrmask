@@ -14,7 +14,7 @@ use crate::ErrorExt as _;
 use crate::test_modes::MaskMode;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::time::Instant;
+use glrmask_invariant::Instant;
 
 use crate::compiler::build_budget::TestBudgetLimit;
 use crate::compiler::terminal_ended_rescue::{

@@ -1,5 +1,62 @@
 #![deny(warnings)]
 
+#[cfg(not(target_arch = "wasm32"))]
+pub use std::time::Instant;
+
+#[cfg(target_arch = "wasm32")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Instant;
+
+#[cfg(target_arch = "wasm32")]
+impl Instant {
+    #[inline]
+    pub fn now() -> Self {
+        Self
+    }
+
+    #[inline]
+    pub fn elapsed(&self) -> std::time::Duration {
+        std::time::Duration::ZERO
+    }
+
+    #[inline]
+    pub fn duration_since(&self, _earlier: Self) -> std::time::Duration {
+        std::time::Duration::ZERO
+    }
+
+    #[inline]
+    pub fn saturating_duration_since(&self, _earlier: Self) -> std::time::Duration {
+        std::time::Duration::ZERO
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+impl std::ops::Sub<Instant> for Instant {
+    type Output = std::time::Duration;
+    #[inline]
+    fn sub(self, _rhs: Instant) -> std::time::Duration {
+        std::time::Duration::ZERO
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+impl std::ops::Add<std::time::Duration> for Instant {
+    type Output = Instant;
+    #[inline]
+    fn add(self, _rhs: std::time::Duration) -> Instant {
+        self
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+impl std::ops::Sub<std::time::Duration> for Instant {
+    type Output = Instant;
+    #[inline]
+    fn sub(self, _rhs: std::time::Duration) -> Instant {
+        self
+    }
+}
+
 #[derive(Debug)]
 struct InternalInvariantViolation {
     message: String,

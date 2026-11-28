@@ -1397,7 +1397,7 @@ fn advance_stacks_profiled_core(
     stack: &ParserGSS,
     token: TerminalID,
 ) -> (ParserGSS, AdvanceProfile) {
-    use std::time::Instant;
+    use glrmask_invariant::Instant;
 
     let total_start = Instant::now();
     let clone_start = Instant::now();
@@ -4390,7 +4390,7 @@ fn advance_deterministically_profiled(
                 } else {
                     profile.n_floor_crossings += 1;
                     profile.n_det_popn_ops += 1;
-                    let floor_cross_start = std::time::Instant::now();
+                    let floor_cross_start = glrmask_invariant::Instant::now();
                     let popped = stack.into_gss_after_popping(rhs_len);
                     let mut shifts = SmallVec::<[FloorCrossShift; 8]>::new();
                     for goto_from in popped.peek_values() {
@@ -4490,7 +4490,7 @@ fn advance_nondeterministically_profiled(
     token: TerminalID,
     profile: &mut AdvanceProfile,
 ) -> ParserGSS {
-    use std::time::Instant;
+    use glrmask_invariant::Instant;
 
     let mut shifted = ParserGSS::empty();
     let mut visited = FrontierRepeatGuard::new(&closure);

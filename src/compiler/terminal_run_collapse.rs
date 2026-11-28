@@ -10,7 +10,7 @@
 //! terminal NWA is then determinized and minimized before parser-DWA composition.
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-use std::time::Instant;
+use glrmask_invariant::Instant;
 
 use crate::automata::weighted::determinize::determinize;
 use crate::automata::weighted::dwa::DWA;

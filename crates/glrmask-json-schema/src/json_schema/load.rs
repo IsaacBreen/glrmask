@@ -242,8 +242,8 @@ pub fn load_document_with_features(
     features: &DocumentFeatures,
 ) -> ImportResult<SchemaDocument> {
     let profile = std::env::var_os("GLRMASK_PROFILE_COMPILE").is_some();
-    let total_started = profile.then(std::time::Instant::now);
-    let definitions_started = profile.then(std::time::Instant::now);
+    let total_started = profile.then(glrmask_invariant::Instant::now);
+    let definitions_started = profile.then(glrmask_invariant::Instant::now);
     let mut definitions = Vec::new();
     if features.has_definitions {
         collect_definitions(root, "#", &mut definitions)?;
@@ -253,7 +253,7 @@ pub fn load_document_with_features(
 
     // JSON-pointer references are materialized below only if named by a $ref.
     // The independent index is needed solely for explicit local id aliases.
-    let aliases_started = profile.then(std::time::Instant::now);
+    let aliases_started = profile.then(glrmask_invariant::Instant::now);
     let mut ref_targets = Vec::new();
     if features.has_local_id_alias {
         collect_local_id_aliases(root, "#", &mut ref_targets)?;
@@ -261,7 +261,7 @@ pub fn load_document_with_features(
     let aliases_ms = aliases_started
         .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
 
-    let refs_started = profile.then(std::time::Instant::now);
+    let refs_started = profile.then(glrmask_invariant::Instant::now);
     for reference in &features.ref_pointers {
         if reference == "#" || !reference.starts_with("#/") {
             continue;
@@ -282,7 +282,7 @@ pub fn load_document_with_features(
     let refs_ms = refs_started
         .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
 
-    let root_started = profile.then(std::time::Instant::now);
+    let root_started = profile.then(glrmask_invariant::Instant::now);
     let loaded_root = load_schema_at(root, "#")?;
     let root_ms = root_started
         .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);

@@ -6541,7 +6541,7 @@ fn dump_pathological_nested_repeat_prepared_terminal() {
             let factored = crate::automata::lexer::compile::factor_regex_expr((**left).clone());
             eprintln!("PATHOLOGICAL_FACTORED_LEFT={factored:#?}");
             if crate::env::var_os("GLRMASK_DUMP_COMPILE").is_some() {
-                let started = std::time::Instant::now();
+                let started = glrmask_invariant::Instant::now();
                 let regex = crate::automata::lexer::compile::build_regex(std::slice::from_ref(&factored));
                 eprintln!(
                     "PATHOLOGICAL_LEFT states={} transitions={} elapsed_ms={:.3}",

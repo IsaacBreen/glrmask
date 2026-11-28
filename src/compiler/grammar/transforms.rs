@@ -1,7 +1,7 @@
 #[cfg(test)]
 use crate::test_modes::MaskMode;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::time::Instant;
+use glrmask_invariant::Instant;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 

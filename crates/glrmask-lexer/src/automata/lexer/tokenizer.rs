@@ -3934,7 +3934,7 @@ pub mod artifact_serde {
     ) -> Result<Tokenizer, String> {
         use rayon::prelude::*;
         let profile = std::env::var_os("GLRMASK_PROFILE_SERIALIZATION").is_some();
-        let huge_started = profile.then(std::time::Instant::now);
+        let huge_started = profile.then(glrmask_invariant::Instant::now);
         if input.len() < HUGE_WIRE_HEADER_LEN || !input.starts_with(HUGE_WIRE_MAGIC) {
             return Err("invalid giant tokenizer header".to_owned());
         }
@@ -4053,7 +4053,7 @@ pub mod artifact_serde {
             read_packed_row_ids(input, &mut pos, state_count, final_width, backed)?;
         let future_row_ids =
             read_packed_row_ids(input, &mut pos, state_count, future_width, backed)?;
-        let meta_validate_started = profile.then(std::time::Instant::now);
+        let meta_validate_started = profile.then(glrmask_invariant::Instant::now);
         let (final_ids_valid, future_ids_valid) = if state_count >= 100_000
             && rayon::current_num_threads() > 1
         {
@@ -4108,7 +4108,7 @@ pub mod artifact_serde {
         let mut expected_state = prefix_state_count as u32;
         let mut segment_expanded = 0usize;
         for _ in 0..segment_count {
-            let segment_started = profile.then(std::time::Instant::now);
+            let segment_started = profile.then(glrmask_invariant::Instant::now);
             let state_offset = take_u32(input, &mut pos)?;
             let segment_state_count = take_u32(input, &mut pos)?;
             let segment_expanded_count = take_u32(input, &mut pos)? as usize;
@@ -4233,7 +4233,7 @@ pub mod artifact_serde {
             // row id, then scanned all of them again for target bounds.
             let mut min_delta = vec![0i32; row_count];
             let mut max_delta = vec![0i32; row_count];
-            let delta_validate_started = profile.then(std::time::Instant::now);
+            let delta_validate_started = profile.then(glrmask_invariant::Instant::now);
             if let Some(delta_bytes) = segment.deltas.backed_le_bytes() {
                 // The section length and row-offset coverage have already been
                 // validated. Walk the fixed-width slab once, resolving the
@@ -4341,7 +4341,7 @@ pub mod artifact_serde {
             if let Some(started) = delta_validate_started {
                 eprintln!("[glrmask/profile][tks3] segment={} delta_extrema_ms={:.3}", state_offset, started.elapsed().as_secs_f64() * 1000.0);
             }
-            let row_validate_started = profile.then(std::time::Instant::now);
+            let row_validate_started = profile.then(glrmask_invariant::Instant::now);
             let validate_local = |local: usize| -> bool {
                 let Some(row) = segment.row_ids.get(local) else {
                     return false;
@@ -4466,7 +4466,7 @@ pub mod artifact_serde {
         backing: Option<(Arc<Vec<u8>>, usize)>,
     ) -> Result<Tokenizer, String> {
         let profile = std::env::var_os("GLRMASK_PROFILE_SERIALIZATION").is_some();
-        let total_started = profile.then(std::time::Instant::now);
+        let total_started = profile.then(glrmask_invariant::Instant::now);
         if input.starts_with(HUGE_WIRE_MAGIC) {
             return from_huge_bytes(input, backing);
         }
@@ -4537,7 +4537,7 @@ pub mod artifact_serde {
         } else {
             (4usize, 4usize)
         };
-        let dfa_alloc_started = profile.then(std::time::Instant::now);
+        let dfa_alloc_started = profile.then(glrmask_invariant::Instant::now);
         if (num_terminals as usize).checked_mul(32).is_none_or(|n| n > input.len().saturating_sub(pos)) {
             return Err("truncated tokenizer terminal groups".into());
         }
@@ -4599,7 +4599,7 @@ pub mod artifact_serde {
                     _ => Err("invalid fast tokenizer id width".to_owned()),
                 }
             };
-        let transitions_started = profile.then(std::time::Instant::now);
+        let transitions_started = profile.then(glrmask_invariant::Instant::now);
         let transition_offsets = read_u32_vec(input, &mut pos, state_count + 1)?;
         if transition_offsets.first().copied() != Some(0)
             || transition_offsets.last().copied() != Some(transition_count as u32)
@@ -4708,7 +4708,7 @@ pub mod artifact_serde {
             .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
 
         if tkf3 {
-            let metadata_started = profile.then(std::time::Instant::now);
+            let metadata_started = profile.then(glrmask_invariant::Instant::now);
             use bincode::Options;
             let metadata: FastPackedMetadataArtifact = bincode::DefaultOptions::new().with_fixint_encoding()
                 .with_limit((input.len() - pos) as u64).deserialize_from(&input[pos..])
@@ -4830,7 +4830,7 @@ pub mod artifact_serde {
             });
         }
 
-        let metadata_wire_started = profile.then(std::time::Instant::now);
+        let metadata_wire_started = profile.then(glrmask_invariant::Instant::now);
         let mut read_state_values =
             |count: usize, width: usize| -> Result<(Vec<u32>, Vec<u32>), String> {
             let offsets = read_u32_vec(input, &mut pos, state_count + 1)?;
@@ -4862,7 +4862,7 @@ pub mod artifact_serde {
         {
             return Err("fast tokenizer terminal id out of range".to_owned());
         }
-        let metadata_build_started = profile.then(std::time::Instant::now);
+        let metadata_build_started = profile.then(glrmask_invariant::Instant::now);
         // Current fast artifacts already carry sparse per-state observation
         // metadata. Keep that information in the runtime's compact metadata
         // sidecar instead of eagerly allocating one full DFAState (including
@@ -5067,7 +5067,7 @@ pub mod compact_artifact_serde {
         use serde::ser::Error as _;
 
         let profile = std::env::var_os("GLRMASK_PROFILE_SERIALIZATION").is_some();
-        let total_started = profile.then(std::time::Instant::now);
+        let total_started = profile.then(glrmask_invariant::Instant::now);
 
         let state_count = tokenizer.dfa.num_states();
         let mut transition_offsets = Vec::with_capacity(state_count + 1);
@@ -5509,7 +5509,7 @@ mod packed_artifact_serde {
         use serde::ser::Error as _;
 
         let profile = std::env::var_os("GLRMASK_PROFILE_SERIALIZATION").is_some();
-        let total_started = profile.then(std::time::Instant::now);
+        let total_started = profile.then(glrmask_invariant::Instant::now);
 
         // Current static artifacts should already have materialized rows, but
         // preserve exact behavior for the uncommon compressed-segment case.
@@ -5522,7 +5522,7 @@ mod packed_artifact_serde {
         };
         let state_count = dfa.num_states();
         if std::env::var_os("GLRMASK_PROFILE_TOKENIZER_RAW").is_some() {
-            let started = std::time::Instant::now();
+            let started = glrmask_invariant::Instant::now();
             let transition_count = dfa
                 .states()
                 .iter()
@@ -5647,8 +5647,8 @@ mod packed_artifact_serde {
         use serde::de::Error as _;
 
         let profile = std::env::var_os("GLRMASK_PROFILE_SERIALIZATION").is_some();
-        let total_started = profile.then(std::time::Instant::now);
-        let artifact_started = profile.then(std::time::Instant::now);
+        let total_started = profile.then(glrmask_invariant::Instant::now);
+        let artifact_started = profile.then(glrmask_invariant::Instant::now);
         let artifact = PackedTokenizerArtifact::deserialize(deserializer)?;
         let artifact_ms = artifact_started.map_or(0.0, |s| s.elapsed().as_secs_f64() * 1000.0);
         let state_count = artifact.state_count as usize;
@@ -5715,7 +5715,7 @@ mod packed_artifact_serde {
             ));
         }
 
-        let transitions_started = profile.then(std::time::Instant::now);
+        let transitions_started = profile.then(glrmask_invariant::Instant::now);
         let mut target_count = 0usize;
         for &byte_row in &artifact.transition_byte_row_ids {
             target_count = target_count
@@ -5759,7 +5759,7 @@ mod packed_artifact_serde {
         }
         let transitions_ms = transitions_started.map_or(0.0, |s| s.elapsed().as_secs_f64() * 1000.0);
 
-        let dfa_started = profile.then(std::time::Instant::now);
+        let dfa_started = profile.then(glrmask_invariant::Instant::now);
         let mut dfa = DFA::new(state_count);
         dfa.ensure_group_capacity(terminal_count);
         for (group, set) in artifact.group_id_to_u8set.into_iter().enumerate() {
@@ -9919,7 +9919,7 @@ impl Tokenizer {
         master_slice_artifacts: &[VirtualResidualMasterSliceArtifact],
     ) -> Result<(), String> {
         let profile_load = std::env::var_os("GLRMASK_PROFILE_DYNAMIC_LOAD").is_some();
-        let total_started = profile_load.then(std::time::Instant::now);
+        let total_started = profile_load.then(glrmask_invariant::Instant::now);
         if metadata.is_empty() {
             return Err("compiled dynamic residual runtime list is empty".to_owned());
         }
@@ -9939,7 +9939,7 @@ impl Tokenizer {
 
         let physical_state_count = self.num_states();
         let start_state = self.start_state();
-        let validate_started = profile_load.then(std::time::Instant::now);
+        let validate_started = profile_load.then(glrmask_invariant::Instant::now);
         let reset_closure = self.epsilon_closure_states(&[start_state]);
         let mut seen_terminals = BTreeSet::new();
         let mut seen_roots = BTreeSet::new();
@@ -9977,7 +9977,7 @@ impl Tokenizer {
         let validate_ms = validate_started
             .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
 
-        let owners_started = profile_load.then(std::time::Instant::now);
+        let owners_started = profile_load.then(glrmask_invariant::Instant::now);
         let allocator = Arc::new(
             VirtualStateAllocator::new(physical_state_count).ok_or_else(|| {
                 "compiled dynamic residual runtime has no virtual state namespace".to_owned()
@@ -9996,9 +9996,9 @@ impl Tokenizer {
             .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
         let mut runtimes = Vec::with_capacity(metadata.len());
         for (runtime_index, entry) in metadata.iter().enumerate() {
-            let runtime_started = profile_load.then(std::time::Instant::now);
+            let runtime_started = profile_load.then(glrmask_invariant::Instant::now);
             let expression = &expressions[entry.terminal as usize];
-            let support_started = profile_load.then(std::time::Instant::now);
+            let support_started = profile_load.then(glrmask_invariant::Instant::now);
             if self.terminal_byte_support(entry.terminal)
                 != Some(super::compile::expr_u8set(expression))
             {
@@ -10018,7 +10018,7 @@ impl Tokenizer {
             let master_slice = master_slice_artifacts.iter().find(|artifact| {
                 artifact.terminal == entry.terminal && artifact.root_state == entry.root_state
             });
-            let oracle_started = profile_load.then(std::time::Instant::now);
+            let oracle_started = profile_load.then(glrmask_invariant::Instant::now);
             let runtime = if let Some(master_slice) = master_slice {
                 let oracle = VirtualResidualRuntime::compact_liveness_oracle_from_master_slice_artifact(
                     master_slice,
@@ -10085,7 +10085,7 @@ impl Tokenizer {
                     "compiled dynamic residual runtime program is invalid".to_owned()
                 })?,
             );
-            let restore_started = profile_load.then(std::time::Instant::now);
+            let restore_started = profile_load.then(glrmask_invariant::Instant::now);
             if let Some(master_slice) = master_slice {
                 runtime.restore_master_slice_artifact(master_slice.clone())?;
             }
@@ -10122,7 +10122,7 @@ impl Tokenizer {
             }
         }
         self.virtual_residuals = runtimes;
-        let invalidate_started = profile_load.then(std::time::Instant::now);
+        let invalidate_started = profile_load.then(glrmask_invariant::Instant::now);
         self.invalidate_derived_caches();
         let invalidate_ms = invalidate_started
             .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
@@ -10167,7 +10167,7 @@ impl Tokenizer {
         precompiled_dynamic_residual_oracles: Option<&[(TerminalID, Vec<u8>)]>,
     ) -> Result<(), String> {
         let load_profile = std::env::var_os("GLRMASK_PROFILE_DYNAMIC_LOAD").is_some();
-        let whole_started = load_profile.then(std::time::Instant::now);
+        let whole_started = load_profile.then(glrmask_invariant::Instant::now);
         self.restore_terminal_exprs_only(exprs)?;
         self.virtual_unit_repeat = None;
         self.virtual_repeat_intersections.clear();
@@ -10195,7 +10195,7 @@ impl Tokenizer {
             BTreeMap::<TerminalID, super::runtime_residual::BoundedCodeIntersectionOracle>::new();
         let mut any_finalizer = BitSet::new(self.num_terminals as usize);
         let mut any_future = BitSet::new(self.num_terminals as usize);
-        let state_scan_started = load_profile.then(std::time::Instant::now);
+        let state_scan_started = load_profile.then(glrmask_invariant::Instant::now);
         if precompiled_static_residual_projections.is_some() {
             for state in 0..physical_state_count {
                 any_finalizer.union_with(self.state_finalizers(state));
@@ -10204,7 +10204,7 @@ impl Tokenizer {
         }
         let state_scan_ms = state_scan_started
             .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
-        let expr_scan_started = load_profile.then(std::time::Instant::now);
+        let expr_scan_started = load_profile.then(glrmask_invariant::Instant::now);
         for (terminal, expression) in expressions.iter().enumerate() {
             let terminal = terminal as TerminalID;
             if super::compile::expression_contains_large_bounded_repeat(expression) {
@@ -10271,7 +10271,7 @@ impl Tokenizer {
         }
 
         let start_state = self.start_state();
-        let root_validation_started = load_profile.then(std::time::Instant::now);
+        let root_validation_started = load_profile.then(glrmask_invariant::Instant::now);
         let reset_closure = self.epsilon_closure_states(&[start_state]);
         let validate_root = |tokenizer: &Self,
                              entry: &VirtualTokenizerRuntimeMetadata|
@@ -10396,11 +10396,11 @@ impl Tokenizer {
             let mut legacy_exact_dead_roots = Vec::<(u32, TerminalID, BitSet)>::new();
             for (runtime_index, entry) in metadata.iter().enumerate() {
                 let runtime_profile = std::env::var_os("GLRMASK_PROFILE_DYNAMIC_LOAD").is_some();
-                let runtime_started = runtime_profile.then(std::time::Instant::now);
+                let runtime_started = runtime_profile.then(glrmask_invariant::Instant::now);
                 let expression = expressions
                     .get(entry.terminal as usize)
                     .ok_or_else(|| "serialized residual terminal is out of range".to_owned())?;
-                let support_started = runtime_profile.then(std::time::Instant::now);
+                let support_started = runtime_profile.then(glrmask_invariant::Instant::now);
                 let expected_support = super::compile::expr_u8set(expression);
                 let support_ms = support_started
                     .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
@@ -10413,7 +10413,7 @@ impl Tokenizer {
                 let runtime_index = u32::try_from(runtime_index).map_err(|_| {
                     "serialized residual runtime count exceeds u32".to_owned()
                 })?;
-                let construct_started = runtime_profile.then(std::time::Instant::now);
+                let construct_started = runtime_profile.then(glrmask_invariant::Instant::now);
                 let runtime = if preserve_residual_oracle_coordinates {
                     if let Some(projections) = precompiled_static_residual_projections {
                         let projection = projections
@@ -11585,8 +11585,8 @@ impl Tokenizer {
             );
         }
         let profile_projection = std::env::var_os("GLRMASK_PROFILE_DYNAMIC_VIRTUAL_RESIDUAL_PROJECTION").is_some();
-        let projection_total_started = std::time::Instant::now();
-        let clone_started = std::time::Instant::now();
+        let projection_total_started = glrmask_invariant::Instant::now();
+        let clone_started = glrmask_invariant::Instant::now();
         let mut mask = self.clone();
         let clone_ms = clone_started.elapsed().as_secs_f64() * 1000.0;
         mask.virtual_unit_repeat = None;
@@ -11647,7 +11647,7 @@ impl Tokenizer {
         // ranges; however the expensive finite DFA construction is identical.
         // Build one exact template per semantic language key, then clone/rebase
         // that template with terminal-local metadata for every runtime.
-        let build_started = std::time::Instant::now();
+        let build_started = glrmask_invariant::Instant::now();
         let mut grouped = Vec::<Vec<(usize, Arc<VirtualResidualRuntime>, Option<usize>)>>::new();
         let mut group_by_key = FxHashMap::default();
         for (index, runtime) in self.virtual_residuals.iter().enumerate() {
@@ -11697,7 +11697,7 @@ impl Tokenizer {
             }
         }
 
-        let append_started = std::time::Instant::now();
+        let append_started = glrmask_invariant::Instant::now();
         let mut projections = vec![None; self.virtual_residuals.len()];
         let mut appended_components_scalar = true;
         for (component, _, _, _) in &built {
@@ -11833,7 +11833,7 @@ impl Tokenizer {
             return Some(());
         }
         let profile = std::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some();
-        let total_started = profile.then(std::time::Instant::now);
+        let total_started = profile.then(glrmask_invariant::Instant::now);
         let physical_component_count = components.len();
         let component_count = components
             .iter()
@@ -11851,7 +11851,7 @@ impl Tokenizer {
         // start state's strict future set changes. Verify that invariant rather
         // than assuming it so arbitrary/debug tokenizers retain the exact full
         // recomputation fallback.
-        let incoming_scan_started = profile.then(std::time::Instant::now);
+        let incoming_scan_started = profile.then(glrmask_invariant::Instant::now);
         let start_has_incoming = self.dfa.states().iter().any(|state| {
             state
                 .transitions
@@ -11868,7 +11868,7 @@ impl Tokenizer {
             .terminal_residual_coordinates
             .as_ref()
             .map(|_| Vec::with_capacity(components.len()));
-        let append_started = profile.then(std::time::Instant::now);
+        let append_started = profile.then(glrmask_invariant::Instant::now);
         for (component, local_root, terminals) in components {
             if terminals.is_empty()
                 || terminals.iter().any(|&terminal| terminal >= self.num_terminals)
@@ -11920,7 +11920,7 @@ impl Tokenizer {
         }
         let append_ms = append_started
             .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
-        let coordinates_started = profile.then(std::time::Instant::now);
+        let coordinates_started = profile.then(glrmask_invariant::Instant::now);
         if let (Some(coordinates), Some(replacements)) = (
             self.terminal_residual_coordinates.as_ref().map(Arc::clone),
             coordinate_replacements.as_deref(),
@@ -11931,7 +11931,7 @@ impl Tokenizer {
         }
         let coordinates_ms = coordinates_started
             .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
-        let futures_started = profile.then(std::time::Instant::now);
+        let futures_started = profile.then(glrmask_invariant::Instant::now);
         let future_mode = if let Some(start_futures) = start_futures {
             self.dfa.set_possible_future_group_ids(start, start_futures);
             "incremental"

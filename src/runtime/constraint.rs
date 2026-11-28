@@ -4002,7 +4002,7 @@ impl Constraint {
 
     pub(crate) fn prepare_dynamic_mask_runtime_artifacts(&self, vocab: &mut DynamicMaskVocab) {
         let profile_runtime_mask = crate::env::var_os("GLRMASK_PROFILE_DYNAMIC_MASK").is_some();
-        let max_token_started = profile_runtime_mask.then(std::time::Instant::now);
+        let max_token_started = profile_runtime_mask.then(glrmask_invariant::Instant::now);
         let max_token_len = self.dynamic_runtime_max_token_byte_len(vocab);
         if let Some(started) = max_token_started {
             eprintln!(
@@ -4011,7 +4011,7 @@ impl Constraint {
                 max_token_len,
             );
         }
-        let projection_started = profile_runtime_mask.then(std::time::Instant::now);
+        let projection_started = profile_runtime_mask.then(glrmask_invariant::Instant::now);
         self.prepare_dynamic_virtual_residual_mask_projection(vocab);
         if max_token_len > 0
             && vocab.mask_projection_tokenizer().is_none()
@@ -4042,7 +4042,7 @@ impl Constraint {
         // A finite projection whose only epsilon structure is its reset
         // dispatcher executes directly over raw scalar component rows. The
         // 0x8000 bound is the Flat16 representation boundary.
-        let scalar_started = profile_runtime_mask.then(std::time::Instant::now);
+        let scalar_started = profile_runtime_mask.then(glrmask_invariant::Instant::now);
         let scalar_dispatch = mask_execution_source.has_scalar_deterministic_dispatch();
         if let Some(started) = scalar_started {
             eprintln!(
@@ -4058,7 +4058,7 @@ impl Constraint {
         {
             let _ = vocab.prepare_mask_execution(&self.tokenizer, max_token_len);
         }
-        let full_walk_started = profile_runtime_mask.then(std::time::Instant::now);
+        let full_walk_started = profile_runtime_mask.then(glrmask_invariant::Instant::now);
         vocab.prepare_full_walk_fast_transitions(&self.tokenizer);
         if let Some(started) = full_walk_started {
             eprintln!(
@@ -4066,7 +4066,7 @@ impl Constraint {
                 started.elapsed().as_secs_f64() * 1e3,
             );
         }
-        let master_slice_started = profile_runtime_mask.then(std::time::Instant::now);
+        let master_slice_started = profile_runtime_mask.then(glrmask_invariant::Instant::now);
         let max_safe_chars = u32::from(vocab.llg_master_max_safe_chars());
         for &slice_id in &[0u32, 3u32] {
             if let Some(slice) = vocab.llg_slice_by_cache_id(slice_id) {
@@ -4108,9 +4108,9 @@ impl Constraint {
         }
         self.lazy_dynamic_mask_vocab.get_or_init(|| {
             let profile_runtime_mask = crate::env::var_os("GLRMASK_PROFILE_DYNAMIC_MASK").is_some();
-            let total_started = profile_runtime_mask.then(std::time::Instant::now);
+            let total_started = profile_runtime_mask.then(glrmask_invariant::Instant::now);
             let mut vocab = self.dynamic_mask_vocab.clone();
-            let materialize_started = profile_runtime_mask.then(std::time::Instant::now);
+            let materialize_started = profile_runtime_mask.then(glrmask_invariant::Instant::now);
             let _ = vocab.materialize_pending_source();
             if !vocab.is_initialized() {
                 vocab = self.build_dynamic_mask_vocab();
@@ -4124,7 +4124,7 @@ impl Constraint {
             // A loaded/static fallback may have had only the compact vocab
             // source serialized. Rebuild vocabulary-only slice metadata before
             // any lazy lexer quotient tries to consume those proof languages.
-            let slice_started = profile_runtime_mask.then(std::time::Instant::now);
+            let slice_started = profile_runtime_mask.then(glrmask_invariant::Instant::now);
             // Recursive masking uses scoped leaf lexers, not this transitional
             // outer tokenizer. Its source-only projection/slice proofs cannot
             // be used by the provider and must not be built on its first mask.
@@ -4138,7 +4138,7 @@ impl Constraint {
                     started.elapsed().as_secs_f64() * 1e3,
                 );
             }
-            let runtime_started = profile_runtime_mask.then(std::time::Instant::now);
+            let runtime_started = profile_runtime_mask.then(glrmask_invariant::Instant::now);
             if !recursive_provider {
                 self.prepare_dynamic_mask_runtime_artifacts(&mut vocab);
             }
@@ -4172,8 +4172,8 @@ impl Constraint {
     fn build_dynamic_mask_vocab(&self) -> DynamicMaskVocab {
         let profile = crate::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
             || crate::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some();
-        let total_started_at = profile.then(std::time::Instant::now);
-        let collect_started_at = profile.then(std::time::Instant::now);
+        let total_started_at = profile.then(glrmask_invariant::Instant::now);
+        let collect_started_at = profile.then(glrmask_invariant::Instant::now);
         // `token_bytes` is id-sorted. Runtime traversal needs byte-sorted,
         // duplicate-collapsed leaves instead. Borrow the source byte slices
         // until trie construction is complete: this avoids cloning every token
@@ -4181,7 +4181,7 @@ impl Constraint {
         let mut sorted_tokens = self.token_bytes_iter().collect::<Vec<_>>();
         let collect_ms = collect_started_at
             .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
-        let sort_started_at = profile.then(std::time::Instant::now);
+        let sort_started_at = profile.then(glrmask_invariant::Instant::now);
         let sort_tokens = |left: &(u32, &[u8]), right: &(u32, &[u8])| {
             left.1.cmp(right.1).then_with(|| left.0.cmp(&right.0))
         };
@@ -4193,7 +4193,7 @@ impl Constraint {
 
         let sort_ms = sort_started_at
             .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
-        let aliases_started_at = profile.then(std::time::Instant::now);
+        let aliases_started_at = profile.then(glrmask_invariant::Instant::now);
         // Match the compiler's OrderedVocab coordinate system exactly: trie
         // token ids are dense byte-order ids, and each id maps back to one or
         // more original model token ids. Using an original token id as the trie
@@ -4228,7 +4228,7 @@ impl Constraint {
 
         let aliases_ms = aliases_started_at
             .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
-        let trie_started_at = profile.then(std::time::Instant::now);
+        let trie_started_at = profile.then(glrmask_invariant::Instant::now);
         // The runtime trie remains one flat radix-trie arena, but construction
         // inserts one zero-byte structural child per character-type vocabulary
         // partition. This deliberately separates lexically different token
@@ -4821,7 +4821,7 @@ impl Constraint {
         .and_then(|value| value.trim().parse::<u32>().ok())
         .unwrap_or(8_192);
         if crate::env::var_os("GLRMASK_PROFILE_DYNAMIC_PROJECTION_CANDIDATES").is_some() {
-            let started = std::time::Instant::now();
+            let started = glrmask_invariant::Instant::now();
             let mut parser_rows_by_terminal = vec![0usize; self.parser_terminal_count() as usize];
             for row in (0..self.parser_symbol_count()).filter_map(|top| self.parser_advance_row(top)) {
                 for terminal in row.iter() {
@@ -6091,7 +6091,7 @@ impl Constraint {
                     .and_then(|value| value.trim().parse::<u8>().ok())
                     .filter(|&value| value > 0)
                     .unwrap_or(64);
-                let started = std::time::Instant::now();
+                let started = glrmask_invariant::Instant::now();
                 let classes = projection_tokenizer
                     .bounded_terminal_future_partition(terminal, horizon);
                 let class_count = classes.iter().copied().max().unwrap_or(0) as usize + 1;
@@ -6252,7 +6252,7 @@ impl Constraint {
                     continue;
                 };
 
-                let started = std::time::Instant::now();
+                let started = glrmask_invariant::Instant::now();
                 let mut fusions = Vec::<(u32, u32)>::new();
                 let mut all_suffix_entries = Vec::<(usize, &[u8])>::new();
                 let mut common_match_state = None::<u32>;
@@ -6445,7 +6445,7 @@ impl Constraint {
                     continue;
                 }
 
-                let started = std::time::Instant::now();
+                let started = glrmask_invariant::Instant::now();
                 let mut root_live_tokens = Vec::<u32>::new();
                 let mut exact_end_tokens = Vec::<u32>::new();
                 let mut unknown_tokens = Vec::<u32>::new();
@@ -7157,7 +7157,7 @@ impl Constraint {
                     continue;
                 };
 
-                let started = std::time::Instant::now();
+                let started = glrmask_invariant::Instant::now();
                 let mut residual_by_terminal = BTreeMap::<TerminalID, Vec<u32>>::new();
                 let mut exact_by_terminal = BTreeMap::<TerminalID, Vec<u32>>::new();
                 let mut children_by_terminal =
@@ -7517,7 +7517,7 @@ impl Constraint {
         let results = families
             .into_par_iter()
             .map(|(terminal, indices)| {
-                let started = profile.then(std::time::Instant::now);
+                let started = profile.then(glrmask_invariant::Instant::now);
                 let classes = tokenizer.bounded_terminal_future_partition(terminal, 64);
                 let mut projection_by_class = FxHashMap::<u32, u32>::default();
                 for index in indices {
@@ -7767,7 +7767,7 @@ impl Constraint {
         candidates
             .into_par_iter()
             .filter_map(|terminal| {
-                let started = std::time::Instant::now();
+                let started = glrmask_invariant::Instant::now();
                 let has_alias = |classes: &[u32]| {
                     let mut seen = BTreeSet::<u32>::new();
                     classes
@@ -7923,12 +7923,12 @@ impl Constraint {
         }
         let profile = crate::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
             || crate::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some();
-        let total_started_at = profile.then(std::time::Instant::now);
+        let total_started_at = profile.then(glrmask_invariant::Instant::now);
         // `terminal_live_states` is a legacy/static derived cache. Dynamic mask
         // and commit paths do not consume it, so rebuilding it here only adds
         // dynamic compile/load latency and allocations.
         self.terminal_live_states.clear();
-        let started_at = profile.then(std::time::Instant::now);
+        let started_at = profile.then(glrmask_invariant::Instant::now);
         if !self.has_template_parser() && self.table.guarded_shift_index.len() != self.parser_symbol_count() as usize {
             if self.table.has_guarded_stack_shifts() {
                 self.table.rebuild_guarded_shift_index();
@@ -7944,7 +7944,7 @@ impl Constraint {
             && self.parser_symbol_count() <= 32
             && !self.uses_sparse_direct_regular_runtime();
         let build_vocab = || {
-            let started_at = profile.then(std::time::Instant::now);
+            let started_at = profile.then(glrmask_invariant::Instant::now);
             if !dynamic_mask_vocab.is_initialized() {
                 let _ = dynamic_mask_vocab.materialize_pending_source();
             }
@@ -7958,14 +7958,14 @@ impl Constraint {
             (dynamic_mask_vocab, elapsed)
         };
         let build_fast = || {
-            let started_at = profile.then(std::time::Instant::now);
+            let started_at = profile.then(glrmask_invariant::Instant::now);
             let transitions = self.compute_tokenizer_fast_transitions();
             let elapsed = started_at
                 .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
             (transitions, elapsed)
         };
         let build_support = || {
-            let started_at = profile.then(std::time::Instant::now);
+            let started_at = profile.then(glrmask_invariant::Instant::now);
             let support = if self.uses_sparse_direct_regular_runtime() {
                 self.direct_regular_automaton
                     .as_ref()
@@ -7993,7 +7993,7 @@ impl Constraint {
         dynamic_mask_vocab.set_direct_regular_terminal_support(
             direct_regular_terminal_support,
         );
-        let slice_leftovers_started_at = profile.then(std::time::Instant::now);
+        let slice_leftovers_started_at = profile.then(glrmask_invariant::Instant::now);
         let recursive_provider = self.uses_compact_segmented_parser_runtime();
         if !recursive_provider {
             self.prepare_llg_slice_leftovers(&mut dynamic_mask_vocab);
@@ -8024,7 +8024,7 @@ impl Constraint {
                 .unwrap_or(3_000)
         });
         if eager_containment_quotients {
-            let started = std::time::Instant::now();
+            let started = glrmask_invariant::Instant::now();
             let force_partition_provers =
                 crate::env::var_os("GLRMASK_EXPERIMENT_PREPARED_PARTITION_PROVERS").is_some();
             if force_partition_provers {
@@ -8053,7 +8053,7 @@ impl Constraint {
             let prepare_master = o2_prepared_master
                 || crate::env::var_os("GLRMASK_EXPERIMENT_PREPARED_MASTER_PROVERS").is_some();
             if prepare_master {
-                let proof_started = std::time::Instant::now();
+                let proof_started = glrmask_invariant::Instant::now();
                 let force_master =
                     crate::env::var_os("GLRMASK_EXPERIMENT_PREPARED_MASTER_PROVERS").is_some();
                 let (entries, product_pairs) = if restored_complete_master && !force_master {
@@ -8105,7 +8105,7 @@ impl Constraint {
             dynamic_mask_vocab.has_dense_mask_tokenizer_projection();
         let terminal_observation_enabled =
             self.dynamic_terminal_observation_classes_enabled(&dynamic_mask_vocab);
-        let terminal_observation_started_at = profile.then(std::time::Instant::now);
+        let terminal_observation_started_at = profile.then(glrmask_invariant::Instant::now);
         let terminal_observation_classes = if !terminal_observation_enabled {
             Vec::new()
         } else if has_dense_mask_projection
@@ -8118,7 +8118,7 @@ impl Constraint {
         dynamic_mask_vocab.set_terminal_observation_classes(terminal_observation_classes);
         let terminal_observation_ms = terminal_observation_started_at
             .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
-        let hot_frontier_started_at = profile.then(std::time::Instant::now);
+        let hot_frontier_started_at = profile.then(glrmask_invariant::Instant::now);
         self.direct_regular_dynamic_hot_frontiers = self
             .compute_direct_regular_dynamic_hot_frontiers(
                 dynamic_mask_vocab.direct_regular_terminal_support(),
@@ -9403,7 +9403,7 @@ impl Constraint {
         let skip_load_sliding_dense_caches = self.packed_parser_dwa.is_some()
             && crate::env::var_os("GLRMASK_SKIP_LOAD_SLIDING_DENSE_CACHES").is_some();
         self.word_group_buf_masks = Vec::new();
-        let block_started_at = profile.then(std::time::Instant::now);
+        let block_started_at = profile.then(glrmask_invariant::Instant::now);
         let skip_small_group_caches = crate::env::var("GLRMASK_SKIP_SMALL_GROUP_MASK_CACHES")
             .map(|value| {
                 let value = value.trim();
@@ -9419,7 +9419,7 @@ impl Constraint {
                 (groups, total_entries, max_entries)
             });
         let build_word_blocks = || {
-            let started = profile.then(std::time::Instant::now);
+            let started = profile.then(glrmask_invariant::Instant::now);
             let reused = prebuilt_word_blocks.is_some();
             let result = prebuilt_word_blocks
                 .unwrap_or_else(|| self.compute_token_block_sparse_masks(64));
@@ -9431,7 +9431,7 @@ impl Constraint {
             (result, ms)
         };
         let build_quad_blocks = || {
-            let started = profile.then(std::time::Instant::now);
+            let started = profile.then(glrmask_invariant::Instant::now);
             let result = if skip_small_group_caches {
                 (Vec::new(), 0, 0)
             } else {
@@ -9441,7 +9441,7 @@ impl Constraint {
             (result, ms)
         };
         let build_byte_blocks = || {
-            let started = profile.then(std::time::Instant::now);
+            let started = profile.then(glrmask_invariant::Instant::now);
             let result = if skip_small_group_caches {
                 (Vec::new(), 0, 0)
             } else {
@@ -9510,9 +9510,9 @@ impl Constraint {
         self.word_group_sparse_total_entries = word_group_sparse_total_entries;
         self.word_group_sparse_max_entries = word_group_sparse_max_entries;
         let block_ms = block_started_at.map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
-        let derived_started_at = profile.then(std::time::Instant::now);
+        let derived_started_at = profile.then(glrmask_invariant::Instant::now);
         let build_sliding = |len: usize| {
-            let started = profile.then(std::time::Instant::now);
+            let started = profile.then(glrmask_invariant::Instant::now);
             let result = if skip_load_dense_group_caches || skip_load_sliding_dense_caches {
                 DenseBufMaskRows::default()
             } else {
@@ -9549,13 +9549,13 @@ impl Constraint {
         self.super_word_group_buf_masks = super_word_group_buf_masks;
         self.mega_word_group_buf_masks = mega_word_group_buf_masks;
         self.giga_word_group_buf_masks = giga_word_group_buf_masks;
-        let derived_piece_started_at = profile.then(std::time::Instant::now);
+        let derived_piece_started_at = profile.then(glrmask_invariant::Instant::now);
         self.all_tokens_buf_mask = self.compute_all_tokens_buf_mask();
         let all_tokens_ms = derived_piece_started_at.map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
-        let derived_piece_started_at = profile.then(std::time::Instant::now);
+        let derived_piece_started_at = profile.then(glrmask_invariant::Instant::now);
         self.heavy_token_dense_masks = self.compute_heavy_token_dense_masks();
         let heavy_ms = derived_piece_started_at.map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
-        let derived_piece_started_at = profile.then(std::time::Instant::now);
+        let derived_piece_started_at = profile.then(glrmask_invariant::Instant::now);
         let flat_ready = self.internal_token_buf_offsets.len()
             == self.internal_token_count().saturating_add(1)
             && self
@@ -9574,7 +9574,7 @@ impl Constraint {
             derived_piece_started_at
                 .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0)
         };
-        let derived_piece_started_at = profile.then(std::time::Instant::now);
+        let derived_piece_started_at = profile.then(glrmask_invariant::Instant::now);
         self.total_internal_buf_cost = Self::compute_total_internal_buf_cost(
             &self.internal_token_buf_offsets,
             &self.heavy_token_dense_masks,
@@ -9890,8 +9890,8 @@ impl Constraint {
         if !self.has_template_parser() { self.table.rebuild_unconditional_advance_rows(); }
         let profile = crate::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
             || crate::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some();
-        let total_started_at = profile.then(std::time::Instant::now);
-        let terminal_live_started_at = profile.then(std::time::Instant::now);
+        let total_started_at = profile.then(glrmask_invariant::Instant::now);
+        let terminal_live_started_at = profile.then(glrmask_invariant::Instant::now);
         if self.terminal_live_states.len() != self.tokenizer.num_terminals() as usize {
             self.terminal_live_states = self.compute_terminal_live_states();
         }
@@ -9903,7 +9903,7 @@ impl Constraint {
         .is_some()
             || crate::env::var_os("GLRMASK_PREPARE_COMPOSITION_CACHE").is_some();
         if prepare_composition_cache {
-            let reset_started_at = profile.then(std::time::Instant::now);
+            let reset_started_at = profile.then(glrmask_invariant::Instant::now);
             self.ensure_composition_reset_tokens_by_terminal();
             if profile {
                 let token_pairs = self
@@ -9922,7 +9922,7 @@ impl Constraint {
                 );
             }
         }
-        let scoped_ignore_started_at = profile.then(std::time::Instant::now);
+        let scoped_ignore_started_at = profile.then(glrmask_invariant::Instant::now);
         self.rebuild_scoped_ignore_runtime_tokens();
         let scoped_ignore_ms = scoped_ignore_started_at
             .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
@@ -9955,7 +9955,7 @@ impl Constraint {
                 .set_direct_regular_terminal_support(support);
         }
 
-        let wide_frontier_started_at = profile.then(std::time::Instant::now);
+        let wide_frontier_started_at = profile.then(glrmask_invariant::Instant::now);
         self.direct_regular_wide_frontier_acceptance =
             self.compute_direct_regular_wide_frontier_acceptance();
         self.direct_regular_parser_state_acceptance =
@@ -9979,7 +9979,7 @@ impl Constraint {
             && self.dynamic_mask_vocab.mask_projection_tokenizer().is_none()
         {
             let max_token_len = self.max_token_byte_len();
-            let projection_started_at = profile.then(std::time::Instant::now);
+            let projection_started_at = profile.then(glrmask_invariant::Instant::now);
             if let Some((mask_tokenizer, projections)) =
                 self.tokenizer.virtual_residuals_mask_tokenizer(max_token_len)
             {
@@ -10002,7 +10002,7 @@ impl Constraint {
         // is not serialized, and the exact epsilon-NFA path remains available
         // anywhere a dynamic full walk is explicitly requested. DynamicConstraint
         // prepares its own execution coordinate in rebuild_dynamic_runtime_caches().
-        let guarded_shift_started_at = profile.then(std::time::Instant::now);
+        let guarded_shift_started_at = profile.then(glrmask_invariant::Instant::now);
         if !self.has_template_parser() && self.table.guarded_shift_index.len() != self.parser_symbol_count() as usize {
             if self.table.num_rules == 0 {
                 self.table.guarded_shift_index =
@@ -10013,7 +10013,7 @@ impl Constraint {
         }
         let guarded_index_ms = guarded_shift_started_at
             .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
-        let state_relation_started_at = profile.then(std::time::Instant::now);
+        let state_relation_started_at = profile.then(glrmask_invariant::Instant::now);
         let state_count = if self.tokenizer.has_virtual_residual_runtime() {
             self.dynamic_mask_vocab
                 .mask_projection_tokenizer()
@@ -10043,7 +10043,7 @@ impl Constraint {
         self.rebuild_runtime_product_state_lookup();
         let state_relation_ms = state_relation_started_at
             .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
-        let fast_template_started_at = profile.then(std::time::Instant::now);
+        let fast_template_started_at = profile.then(glrmask_invariant::Instant::now);
         // The template loader may hand back the exact indices it just built
         // from this constraint's validated immutable program. Keep those
         // objects instead of constructing and discarding a second copy.
@@ -10101,7 +10101,7 @@ impl Constraint {
                 std::mem::take(&mut self.direct_sparse_weight_token_sets),
             )
         });
-        let primary_started_at = profile.then(std::time::Instant::now);
+        let primary_started_at = profile.then(glrmask_invariant::Instant::now);
         let mut prebuilt_tokenizer_fast_transitions =
             (self.tokenizer_fast_transitions.len() == self.tokenizer.num_states() as usize)
                 .then(|| std::mem::take(&mut self.tokenizer_fast_transitions));
@@ -10117,7 +10117,7 @@ impl Constraint {
             prebuilt_weight_caches,
             prebuilt_weight_sparse_ms,
         ) = if rayon::current_num_threads() == 1 {
-            let started = profile.then(std::time::Instant::now);
+            let started = profile.then(glrmask_invariant::Instant::now);
             let reused_internal_token_buf_masks = prebuilt_internal_token_buf_masks.is_some()
                 || flat_internal_token_buf_masks_prebuilt;
             let internal_token_buf_masks = prebuilt_internal_token_buf_masks.take().unwrap_or_else(|| {
@@ -10132,7 +10132,7 @@ impl Constraint {
             } else {
                 started.map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0)
             };
-            let started = profile.then(std::time::Instant::now);
+            let started = profile.then(glrmask_invariant::Instant::now);
             let parser_dense_prebuilt = prebuilt_parser_dense_masks.take();
             let (dense_masks, prebuilt_weight_caches, prebuilt_weight_sparse_ms, dense_token_masks_ms) =
                 if let Some(dense_masks) = parser_dense_prebuilt {
@@ -10146,7 +10146,7 @@ impl Constraint {
                     );
                     let prebuilt_weight_sparse_ms = started
                         .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
-                    let dense_started = profile.then(std::time::Instant::now);
+                    let dense_started = profile.then(glrmask_invariant::Instant::now);
                     let dense_masks = self.compute_dense_token_masks_excluding_direct_final(
                         &prebuilt_weight_caches.eligible,
                         weight_token_sets,
@@ -10160,7 +10160,7 @@ impl Constraint {
                         dense_token_masks_ms,
                     )
                 };
-            let started = profile.then(std::time::Instant::now);
+            let started = profile.then(glrmask_invariant::Instant::now);
             let reused_tokenizer_fast_transitions = prebuilt_tokenizer_fast_transitions.is_some();
             let tokenizer_fast_transitions = prebuilt_tokenizer_fast_transitions
                 .take()
@@ -10170,7 +10170,7 @@ impl Constraint {
             } else {
                 started.map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0)
             };
-            let started = profile.then(std::time::Instant::now);
+            let started = profile.then(glrmask_invariant::Instant::now);
             let reused_parser_fast_transitions = prebuilt_parser_fast_transitions.is_some();
             let fast_transitions = prebuilt_parser_fast_transitions
                 .take()
@@ -10199,7 +10199,7 @@ impl Constraint {
             ) = rayon::join(
                 || {
                     let build_tokenizer_fast_transitions = || {
-                        let started = profile.then(std::time::Instant::now);
+                        let started = profile.then(glrmask_invariant::Instant::now);
                         if let Some(prebuilt) = prebuilt_tokenizer_fast_transitions.take() {
                             return (prebuilt, 0.0);
                         }
@@ -10209,7 +10209,7 @@ impl Constraint {
                         (result, ms)
                     };
                     let build_dwa_fast_transitions = || {
-                        let started = profile.then(std::time::Instant::now);
+                        let started = profile.then(glrmask_invariant::Instant::now);
                         let reused = prebuilt_parser_fast_transitions.is_some();
                         let result = prebuilt_parser_fast_transitions
                             .take()
@@ -10224,7 +10224,7 @@ impl Constraint {
                     rayon::join(build_tokenizer_fast_transitions, build_dwa_fast_transitions)
                 },
                 || {
-                    let started = profile.then(std::time::Instant::now);
+                    let started = profile.then(glrmask_invariant::Instant::now);
                     let reused_internal_token_buf_masks = prebuilt_internal_token_buf_masks.is_some()
                         || flat_internal_token_buf_masks_prebuilt;
                     let internal_token_buf_masks = prebuilt_internal_token_buf_masks.take().unwrap_or_else(|| {
@@ -10241,7 +10241,7 @@ impl Constraint {
                             started.elapsed().as_secs_f64() * 1000.0
                         })
                     };
-                    let started = profile.then(std::time::Instant::now);
+                    let started = profile.then(glrmask_invariant::Instant::now);
                     let (dense_masks, prebuilt_weight_caches, prebuilt_weight_sparse_ms, dense_token_masks_ms) =
                         if let Some(dense_masks) = prebuilt_parser_dense_masks.take() {
                             (dense_masks, DirectSparseWeightBufCaches::default(), 0.0, 0.0)
@@ -10254,7 +10254,7 @@ impl Constraint {
                             );
                             let prebuilt_weight_sparse_ms = started
                                 .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
-                            let dense_started = profile.then(std::time::Instant::now);
+                            let dense_started = profile.then(glrmask_invariant::Instant::now);
                             let dense_masks = self.compute_dense_token_masks_excluding_direct_final(
                                 &prebuilt_weight_caches.eligible,
                                 weight_token_sets,
@@ -10334,8 +10334,8 @@ impl Constraint {
             .map(|summary| Arc::clone(&summary.acceptance_parts))
             .collect::<Vec<_>>();
         let dense_cache = &self.weight_token_dense_masks;
-        let direct_wide_dense_started_at = profile.then(std::time::Instant::now);
-        let direct_parser_dense_started_at = profile.then(std::time::Instant::now);
+        let direct_wide_dense_started_at = profile.then(glrmask_invariant::Instant::now);
+        let direct_parser_dense_started_at = profile.then(glrmask_invariant::Instant::now);
         let build_wide = || {
             Self::materialize_direct_regular_acceptance_rows(
                 &wide_parts,
@@ -10379,7 +10379,7 @@ impl Constraint {
         {
             summary.dense_by_tsid = dense;
         }
-        let derived_piece_started_at = profile.then(std::time::Instant::now);
+        let derived_piece_started_at = profile.then(glrmask_invariant::Instant::now);
         let (
             weight_token_buf_masks,
             weight_token_sparse_buf_masks,
@@ -10404,7 +10404,7 @@ impl Constraint {
         self.rebuild_packed_final_mask_cache();
         self.dwa_fast_transitions = fast_transitions;
         self.parser_runtime_caches_prebuilt = true;
-        let indexed_dag_dense_started_at = profile.then(std::time::Instant::now);
+        let indexed_dag_dense_started_at = profile.then(glrmask_invariant::Instant::now);
         let (indexed_dag_dense_transitions, indexed_dag_dense_finals) =
             self.compute_indexed_dag_dense_tables();
         self.indexed_dag_dense_transitions = indexed_dag_dense_transitions;
@@ -10426,7 +10426,7 @@ impl Constraint {
         }
         self.fast_template_dfas_by_terminal = fast_template_dfas_by_terminal;
         self.tokenizer_fast_transitions = tokenizer_fast_transitions;
-        let seed_started_at = profile.then(std::time::Instant::now);
+        let seed_started_at = profile.then(glrmask_invariant::Instant::now);
         let seed_dense_prebuilt = self.seed_universe_dense.len() == self.internal_token_dense_words
             && self
                 .seed_terminal_dense
@@ -10444,14 +10444,14 @@ impl Constraint {
         // reads this constraint-level cache. Materialize it during compile/load
         // finalization rather than charging its one-time allocations to the
         // first decoding commit.
-        let tokenizer_closures_started_at = profile.then(std::time::Instant::now);
+        let tokenizer_closures_started_at = profile.then(glrmask_invariant::Instant::now);
         if !self.tokenizer.has_packed_runtime_metadata() {
             let _ = self.tokenizer.all_singleton_epsilon_closures();
         }
         self.prepare_commit_reset_frontier();
         let tokenizer_closures_ms = tokenizer_closures_started_at
             .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
-        let initial_commit_prime_started_at = profile.then(std::time::Instant::now);
+        let initial_commit_prime_started_at = profile.then(glrmask_invariant::Instant::now);
         // Freshly compiled constraints may still choose to pay this one-time
         // warm-up before decoding starts. A current-format disk load already
         // has an explicit latency target, and warming an otherwise lazy cache
@@ -11274,7 +11274,7 @@ impl Constraint {
             };
         }
         let profile = crate::env::var_os("GLRMASK_PROFILE_COMPILE").is_some();
-        let total_started = profile.then(std::time::Instant::now);
+        let total_started = profile.then(glrmask_invariant::Instant::now);
         #[derive(Default)]
         struct InventoryBatch {
             final_sets: FxHashMap<usize, Arc<RangeSetBlaze<u32>>>,
@@ -11373,7 +11373,7 @@ impl Constraint {
                 .saturating_add(self.parser_top_accept_parts.len())
                 .saturating_add(self.direct_regular_l1_complete_by_terminal.len()),
         );
-        let top_started = profile.then(std::time::Instant::now);
+        let top_started = profile.then(glrmask_invariant::Instant::now);
         for final_weight in self.parser_top_accept.values() {
             if final_weight.is_full() || final_weight.is_empty() {
                 continue;
@@ -11391,7 +11391,7 @@ impl Constraint {
         }
         let top_ms = top_started.map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
 
-        let parts_started = profile.then(std::time::Instant::now);
+        let parts_started = profile.then(glrmask_invariant::Instant::now);
         for final_weight in self.parser_top_accept_parts.values().flatten() {
             if final_weight.is_full() || final_weight.is_empty() {
                 continue;
@@ -11409,7 +11409,7 @@ impl Constraint {
         }
         let parts_ms = parts_started.map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
 
-        let direct_started = profile.then(std::time::Instant::now);
+        let direct_started = profile.then(glrmask_invariant::Instant::now);
         for final_weight in self.direct_regular_l1_complete_by_terminal.values() {
             if final_weight.is_full() || final_weight.is_empty() {
                 continue;
@@ -11465,7 +11465,7 @@ impl Constraint {
             return DirectSparseWeightBufCaches::default();
         }
         let profile = crate::env::var_os("GLRMASK_PROFILE_COMPILE").is_some();
-        let total_started = profile.then(std::time::Instant::now);
+        let total_started = profile.then(glrmask_invariant::Instant::now);
         let buf_words = self.body_mask_len();
         let direct_sparse = buf_words != 0
             && buf_words <= u16::MAX as usize
@@ -11473,7 +11473,7 @@ impl Constraint {
             && self.final_mask_mapping.internal_len() == 0;
         let direct_token_limit = ((buf_words / 2).min(2048)) as u64;
         let direct_work_limit = direct_token_limit;
-        let prefix_started = profile.then(std::time::Instant::now);
+        let prefix_started = profile.then(glrmask_invariant::Instant::now);
         // Finalization may have moved resident rows out of self or only just
         // computed them. Price replay against those prepared output fragments,
         // rather than an empty/stale resident cache that would price it at zero.
@@ -11488,7 +11488,7 @@ impl Constraint {
             && work_prefix.len() == self.internal_token_count().saturating_add(1);
         let prefix_ms = prefix_started
             .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
-        let classify_started = profile.then(std::time::Instant::now);
+        let classify_started = profile.then(glrmask_invariant::Instant::now);
 
         #[derive(Default)]
         struct SparseBatch {
@@ -12165,7 +12165,7 @@ impl Constraint {
         inventory: WeightTokenSetInventory,
     ) -> (usize, DenseWeightMaskCache) {
         let profile = crate::env::var_os("GLRMASK_PROFILE_COMPILE").is_some();
-        let total_started = profile.then(std::time::Instant::now);
+        let total_started = profile.then(glrmask_invariant::Instant::now);
         let internal_token_dense_words = self.internal_token_count().div_ceil(64);
         if internal_token_dense_words == 0 {
             return (0, DenseWeightMaskCache::default());
@@ -12174,7 +12174,7 @@ impl Constraint {
             return (internal_token_dense_words, DenseWeightMaskCache::default());
         }
 
-        let classify_started = profile.then(std::time::Instant::now);
+        let classify_started = profile.then(glrmask_invariant::Instant::now);
         let WeightTokenSetInventory {
             final_sets,
             transition_sets: mut unique_sets,
@@ -12210,7 +12210,7 @@ impl Constraint {
         });
         let classify_ms = classify_started
             .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
-        let build_started = profile.then(std::time::Instant::now);
+        let build_started = profile.then(glrmask_invariant::Instant::now);
         let dense_set_count = unique_sets.len();
         let build = |(key, token_set): (usize, Arc<RangeSetBlaze<u32>>)| {
             (
@@ -12249,7 +12249,7 @@ impl Constraint {
         }
 
         let profile = crate::env::var_os("GLRMASK_PROFILE_COMPILE").is_some();
-        let started = profile.then(std::time::Instant::now);
+        let started = profile.then(glrmask_invariant::Instant::now);
         let min_word_spans = Self::DENSE_WEIGHT_PRECOMPUTE_MIN_WORD_SPANS.max(
             self.internal_token_dense_words
                 .saturating_mul(Self::PACKED_DWA_DENSE_MIN_SCAN_MULTIPLIER),
@@ -15187,7 +15187,7 @@ mod boundary_token_trie_tests {
         vocab.prepare_for_compile();
         for (index, schema) in schemas.iter().enumerate() {
             let source = serde_json::to_string(schema).unwrap();
-            let started = std::time::Instant::now();
+            let started = glrmask_invariant::Instant::now();
             let mut constraint = match Grammar::from_json_schema(&source).unwrap().compile_with_build_options(
                 &vocab,
                 BuildOptions::default().optimization(InternalMaskStrategy::ParserDwa),
@@ -15202,10 +15202,10 @@ mod boundary_token_trie_tests {
             let _ = constraint.late_bind_vocab.set(vocab.clone());
             constraint.materialize_composition_link_metadata_for_compilation().unwrap();
             let relevant = constraint.boundary_relevant_terminals();
-            let started = std::time::Instant::now();
+            let started = glrmask_invariant::Instant::now();
             let scan = constraint.boundary_token_candidates_from_scan(&relevant);
             let scan_ms = started.elapsed().as_secs_f64() * 1000.0;
-            let started = std::time::Instant::now();
+            let started = glrmask_invariant::Instant::now();
             let trie = constraint.boundary_token_candidates_from_trie(&relevant);
             let trie_ms = started.elapsed().as_secs_f64() * 1000.0;
             assert_eq!(scan, trie, "schema {index}: candidate mismatch");

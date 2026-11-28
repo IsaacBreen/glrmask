@@ -140,7 +140,7 @@ pub(super) fn compile(
         let bytes=bincode::serialize(&(context.total_scoped_states,start_component,
             native.rows,native.token_count,&native.states,&native.weights,quotient.atoms()))
             .expect("serialize native pre-min graph and decoder");
-        let compressed=zstd::stream::encode_all(bytes.as_slice(),1).expect("compress native diagnostic");
+        let compressed=crate::zstd::stream::encode_all(bytes.as_slice(),1).expect("compress native diagnostic");
         std::fs::write(directory.join(format!("component-{start_component}-native.bin.zst")),compressed)
             .expect("write native pre-min diagnostic");
     }

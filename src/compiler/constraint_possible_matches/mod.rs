@@ -5,7 +5,7 @@ use std::hash::Hasher;
 use std::sync::Mutex;
 use std::sync::Arc;
 use std::sync::OnceLock;
-use std::time::Instant;
+use glrmask_invariant::Instant;
 
 use range_set_blaze::RangeSetBlaze;
 use rustc_hash::FxHashMap;

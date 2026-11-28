@@ -486,8 +486,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ff2abc00be7fca6ebc474524697ae276ad847ad0a6b3faa4bcb027e9a4614ad0"
 dependencies = [
  "cfg-if",
+ "js-sys",
  "libc",
  "wasi",
+ "wasm-bindgen",
 ]
 
 [[package]]
@@ -497,9 +499,11 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "899def5c37c4fd7b2664648c28120ecec138e4d395b459e5ca34f9cce2dd77fd"
 dependencies = [
  "cfg-if",
+ "js-sys",
  "libc",
  "r-efi 5.3.0",
  "wasip2",
+ "wasm-bindgen",
 ]
 
 [[package]]
@@ -523,6 +527,8 @@ dependencies = [
  "criterion",
  "dashmap",
  "derivre",
+ "getrandom 0.2.17",
+ "getrandom 0.3.4",
  "glrmask",
  "glrmask-artifact",
  "glrmask-finite-automata",
@@ -560,6 +566,7 @@ name = "glrmask-artifact"
 version = "0.4.0"
 dependencies = [
  "glrmask-finite-automata",
+ "glrmask-invariant",
  "glrmask-weight",
  "glrmask-weighted-automata",
  "range-set-blaze",
@@ -626,6 +633,7 @@ name = "glrmask-grammar"
 version = "0.4.0"
 dependencies = [
  "glrmask-finite-automata",
+ "glrmask-invariant",
  "glrmask-lexer",
  "glrmask-vocab",
  "range-set-blaze",
@@ -647,6 +655,7 @@ dependencies = [
  "bincode",
  "derivre",
  "glrmask-grammar",
+ "glrmask-invariant",
  "glrmask-lexer",
  "rayon",
  "regex",
@@ -662,6 +671,7 @@ version = "0.4.0"
 dependencies = [
  "bincode",
  "glrmask-finite-automata",
+ "glrmask-invariant",
  "glrmask-vocab",
  "rand",
  "range-set-blaze",
@@ -741,11 +751,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "glrmask-wasm"
+version = "1.0.0-rc.1"
+dependencies = [
+ "glrmask-binding-core",
+ "js-sys",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "glrmask-weight"
 version = "0.4.0"
 dependencies = [
  "bincode",
  "dashmap",
+ "glrmask-invariant",
  "once_cell",
  "range-set-blaze",
  "rayon",
@@ -759,6 +779,7 @@ name = "glrmask-weighted-automata"
 version = "0.4.0"
 dependencies = [
  "bincode",
+ "glrmask-invariant",
  "glrmask-weight",
  "range-set-blaze",
  "rayon",

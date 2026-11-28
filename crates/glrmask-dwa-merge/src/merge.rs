@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
-use std::time::Instant;
+use glrmask_invariant::Instant;
 
 use glrmask_invariant::__private::charge_template_build_budget as charge_build_budget;
 use range_set_blaze::RangeSetBlaze;

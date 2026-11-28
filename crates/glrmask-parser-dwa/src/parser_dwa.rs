@@ -5,7 +5,7 @@ pub use finite_read_support::FiniteParserReadSupport;
 use std::collections::{hash_map::Entry, BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 use std::hash::{Hash, Hasher};
-use std::time::Instant;
+use glrmask_invariant::Instant;
 
 use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 use smallvec::SmallVec;

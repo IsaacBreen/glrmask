@@ -655,7 +655,7 @@ impl SharedClassifyBytesets {
         // buckets once into the terminal -> byte sets required by callers.
         let profile_enabled = std::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
             || std::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some();
-        let started_at = std::time::Instant::now();
+        let started_at = glrmask_invariant::Instant::now();
         let words_per_terminal_set = nt.div_ceil(64);
         let mut reachable_by_byte = vec![0u64; 256 * words_per_terminal_set];
         let mut last_by_byte = vec![0u64; 256 * words_per_terminal_set];
@@ -680,7 +680,7 @@ impl SharedClassifyBytesets {
         // tokenizers have millions of transitions but only O(100k) target
         // states. Precompute the exact closure observation once per state.
         let singleton_closures = tokenizer.all_singleton_epsilon_closures();
-        let closure_output_started_at = std::time::Instant::now();
+        let closure_output_started_at = glrmask_invariant::Instant::now();
         let mut closure_reachable_words = vec![0u64; num_states * words_per_terminal_set];
         let mut closure_last_words = vec![0u64; num_states * words_per_terminal_set];
         for state in 0..num_states {
@@ -2195,7 +2195,7 @@ fn active_l2p_route_setup(
         return cached;
     }
 
-    let setup_started_at = std::time::Instant::now();
+    let setup_started_at = glrmask_invariant::Instant::now();
     let active_words = active_bitset.words();
     let active_count = active_bitset.count_ones();
     let use_representative_fast_path = active_count >= active_bitset.len().div_ceil(2);
@@ -2217,7 +2217,7 @@ fn active_l2p_route_setup(
         }
     }
     let start_states_ms = setup_started_at.elapsed().as_secs_f64() * 1000.0;
-    let boundary_pairs_started_at = std::time::Instant::now();
+    let boundary_pairs_started_at = glrmask_invariant::Instant::now();
     let mut allowed_boundary_pairs = Box::new([U8Set::empty(); 256]);
     let mut active_reachable = U8Set::empty();
     let mut active_first_bytes = U8Set::empty();
@@ -2882,8 +2882,8 @@ fn tokens_have_exact_active_l2p_boundary_deterministic<
     active_start_states: &[u32],
     mut suffix_has_allowed: impl FnMut(&S, &[u8], &BitSet) -> bool,
 ) -> Vec<bool> {
-    let total_started_at = std::time::Instant::now();
-    let trie_started_at = std::time::Instant::now();
+    let total_started_at = glrmask_invariant::Instant::now();
+    let trie_started_at = glrmask_invariant::Instant::now();
     let mut nodes = vec![ExactBoundaryPrefixNode::default()];
     let total_token_bytes = tokens
         .iter()
@@ -2902,7 +2902,7 @@ fn tokens_have_exact_active_l2p_boundary_deterministic<
     }
     let trie_ms = trie_started_at.elapsed().as_secs_f64() * 1000.0;
 
-    let populate_started_at = std::time::Instant::now();
+    let populate_started_at = glrmask_invariant::Instant::now();
     let mut state_seen = vec![0u32; scanner.num_states()];
     let mut terminal_seen = vec![0u32; active_bitset.len()];
     let mut state_stamp = 0u32;
@@ -2964,7 +2964,7 @@ fn tokens_have_exact_active_l2p_boundary_deterministic<
     );
     let populate_ms = populate_started_at.elapsed().as_secs_f64() * 1000.0;
 
-    let evaluate_started_at = std::time::Instant::now();
+    let evaluate_started_at = glrmask_invariant::Instant::now();
     let mut prefix_allowed_checks = 0usize;
     let mut suffixes_evaluated = 0usize;
     let mut suffixes_with_terminals = 0usize;
@@ -3118,7 +3118,7 @@ fn finite_follower_suffix_empty_certificate(
     candidates: &BitSet,
     bytesets: &SharedClassifyBytesets,
 ) -> Option<bool> {
-    let started_at = std::time::Instant::now();
+    let started_at = glrmask_invariant::Instant::now();
     let candidate_ids = candidates.iter().collect::<Vec<_>>();
     if candidate_ids.is_empty() || candidate_ids.len() > 64 {
         return None;
@@ -3356,7 +3356,7 @@ fn exact_terminal_path_two_plus_finite_literals(
     }
     let candidate_token_ids = vocab_tokens_with_adjacent_pairs(vocab, &allowed_boundary_pairs);
 
-    let started_at = std::time::Instant::now();
+    let started_at = glrmask_invariant::Instant::now();
     let mut found = 0u64;
     let mut witnesses = vec![None; candidates.len()];
     let mut checked_prefix_matches = 0usize;
@@ -4009,7 +4009,7 @@ fn exact_terminal_path_two_plus_candidate_dfa(
     bytesets: &SharedClassifyBytesets,
     witness_probe_callback: Option<&dyn Fn(&BitSet)>,
 ) -> ExactTerminalPathTwoPlus {
-    let total_started_at = std::time::Instant::now();
+    let total_started_at = glrmask_invariant::Instant::now();
     let candidate_ids = candidates.iter().collect::<Vec<_>>();
     if candidate_ids.is_empty() {
         return ExactTerminalPathTwoPlus {
@@ -4093,7 +4093,7 @@ fn exact_terminal_path_two_plus_candidate_dfa(
     .then(|| vocab.vocab_derived_cache_get::<VocabPrefixTrie>())
     .flatten();
 
-    let compile_started_at = std::time::Instant::now();
+    let compile_started_at = glrmask_invariant::Instant::now();
     // Reuse the original tokenizer for broad candidate sets and for every
     // epsilon tokenizer. Recompiling an epsilon lexer from a small terminal
     // subset can destroy sharing and produce a much larger determinized scanner
@@ -4163,7 +4163,7 @@ fn exact_terminal_path_two_plus_candidate_dfa(
     let candidate_tokenizer = owned_candidate_tokenizer.as_deref().unwrap_or(tokenizer);
     let compile_ms = compile_started_at.elapsed().as_secs_f64() * 1000.0;
 
-    let analyze_started_at = std::time::Instant::now();
+    let analyze_started_at = glrmask_invariant::Instant::now();
     let total_splits = adjacent_pair_index.as_ref().map_or_else(
         || {
             vocab
@@ -4206,7 +4206,7 @@ fn exact_terminal_path_two_plus_candidate_dfa(
         };
         &owned_split_offsets
     };
-    let prefix_started_at = std::time::Instant::now();
+    let prefix_started_at = glrmask_invariant::Instant::now();
     let prepared_prefix_states = prepared_prefix_trie.as_ref().map(|trie| {
         execute_prepared_prefix_trie(trie, &mut prefix_scanner, prefix_start)
     });
@@ -4222,7 +4222,7 @@ fn exact_terminal_path_two_plus_candidate_dfa(
             );
         }
 
-    let suffix_started_at = std::time::Instant::now();
+    let suffix_started_at = glrmask_invariant::Instant::now();
     let mut dense_flat_trans = Vec::new();
     let mut dense_finalizer_masks = Vec::new();
     let mut dense_future_masks = Vec::new();
@@ -4252,7 +4252,7 @@ fn exact_terminal_path_two_plus_candidate_dfa(
     // therefore a complete positive certificate; if every candidate is
     // witnessed we can skip the full split table entirely.  Failure to cover
     // every candidate simply falls through to the unchanged exhaustive proof.
-    let witness_probe_started_at = std::time::Instant::now();
+    let witness_probe_started_at = glrmask_invariant::Instant::now();
     let mut witness_probe_checks = 0usize;
     let mut witness_probe_found = 0u64;
     let witness_probe_limit = std::env::var("GLRMASK_CLASSIFY_WITNESS_PROBE_LIMIT")
@@ -4429,7 +4429,7 @@ fn exact_terminal_path_two_plus_candidate_dfa(
         && std::env::var_os("GLRMASK_DISABLE_SPARSE_EMPTY_SUFFIX_PROBE").is_none()
         && feasible_split_work.saturating_mul(16) < total_splits;
     if sparse_empty_probe {
-        let sparse_started_at = std::time::Instant::now();
+        let sparse_started_at = glrmask_invariant::Instant::now();
         let index = adjacent_pair_index.as_ref().expect("checked above");
         let indexed_entry_bytes = std::env::var("GLRMASK_CLASSIFY_INDEXED_ENTRY_BYTES")
             .map(|value| {
@@ -4912,7 +4912,7 @@ fn exact_terminal_path_two_plus_candidate_dfa(
         };
     }
 
-    let combine_started_at = std::time::Instant::now();
+    let combine_started_at = glrmask_invariant::Instant::now();
     let per_token_boundary_certificate = per_token_continuations_needed.is_some()
         && std::env::var_os("GLRMASK_CLASSIFY_PER_TOKEN_BOUNDARY_CERTIFICATE").is_some();
     let single_boundary_certified = use_prepared_suffix_trie
@@ -5017,7 +5017,7 @@ fn exact_terminal_path_two_plus_candidate_dfa(
             && rayon::current_num_threads() > 1
             && vocab.len() >= 256;
         if let Some(sparse_splits) = sparse_viable_splits.as_ref() {
-            let sparse_started_at = std::time::Instant::now();
+            let sparse_started_at = glrmask_invariant::Instant::now();
             let token_entries = vocab.entries_map().iter().collect::<Vec<_>>();
             let mut continuations = Vec::<(u32, u64)>::new();
             let mut next_continuations = Vec::<(u32, u64)>::new();
@@ -5172,7 +5172,7 @@ fn exact_terminal_path_two_plus_candidate_dfa(
             // path. Materialize its matched-terminal mask once per candidate
             // split, serially, then let all token-local continuation work use
             // immutable dense DFA tables in parallel.
-            let prefix_precompute_started_at = std::time::Instant::now();
+            let prefix_precompute_started_at = glrmask_invariant::Instant::now();
             let mut prefix_matched_at_split = vec![0u64; total_splits];
             for (token_index, bytes) in token_entries.iter().enumerate() {
                 let split_start = split_offsets[token_index];
@@ -5842,7 +5842,7 @@ where
     S: ExactBoundaryDeterministicScanner,
     F: FnMut(&[u8], &BitSet, &mut BitSet),
 {
-    let total_started_at = std::time::Instant::now();
+    let total_started_at = glrmask_invariant::Instant::now();
     let mut nodes = vec![ExactBoundaryPrefixNode::default()];
     let total_token_bytes = token_entries
         .iter()
@@ -5861,7 +5861,7 @@ where
     }
     let trie_ms = total_started_at.elapsed().as_secs_f64() * 1000.0;
 
-    let populate_started_at = std::time::Instant::now();
+    let populate_started_at = glrmask_invariant::Instant::now();
     let mut state_seen = vec![0u32; scanner.num_states()];
     let mut terminal_seen = vec![0u32; active.len()];
     let mut state_stamp = 0u32;
@@ -5923,7 +5923,7 @@ where
     );
     let populate_ms = populate_started_at.elapsed().as_secs_f64() * 1000.0;
 
-    let evaluate_started_at = std::time::Instant::now();
+    let evaluate_started_at = glrmask_invariant::Instant::now();
     let mut two_plus = BitSet::new(active.len());
     let mut witnesses = vec![None; active.len()];
     let mut suffix_candidates = BitSet::new(active.len());
@@ -6052,7 +6052,7 @@ fn exact_terminal_path_two_plus_fused_nfa(
     active: &BitSet,
     raw_start_states: &[usize],
 ) -> ExactTerminalPathTwoPlus {
-    let started_at = std::time::Instant::now();
+    let started_at = glrmask_invariant::Instant::now();
     let words_per_mask = active.len().div_ceil(64);
     let (mut prefix_scanner, prefix_start) =
         ActivePrefixPowerset::new(tokenizer, active, raw_start_states);
@@ -6159,7 +6159,7 @@ fn exact_terminal_path_two_plus_bounded_view_from_starts(
     let active_groups = (0..active.len())
         .map(|terminal| active.contains(terminal))
         .collect::<Vec<_>>();
-    let view_started_at = std::time::Instant::now();
+    let view_started_at = glrmask_invariant::Instant::now();
     let bounded = build_token_bounded_analysis_view_from_combined_starts(
         tokenizer,
         raw_start_states,
@@ -6327,7 +6327,7 @@ fn tokens_have_exact_active_l2p_boundary(
         return result;
     }
 
-    let view_started_at = std::time::Instant::now();
+    let view_started_at = glrmask_invariant::Instant::now();
     let raw_start_states = active_start_states
         .iter()
         .map(|&state| state as usize)
@@ -6353,7 +6353,7 @@ fn tokens_have_exact_active_l2p_boundary(
     view_start_states.dedup();
 
     let index_ms = 0.0;
-    let batch_started_at = std::time::Instant::now();
+    let batch_started_at = glrmask_invariant::Instant::now();
     let result = tokens_have_exact_active_l2p_boundary_deterministic(
         &scanner,
         &[],
@@ -6412,7 +6412,7 @@ pub fn split_vocab_for_active_l2p_terminals(
         .unwrap_or(true)
         .then_some(prebuilt_token_trie)
         .flatten();
-    let split_started_at = std::time::Instant::now();
+    let split_started_at = glrmask_invariant::Instant::now();
     let owned_bytesets: Option<SharedClassifyBytesets>;
     let bytesets = if let Some(cache) = shared_classify_cache {
         cache.get_or_init(|| SharedClassifyBytesets::build(tokenizer, num_terminals))
@@ -6430,13 +6430,13 @@ pub fn split_vocab_for_active_l2p_terminals(
     for &terminal in &active {
         active_bitset.set(terminal);
     }
-    let active_setup_started_at = std::time::Instant::now();
+    let active_setup_started_at = glrmask_invariant::Instant::now();
     let route_setup =
         active_l2p_route_setup(tokenizer, bytesets, &active_bitset, disallowed_follows);
     let active_setup_ms = active_setup_started_at.elapsed().as_secs_f64() * 1000.0;
     let boundary_pairs_ms = 0.0;
 
-    let vocab_scan_started_at = std::time::Instant::now();
+    let vocab_scan_started_at = glrmask_invariant::Instant::now();
     let mut boundary_token_ids = Vec::<u32>::new();
     let mut single_token_ids = Vec::<u32>::with_capacity(vocab.entries_map().len());
     let mut irrelevant_tokens = 0usize;
@@ -6481,12 +6481,12 @@ pub fn split_vocab_for_active_l2p_terminals(
         );
     }
 
-    let exact_started_at = std::time::Instant::now();
+    let exact_started_at = glrmask_invariant::Instant::now();
     let mut exact_prefilter_ms = 0.0;
     let mut exact_batch_ms = 0.0;
     let mut exact_viable_tokens = 0usize;
     let exact_boundary_matches = use_exact_boundary_filter.then(|| {
-        let prefilter_started_at = std::time::Instant::now();
+        let prefilter_started_at = glrmask_invariant::Instant::now();
         let active_words = active_bitset.words();
         let active_matched_by_state = (adjacent_entries.len()
             > (tokenizer.num_states() as usize).div_ceil(16))
@@ -6520,7 +6520,7 @@ pub fn split_vocab_for_active_l2p_terminals(
             .iter()
             .map(|&index| adjacent_entries[index].1)
             .collect::<Vec<_>>();
-        let batch_started_at = std::time::Instant::now();
+        let batch_started_at = glrmask_invariant::Instant::now();
         let viable_matches = tokens_have_exact_active_l2p_boundary(
             tokenizer,
             bytesets,
@@ -6540,7 +6540,7 @@ pub fn split_vocab_for_active_l2p_terminals(
         matches
     });
     let exact_ms = exact_started_at.elapsed().as_secs_f64() * 1000.0;
-    let finalize_started_at = std::time::Instant::now();
+    let finalize_started_at = glrmask_invariant::Instant::now();
     let mut adjacent_single_token_ids = Vec::<u32>::new();
     for (adjacent_index, &(token_id, bytes)) in adjacent_entries.iter().enumerate() {
         let exact_match = exact_boundary_matches

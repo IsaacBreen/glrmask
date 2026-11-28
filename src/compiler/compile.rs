@@ -205,7 +205,7 @@ pub(crate) fn prepare_vocab_for_dynamic_compile(vocab: &crate::Vocab) {
 pub(crate) fn prepare_vocab_for_compile(vocab: &crate::Vocab) {
     let profile = crate::env::var_os("GLRMASK_PROFILE_VOCAB_PREPARE").is_some();
     let run = |name: &str, f: &mut dyn FnMut()| {
-        let started = std::time::Instant::now();
+        let started = glrmask_invariant::Instant::now();
         f();
         if profile {
             eprintln!(
