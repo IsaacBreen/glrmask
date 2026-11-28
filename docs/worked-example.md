@@ -149,7 +149,7 @@ Example output (thinking text shortened):
     answer: {"city": "Perth", "unit": "celsius"}
     thinking tokens: 64/64
 
-### Model-specific details
+## Model-specific details
 
 - **Vocabulary:** Qwen uses byte-level BPE. Invert its byte alphabet to recover the exact token bytes. The round-trip assertion checks a string containing multibyte characters.
 - **Template:** The official template prefills the opening thinking marker and newline. Commit them to the constraint before generating the next token.
