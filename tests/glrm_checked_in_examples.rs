@@ -110,30 +110,45 @@ fn documented_glrm_blocks_import() {
             count += 1;
         }
     }
-    assert_eq!(count, 2);
+    assert_eq!(count, 4);
 }
 
 #[test]
 fn documented_glrm_format_blocks_compile() {
     let doc = include_str!("../docs/glrm-format.md").replace("\r\n", "\n");
-    let vocab = bytes_vocab();
-    let mut count = 0;
-    for part in doc.split("\n\x60\x60\x60glrm\n").skip(1) {
+    let grammars: Vec<_> = doc.split("\n\x60\x60\x60glrm\n").skip(1).map(|part| {
         let (source, _) = part.split_once("\n\x60\x60\x60").expect("closed fence");
-        let grammar = Grammar::from_glrm(source).expect("exact published GLRM block");
-        if count == 0 {
-            let mut module = glrmask::Module::new(&grammar);
-            module.bind("PAYLOAD", Grammar::from_glrm("start value nt value = 'payload'").unwrap()).unwrap();
-            module.bind("END_CALL", glrmask::TokenSet::new([33])).unwrap();
-            let constraint = module.compile(&vocab).expect("compile protocol example");
-            let mut state = constraint.start();
-            assert!(state.commit_bytes(b"get name") && state.is_accepting());
-        } else {
-            grammar.compile(&vocab).expect("compile terminal matching example");
-        }
-        count += 1;
+        Grammar::from_glrm(source).expect("exact published GLRM block")
+    }).collect();
+    assert_eq!(grammars.len(), 4);
+    let vocab = bytes_vocab();
+    let filter = grammars[0].compile(&vocab).expect("compile filter");
+    for yes in ["orchid or fern and moss", "(orchid or fern) and moss"] {
+        let mut state = filter.start();
+        assert!(state.commit_bytes(yes.as_bytes()) && state.is_accepting(), "{yes}");
     }
-    assert_eq!(count, 2);
+    let mut state = filter.start();
+    assert!(!state.commit_bytes(b"and") || !state.is_accepting());
+    let mut module = glrmask::Module::new(&grammars[1]);
+    module.bind("ARGS", grammars[0].clone()).unwrap();
+    module.bind("END_TURN", glrmask::TokenSet::new([33])).unwrap();
+    let call = module.compile(&vocab).expect("compile composition");
+    let mut state = call.start();
+    assert!(state.commit_bytes(b"<call>orchid or fern</call>"));
+    assert!(!state.is_accepting());
+    assert!(state.commit_token(33) && state.is_accepting());
+    let shortest = grammars[2].compile(&vocab).expect("compile shortest match");
+    let mut state = shortest.start();
+    assert!(state.commit_bytes(b"xEND!") && state.is_accepting());
+    for no in [b"xENDyEND!".as_slice(), b"aENDbEND!".as_slice()] {
+        let mut state = shortest.start();
+        assert!(!state.commit_bytes(no) || !state.is_accepting());
+    }
+    let frame = grammars[3].compile(&vocab).expect("compile finite automaton");
+    let mut state = frame.start();
+    assert!(state.commit_bytes(b"\x02hi\x03") && state.is_accepting());
+    let mut state = frame.start();
+    assert!(!state.commit_bytes(b"\x02\x03\x03") || !state.is_accepting());
 }
 
 #[test]
