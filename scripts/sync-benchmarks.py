@@ -96,8 +96,8 @@ def website_measurements():
     return records
 
 
-def website_markdown(data, js, guide=False):
-    engines = (0, 1, 2, 3) if guide else (0, 2, 3)
+def website_markdown(data, js):
+    engines = (0, 1, 2, 3)
     names = tuple(('GLRMask', 'GLRMask dynamic', 'llguidance', 'XGrammar')[i] for i in engines)
     def fmt(v):
         return '<0.1' if 0 < v < 0.1 else f'{v:,.1f}'
@@ -111,7 +111,7 @@ def website_markdown(data, js, guide=False):
         if slug == 'javascript':
             ttfm = [dict(r, label='JavaScript') for r in ttfm if r['label'] == 'mean']
         sections.append(f'### {label}\n\nTime between masks. Lower is better.\n\n{{{{{slug}-plot}}}}\n\n**Time between masks (µs)**\n\n' + render(tbm) + '\n\n**Time to first mask (ms)**\n\n' + render(ttfm))
-    return '\n\n'.join(sections) + ('\n\n{{dynamic}}' if guide else '') + '\n\n19 October 2026 campaign · AWS c7i.16xlarge, Llama 3.1 8B Instruct vocabulary; GLRMask 3d65c7a, llguidance 1.9.1, XGrammar 0.2.8; matched valid trajectories (JSON: 1,570,228 positions; JavaScript: 2,370); JavaScript TTFM is a single cold observation. [Measurement details](https://glrmask.com/#benchmarks).\n'
+    return '\n\n'.join(sections) + '\n\n{{dynamic}}' + '\n\n19 October 2026 campaign · AWS c7i.16xlarge, Llama 3.1 8B Instruct vocabulary; GLRMask 3d65c7a, llguidance 1.9.1, XGrammar 0.2.8; matched valid trajectories (JSON: 1,570,228 positions; JavaScript: 2,370); JavaScript TTFM is a single cold observation. [Measurement details](https://glrmask.com/#benchmarks).\n'
 
 
 def website_svg(record, spec, dark, label, guide=False):
@@ -327,7 +327,7 @@ def main():
     spec=json.loads((CONTENT/'tail-chart.json').read_text(encoding="utf-8"))
     web_data, web_js = website_measurements()
     files={CONTENT/'benchmarks.md':website_markdown(web_data,web_js),
-           CONTENT/'guide-benchmarks.md':website_markdown(web_data,web_js,guide=True)}
+           CONTENT/'guide-benchmarks.md':website_markdown(web_data,web_js)}
     for slug, record, label in [('json',web_data,'JSON Schema'),('javascript',web_js,'JavaScript')]:
         stem=ROOT/f'docs/assets/benchmark-tbm-{slug}-2026-10-19'
         for dark in [False, True]:
