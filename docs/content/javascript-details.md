@@ -6,11 +6,13 @@ contiguous, and two tokens may have the same bytes. An ID can't appear twice. Le
 tool-call tokens; a token set can still allow them.
 
 ```js
-const vocab = new Vocab([
-  [0, Uint8Array.of(0xc3)],
-  [1, Uint8Array.of(0xa9)],
-  [2, Buffer.from('é')],
-]);
+const vocab = new Vocab(
+  [
+    [0, Uint8Array.of(0xc3)],
+    [1, Uint8Array.of(0xa9)],
+    [2, Buffer.from('é')],
+  ]
+);
 ```
 
 `new TokenSet(ids)` is a set of token IDs, and

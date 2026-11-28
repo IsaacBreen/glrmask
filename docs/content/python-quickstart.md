@@ -18,16 +18,20 @@ def sample(logits, mask, accepting):
         raise RuntimeError('no allowed token and cannot stop')
     return int(np.argmax(np.where(allowed, logits, -np.inf)))
 # [/hidden]
-grammar = Grammar.from_json_schema({
-    "type": "object",
-    "properties": {
-        "color": {
-            "enum": ["red", "green", "blue"]
-        }
-    },
-    "required": ["color"],
-    "additionalProperties": False,
-})
+grammar = Grammar.from_json_schema(
+    {
+        "type": "object",
+        "properties": {
+            "color": {
+                "enum": [
+                    "red", "green", "blue"
+                ]
+            }
+        },
+        "required": ["color"],
+        "additionalProperties": False,
+    }
+)
 
 # Token ID -> exact bytes from tokenizer
 vocab = Vocab(token_bytes)

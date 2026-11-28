@@ -20,16 +20,18 @@ function sample(logits, mask, accepting) {
   return token;
 }
 // [/hidden]
-const grammar = Grammar.fromJsonSchema({
-  type: 'object',
-  properties: {
-    color: {
-      enum: ['red', 'green', 'blue']
-    }
-  },
-  required: ['color'],
-  additionalProperties: false,
-});
+const grammar = Grammar.fromJsonSchema(
+  {
+    type: 'object',
+    properties: {
+      color: {
+        enum: ['red', 'green', 'blue']
+      }
+    },
+    required: ['color'],
+    additionalProperties: false,
+  }
+);
 
 // Token ID -> exact bytes from tokenizer
 const vocab = new Vocab(tokenBytes);

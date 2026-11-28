@@ -6,11 +6,13 @@ or contain NUL. IDs need not be contiguous, and two tokens may have the same byt
 tokens with no bytes, such as tool-call tokens; a token set can still allow them.
 
 ```cpp
-glrmask::Vocab vocab({
-    {0, glrmask::Bytes{0xc3}},
-    {1, glrmask::Bytes{0xa9}},
-    {2, "é"},
-});
+glrmask::Vocab vocab(
+    {
+        {0, glrmask::Bytes{0xc3}},
+        {1, glrmask::Bytes{0xa9}},
+        {2, "é"},
+    }
+);
 ```
 
 `TokenSet(ids)` is a set of token IDs, and
@@ -35,8 +37,16 @@ place; if it fails, nothing changes. Copy a module first to bind the same one in
 `Expr::choice`, `Expr::sequence` and `Expr::literal` combine grammars without writing a new one:
 
 ```cpp
-auto reply = glrmask::Expr::choice({
-    glrmask::Grammar::from_lark(R"(start: "yes")"), glrmask::Grammar::from_lark(R"(start: "no")")});
+auto reply = glrmask::Expr::choice(
+    {
+        glrmask::Grammar::from_lark(
+            R"(start: "yes")"
+        ),
+        glrmask::Grammar::from_lark(
+            R"(start: "no")"
+        ),
+    }
+);
 auto grammar = glrmask::Grammar::from_expr(glrmask::Expr::sequence({glrmask::Expr::literal("Answer: "), reply}));
 ```
 

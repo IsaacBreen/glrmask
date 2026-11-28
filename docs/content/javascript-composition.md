@@ -8,14 +8,16 @@ const tokenBytes = Array.from({ length: 256 }, (_, id) => [id, Uint8Array.of(id)
 const vocab = new Vocab(tokenBytes);
 
 const weather = await Grammar
-  .fromJsonSchema({
-  type: 'object',
-  properties: {
-    city: { type: 'string' }
-  },
-  required: ['city'],
-  additionalProperties: false,
-}).compile(vocab);
+  .fromJsonSchema(
+    {
+      type: 'object',
+      properties: {
+        city: { type: 'string' }
+      },
+      required: ['city'],
+      additionalProperties: false,
+    }
+  ).compile(vocab);
 
 const parent = Grammar.fromGlrm(`
   extern grammar ARGS

@@ -32,16 +32,18 @@ In the quickstart, supply the tokenizer's exact token bytes and the model's EOS 
 ## Quickstart
 
 ```js
-const grammar = Grammar.fromJsonSchema({
-  type: 'object',
-  properties: {
-    color: {
-      enum: ['red', 'green', 'blue']
-    }
-  },
-  required: ['color'],
-  additionalProperties: false,
-});
+const grammar = Grammar.fromJsonSchema(
+  {
+    type: 'object',
+    properties: {
+      color: {
+        enum: ['red', 'green', 'blue']
+      }
+    },
+    required: ['color'],
+    additionalProperties: false,
+  }
+);
 
 // Token ID -> exact bytes from tokenizer
 const vocab = new Vocab(tokenBytes);
@@ -88,16 +90,18 @@ function sample(logits, mask, accepting) {
   if (token < 0) throw new Error('no allowed token and cannot stop');
   return token;
 }
-const grammar = Grammar.fromJsonSchema({
-  type: 'object',
-  properties: {
-    color: {
-      enum: ['red', 'green', 'blue']
-    }
-  },
-  required: ['color'],
-  additionalProperties: false,
-});
+const grammar = Grammar.fromJsonSchema(
+  {
+    type: 'object',
+    properties: {
+      color: {
+        enum: ['red', 'green', 'blue']
+      }
+    },
+    required: ['color'],
+    additionalProperties: false,
+  }
+);
 
 // Token ID -> exact bytes from tokenizer
 const vocab = new Vocab(tokenBytes);
@@ -137,11 +141,13 @@ contiguous, and two tokens may have the same bytes. An ID can't appear twice. Le
 tool-call tokens; a token set can still allow them.
 
 ```js
-const vocab = new Vocab([
-  [0, Uint8Array.of(0xc3)],
-  [1, Uint8Array.of(0xa9)],
-  [2, Buffer.from('é')],
-]);
+const vocab = new Vocab(
+  [
+    [0, Uint8Array.of(0xc3)],
+    [1, Uint8Array.of(0xa9)],
+    [2, Buffer.from('é')],
+  ]
+);
 ```
 
 `new TokenSet(ids)` is a set of token IDs, and
@@ -163,14 +169,16 @@ sets](https://github.com/IsaacBreen/glrmask/blob/main/docs/token-sets.md).
 const vocab = new Vocab(tokenBytes);
 
 const weather = await Grammar
-  .fromJsonSchema({
-  type: 'object',
-  properties: {
-    city: { type: 'string' }
-  },
-  required: ['city'],
-  additionalProperties: false,
-}).compile(vocab);
+  .fromJsonSchema(
+    {
+      type: 'object',
+      properties: {
+        city: { type: 'string' }
+      },
+      required: ['city'],
+      additionalProperties: false,
+    }
+  ).compile(vocab);
 
 const parent = Grammar.fromGlrm(`
   extern grammar ARGS
@@ -194,14 +202,16 @@ const tokenBytes = Array.from({ length: 256 }, (_, id) => [id, Uint8Array.of(id)
 const vocab = new Vocab(tokenBytes);
 
 const weather = await Grammar
-  .fromJsonSchema({
-  type: 'object',
-  properties: {
-    city: { type: 'string' }
-  },
-  required: ['city'],
-  additionalProperties: false,
-}).compile(vocab);
+  .fromJsonSchema(
+    {
+      type: 'object',
+      properties: {
+        city: { type: 'string' }
+      },
+      required: ['city'],
+      additionalProperties: false,
+    }
+  ).compile(vocab);
 
 const parent = Grammar.fromGlrm(`
   extern grammar ARGS

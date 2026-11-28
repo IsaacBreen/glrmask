@@ -106,16 +106,20 @@ In the quickstart, supply the tokenizer's exact token bytes and the model's EOS 
 ### Python quickstart
 
 ```python
-grammar = Grammar.from_json_schema({
-    "type": "object",
-    "properties": {
-        "color": {
-            "enum": ["red", "green", "blue"]
-        }
-    },
-    "required": ["color"],
-    "additionalProperties": False,
-})
+grammar = Grammar.from_json_schema(
+    {
+        "type": "object",
+        "properties": {
+            "color": {
+                "enum": [
+                    "red", "green", "blue"
+                ]
+            }
+        },
+        "required": ["color"],
+        "additionalProperties": False,
+    }
+)
 
 # Token ID -> exact bytes from tokenizer
 vocab = Vocab(token_bytes)
@@ -156,16 +160,20 @@ def sample(logits, mask, accepting):
     if not allowed.any():
         raise RuntimeError('no allowed token and cannot stop')
     return int(np.argmax(np.where(allowed, logits, -np.inf)))
-grammar = Grammar.from_json_schema({
-    "type": "object",
-    "properties": {
-        "color": {
-            "enum": ["red", "green", "blue"]
-        }
-    },
-    "required": ["color"],
-    "additionalProperties": False,
-})
+grammar = Grammar.from_json_schema(
+    {
+        "type": "object",
+        "properties": {
+            "color": {
+                "enum": [
+                    "red", "green", "blue"
+                ]
+            }
+        },
+        "required": ["color"],
+        "additionalProperties": False,
+    }
+)
 
 # Token ID -> exact bytes from tokenizer
 vocab = Vocab(token_bytes)
@@ -311,14 +319,16 @@ Resolving the interactions between them requires some extra *boundary* work. How
 # Token ID -> exact bytes from tokenizer
 vocab = Vocab(token_bytes)
 
-weather = Grammar.from_json_schema({
-    "type": "object",
-    "properties": {
-        "city": {"type": "string"}
-    },
-    "required": ["city"],
-    "additionalProperties": False,
-}).compile(vocab)
+weather = Grammar.from_json_schema(
+    {
+        "type": "object",
+        "properties": {
+            "city": {"type": "string"}
+        },
+        "required": ["city"],
+        "additionalProperties": False,
+    }
+).compile(vocab)
 
 parent = Grammar.from_glrm('''
     extern grammar ARGS
@@ -341,14 +351,16 @@ token_bytes = {i: bytes([i]) for i in range(256)}
 # Token ID -> exact bytes from tokenizer
 vocab = Vocab(token_bytes)
 
-weather = Grammar.from_json_schema({
-    "type": "object",
-    "properties": {
-        "city": {"type": "string"}
-    },
-    "required": ["city"],
-    "additionalProperties": False,
-}).compile(vocab)
+weather = Grammar.from_json_schema(
+    {
+        "type": "object",
+        "properties": {
+            "city": {"type": "string"}
+        },
+        "required": ["city"],
+        "additionalProperties": False,
+    }
+).compile(vocab)
 
 parent = Grammar.from_glrm('''
     extern grammar ARGS
