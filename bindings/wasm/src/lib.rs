@@ -136,7 +136,8 @@ impl WasmVocab {
         })
     }
 
-    pub fn clone(&self) -> Result<WasmVocab, JsValue> {
+    #[wasm_bindgen(js_name = clone)]
+    pub fn clone_handle(&self) -> Result<WasmVocab, JsValue> {
         call(|| {
             Ok(Self {
                 inner: Handle::new(self.inner.get()?.clone()),
@@ -201,7 +202,8 @@ impl WasmTokenSet {
         })
     }
 
-    pub fn clone(&self) -> Result<WasmTokenSet, JsValue> {
+    #[wasm_bindgen(js_name = clone)]
+    pub fn clone_handle(&self) -> Result<WasmTokenSet, JsValue> {
         call(|| {
             Ok(Self {
                 inner: Handle::new(self.inner.get()?.clone()),
@@ -273,7 +275,8 @@ impl WasmGrammar {
         })
     }
 
-    pub fn clone(&self) -> Result<WasmGrammar, JsValue> {
+    #[wasm_bindgen(js_name = clone)]
+    pub fn clone_handle(&self) -> Result<WasmGrammar, JsValue> {
         call(|| {
             Ok(Self {
                 inner: Handle::new(self.inner.get()?.clone()),
@@ -337,7 +340,8 @@ impl WasmExpr {
         })
     }
 
-    pub fn clone(&self) -> Result<WasmExpr, JsValue> {
+    #[wasm_bindgen(js_name = clone)]
+    pub fn clone_handle(&self) -> Result<WasmExpr, JsValue> {
         call(|| {
             Ok(Self {
                 inner: Handle::new(self.inner.get()?.clone()),
@@ -353,6 +357,12 @@ impl WasmExpr {
 #[wasm_bindgen]
 pub struct WasmExprBuilder {
     parts: Vec<g::Expr>,
+}
+
+impl Default for WasmExprBuilder {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 #[wasm_bindgen]
@@ -404,7 +414,8 @@ impl WasmModule {
         })
     }
 
-    pub fn clone(&self) -> Result<WasmModule, JsValue> {
+    #[wasm_bindgen(js_name = clone)]
+    pub fn clone_handle(&self) -> Result<WasmModule, JsValue> {
         call(|| {
             Ok(Self {
                 inner: Handle::new(self.inner.get()?.clone()),
@@ -474,7 +485,7 @@ impl WasmModule {
         call(|| {
             let options = compile_options(mode)?;
             let vocab = vocab.inner.get()?;
-            self.inner.get_mut()?.precompile_with(&*vocab, options)?;
+            self.inner.get_mut()?.precompile_with(&vocab, options)?;
             Ok(())
         })
     }
@@ -483,7 +494,7 @@ impl WasmModule {
         call(|| {
             let options = compile_options(mode)?;
             let vocab = vocab.inner.get()?;
-            let c = self.inner.get()?.compile_with(&*vocab, options)?;
+            let c = self.inner.get()?.compile_with(&vocab, options)?;
             Ok(WasmConstraint {
                 inner: Handle::new(Arc::new(c)),
             })
@@ -510,7 +521,8 @@ pub struct WasmConstraint {
 
 #[wasm_bindgen]
 impl WasmConstraint {
-    pub fn clone(&self) -> Result<WasmConstraint, JsValue> {
+    #[wasm_bindgen(js_name = clone)]
+    pub fn clone_handle(&self) -> Result<WasmConstraint, JsValue> {
         call(|| {
             Ok(Self {
                 inner: Handle::new(self.inner.get()?.clone()),
@@ -555,7 +567,8 @@ pub struct WasmState {
 
 #[wasm_bindgen]
 impl WasmState {
-    pub fn clone(&self) -> Result<WasmState, JsValue> {
+    #[wasm_bindgen(js_name = clone)]
+    pub fn clone_handle(&self) -> Result<WasmState, JsValue> {
         call(|| {
             Ok(Self {
                 inner: Handle::new(self.inner.get()?.try_clone()?),
