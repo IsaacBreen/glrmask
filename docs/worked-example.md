@@ -154,5 +154,3 @@ Example output (thinking text shortened):
 - **Vocabulary:** Qwen uses byte-level BPE. Invert its byte alphabet to recover the exact token bytes. The round-trip assertion checks a string containing multibyte characters.
 - **Template:** The official template prefills the opening thinking marker and newline. Commit them to the constraint before generating the next token.
 - **Control tokens:** Qwen dedicates token IDs to the thinking markers, although its tokenizer does not mark them special. Exclude these IDs and the tokenizer's special IDs from the byte map, then bind the control IDs explicitly. The mask also excludes unused padded logits.
-
-On the Windows CPU test machine this generated 82 tokens at 3.21 tokens/s, including the full 64-token thinking budget. Mask latency max/p99/p50 was 929/201/0.209 ms in this run. FAST_COMPILE performed better than FAST_MASKS for the repeated large token set; these timings include the Python mask call and are specific to this example.
