@@ -12581,6 +12581,7 @@ impl Constraint {
     pub fn start(&self) -> ConstraintState {
         if self.uses_dynamic_runtime() { return self.start_dynamic(); }
         crate::runtime::initialize_hot_path_config();
+        self.prepare_component_mask_domains();
         if self.tokenizer_has_epsilon_transitions && !self.tokenizer.has_packed_runtime_metadata() {
             drop(self.tokenizer.all_singleton_epsilon_closures());
         }

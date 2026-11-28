@@ -2077,6 +2077,7 @@ mod tests {
             (0..32).collect::<Vec<u32>>(),
             (0..35).collect::<Vec<u32>>(),
             vec![0, 3, 31, 32, 65, 96],
+            (0..4097).filter(|id| id % 127 != 0).collect(),
         ];
         for ids in vocabularies {
             let vocab = Vocab::from_entries_unchecked(ids.iter().map(|&id| (id, b"a".to_vec())).collect());
@@ -4055,52 +4056,53 @@ fn boundary_mask64_via_shared_queue(
     output
 }
 
+impl Constraint {
+    /// The public token domain is immutable for this compiled handle. Byte
+    /// IDs and live (non-placeholder) exact intervals are its union; holes
+    /// and private linker sentinels must not leak from retained components.
+    fn component_mask_domain(&self) -> &[u32] {
+        self.component_mask_domain.get_or_init(|| {
+            let mut domain = vec![0u32; self.body_mask_len()];
+            for (id, _) in self.token_bytes_iter() {
+                set_original_mask_bit(&mut domain, id);
+            }
+            // Packed bytes can coexist with the ordinary map. Match the
+            // fallback in token_bytes_for_id even in that representation.
+            if self.packed_token_bytes.is_some() {
+                for &id in self.token_bytes.keys() {
+                    set_original_mask_bit(&mut domain, id);
+                }
+            }
+            for special in &self.special_token_terminals {
+                if !self.is_late_grammar_placeholder_terminal(special.terminal_id) {
+                    special.or_mask(&mut domain);
+                }
+            }
+            domain.into()
+        })
+    }
+
+    pub(crate) fn prepare_component_mask_domains(&self) {
+        let mut pending = vec![self];
+        while let Some(constraint) = pending.pop() {
+            let Some(overlay) = &constraint.static_dynamic_overlay else { continue; };
+            if overlay.segmented_parser_components.is_empty() { continue; }
+            // Avoid repeated scans and traversal of already prepared shared
+            // children. The fallback in component_mask_domain is also safe
+            // for loaded constraints and concurrent starts.
+            if constraint.component_mask_domain.get().is_some() { continue; }
+            constraint.component_mask_domain();
+            pending.extend(overlay.segmented_parser_components.iter().map(|c| c.constraint.as_ref()));
+        }
+    }
+}
+
 impl ConstraintState {
     fn or_segmented_component_mask(&self, output: &mut [u32], component_mask: &[u32]) {
-        // Retained components can carry private linker sentinel IDs (and other
-        // component-local specials) that are deliberately absent from the
-        // finished outer constraint.  Their masks are expressed in original
-        // token-ID space, so never OR those private IDs straight through into
-        // the caller-visible mask.  Intersect with the outer constraint's
-        // actual token universe while copying set bits.
-        // Most model vocabularies have exactly the byte IDs 0..N. Prove that
-        // from the existing immutable index: N distinct nonnegative IDs with
-        // maximum N-1 leave no holes. No vocabulary scan, derived table or
-        // composition-build work is needed. Copy this proven prefix with the
-        // same word-wise OR used by the ordinary mask path, and retain exact
-        // pointwise membership for sparse IDs / private-special-token tails.
-        let (byte_count, max_byte_id) = self.constraint.packed_token_bytes.as_ref()
-            .map(|packed| (packed.len(), packed.max_token_id()))
-            .unwrap_or_else(|| (
-                self.constraint.token_bytes.len(),
-                self.constraint.token_bytes.last_key_value().map(|(&id, _)| id),
-            ));
-        let dense_byte_count = if byte_count != 0
-            && max_byte_id.is_some_and(|id| u64::from(id) + 1 == byte_count as u64)
-        { byte_count } else { 0 };
-        let full_words = (dense_byte_count / 32).min(output.len()).min(component_mask.len());
-        for (target, &source) in output[..full_words].iter_mut().zip(&component_mask[..full_words]) {
-            *target |= source;
-        }
-        for (word_index, (&source_word, target_word)) in component_mask
-            .iter()
-            .zip(output.iter_mut())
-            .enumerate()
-            .skip(full_words)
+        for ((target, &source), &known) in output.iter_mut().zip(component_mask)
+            .zip(self.constraint.component_mask_domain())
         {
-            let known_prefix = if word_index == dense_byte_count / 32 && dense_byte_count % 32 != 0 {
-                (1u32 << (dense_byte_count % 32)) - 1
-            } else { 0 };
-            *target_word |= source_word & known_prefix;
-            let mut remaining = source_word & !*target_word;
-            while remaining != 0 {
-                let bit = remaining.trailing_zeros();
-                let token_id = word_index as u32 * 32 + bit;
-                if self.knows_token_id(token_id) {
-                    *target_word |= 1u32 << bit;
-                }
-                remaining &= remaining - 1;
-            }
+            *target |= source & known;
         }
     }
 

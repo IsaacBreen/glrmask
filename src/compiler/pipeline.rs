@@ -6228,6 +6228,7 @@ fn compile_prepared_with_profile_and_table_construction(
         drop(table);
         let mut constraint = Constraint::from_data(crate::runtime::ConstraintData {
             cached_mask_bit_len: std::sync::OnceLock::new(),
+            component_mask_domain: std::sync::OnceLock::new(),
             end_tokens: std::sync::Arc::from([]),
             marker_queries: None,
             runtime_backend: crate::runtime::ConstraintRuntimeBackend::Static,

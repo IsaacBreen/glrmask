@@ -1070,6 +1070,7 @@ impl Module {
     pub(crate) fn compile_inner_with(&self, vocab: &Vocab, options: CompileOptions) -> Result<RuntimeConstraint> {
         let constraint = with_deep_stack(|| self.compile_with_on_stack(vocab, options, &[]))?;
         constraint.mask_bit_len();
+        constraint.prepare_component_mask_domains();
         Ok(constraint)
     }
 

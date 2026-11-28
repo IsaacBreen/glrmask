@@ -97,3 +97,8 @@ jobs:
         run: cargo run --locked --profile fasttest --example generate
       - name: Tool-call example
         run: cargo run --locked --profile fasttest --example tool_calls
+      - name: Sparse vocabulary large exact-token mask regression
+        env:
+          SPARSE_VOCAB: '1'
+          GLRMASK_PERF_ASSERT: '1'
+        run: cargo run --locked --profile fasttest --features internal-api --example large_extern_token_sets -- 150000 1 all 256 150000
