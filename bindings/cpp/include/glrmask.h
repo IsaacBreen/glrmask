@@ -137,6 +137,8 @@ GLRMASK_API const char *glrmask_error_message(void);
 /// Initializes the caller-owned options buffer with defaults and its size in bytes.
 GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_compile_options_init(glrmask_compile_options* opts,size_t struct_size);
 
+/// Each token ID and its bytes.
+/// Hugging Face tokenizers don't expose token bytes ([#2719](https://github.com/huggingface/tokenizers/issues/2719)); converting them is outside GLRMask's scope.
 GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_vocab_new(const glrmask_vocab_entry* entries,size_t n,glrmask_vocab** out);
 GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_vocab_clone(const glrmask_vocab* vocab,glrmask_vocab** out);
 GLRMASK_API void glrmask_vocab_free(glrmask_vocab* vocab);

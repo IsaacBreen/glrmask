@@ -5,6 +5,7 @@ export declare const version: string;
 export declare class Vocab implements Disposable {
   private readonly __vocabBrand: void;
 
+  /** Hugging Face tokenizers don't expose token bytes ([#2719](https://github.com/huggingface/tokenizers/issues/2719)); converting them is outside GLRMask's scope. */
   constructor(entries: Iterable<readonly [number, Uint8Array]>);
 
   clone(): Vocab;

@@ -17,7 +17,7 @@
   },
   "guide_url": "https://github.com/IsaacBreen/glrmask/blob/main/GUIDE.md",
   "python_symbols": {
-    "Vocab": "Each token ID and its bytes.",
+    "Vocab": "Each token ID and its bytes.\nHugging Face tokenizers don't expose token bytes ([#2719](https://github.com/huggingface/tokenizers/issues/2719)); converting them is outside GLRMask's scope.",
     "Grammar": "",
     "Grammar.from_glrm": "Parses [GLRM](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.1/docs/glrm-format.md) source.",
     "Grammar.from_lark": "Parses [Lark](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.1/GUIDE.md#grammar-formats) source.",
@@ -281,5 +281,5 @@
     "python": "https://glrmask.com/api/python/",
     "rust": "https://docs.rs/glrmask/latest/glrmask/"
   },
-  "content_sha256": "41bd5d5acdf37601494320a2639cca514f4aee62653ccfb01adeb253a73d2742"
+  "content_sha256": "5531baa7b897224bc00eeb09fc27e7d04fa047727f40326a9b890478942e9b1d"
 }

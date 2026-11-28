@@ -501,6 +501,7 @@ fn advance_trace_step_to_dict<'py>(
 // ---------------------------------------------------------------------------
 
 /// Each token ID and its bytes.
+/// Hugging Face tokenizers don't expose token bytes ([#2719](https://github.com/huggingface/tokenizers/issues/2719)); converting them is outside GLRMask's scope.
 #[pyclass(name = "Vocab", module = "glrmask", from_py_object)]
 #[derive(Clone)]
 pub struct PyVocab {

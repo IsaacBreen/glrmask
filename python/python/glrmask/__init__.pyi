@@ -134,7 +134,8 @@ __all__: list[str] = [
 
 @final
 class Vocab:
-    """Each token ID and its bytes."""
+    """Each token ID and its bytes.
+    Hugging Face tokenizers don't expose token bytes ([#2719](https://github.com/huggingface/tokenizers/issues/2719)); converting them is outside GLRMask's scope."""
     def __init__(self, id_to_bytes: Mapping[int, bytes], /) -> None:
         ...
 
