@@ -431,7 +431,7 @@ codegen-units = 256
 # Size- and latency-optimized profile for the @glrmask/web WebAssembly build.
 [profile.wasm-release]
 inherits = "release"
-opt-level = 3
+opt-level = "z"
 lto = true
 codegen-units = 1
 panic = "abort"
