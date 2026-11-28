@@ -3640,6 +3640,8 @@ pub(crate) struct DynamicMaskVocab {
     full_walk_token_markers: Arc<Vec<u64>>,
     subtree_original_token_offsets: Arc<Vec<u32>>,
     subtree_original_tokens: Arc<Vec<u32>>,
+    /// Eager word rows for the fixed candidate trie. No ID-wise subset probe.
+    candidate_subtree_words: Option<Arc<(Vec<usize>, Vec<(u32, u32)>)>>,
     all_original_token_words: Arc<Vec<u32>>,
     llg_slice_leftovers: Arc<Vec<Arc<DynamicMaskSliceTrie>>>,
     /// Cumulative admitted-token bitsets for the dynamic-radius master trie.
@@ -4080,6 +4082,7 @@ impl DynamicMaskVocab {
             full_walk_token_markers,
             subtree_original_token_offsets,
             subtree_original_tokens,
+            candidate_subtree_words: None,
             all_original_token_words,
             llg_slice_leftovers: Arc::new(Vec::new()),
             llg_master_admitted_words: Arc::new(Vec::new()),
@@ -4176,6 +4179,7 @@ impl DynamicMaskVocab {
                 &self.subtree_original_token_offsets,
             ),
             subtree_original_tokens: Arc::clone(&self.subtree_original_tokens),
+            candidate_subtree_words: self.candidate_subtree_words.clone(),
             all_original_token_words: Arc::clone(&self.all_original_token_words),
             llg_slice_leftovers: Arc::clone(&self.llg_slice_leftovers),
             llg_master_admitted_words: Arc::clone(&self.llg_master_admitted_words),
@@ -4245,6 +4249,7 @@ impl DynamicMaskVocab {
             full_walk_token_markers: Arc::new(Vec::new()),
             subtree_original_token_offsets: Arc::new(vec![0]),
             subtree_original_tokens: Arc::new(Vec::new()),
+            candidate_subtree_words: None,
             all_original_token_words: Arc::new(Vec::new()),
             llg_slice_leftovers: Arc::new(Vec::new()),
             llg_master_admitted_words: Arc::new(Vec::new()),
@@ -4381,6 +4386,7 @@ impl DynamicMaskVocab {
             full_walk_token_markers,
             subtree_original_token_offsets,
             subtree_original_tokens,
+            candidate_subtree_words: None,
             all_original_token_words,
             llg_slice_leftovers: Arc::new(Vec::new()),
             llg_master_admitted_words: fused_master_admission
@@ -6549,6 +6555,49 @@ impl DynamicMaskVocab {
         &self.subtree_original_tokens[start..end]
     }
 
+    pub(crate) fn prepare_candidate_subtree_words(&mut self) -> Result<(), String> {
+        let mut offsets = Vec::new();
+        let mut entries = Vec::<(u32, u32)>::new();
+        let mut scratch = Vec::<u32>::new();
+        offsets.try_reserve_exact(self.trie.node_count() + 1)
+            .map_err(|_| "candidate subtree word index exceeds available memory")?;
+        offsets.push(0);
+        for node in 0..self.trie.node_count() {
+            let originals = self.subtree_original_tokens(node as u32);
+            scratch.clear();
+            scratch.try_reserve(originals.len())
+                .map_err(|_| "candidate subtree word scratch exceeds available memory")?;
+            scratch.extend_from_slice(originals);
+            scratch.sort_unstable();
+            let start = entries.len();
+            for &id in &scratch {
+                let word = id / 32;
+                let bits = 1u32 << (id % 32);
+                if entries.len() > start && entries.last().unwrap().0 == word {
+                    entries.last_mut().unwrap().1 |= bits;
+                } else {
+                    entries.try_reserve(1)
+                        .map_err(|_| "candidate subtree word rows exceed available memory")?;
+                    entries.push((word, bits));
+                }
+            }
+            offsets.push(entries.len());
+        }
+        self.candidate_subtree_words = Some(Arc::new((offsets, entries)));
+        Ok(())
+    }
+
+    #[inline]
+    pub(crate) fn candidate_subtree_fully_admitted(&self, trie: &DynamicMaskTrie, node: u32, already: &[u32]) -> bool {
+        // Only prepared candidate walks use this proof. If another walk has
+        // no word index, skip the optional pruning, never probe original IDs.
+        let Some(index) = &self.candidate_subtree_words else { return false; };
+        if !std::ptr::eq(trie, self.trie.as_ref()) { return false; }
+        let node = node as usize;
+        index.1[index.0[node]..index.0[node + 1]].iter().all(|&(word, bits)|
+            already.get(word as usize).is_some_and(|&value| bits & !value == 0))
+    }
+
     #[inline]
     pub(crate) fn canonical_token_count(&self) -> usize {
         let indexed = self.canonical_original_token_offsets.len().saturating_sub(1);
@@ -8714,6 +8763,7 @@ impl Default for DynamicMaskVocab {
             full_walk_token_markers: Arc::new(Vec::new()),
             subtree_original_token_offsets: Arc::new(vec![0]),
             subtree_original_tokens: Arc::new(Vec::new()),
+            candidate_subtree_words: None,
             all_original_token_words: Arc::new(Vec::new()),
             llg_slice_leftovers: Arc::new(Vec::new()),
             llg_master_admitted_words: Arc::new(Vec::new()),
@@ -10390,7 +10440,9 @@ pub(crate) type Constraint = ConstraintInner;
 
 impl Constraint {
     pub(crate) fn from_data(data: ConstraintData) -> Self {
-        Self { data: Arc::new(data) }
+        let mut constraint = Self { data: Arc::new(data) };
+        constraint.rebuild_token_mask_domain();
+        constraint
     }
 
     pub(crate) fn as_data(&self) -> &ConstraintData {
@@ -10413,9 +10465,20 @@ impl std::ops::DerefMut for Constraint {
         // Detach before invalidating; sibling handles retain their original domain.
         let data = Arc::make_mut(&mut self.data);
         data.cached_mask_bit_len.take();
-        data.component_mask_domain.take();
         data
     }
+}
+
+/// Eager, immutable original-token coordinates. Sparse output rows contain
+/// one entry per occupied word, never one entry per original token.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct TokenMaskDomain {
+    pub(crate) max_id: Option<u32>,
+    pub(crate) known: Box<[u32]>,
+    pub(crate) empty: Box<[u32]>,
+    pub(crate) special_ids: Box<[u32]>,
+    pub(crate) special: Vec<(TerminalID, Box<[(usize, u32)]>)>,
+    pub(crate) placeholder: Box<[(usize, u32)]>,
 }
 
 /// Inner compiled data shared by handles. Hidden from the documented API;
@@ -10426,7 +10489,7 @@ pub struct ConstraintData {
     /// Runtime-only memo of the immutable public token domain.
     pub(crate) cached_mask_bit_len: OnceLock<usize>,
     /// Runtime-only valid-ID bitset for intersecting component masks.
-    pub(crate) component_mask_domain: OnceLock<Arc<[u32]>>,
+    pub(crate) token_mask_domain: Arc<TokenMaskDomain>,
     /// Final generation policy, not part of the embeddable compiled body.
     /// The outer root artifact stores these separately from compiler data.
     pub(crate) end_tokens: Arc<[u32]>,
@@ -10821,7 +10884,7 @@ pub(crate) struct ConstraintSerde {
     #[serde(skip, default)]
     pub(crate) cached_mask_bit_len: OnceLock<usize>,
     #[serde(skip, default)]
-    pub(crate) component_mask_domain: OnceLock<Arc<[u32]>>,
+    pub(crate) token_mask_domain: Arc<TokenMaskDomain>,
     #[serde(skip, default)]
     pub(crate) end_tokens: Arc<[u32]>,
     #[serde(skip, default)]

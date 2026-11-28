@@ -2311,6 +2311,8 @@ impl Constraint {
                 Arc::make_mut(&mut component.constraint).bind_vocab_exact(vocab)?;
             }
         }
+        self.rebuild_token_mask_domain();
+        self.prepare_boundary_mask_vocabularies()?;
         Ok(())
     }
 
@@ -7914,6 +7916,7 @@ impl Constraint {
     }
 
     pub(crate) fn rebuild_dynamic_runtime_caches(&mut self) {
+        self.rebuild_token_mask_domain();
         self.tokenizer_has_epsilon_transitions = self.tokenizer.has_epsilon_transitions();
         if !self.has_template_parser() && (self.table.unconditional_advance.len() != self.parser_symbol_count() as usize
             || self.table.unconditional_advance.iter()
@@ -9884,6 +9887,7 @@ impl Constraint {
         preserve_packed_dwa_dense_masks: bool,
         prepared_template_indices: Option<FastTemplateDfasByTerminal>,
     ) {
+        self.rebuild_token_mask_domain();
         let mut packed_weight_token_sets =
             crate::automata::weighted::dwa::take_packed_decode_token_set_inventory();
         self.tokenizer_has_epsilon_transitions = self.tokenizer.has_epsilon_transitions();
@@ -12581,7 +12585,6 @@ impl Constraint {
     pub fn start(&self) -> ConstraintState {
         if self.uses_dynamic_runtime() { return self.start_dynamic(); }
         crate::runtime::initialize_hot_path_config();
-        self.prepare_component_mask_domains();
         if self.tokenizer_has_epsilon_transitions && !self.tokenizer.has_packed_runtime_metadata() {
             drop(self.tokenizer.all_singleton_epsilon_closures());
         }
@@ -12626,9 +12629,7 @@ impl Constraint {
     }
 
     pub(crate) fn body_mask_len(&self) -> usize {
-        self.body_max_original_token_id()
-            .map(|token_id| (token_id as usize / 32) + 1)
-            .unwrap_or(0)
+        self.token_mask_domain.known.len()
     }
 
     /// Apply generation termination without changing the compiled body.
@@ -13317,21 +13318,17 @@ impl Constraint {
     }
 
     pub(crate) fn max_original_token_id(&self) -> Option<u32> {
-        self.body_max_original_token_id().into_iter()
+        self.token_mask_domain.max_id.into_iter()
             .chain(self.end_tokens.last().copied()).max()
     }
 
-    pub(crate) fn body_max_original_token_id(&self) -> Option<u32> {
+    pub(crate) fn raw_body_max_original_token_id(&self) -> Option<u32> {
         self.token_bytes
             .keys()
             .next_back()
             .copied()
-            .or_else(|| {
-                self.packed_token_bytes
-                    .as_ref()
-                    .and_then(|packed| packed.max_token_id())
-            })
             .into_iter()
+            .chain(self.packed_token_bytes.as_ref().and_then(|packed| packed.max_token_id()))
             .chain(
                 self.special_token_terminals
                     .iter()
@@ -13363,6 +13360,7 @@ impl Constraint {
             .iter()
             .map(|slot| slot.terminal_id)
             .collect::<BTreeSet<_>>();
+        self.rebuild_token_mask_domain();
         self.sanitize_placeholder_terminal_token_domain(&placeholder_terminals)
     }
 
@@ -13468,12 +13466,8 @@ impl Constraint {
     }
 
     pub(crate) fn has_special_token_id(&self, token_id: u32) -> bool {
-        self.special_token_terminals
-            .iter()
-            .any(|special| {
-                special.contains(token_id)
-                    && !self.is_late_grammar_placeholder_terminal(special.terminal_id)
-            })
+        self.token_mask_domain.special_ids.get(token_id as usize / 32)
+            .is_some_and(|&word| word & (1u32 << (token_id % 32)) != 0)
     }
 
     fn build_seed_terminal_dense_masks(&self) -> SeedTerminalDenseMasks {

@@ -1068,9 +1068,10 @@ impl Module {
     }
 
     pub(crate) fn compile_inner_with(&self, vocab: &Vocab, options: CompileOptions) -> Result<RuntimeConstraint> {
-        let constraint = with_deep_stack(|| self.compile_with_on_stack(vocab, options, &[]))?;
+        let mut constraint = with_deep_stack(|| self.compile_with_on_stack(vocab, options, &[]))?;
         constraint.mask_bit_len();
-        constraint.prepare_component_mask_domains();
+        constraint.rebuild_token_mask_domain();
+        constraint.prepare_boundary_mask_vocabularies().map_err(Error::Compilation)?;
         Ok(constraint)
     }
 

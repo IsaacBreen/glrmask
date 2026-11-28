@@ -6954,6 +6954,7 @@ impl Constraint {
             }
             constraint.token_bytes = vocab.entries_arc();
         }
+        constraint.rebuild_token_mask_domain();
         Ok(DecodedNativeArtifactLoad {
             constraint,
             runtime,
@@ -7281,6 +7282,7 @@ impl Constraint {
                 eprintln!("[glrmask/profile][component_completion_load] certified=true ms={:.3}",started.elapsed().as_secs_f64()*1000.0);
             }
         }
+        if !deferred { constraint.prepare_boundary_mask_vocabularies().map_err(crate::Error::Serialization)?; }
         Ok(*constraint)
     }
 }

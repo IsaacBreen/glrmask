@@ -291,6 +291,7 @@ pub(crate) fn compose_owned(mut parent: Constraint, children: Vec<(String, Arc<C
             constraint.template_parser.as_ref().and_then(|parser| parser.link_grammar.as_ref())
                 .is_some_and(|grammar| grammar.is_materialized()));
     }
+    constraint.prepare_boundary_mask_vocabularies().map_err(fail)?;
     Ok(constraint)
 }
 

@@ -120,6 +120,31 @@ impl GrammarExpr {
         Self::Quantified(Box::new(Self::MarkerProbe(id)), Quantifier::Optional)
     }
 
+    /// A choice of exact-token atoms is one event, not one parser branch per interval.
+    fn exact_token_choice_ranges(&self) -> Option<Vec<(u32,u32)>> {
+        if !matches!(self, Self::Choice(_)) { return None; }
+        let mut pending = vec![self];
+        let mut ranges = Vec::new();
+        while let Some(expr) = pending.pop() {
+            match expr {
+                Self::Choice(parts) => pending.extend(parts),
+                Self::Grouped(inner) => pending.push(inner),
+                _ => ranges.push(expr.exact_token_range()?),
+            }
+        }
+        if ranges.is_empty() { return None; }
+        ranges.sort_unstable();
+        let mut merged: Vec<(u32,u32)> = Vec::new();
+        for (start,end) in ranges {
+            if start > end { return None; }
+            if let Some(last) = merged.last_mut() {
+                if start <= last.1.saturating_add(1) { last.1 = last.1.max(end); continue; }
+            }
+            merged.push((start,end));
+        }
+        Some(merged)
+    }
+
     pub fn exact_token_range(&self) -> Option<(u32, u32)> {
         match self {
             Self::SpecialToken(id) => Some((*id, *id)),
@@ -700,6 +725,7 @@ struct Lowerer<'a> {
     terminals: Vec<Terminal>,
     terminal_expr_hash_index: FxHashMap<u64, Vec<TerminalID>>,
     special_terminal_ids: FxHashMap<(u32, u32), TerminalID>,
+    special_set_terminal_ids: FxHashMap<Vec<(u32,u32)>, TerminalID>,
     marker_terminal_ids: FxHashMap<u32, TerminalID>,
     nonterminal_ids: FxHashMap<String, NonterminalID>,
     next_nonterminal_id: NonterminalID,
@@ -829,6 +855,7 @@ impl<'a> Lowerer<'a> {
             terminals: Vec::new(),
             terminal_expr_hash_index: FxHashMap::default(),
             special_terminal_ids: FxHashMap::default(),
+            special_set_terminal_ids: FxHashMap::default(),
             marker_terminal_ids: FxHashMap::default(),
             nonterminal_ids: FxHashMap::default(),
             next_nonterminal_id: 0,
@@ -1409,6 +1436,20 @@ impl<'a> Lowerer<'a> {
 
     fn special_terminal_id(&mut self, name: &str, token_id: u32) -> TerminalID {
         self.special_range_terminal_id(name, token_id, token_id)
+    }
+
+    fn special_set_terminal_id(&mut self, ranges: Vec<(u32,u32)>) -> TerminalID {
+        if let [(start,end)] = ranges.as_slice() {
+            return self.special_range_terminal_id(&format!("@tokens({start}..={end})"), *start,*end);
+        }
+        if let Some(&id) = self.special_set_terminal_ids.get(&ranges) { return id; }
+        let id = self.terminals.len() as TerminalID;
+        let name = format!("@token_set({id})");
+        self.special_set_terminal_ids.insert(ranges.clone(), id);
+        self.terminal_names.insert(id,name.clone());
+        self.terminal_ids_by_name.insert(name,id);
+        self.terminals.push(Terminal::SpecialTokenSet {id,ranges});
+        id
     }
 
     fn special_range_terminal_id(&mut self, name: &str, start: u32, end: u32) -> TerminalID {
@@ -2145,6 +2186,11 @@ impl<'a> Lowerer<'a> {
                 Ok(())
             }
             GrammarExpr::Choice(options) => {
+                if let Some(ranges) = expr.exact_token_choice_ranges() {
+                    let terminal = self.special_set_terminal_id(ranges);
+                    automaton.states[from as usize].transitions.entry(terminal).or_default().push(to);
+                    return Ok(());
+                }
                 for option in options {
                     self.emit_direct_regular_expr(automaton, option, from, to)?;
                 }
@@ -2475,6 +2521,7 @@ impl<'a> Lowerer<'a> {
     }
 
     fn lower_expr(&mut self, expr: &GrammarExpr) -> Symbol {
+        if let Some(ranges) = expr.exact_token_choice_ranges() { return Symbol::Terminal(self.special_set_terminal_id(ranges)); }
         let cacheable = self.cache_compound_exprs
             && matches!(
                 expr,
@@ -2619,6 +2666,7 @@ impl<'a> Lowerer<'a> {
     }
 
     fn lower_expr_terminalish(&mut self, expr: &GrammarExpr) -> Result<Symbol, GlrMaskError> {
+        if let Some(ranges) = expr.exact_token_choice_ranges() { return Ok(Symbol::Terminal(self.special_set_terminal_id(ranges))); }
         Ok(match expr {
             GrammarExpr::Grouped(inner) => return self.lower_expr_terminalish(inner),
             GrammarExpr::Ref(name) => {
@@ -3736,6 +3784,11 @@ fn lower_with_resolved_terminal_exprs_impl(
         }
 
         let lhs = lowerer.nonterminal_id(&rule.name);
+        if let Some(ranges) = rule.expr.exact_token_choice_ranges() {
+            let tid = lowerer.special_set_terminal_id(ranges);
+            lowerer.rules.push(Rule { lhs, rhs: vec![Symbol::Terminal(tid)] });
+            continue;
+        }
 
         match &rule.expr {
             GrammarExpr::Grouped(inner) => {
@@ -3830,7 +3883,7 @@ fn lower_with_resolved_terminal_exprs_impl(
     });
     if ignore_terminal.is_some_and(|ignore_id| {
         lowerer.terminals.iter().any(|terminal| {
-            matches!(terminal, Terminal::SpecialToken { id, .. } | Terminal::SpecialTokenRange { id, .. } if *id == ignore_id)
+            matches!(terminal, Terminal::SpecialToken { id, .. } | Terminal::SpecialTokenRange { id, .. } | Terminal::SpecialTokenSet { id, .. } if *id == ignore_id)
         })
     }) {
         return Err(GlrMaskError::GrammarParse(

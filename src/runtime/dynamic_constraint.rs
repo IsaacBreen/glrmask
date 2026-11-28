@@ -813,6 +813,7 @@ impl DynamicConstraint {
                     Some(prepared.runtime),
                 );
                 inner.special_token_terminals = special_token_terminals;
+                inner.rebuild_token_mask_domain();
                 inner.direct_regular_automaton = direct_regular_automaton;
                 Ok(Self { inner, alternatives: Vec::new(), composition_grammars: vec![None],
                     external_vocab_artifact_cache: None })
@@ -993,7 +994,7 @@ impl DynamicConstraint {
         
         Constraint::from_data(crate::runtime::ConstraintData {
             cached_mask_bit_len: std::sync::OnceLock::new(),
-            component_mask_domain: std::sync::OnceLock::new(),
+            token_mask_domain: Default::default(),
             end_tokens: std::sync::Arc::from([]),
             marker_queries: None,
             runtime_backend: crate::runtime::ConstraintRuntimeBackend::Dynamic,
@@ -1266,6 +1267,7 @@ impl DynamicConstraint {
                     terminal_id,
                 });
             }
+            constraint.rebuild_token_mask_domain();
         }
         Ok(())
     }
@@ -1290,11 +1292,8 @@ impl DynamicConstraint {
             )));
         }
 
-        let special_by_terminal = constraint
-            .special_token_terminals
-            .iter()
-            .map(|special| (special.terminal_id, (special.token_id, special.token_id_end)))
-            .collect::<BTreeMap<_, _>>();
+        let mut special_by_terminal = BTreeMap::<u32, Vec<(u32,u32)>>::new();
+        for special in &constraint.special_token_terminals { special_by_terminal.entry(special.terminal_id).or_default().push((special.token_id,special.token_id_end)); }
         let markers_by_terminal = constraint.marker_queries.as_deref().map(|queries|
             queries.terminals.iter().map(|marker| (marker.terminal_id, marker.marker_id)).collect::<BTreeMap<_, _>>()
         ).unwrap_or_default();
@@ -1307,12 +1306,12 @@ impl DynamicConstraint {
                 if let Some(&marker_id) = markers_by_terminal.get(&id) {
                     return Terminal::MarkerProbe { id, marker_id };
                 }
-                special_by_terminal.get(&id).copied().map_or(
-                    Terminal::Expr { id, expr },
-                    |(start, end)| if start == end {
-                        Terminal::SpecialToken { id, token_id: start }
-                    } else { Terminal::SpecialTokenRange { id, start, end } },
-                )
+                match special_by_terminal.get(&id).map(Vec::as_slice) {
+                    Some(&[(start,end)]) if start == end => Terminal::SpecialToken { id, token_id:start },
+                    Some(&[(start,end)]) => Terminal::SpecialTokenRange { id,start,end },
+                    Some(ranges) => Terminal::SpecialTokenSet { id,ranges:ranges.to_vec() },
+                    None => Terminal::Expr { id,expr },
+                }
             })
             .collect::<Vec<_>>();
         let terminal_names = constraint
@@ -2794,6 +2793,7 @@ impl DynamicConstraint {
                 .map_err(crate::Error::Serialization)?;
             let mut constraint = Self::from_payload_v2(alternative.v2);
             constraint.inner.late_grammar_slots = alternative.late_grammar_slots;
+            constraint.inner.rebuild_token_mask_domain();
             alternatives.push(constraint);
         }
         if alternatives.is_empty() {
@@ -3029,6 +3029,7 @@ impl DynamicConstraint {
             .map(|alternative| {
                 let mut constraint = Self::from_payload_v2(alternative.constraint);
                 constraint.inner.late_grammar_slots = alternative.late_grammar_slots;
+                constraint.inner.rebuild_token_mask_domain();
                 constraint
             })
             .collect::<Vec<_>>();

@@ -224,6 +224,7 @@ fn remap_terminal_id(terminal: &Terminal, new_id: TerminalID) -> Terminal {
         Terminal::SpecialTokenRange { start, end, .. } => Terminal::SpecialTokenRange {
             id: new_id, start: *start, end: *end,
         },
+        Terminal::SpecialTokenSet { ranges, .. } => Terminal::SpecialTokenSet { id: new_id, ranges: ranges.clone() },
     }
 }
 
@@ -255,6 +256,7 @@ enum TerminalIdentityRef<'a> {
         is_ignore: bool,
     },
     SpecialTokenRange { start: u32, end: u32, is_ignore: bool },
+    SpecialTokenSet { ranges: &'a [(u32,u32)], is_ignore: bool },
     MarkerProbe(u32),
 }
 
@@ -278,6 +280,7 @@ fn terminal_identity_ref(terminal: &Terminal, is_ignore: bool) -> TerminalIdenti
         Terminal::SpecialTokenRange { start, end, .. } => TerminalIdentityRef::SpecialTokenRange {
             start: *start, end: *end, is_ignore,
         },
+        Terminal::SpecialTokenSet { ranges, .. } => TerminalIdentityRef::SpecialTokenSet { ranges, is_ignore },
     }
 }
 

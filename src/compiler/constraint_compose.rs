@@ -8491,9 +8491,10 @@ fn add_boundary_special_token_paths(
     let source_tsid = state_map.original_to_internal.get(raw_source_state as usize)
         .copied().filter(|&id| id != u32::MAX)
         .ok_or_else(|| format!("boundary special-token source state {raw_source_state} has no tokenizer-state coordinate"))?;
+    let (vocab_tokens, by_terminal) = crate::compiler::pipeline::special_token_partition(special_token_terminals);
     let exact_map = InternalIdMap {
         tokenizer_states: state_map.clone(),
-        vocab_tokens: crate::compiler::pipeline::special_token_id_map(special_token_terminals),
+        vocab_tokens,
         deferred_vocab_singleton_original_ids: None,
     };
     let mut exact = crate::automata::weighted_u32::nwa::NWA::new(
@@ -8506,11 +8507,9 @@ fn add_boundary_special_token_paths(
     for &control in control_terminals {
         exact.add_transition(exact_final, control as i32, exact_final, Weight::all());
     }
-    for special in special_token_terminals {
-        let first = exact_map.vocab_tokens.original_to_internal[special.token_id as usize];
-        let last = exact_map.vocab_tokens.original_to_internal[special.token_id_end as usize];
-        exact.add_transition(exact_start, special.terminal_id as i32, exact_final,
-            Weight::from_per_tsid_token_sets([(source_tsid, RangeSetBlaze::from_iter(std::iter::once(first..=last)))]));
+    for (terminal,tokens) in by_terminal {
+        exact.add_transition(exact_start, terminal as i32, exact_final,
+            Weight::from_per_tsid_token_sets([(source_tsid,tokens)]));
     }
     let paired = MappedArtifact::from((artifact,
         MappedArtifact::new(TerminalAutomaton::EpsilonNwa(exact), exact_map)));
@@ -19099,7 +19098,7 @@ fn build_composed_constraint_unfinalized(
     let token_bytes_ms = phase_started_at.elapsed().as_secs_f64() * 1000.0;
     let constraint = Constraint::from_data(crate::runtime::ConstraintData {
         cached_mask_bit_len: std::sync::OnceLock::new(),
-            component_mask_domain: std::sync::OnceLock::new(),
+            token_mask_domain: Default::default(),
             end_tokens: std::sync::Arc::from([]),
             marker_queries: None,
         runtime_backend: ConstraintRuntimeBackend::Static,
@@ -19764,6 +19763,7 @@ fn compose_dynamic_recursive_shared_fast(
             started_at.elapsed().as_secs_f64() * 1000.0,
         );
     }
+    result.constraint.prepare_boundary_mask_vocabularies()?;
     Ok(result)
 }
 
@@ -20744,6 +20744,7 @@ fn compose_constraints_owned_parent_impl(
         }
         let source_state_counts = std::iter::once(parent.parser_symbol_count())
             .chain(children.iter().map(|input| input.constraint.parser_symbol_count())).collect::<Vec<_>>();
+        parent.rebuild_token_mask_domain();
         let mut constraint = crate::runtime::parser_backend::link::compose(parent, &named_children, vocab)
             .map_err(|error| error.to_string())?;
         let dynamic_boundaries = static_boundary_components.map(|_| constraint.static_dynamic_overlay.as_ref()
@@ -23405,6 +23406,7 @@ fn compose_constraints_owned_parent_legacy_impl(
             total_started_at.elapsed().as_secs_f64() * 1000.0,
         );
     }
+    result.constraint.prepare_boundary_mask_vocabularies()?;
     Ok(result)
 }
 

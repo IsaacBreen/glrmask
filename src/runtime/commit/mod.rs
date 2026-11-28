@@ -1235,8 +1235,10 @@ pub(super) fn advance_special_token_paths(
     token_id: u32,
 ) -> Option<ParserGSS> {
     let mut merged = None::<ParserGSS>;
-    for special in constraint.special_token_terminals.iter().filter(|special| special.contains(token_id)) {
-        let Some(advanced) = advance_special_terminal_paths(constraint, state, special.terminal_id)
+    for (terminal, words) in &constraint.token_mask_domain.special {
+        let Ok(index) = words.binary_search_by_key(&(token_id as usize / 32), |&(word, _)| word) else { continue; };
+        if words[index].1 & (1u32 << (token_id % 32)) == 0 { continue; }
+        let Some(advanced) = advance_special_terminal_paths(constraint, state, *terminal)
             else { continue; };
         merged = Some(match merged.take() {
             Some(existing) => existing.merge(&advanced),
@@ -1921,9 +1923,8 @@ pub(crate) fn entry_can_continue(
     if end_state_may_advance_exact(constraint, gss, tokenizer_state) {
         return true;
     }
-    constraint.special_token_terminals.iter().any(|special| {
-        !constraint.is_late_grammar_placeholder_terminal(special.terminal_id)
-            && special_terminal_admissible(constraint, tokenizer_state, gss, special.terminal_id)
+    constraint.token_mask_domain.special.iter().any(|(terminal, _)| {
+        special_terminal_admissible(constraint, tokenizer_state, gss, *terminal)
     })
 }
 
@@ -8621,8 +8622,8 @@ impl ConstraintState {
     }
 
     pub(crate) fn knows_token_id(&self, token_id: u32) -> bool {
-        token_bytes_for_id(&self.constraint, token_id).is_some()
-            || self.constraint.has_special_token_id(token_id)
+        self.constraint.token_mask_domain.known.get(token_id as usize / 32)
+            .is_some_and(|&word| word & (1u32 << (token_id % 32)) != 0)
     }
 
     /// Snapshot the exact runtime state only when a reusable mask is currently
