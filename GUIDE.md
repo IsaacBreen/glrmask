@@ -274,6 +274,8 @@ Ok(())
 
 </details>
 
+See the [worked LLM example](docs/worked-example.md).
+
 ## Token bytes
 
 GLRMask needs each token's exact bytes. Unfortunately, Hugging Face tokenizers have no API that returns a token's bytes ([huggingface/tokenizers#2719](https://github.com/huggingface/tokenizers/issues/2719)); each tokenizer family stores them in its own encoding (`Ġ` for byte-level BPE, `▁` and `<0x..>` for SentencePiece). Converting them is outside GLRMask's scope.

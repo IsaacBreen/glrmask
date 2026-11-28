@@ -278,6 +278,8 @@ Ok(())
 
 </details>
 
+See the [worked LLM example](docs/worked-example.md).
+
 ## Composing grammars
 
 In a typical serving setup, a grammar constraint is one main grammar with smaller grammars nested inside it, some of which, like tool schemas, change from request to request. GLRMask is built to make this kind of composition cheap. Like modules in a program, grammars can be written and compiled as separate parts and combined later.

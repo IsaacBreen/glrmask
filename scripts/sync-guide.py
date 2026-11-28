@@ -108,6 +108,7 @@ def getting_started(flavor):
         '#### Native C++ and Node.js\n\n' + read('native-bindings'),
         '### Usage\n\n' + read('usage'),
         quickstart('python', '### Python quickstart'), quickstart('rust', '### Rust quickstart'),
+        'See the [worked LLM example](docs/worked-example.md).',
     ])
 
 
@@ -132,6 +133,7 @@ def full_guide():
         '### Native C++ and Node.js\n\n' + read('native-bindings'),
         '## Usage\n\n' + read('usage'),
         quickstart('python', '### Python quickstart'), quickstart('rust', '### Rust quickstart'),
+        'See the [worked LLM example](docs/worked-example.md).',
         reference, '## How it works\n\n' + read('how-it-works'),
     ]) + '\n'
 
