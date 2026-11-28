@@ -274,10 +274,6 @@ Ok(())
 
 </details>
 
-## In the browser
-
-Install with `npm install @glrmask/web`. The default ES module initializes WebAssembly on import. Use `@glrmask/web/manual` and `await init(url)` for an explicit WASM URL or environments without top-level await. The API matches `@glrmask/node`. See the [browser quickstart](bindings/wasm/README.md).
-
 ## Token bytes
 
 GLRMask needs each token's exact bytes. Unfortunately, Hugging Face tokenizers have no API that returns a token's bytes ([huggingface/tokenizers#2719](https://github.com/huggingface/tokenizers/issues/2719)); each tokenizer family stores them in its own encoding (`Ġ` for byte-level BPE, `▁` and `<0x..>` for SentencePiece). Converting them is outside GLRMask's scope.
