@@ -67,7 +67,7 @@
     "Extern": "A named placeholder in a grammar.",
     "Extern.name": "",
     "Extern.kind": "",
-    "GLRMaskError": "",
+    "GLRMaskError": "An error raised by GLRMask.",
     "GLRMaskError.kind": "The category of this error."
   },
   "python_releases": {
@@ -281,5 +281,5 @@
     "python": "https://glrmask.com/api/python/",
     "rust": "https://docs.rs/glrmask/latest/glrmask/"
   },
-  "content_sha256": "5531baa7b897224bc00eeb09fc27e7d04fa047727f40326a9b890478942e9b1d"
+  "content_sha256": "7f35762cbe0f5c08438afde7e8aef8b6b3839b610e66b5794fd481a85971765f"
 }

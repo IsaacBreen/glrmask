@@ -68,7 +68,7 @@ fn with_state_mut<S, R>(state: &mut S, f: impl FnOnce(&mut S) -> R) -> R { f(sta
 // Helpers
 // ---------------------------------------------------------------------------
 
-pyo3::create_exception!(glrmask, GLRMaskError, pyo3::exceptions::PyException);
+pyo3::create_exception!(glrmask, GLRMaskError, pyo3::exceptions::PyException, "An error raised by GLRMask.");
 
 fn catch_python_panic<T>(f: impl FnOnce() -> T) -> PyResult<T> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).map_err(|p| {

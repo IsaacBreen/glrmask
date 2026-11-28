@@ -49,6 +49,6 @@
   "Extern": "A named placeholder in a grammar.",
   "Extern.name": "",
   "Extern.kind": "",
-  "GLRMaskError": "",
+  "GLRMaskError": "An error raised by GLRMask.",
   "GLRMaskError.kind": "The category of this error."
 }

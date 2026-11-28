@@ -345,5 +345,6 @@ class Extern:
     def __hash__(self) -> int: ...
 
 class GLRMaskError(Exception):
+    """An error raised by GLRMask."""
     kind: Literal["syntax", "invalid_input", "compilation", "resource_limit", "strategy_unsupported", "serialization", "vocab_mismatch", "buffer_too_small", "internal"]
     """The category of this error."""
