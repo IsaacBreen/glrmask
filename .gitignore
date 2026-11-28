@@ -44,3 +44,5 @@ src.zip
 
 .agents
 bindings/wasm/pkg/
+bindings/wasm/node_modules/
+bindings/wasm/test-work/

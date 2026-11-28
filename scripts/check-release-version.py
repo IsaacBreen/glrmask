@@ -63,7 +63,14 @@ def verify(tag: str, *, check_ancestry: bool) -> str:
         raise ValueError("npm lockfile platform pins do not match package.json")
     for name, pin in node_info["optionalDependencies"].items():
         versions[f"npm-lock:{name}"] = lock["packages"][f"node_modules/{name}"]["version"]
-    for name in ("core", "cpp", "node"):
+    web = json.loads((ROOT / "bindings/wasm/package.json").read_text(encoding="utf-8"))
+    if web["name"] != "@glrmask/web":
+        raise ValueError("Unexpected web npm package identity")
+    versions["npm-web"] = web["version"]
+    web_lock = json.loads((ROOT / "bindings/wasm/package-lock.json").read_text(encoding="utf-8"))
+    versions["npm-web-lock"] = web_lock["version"]
+    versions["npm-web-lock-root"] = web_lock["packages"][""]["version"]
+    for name in ("core", "cpp", "node", "wasm"):
         manifest = tomllib.loads((ROOT / f"bindings/{name}/Cargo.toml").read_text(encoding="utf-8"))
         versions[f"binding-{name}"] = manifest["package"]["version"]
     for name, pin in node_info["optionalDependencies"].items():

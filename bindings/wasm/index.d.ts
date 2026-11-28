@@ -23,7 +23,7 @@ export declare class Vocab implements Disposable {
   clone(): Vocab;
   /** Frees the WebAssembly handle now instead of at garbage collection. */
   dispose(): void;
-  /** Alias for `dispose()`. */
+  /** Alias for dispose(). */
   free(): void;
   [Symbol.dispose](): void;
 }
@@ -48,16 +48,19 @@ export declare class Grammar implements Disposable {
   /** All extern declarations. */
   readonly externs: Externs;
 
+
   /** Compiles the grammar into a constraint. */
   compile(vocab: Vocab, options?: CompileOptions): Promise<Constraint>;
   /** Shares the immutable grammar data. */
   clone(): Grammar;
   /** Frees the WebAssembly handle now instead of at garbage collection. */
   dispose(): void;
-  /** Alias for `dispose()`. */
+  /** Alias for dispose(). */
   free(): void;
   [Symbol.dispose](): void;
 }
+
+
 
 /** A value that can be part of an `Expr`. */
 export type ExprPart = Grammar | Module | Constraint | Expr | TokenSet;
@@ -76,7 +79,7 @@ export declare class Expr implements Disposable {
   clone(): Expr;
   /** Frees the WebAssembly handle now instead of at garbage collection. */
   dispose(): void;
-  /** Alias for `dispose()`. */
+  /** Alias for dispose(). */
   free(): void;
   [Symbol.dispose](): void;
 }
@@ -100,7 +103,7 @@ export declare class TokenSet implements Disposable {
   clone(): TokenSet;
   /** Frees the WebAssembly handle now instead of at garbage collection. */
   dispose(): void;
-  /** Alias for `dispose()`. */
+  /** Alias for dispose(). */
   free(): void;
   [Symbol.dispose](): void;
 }
@@ -129,7 +132,7 @@ export declare class Module implements Disposable {
   clone(): Module;
   /** Frees the WebAssembly handle now instead of at garbage collection. */
   dispose(): void;
-  /** Alias for `dispose()`. */
+  /** Alias for dispose(). */
   free(): void;
   [Symbol.dispose](): void;
 }
@@ -150,7 +153,7 @@ export declare class Constraint implements Disposable {
   clone(): Constraint;
   /** Frees the WebAssembly handle now instead of at garbage collection. */
   dispose(): void;
-  /** Alias for `dispose()`. */
+  /** Alias for dispose(). */
   free(): void;
   [Symbol.dispose](): void;
 }
@@ -161,7 +164,7 @@ export declare class ConstraintState implements Disposable {
 
   /** Packed uint32 words: token i is bit i % 32 of word Math.floor(i / 32). */
   mask(): Uint32Array;
-  /** Like `mask()`, but writes the words into `output`. Throws `GLRMaskError` with kind `'buffer_too_small'` if `output` has fewer than `Math.ceil(maskBitLength / 32)` elements. */
+  /** Like `mask()`, but writes the words into `output`. Throws `GLRMaskError` with `kind === 'buffer_too_small'` if `output` has fewer than `Math.ceil(maskBitLength / 32)` elements. */
   fillMask(output: Uint32Array): void;
   /** The mask's length in bits (max token ID plus one). */
   readonly maskBitLength: number;
@@ -180,7 +183,7 @@ export declare class ConstraintState implements Disposable {
   clone(): ConstraintState;
   /** Frees the WebAssembly handle now instead of at garbage collection. */
   dispose(): void;
-  /** Alias for `dispose()`. */
+  /** Alias for dispose(). */
   free(): void;
   [Symbol.dispose](): void;
 }
@@ -209,17 +212,24 @@ export interface Extern {
 }
 
 export type ErrorKind =
+  /** The grammar source (GLRM or Lark) or JSON Schema can't be parsed. */
   | 'syntax'
+  /** An invalid argument, binding or token ID. */
   | 'invalid_input'
+  /** A valid grammar that GLRMask can't compile. */
   | 'compilation'
+  /** A resource limit, such as a size, memory or work budget, was exceeded. */
   | 'resource_limit'
+  /** The chosen mask strategy can't handle this grammar; another strategy may work. */
   | 'strategy_unsupported'
+  /** Saved bytes are corrupt or from another GLRMask version. */
   | 'serialization'
-  | 'internal'
+  /** A compiled artifact or module belongs to another vocabulary. */
+  | 'vocab_mismatch'
+  /** The supplied output buffer is too small. */
   | 'buffer_too_small'
-  | 'closed'
-  | 'vocab_mismatch';
-
+  /** A bug in GLRMask. */
+  | 'internal';
 export declare class GLRMaskError extends Error {
   /** The category of this error. */
   readonly kind: ErrorKind;

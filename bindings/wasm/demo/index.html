@@ -190,7 +190,7 @@
 
     await init();
     vocab = new Vocab(vocabEntries);
-    statusEl.textContent = `Ready (GLRMask ${version()}, ${vocabEntries.length}-token demo vocab).`;
+    statusEl.textContent = `Ready (GLRMask ${version}, ${vocabEntries.length}-token demo vocab).`;
     compileBtn.disabled = false;
     compileBtn.click();
   </script>

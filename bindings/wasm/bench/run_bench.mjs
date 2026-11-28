@@ -5,8 +5,8 @@ import zlib from 'node:zlib';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
-const { chromium, webkit } = require('C:/Users/isaacbreen/Projects2/personal-website-glrmask-doc-layout/node_modules/playwright-core');
-const nativeGlrmask = require('C:/Users/isaacbreen/Projects2/glrmask-1.0/bindings/node/index.cjs');
+const { chromium, firefox, webkit } = require('playwright');
+const nativeGlrmask = require(process.env.GLRMASK_NATIVE_NODE || '../../node/index.cjs');
 
 const wasmDir = path.resolve(import.meta.dirname, '..');
 const repoRoot = path.resolve(wasmDir, '../..');
@@ -23,6 +23,7 @@ function startServer(rootDir) {
   return new Promise((resolve) => {
     const server = http.createServer((req, res) => {
       const urlPath = (req.url || '/').split('?')[0];
+      if (urlPath === '/favicon.ico') { res.writeHead(204); res.end(); return; }
       const rel = urlPath === '/' ? '/demo/index.html' : urlPath;
       const fullPath = path.join(rootDir, rel);
       if (!fullPath.startsWith(rootDir) || !fs.existsSync(fullPath) || fs.statSync(fullPath).isDirectory()) {
@@ -31,7 +32,7 @@ function startServer(rootDir) {
         return;
       }
       const ext = path.extname(fullPath);
-      res.writeHead(200, { 'Content-Type': MIME[ext] || 'application/octet-stream' });
+      res.writeHead(200, { 'Content-Type': MIME[ext] || 'application/octet-stream', 'Cross-Origin-Opener-Policy': 'same-origin', 'Cross-Origin-Embedder-Policy': 'require-corp' });
       fs.createReadStream(fullPath).pipe(res);
     });
     server.listen(0, '127.0.0.1', () => {
@@ -200,8 +201,9 @@ async function runBrowser(name, launchFn) {
 
 try {
   const chromeRes = await runBrowser('Chrome', () =>
-    chromium.launch({ executablePath: 'C:/Program Files/Google/Chrome/Application/chrome.exe', headless: true })
+    chromium.launch(process.env.GLRMASK_CHROME ? { channel: 'chrome' } : {})
   );
+  const firefoxRes = await runBrowser('Firefox', () => firefox.launch());
   let webkitRes;
   try {
     webkitRes = await runBrowser('WebKit', () =>
@@ -221,6 +223,7 @@ try {
     trajectorySteps: trajectories.map((t) => t.length),
     native,
     chrome: chromeRes,
+    firefox: firefoxRes,
     webkit: webkitRes,
   };
   console.log(JSON.stringify(report, null, 2));

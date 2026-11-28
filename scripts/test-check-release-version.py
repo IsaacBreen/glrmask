@@ -52,7 +52,9 @@ class Versions(unittest.TestCase):
                 "node_modules/@glrmask/node-linux-x64-gnu": {"version": native},
             },
         }))
-        for part in ("core", "cpp", "node"):
+        self.write("bindings/wasm/package.json", json.dumps({"name": "@glrmask/web", "version": native}))
+        self.write("bindings/wasm/package-lock.json", json.dumps({"version": native, "packages": {"": {"version": native}}}))
+        for part in ("core", "cpp", "node", "wasm"):
             self.write(f"bindings/{part}/Cargo.toml", f'[package]\nversion="{native}"\n')
 
     def test_stable(self):
@@ -97,6 +99,9 @@ class Versions(unittest.TestCase):
             ("bindings/node/package-lock.json", "1.0.0-rc.1", "1.0.0-rc.2"),
             ("bindings/node/package.json", "1.0.0-rc.1", "1.0.0"),
             ("bindings/cpp/Cargo.toml", "1.0.0-rc.1", "1.0.0"),
+            ("bindings/wasm/Cargo.toml", "1.0.0-rc.1", "1.0.0"),
+            ("bindings/wasm/package.json", "1.0.0-rc.1", "1.0.0"),
+            ("bindings/wasm/package-lock.json", "1.0.0-rc.1", "1.0.0"),
         ):
             self.fixture("1.0.0-rc.1", "1.0.0rc1")
             self.write(path, (self.root / path).read_text().replace(old, new))

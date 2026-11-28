@@ -44,6 +44,11 @@
     "url": "https://github.com/IsaacBreen/glrmask/issues"
   },
   "devDependencies": {
-    "typescript": "^5.9.3"
+    "binaryen": "^132.0.0",
+    "esbuild": "^0.28.2",
+    "playwright": "^1.65.1",
+    "typescript": "^5.9.3",
+    "vite": "^8.4.0",
+    "webpack": "^5.113.0"
   }
 }

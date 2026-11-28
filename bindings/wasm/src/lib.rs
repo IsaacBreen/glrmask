@@ -13,7 +13,6 @@ fn error(e: core::Error) -> JsValue {
         core::ErrorKind::InvalidInput => "invalid_input",
         core::ErrorKind::Compilation => "compilation",
         core::ErrorKind::BufferTooSmall => "buffer_too_small",
-        core::ErrorKind::Closed => "closed",
         core::ErrorKind::Syntax => "syntax",
         core::ErrorKind::ResourceLimit => "resource_limit",
         core::ErrorKind::StrategyUnsupported => "strategy_unsupported",

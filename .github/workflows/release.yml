@@ -31,6 +31,7 @@ on:
     paths:
       - '.github/workflows/release.yml'
       - '.github/workflows/native-bindings.yml'
+      - '.github/workflows/wasm.yml'
       - '.github/workflows/python-wheels.yml'
       - 'scripts/check-release-version.py'
       - 'scripts/test-check-release-version.py'
@@ -119,6 +120,14 @@ jobs:
       contents: read
     uses: ./.github/workflows/native-bindings.yml
 
+  web-build:
+    name: Build and test the browser npm package
+    if: github.event_name == 'workflow_dispatch' && inputs.native_target == 'npm' && !inputs.verify_crates_trust && inputs.source_run_id == '' && inputs.python_source_run_id == ''
+    needs: verify
+    permissions:
+      contents: read
+    uses: ./.github/workflows/wasm.yml
+
   python-build:
     name: Build and validate all Python distributions
     if: github.event_name == 'release'
@@ -128,9 +137,9 @@ jobs:
     uses: ./.github/workflows/python-wheels.yml
 
   npm:
-    name: npm - @glrmask/node (platforms first, then thin root)
+    name: npm - @glrmask/node and @glrmask/web
     if: github.event_name == 'workflow_dispatch' && inputs.native_target == 'npm' && !inputs.verify_crates_trust && inputs.source_run_id == '' && inputs.python_source_run_id == ''
-    needs: [verify, native-build]
+    needs: [verify, native-build, web-build]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     environment: release
@@ -144,6 +153,10 @@ jobs:
         with:
           name: glrmask-node-npm-dist
           path: dist
+      - uses: actions/download-artifact@v7
+        with:
+          name: glrmask-web-npm-dist
+          path: dist
       - uses: actions/setup-node@v7
         with:
           node-version: '24'
@@ -156,6 +169,11 @@ jobs:
           set -euo pipefail
           ROOT_TGZ="dist/glrmask-node-${RELEASE_VERSION}.tgz"
           test -f "$ROOT_TGZ"
+          WEB_TGZ="dist/glrmask-web-${RELEASE_VERSION}.tgz"
+          test -f "$WEB_TGZ"
+          test "$(tar -xOzf "$WEB_TGZ" package/package.json | jq -r .name)" = '@glrmask/web'
+          test "$(tar -xOzf "$WEB_TGZ" package/package.json | jq -r .version)" = "$RELEASE_VERSION"
+          tar -tzf "$WEB_TGZ" | grep -F 'package/pkg/glrmask_wasm_bg.wasm'
           PKG_JSON="$(tar -xOzf "$ROOT_TGZ" package/package.json)"
           test "$(printf '%s' "$PKG_JSON" | jq -r .name)" = '@glrmask/node'
           test "$(printf '%s' "$PKG_JSON" | jq -r .version)" = "$RELEASE_VERSION"
@@ -251,6 +269,10 @@ jobs:
             publish_with_retry "./dist/glrmask-node-${RELEASE_VERSION}.tgz"
           fi
           wait_until_public '@glrmask/node' "./dist/glrmask-node-${RELEASE_VERSION}.tgz"
+          if ! already_public '@glrmask/web'; then
+            publish_with_retry "./dist/glrmask-web-${RELEASE_VERSION}.tgz"
+          fi
+          wait_until_public '@glrmask/web' "./dist/glrmask-web-${RELEASE_VERSION}.tgz"
 
   pypi:
     name: PyPI - glrmask

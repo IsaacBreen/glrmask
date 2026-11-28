@@ -253,9 +253,9 @@ pub(crate) mod zstd {
         let mut out = Vec::with_capacity(6 + data.len() + block_count * 3);
         out.extend_from_slice(&ZSTD_MAGIC);
         // Frame_Header_Descriptor = 0 (no FCS, no checksum, no dict, Single_Segment=0)
-        // Window_Descriptor = 0 (1 KiB window; raw blocks do not use backreferences)
+        // Window_Descriptor = 0x38 (128 KiB window).
         out.push(0x00);
-        out.push(0x00);
+        out.push(0x38);
         if data.is_empty() {
             // Single empty last raw block: last_block=1, block_type=0 (Raw), size=0
             out.extend_from_slice(&[0x01, 0x00, 0x00]);
@@ -282,8 +282,11 @@ pub(crate) mod zstd {
             use std::io::Read as _;
             let mut decoder = ruzstd::decoding::StreamingDecoder::new(data)
                 .map_err(std::io::Error::other)?;
-            let mut out = Vec::with_capacity(capacity);
-            decoder.read_to_end(&mut out)?;
+            let mut out = Vec::new();
+            decoder.by_ref().take(capacity as u64 + 1).read_to_end(&mut out)?;
+            if out.len() > capacity {
+                return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "decompressed data exceeds capacity"));
+            }
             Ok(out)
         }
     }

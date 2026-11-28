@@ -48,5 +48,7 @@ await init(new URL('./glrmask_wasm_bg.wasm', import.meta.url));
 WebAssembly handles are automatically freed by `FinalizationRegistry` when JavaScript objects are garbage collected. For deterministic cleanup in tight loops, call `dispose()` (or `free()`) or use `using`:
 
 ```js
-using state = constraint.start();
+using anotherState = constraint.start();
 ```
+
+Vite and webpack 5 can bundle the default entry. For esbuild, import the manual entry and serve the WASM file as an asset; pass its URL to init. Browser and native constraints and modules share the serialization format. Browser saves use raw Zstandard blocks, which can be larger than native compressed saves.

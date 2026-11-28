@@ -18,7 +18,7 @@ export let version = '';
 export async function init(moduleOrPath) {
   if (initialized) return initPromise;
   if (!initPromise) {
-    initPromise = Promise.resolve(initWasm(moduleOrPath)).then(
+    initPromise = Promise.resolve(initWasm({ module_or_path: moduleOrPath })).then(
       (res) => {
         initialized = true;
         version = wasmVersion();
@@ -46,7 +46,7 @@ const registry =
   typeof FinalizationRegistry === 'function'
     ? new FinalizationRegistry((wasmHandle) => {
         try {
-          wasmHandle.dispose();
+          wasmHandle.free();
         } catch {
           // Ignore errors during finalization cleanup.
         }
@@ -85,9 +85,10 @@ async function invokeAsync(fn) {
 }
 
 function handle(value, Type) {
-  if (!(value instanceof Type) || !handles.has(value)) {
+  if (!(value instanceof Type)) {
     throw new TypeError(`Expected a ${Type.name}`);
   }
+  if (!handles.has(value)) throw new GLRMaskError('invalid_input', 'object has been disposed');
   return handles.get(value);
 }
 
@@ -193,7 +194,8 @@ class Owned {
       const h = handles.get(this);
       if (h) {
         if (registry) registry.unregister(this);
-        h.dispose();
+        handles.delete(this);
+        h.free();
       }
     });
   }
@@ -307,6 +309,7 @@ export class Expr extends Owned {
     requireInit();
     const builder = new WasmExprBuilder();
     const temp = [];
+    let consumed = false;
     try {
       for (const value of values) {
         if (typeof value === 'string') {
@@ -323,9 +326,11 @@ export class Expr extends Owned {
         temp.push(e);
         builder.push(e);
       }
+      consumed = true;
       return wrap(Expr, invoke(() => builder[finishMethod]()));
     } finally {
-      for (const part of temp) part.dispose();
+      for (const part of temp) part.free();
+      if (!consumed) builder.free();
     }
   }
   static choice(...parts) { return Expr._make(parts, 'finishChoice'); }
