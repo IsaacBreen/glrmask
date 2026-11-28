@@ -111,9 +111,7 @@ grammar = Grammar.from_json_schema(
         "type": "object",
         "properties": {
             "color": {
-                "enum": [
-                    "red", "green", "blue"
-                ]
+                "enum": ["red", "green", "blue"]
             }
         },
         "required": ["color"],
@@ -129,9 +127,7 @@ output = []
 while True:
     logits = model(output)
     mask = state.mask()
-    token = sample(
-        logits, mask, state.is_accepting()
-    )
+    token = sample(logits, mask, state.is_accepting())
     if token == EOS:
         break
     if not state.commit_token(token):
@@ -151,7 +147,7 @@ token_bytes = {i: bytes([i]) for i in range(256)}
 EOS = 256
 rng = np.random.default_rng(0)
 def model(output):
-    return rng.standard_normal(257)
+    return rng.standard_normal(EOS + 1)  # 256 byte tokens + EOS
 def sample(logits, mask, accepting):
     allowed = np.zeros(len(logits), dtype=bool)
     bits = np.unpackbits(mask.astype('<u4').view(np.uint8), bitorder='little')
@@ -165,9 +161,7 @@ grammar = Grammar.from_json_schema(
         "type": "object",
         "properties": {
             "color": {
-                "enum": [
-                    "red", "green", "blue"
-                ]
+                "enum": ["red", "green", "blue"]
             }
         },
         "required": ["color"],
@@ -183,9 +177,7 @@ output = []
 while True:
     logits = model(output)
     mask = state.mask()
-    token = sample(
-        logits, mask, state.is_accepting()
-    )
+    token = sample(logits, mask, state.is_accepting())
     if token == EOS:
         break
     if not state.commit_token(token):
@@ -205,9 +197,7 @@ let grammar = Grammar::from_json_schema(r#"
         "type": "object",
         "properties": {
             "color": {
-                "enum": [
-                    "red", "green", "blue"
-                ]
+                "enum": ["red", "green", "blue"]
             }
         },
         "required": ["color"],
@@ -224,9 +214,7 @@ let mut output = Vec::new();
 loop {
     let logits = model(&output);
     let mask = state.mask();
-    let token = sample(
-        &logits, &mask, state.is_accepting()
-    );
+    let token = sample(&logits, &mask, state.is_accepting());
     if token == EOS { break; }
     assert!(state.commit_token(token));
     output.push(token);
@@ -240,7 +228,8 @@ loop {
 use glrmask::{Grammar, Vocab};
 const EOS: u32 = 256;
 fn model(output: &[u32]) -> Vec<f32> {
-    (0..257).map(|t| ((t * 7919 + output.len() * 104_729) % 1000) as f32).collect()
+    // 256 byte tokens + EOS
+    (0..=EOS as usize).map(|t| ((t * 7919 + output.len() * 104_729) % 1000) as f32).collect()
 }
 fn sample(logits: &[f32], mask: &[u32], accepting: bool) -> u32 {
     (0..=EOS).filter(|&id| if id == EOS { accepting } else { mask[id as usize / 32] >> (id % 32) & 1 == 1 })
@@ -254,9 +243,7 @@ let grammar = Grammar::from_json_schema(r#"
         "type": "object",
         "properties": {
             "color": {
-                "enum": [
-                    "red", "green", "blue"
-                ]
+                "enum": ["red", "green", "blue"]
             }
         },
         "required": ["color"],
@@ -273,9 +260,7 @@ let mut output = Vec::new();
 loop {
     let logits = model(&output);
     let mask = state.mask();
-    let token = sample(
-        &logits, &mask, state.is_accepting()
-    );
+    let token = sample(&logits, &mask, state.is_accepting());
     if token == EOS { break; }
     assert!(state.commit_token(token));
     output.push(token);
@@ -333,8 +318,7 @@ weather = Grammar.from_json_schema(
 parent = Grammar.from_glrm('''
     extern grammar ARGS
     start call
-    nt call = "<weather>" ARGS
-              "</weather>"
+    nt call = "<weather>" ARGS "</weather>"
 ''')
 call = Module(parent)
 call.bind("ARGS", weather)
@@ -365,8 +349,7 @@ weather = Grammar.from_json_schema(
 parent = Grammar.from_glrm('''
     extern grammar ARGS
     start call
-    nt call = "<weather>" ARGS
-              "</weather>"
+    nt call = "<weather>" ARGS "</weather>"
 ''')
 call = Module(parent)
 call.bind("ARGS", weather)
@@ -393,8 +376,7 @@ let weather = Grammar::from_json_schema(r#"
 let parent = Grammar::from_glrm(r#"
     extern grammar ARGS
     start call
-    nt call = "<weather>" ARGS
-              "</weather>"
+    nt call = "<weather>" ARGS "</weather>"
 "#)?;
 let mut call = Module::new(&parent);
 call.bind("ARGS", &weather)?;
@@ -426,8 +408,7 @@ let weather = Grammar::from_json_schema(r#"
 let parent = Grammar::from_glrm(r#"
     extern grammar ARGS
     start call
-    nt call = "<weather>" ARGS
-              "</weather>"
+    nt call = "<weather>" ARGS "</weather>"
 "#)?;
 let mut call = Module::new(&parent);
 call.bind("ARGS", &weather)?;

@@ -47,18 +47,14 @@ const grammar = Grammar.fromJsonSchema(
 
 // Token ID -> exact bytes from tokenizer
 const vocab = new Vocab(tokenBytes);
-const constraint = await grammar.compile(
-  vocab
-);
+const constraint = await grammar.compile(vocab);
 const state = constraint.start();
 
 const output = [];
 while (true) {
   const logits = model(output);
   const mask = state.mask();
-  const token = sample(
-    logits, mask, state.isAccepting()
-  );
+  const token = sample(logits, mask, state.isAccepting());
   if (token === EOS) break;
   if (!state.commitToken(token)) {
     throw new Error('Rejected token');
@@ -77,7 +73,7 @@ const tokenBytes = Array.from({ length: 256 }, (_, id) => [id, Uint8Array.of(id)
 const EOS = 256;
 const target = Buffer.from('{"color": "blue"}');
 function model(output) {
-  const logits = new Float32Array(257).fill(-1);
+  const logits = new Float32Array(EOS + 1).fill(-1); // 256 byte tokens + EOS
   logits[output.length < target.length ? target[output.length] : EOS] = 1;
   return logits;
 }
@@ -105,18 +101,14 @@ const grammar = Grammar.fromJsonSchema(
 
 // Token ID -> exact bytes from tokenizer
 const vocab = new Vocab(tokenBytes);
-const constraint = await grammar.compile(
-  vocab
-);
+const constraint = await grammar.compile(vocab);
 const state = constraint.start();
 
 const output = [];
 while (true) {
   const logits = model(output);
   const mask = state.mask();
-  const token = sample(
-    logits, mask, state.isAccepting()
-  );
+  const token = sample(logits, mask, state.isAccepting());
   if (token === EOS) break;
   if (!state.commitToken(token)) {
     throw new Error('Rejected token');
@@ -168,23 +160,21 @@ sets](https://github.com/IsaacBreen/glrmask/blob/main/docs/token-sets.md).
 // Token ID -> exact bytes from tokenizer
 const vocab = new Vocab(tokenBytes);
 
-const weather = await Grammar
-  .fromJsonSchema(
-    {
-      type: 'object',
-      properties: {
-        city: { type: 'string' }
-      },
-      required: ['city'],
-      additionalProperties: false,
-    }
-  ).compile(vocab);
+const weather = await Grammar.fromJsonSchema(
+  {
+    type: 'object',
+    properties: {
+      city: { type: 'string' }
+    },
+    required: ['city'],
+    additionalProperties: false,
+  }
+).compile(vocab);
 
 const parent = Grammar.fromGlrm(`
   extern grammar ARGS
   start call
-  nt call = "<weather>" ARGS
-            "</weather>"
+  nt call = "<weather>" ARGS "</weather>"
 `);
 const call = new Module(parent);
 call.bind('ARGS', weather);
@@ -201,23 +191,21 @@ const tokenBytes = Array.from({ length: 256 }, (_, id) => [id, Uint8Array.of(id)
 // Token ID -> exact bytes from tokenizer
 const vocab = new Vocab(tokenBytes);
 
-const weather = await Grammar
-  .fromJsonSchema(
-    {
-      type: 'object',
-      properties: {
-        city: { type: 'string' }
-      },
-      required: ['city'],
-      additionalProperties: false,
-    }
-  ).compile(vocab);
+const weather = await Grammar.fromJsonSchema(
+  {
+    type: 'object',
+    properties: {
+      city: { type: 'string' }
+    },
+    required: ['city'],
+    additionalProperties: false,
+  }
+).compile(vocab);
 
 const parent = Grammar.fromGlrm(`
   extern grammar ARGS
   start call
-  nt call = "<weather>" ARGS
-            "</weather>"
+  nt call = "<weather>" ARGS "</weather>"
 `);
 const call = new Module(parent);
 call.bind('ARGS', weather);

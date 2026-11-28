@@ -39,12 +39,8 @@ place; if it fails, nothing changes. Copy a module first to bind the same one in
 ```cpp
 auto reply = glrmask::Expr::choice(
     {
-        glrmask::Grammar::from_lark(
-            R"(start: "yes")"
-        ),
-        glrmask::Grammar::from_lark(
-            R"(start: "no")"
-        ),
+        glrmask::Grammar::from_lark(R"(start: "yes")"),
+        glrmask::Grammar::from_lark(R"(start: "no")"),
     }
 );
 auto grammar = glrmask::Grammar::from_expr(glrmask::Expr::sequence({glrmask::Expr::literal("Answer: "), reply}));

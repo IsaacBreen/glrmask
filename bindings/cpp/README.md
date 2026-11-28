@@ -38,9 +38,7 @@ auto grammar = Grammar::from_json_schema(R"(
         "type": "object",
         "properties": {
             "color": {
-                "enum": [
-                    "red", "green", "blue"
-                ]
+                "enum": ["red", "green", "blue"]
             }
         },
         "required": ["color"],
@@ -57,9 +55,7 @@ std::vector<TokenId> output;
 while (true) {
     auto logits = model(output);
     auto mask = state.mask();
-    auto token = sample(
-        logits, mask, state.is_accepting()
-    );
+    auto token = sample(logits, mask, state.is_accepting());
     if (token == EOS) break;
     if (!state.commit_token(token)) return 1;
     output.push_back(token);
@@ -79,7 +75,7 @@ using namespace glrmask;
 constexpr TokenId EOS = 256;
 std::vector<float> model(const std::vector<TokenId>& output) {
     const std::string target = R"({"color": "blue"})";
-    std::vector<float> logits(257, -1.0f);
+    std::vector<float> logits(EOS + 1, -1.0f); // 256 byte tokens + EOS
     logits[output.size() < target.size() ? static_cast<TokenId>(target[output.size()]) : EOS] = 1;
     return logits;
 }
@@ -102,9 +98,7 @@ auto grammar = Grammar::from_json_schema(R"(
         "type": "object",
         "properties": {
             "color": {
-                "enum": [
-                    "red", "green", "blue"
-                ]
+                "enum": ["red", "green", "blue"]
             }
         },
         "required": ["color"],
@@ -121,9 +115,7 @@ std::vector<TokenId> output;
 while (true) {
     auto logits = model(output);
     auto mask = state.mask();
-    auto token = sample(
-        logits, mask, state.is_accepting()
-    );
+    auto token = sample(logits, mask, state.is_accepting());
     if (token == EOS) break;
     if (!state.commit_token(token)) return 1;
     output.push_back(token);
@@ -188,8 +180,7 @@ auto weather = Grammar::from_json_schema(R"(
 auto parent = Grammar::from_glrm(R"(
     extern grammar ARGS
     start call
-    nt call = "<weather>" ARGS
-              "</weather>"
+    nt call = "<weather>" ARGS "</weather>"
 )");
 Module call(parent);
 call.bind("ARGS", weather);
@@ -201,12 +192,11 @@ auto constraint = call.compile(vocab);
 
 ```cpp
 #include <glrmask.hpp>
-#include <cassert>
 using namespace glrmask;
 int main() {
 // Replace with your tokenizer's token bytes
 std::vector<VocabEntry> token_bytes;
-for (TokenId id=0; id<256; ++id) token_bytes.emplace_back(id, Bytes{static_cast<std::uint8_t>(id)});
+for (TokenId id = 0; id < 256; ++id) token_bytes.emplace_back(id, Bytes{static_cast<std::uint8_t>(id)});
 // Token ID -> exact bytes from tokenizer
 Vocab vocab(token_bytes);
 
@@ -224,8 +214,7 @@ auto weather = Grammar::from_json_schema(R"(
 auto parent = Grammar::from_glrm(R"(
     extern grammar ARGS
     start call
-    nt call = "<weather>" ARGS
-              "</weather>"
+    nt call = "<weather>" ARGS "</weather>"
 )");
 Module call(parent);
 call.bind("ARGS", weather);
@@ -245,12 +234,8 @@ place; if it fails, nothing changes. Copy a module first to bind the same one in
 ```cpp
 auto reply = glrmask::Expr::choice(
     {
-        glrmask::Grammar::from_lark(
-            R"(start: "yes")"
-        ),
-        glrmask::Grammar::from_lark(
-            R"(start: "no")"
-        ),
+        glrmask::Grammar::from_lark(R"(start: "yes")"),
+        glrmask::Grammar::from_lark(R"(start: "no")"),
     }
 );
 auto grammar = glrmask::Grammar::from_expr(glrmask::Expr::sequence({glrmask::Expr::literal("Answer: "), reply}));

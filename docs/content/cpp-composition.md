@@ -1,12 +1,11 @@
 ```cpp
 // [hidden]
 #include <glrmask.hpp>
-#include <cassert>
 using namespace glrmask;
 int main() {
 // Replace with your tokenizer's token bytes
 std::vector<VocabEntry> token_bytes;
-for (TokenId id=0; id<256; ++id) token_bytes.emplace_back(id, Bytes{static_cast<std::uint8_t>(id)});
+for (TokenId id = 0; id < 256; ++id) token_bytes.emplace_back(id, Bytes{static_cast<std::uint8_t>(id)});
 // [/hidden]
 // Token ID -> exact bytes from tokenizer
 Vocab vocab(token_bytes);
@@ -25,8 +24,7 @@ auto weather = Grammar::from_json_schema(R"(
 auto parent = Grammar::from_glrm(R"(
     extern grammar ARGS
     start call
-    nt call = "<weather>" ARGS
-              "</weather>"
+    nt call = "<weather>" ARGS "</weather>"
 )");
 Module call(parent);
 call.bind("ARGS", weather);

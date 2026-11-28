@@ -7,23 +7,21 @@ const tokenBytes = Array.from({ length: 256 }, (_, id) => [id, Uint8Array.of(id)
 // Token ID -> exact bytes from tokenizer
 const vocab = new Vocab(tokenBytes);
 
-const weather = await Grammar
-  .fromJsonSchema(
-    {
-      type: 'object',
-      properties: {
-        city: { type: 'string' }
-      },
-      required: ['city'],
-      additionalProperties: false,
-    }
-  ).compile(vocab);
+const weather = await Grammar.fromJsonSchema(
+  {
+    type: 'object',
+    properties: {
+      city: { type: 'string' }
+    },
+    required: ['city'],
+    additionalProperties: false,
+  }
+).compile(vocab);
 
 const parent = Grammar.fromGlrm(`
   extern grammar ARGS
   start call
-  nt call = "<weather>" ARGS
-            "</weather>"
+  nt call = "<weather>" ARGS "</weather>"
 `);
 const call = new Module(parent);
 call.bind('ARGS', weather);

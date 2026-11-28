@@ -20,8 +20,7 @@ let weather = Grammar::from_json_schema(r#"
 let parent = Grammar::from_glrm(r#"
     extern grammar ARGS
     start call
-    nt call = "<weather>" ARGS
-              "</weather>"
+    nt call = "<weather>" ARGS "</weather>"
 "#)?;
 let mut call = Module::new(&parent);
 call.bind("ARGS", &weather)?;

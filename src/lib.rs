@@ -31,7 +31,8 @@
 //! # use glrmask::{Grammar, Vocab};
 //! # const EOS: u32 = 256;
 //! # fn model(output: &[u32]) -> Vec<f32> {
-//! #     (0..257).map(|t| ((t * 7919 + output.len() * 104_729) % 1000) as f32).collect()
+//! #     // 256 byte tokens + EOS
+//! #     (0..=EOS as usize).map(|t| ((t * 7919 + output.len() * 104_729) % 1000) as f32).collect()
 //! # }
 //! # fn sample(logits: &[f32], mask: &[u32], accepting: bool) -> u32 {
 //! #     (0..=EOS).filter(|&id| if id == EOS { accepting } else { mask[id as usize / 32] >> (id % 32) & 1 == 1 })
@@ -45,9 +46,7 @@
 //!         "type": "object",
 //!         "properties": {
 //!             "color": {
-//!                 "enum": [
-//!                     "red", "green", "blue"
-//!                 ]
+//!                 "enum": ["red", "green", "blue"]
 //!             }
 //!         },
 //!         "required": ["color"],
@@ -64,9 +63,7 @@
 //! loop {
 //!     let logits = model(&output);
 //!     let mask = state.mask();
-//!     let token = sample(
-//!         &logits, &mask, state.is_accepting()
-//!     );
+//!     let token = sample(&logits, &mask, state.is_accepting());
 //!     if token == EOS { break; }
 //!     assert!(state.commit_token(token));
 //!     output.push(token);
@@ -108,8 +105,7 @@
 //! let parent = Grammar::from_glrm(r#"
 //!     extern grammar ARGS
 //!     start call
-//!     nt call = "<weather>" ARGS
-//!               "</weather>"
+//!     nt call = "<weather>" ARGS "</weather>"
 //! "#)?;
 //! let mut call = Module::new(&parent);
 //! call.bind("ARGS", &weather)?;

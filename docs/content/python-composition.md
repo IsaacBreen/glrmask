@@ -21,8 +21,7 @@ weather = Grammar.from_json_schema(
 parent = Grammar.from_glrm('''
     extern grammar ARGS
     start call
-    nt call = "<weather>" ARGS
-              "</weather>"
+    nt call = "<weather>" ARGS "</weather>"
 ''')
 call = Module(parent)
 call.bind("ARGS", weather)

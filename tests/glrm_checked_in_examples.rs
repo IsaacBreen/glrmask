@@ -110,7 +110,30 @@ fn documented_glrm_blocks_import() {
             count += 1;
         }
     }
-    assert_eq!(count, 5);
+    assert_eq!(count, 2);
+}
+
+#[test]
+fn documented_glrm_format_blocks_compile() {
+    let doc = include_str!("../docs/glrm-format.md").replace("\r\n", "\n");
+    let vocab = bytes_vocab();
+    let mut count = 0;
+    for part in doc.split("\n\x60\x60\x60glrm\n").skip(1) {
+        let (source, _) = part.split_once("\n\x60\x60\x60").expect("closed fence");
+        let grammar = Grammar::from_glrm(source).expect("exact published GLRM block");
+        if count == 0 {
+            let mut module = glrmask::Module::new(&grammar);
+            module.bind("PAYLOAD", Grammar::from_glrm("start value nt value = 'payload'").unwrap()).unwrap();
+            module.bind("END_CALL", glrmask::TokenSet::new([33])).unwrap();
+            let constraint = module.compile(&vocab).expect("compile protocol example");
+            let mut state = constraint.start();
+            assert!(state.commit_bytes(b"get name") && state.is_accepting());
+        } else {
+            grammar.compile(&vocab).expect("compile terminal matching example");
+        }
+        count += 1;
+    }
+    assert_eq!(count, 2);
 }
 
 #[test]

@@ -9,7 +9,7 @@ using namespace glrmask;
 constexpr TokenId EOS = 256;
 std::vector<float> model(const std::vector<TokenId>& output) {
     const std::string target = R"({"color": "blue"})";
-    std::vector<float> logits(257, -1.0f);
+    std::vector<float> logits(EOS + 1, -1.0f); // 256 byte tokens + EOS
     logits[output.size() < target.size() ? static_cast<TokenId>(target[output.size()]) : EOS] = 1;
     return logits;
 }
@@ -33,9 +33,7 @@ auto grammar = Grammar::from_json_schema(R"(
         "type": "object",
         "properties": {
             "color": {
-                "enum": [
-                    "red", "green", "blue"
-                ]
+                "enum": ["red", "green", "blue"]
             }
         },
         "required": ["color"],
@@ -52,9 +50,7 @@ std::vector<TokenId> output;
 while (true) {
     auto logits = model(output);
     auto mask = state.mask();
-    auto token = sample(
-        logits, mask, state.is_accepting()
-    );
+    auto token = sample(logits, mask, state.is_accepting());
     if (token == EOS) break;
     if (!state.commit_token(token)) return 1;
     output.push_back(token);
