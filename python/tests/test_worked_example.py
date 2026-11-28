@@ -29,7 +29,7 @@ def test_worked_example_real_model():
         text=True, encoding="utf-8", errors="replace", timeout=600,
     )
     assert result.returncode == 0, result.stdout + result.stderr
-    match = re.search(r"thinking tokens: (\d+)/64", result.stdout)
-    assert match and int(match.group(1)) <= 64
+    match = re.search(r"thinking tokens: (\d+)/256", result.stdout)
+    assert match and int(match.group(1)) <= 256
     assert "answer:" in result.stdout
     print(result.stdout)

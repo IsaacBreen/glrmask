@@ -5,13 +5,14 @@ import os
 import time
 
 import numpy as np
-import torch
 from glrmask import Grammar, MaskStrategy, Module, TokenSet, Vocab
 from jsonschema import validate
-from transformers import AutoModelForCausalLM, AutoTokenizer
+from huggingface_hub import hf_hub_download
+from llama_cpp import Llama
+from transformers import AutoTokenizer
 
 MODEL = "Qwen/Qwen3.5-0.8B"
-N = 64
+N = 256
 schema = {
     "type": "object",
     "properties": {
@@ -45,7 +46,6 @@ def token_ranges(ids):
 
 
 def main():
-    torch.set_num_threads(min(4, os.cpu_count() or 1))
     tokenizer = AutoTokenizer.from_pretrained(MODEL)
     think_start = tokenizer.convert_tokens_to_ids("<think>")
     think_end = tokenizer.convert_tokens_to_ids("</think>")
@@ -90,32 +90,31 @@ def main():
     for token in opening:
         assert state.commit_token(token)
 
-    model = AutoModelForCausalLM.from_pretrained(
-        "unsloth/Qwen3.5-0.8B-GGUF", gguf_file="Qwen3.5-0.8B-Q4_K_M.gguf",
-        dtype=torch.float32,
-    ).eval()
+    model_path = hf_hub_download(
+        "unsloth/Qwen3.5-0.8B-GGUF", "Qwen3.5-0.8B-Q4_K_M.gguf",
+    )
+    model = Llama(model_path=model_path, n_ctx=512, n_batch=128,
+                  n_threads=min(4, os.cpu_count() or 1), logits_all=True, verbose=False)
+    model.eval(prompt)
     output = []
     mask_us = []
-    with torch.inference_mode():
-        result = model(torch.tensor([prompt]), use_cache=True, logits_to_keep=1)
-        started = time.perf_counter()
-        for _ in range(N + 128):
-            logits = result.logits[0, -1].float().numpy()
-            before = time.perf_counter_ns()
-            words = state.mask()
-            mask_us.append((time.perf_counter_ns() - before) / 1000)
-            bits = np.unpackbits(words.view(np.uint8), bitorder="little")[:state.mask_bit_len]
-            allowed = np.zeros(logits.shape, dtype=bool)
-            allowed[:len(bits)] = bits
-            assert allowed.any(), "constraint has no continuation"
-            token = int(np.where(allowed, logits, -np.inf).argmax())
-            assert state.commit_token(token)
-            output.append(token)
-            if token == end_turn:
-                break
-            result = model(torch.tensor([[token]]), cache=result.past_key_values,
-                           use_cache=True, logits_to_keep=1)
-        elapsed = time.perf_counter() - started
+    started = time.perf_counter()
+    for _ in range(N + 128):
+        logits = model.scores[model.n_tokens - 1]
+        before = time.perf_counter_ns()
+        words = state.mask()
+        mask_us.append((time.perf_counter_ns() - before) / 1000)
+        bits = np.unpackbits(words.view(np.uint8), bitorder="little")[:state.mask_bit_len]
+        allowed = np.zeros(logits.shape, dtype=bool)
+        allowed[:len(bits)] = bits
+        assert allowed.any(), "constraint has no continuation"
+        token = int(np.where(allowed, logits, -np.inf).argmax())
+        assert state.commit_token(token)
+        output.append(token)
+        if token == end_turn:
+            break
+        model.eval([token])  # Reuse the KV cache for the next token.
+    elapsed = time.perf_counter() - started
 
     assert output[-1] == end_turn and state.is_accepting()
     boundary = output.index(think_end)
