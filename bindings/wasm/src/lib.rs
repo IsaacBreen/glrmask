@@ -9,19 +9,19 @@ use std::sync::Arc;
 use wasm_bindgen::prelude::*;
 
 fn error(e: core::Error) -> JsValue {
-    let code = match e.kind {
-        core::ErrorKind::InvalidInput => "GLRMASK_INVALID_INPUT",
-        core::ErrorKind::Compilation => "GLRMASK_COMPILATION",
-        core::ErrorKind::BufferTooSmall => "GLRMASK_BUFFER_TOO_SMALL",
-        core::ErrorKind::Closed => "GLRMASK_CLOSED",
-        core::ErrorKind::Syntax => "GLRMASK_SYNTAX",
-        core::ErrorKind::ResourceLimit => "GLRMASK_RESOURCE_LIMIT",
-        core::ErrorKind::StrategyUnsupported => "GLRMASK_STRATEGY_UNSUPPORTED",
-        core::ErrorKind::Serialization => "GLRMASK_SERIALIZATION",
-        core::ErrorKind::VocabMismatch => "GLRMASK_VOCAB_MISMATCH",
-        core::ErrorKind::Internal => "GLRMASK_INTERNAL",
+    let kind = match e.kind {
+        core::ErrorKind::InvalidInput => "invalid_input",
+        core::ErrorKind::Compilation => "compilation",
+        core::ErrorKind::BufferTooSmall => "buffer_too_small",
+        core::ErrorKind::Closed => "closed",
+        core::ErrorKind::Syntax => "syntax",
+        core::ErrorKind::ResourceLimit => "resource_limit",
+        core::ErrorKind::StrategyUnsupported => "strategy_unsupported",
+        core::ErrorKind::Serialization => "serialization",
+        core::ErrorKind::VocabMismatch => "vocab_mismatch",
+        core::ErrorKind::Internal => "internal",
     };
-    JsError::new(&format!("{code}: {}", e.message)).into()
+    JsError::new(&format!("glrmask:{kind}: {}", e.message)).into()
 }
 
 fn call<T>(f: impl FnOnce() -> core::Result<T>) -> Result<T, JsValue> {

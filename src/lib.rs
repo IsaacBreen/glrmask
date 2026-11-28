@@ -246,26 +246,69 @@ pub(crate) use ::zstd;
 
 #[cfg(target_arch = "wasm32")]
 pub(crate) mod zstd {
-    pub mod bulk {
-        pub fn compress(_data: &[u8], _level: i32) -> std::io::Result<Vec<u8>> {
-            Err(std::io::Error::other("zstd compression is not supported on wasm32"))
+    fn encode_raw_zstd_frame(data: &[u8]) -> std::io::Result<Vec<u8>> {
+        const ZSTD_MAGIC: [u8; 4] = [0x28, 0xB5, 0x2F, 0xFD];
+        const MAX_RAW_BLOCK: usize = 128 * 1024;
+        let block_count = data.len().div_ceil(MAX_RAW_BLOCK).max(1);
+        let mut out = Vec::with_capacity(6 + data.len() + block_count * 3);
+        out.extend_from_slice(&ZSTD_MAGIC);
+        // Frame_Header_Descriptor = 0 (no FCS, no checksum, no dict, Single_Segment=0)
+        // Window_Descriptor = 0 (1 KiB window; raw blocks do not use backreferences)
+        out.push(0x00);
+        out.push(0x00);
+        if data.is_empty() {
+            // Single empty last raw block: last_block=1, block_type=0 (Raw), size=0
+            out.extend_from_slice(&[0x01, 0x00, 0x00]);
+            return Ok(out);
         }
-        pub fn decompress(_data: &[u8], _capacity: usize) -> std::io::Result<Vec<u8>> {
-            Err(std::io::Error::other("zstd decompression is not supported on wasm32"))
+        let mut offset = 0;
+        while offset < data.len() {
+            let end = (offset + MAX_RAW_BLOCK).min(data.len());
+            let chunk = &data[offset..end];
+            let is_last = end == data.len();
+            let header = ((chunk.len() as u32) << 3) | u32::from(is_last);
+            out.extend_from_slice(&header.to_le_bytes()[..3]);
+            out.extend_from_slice(chunk);
+            offset = end;
+        }
+        Ok(out)
+    }
+
+    pub mod bulk {
+        pub fn compress(data: &[u8], _level: i32) -> std::io::Result<Vec<u8>> {
+            super::encode_raw_zstd_frame(data)
+        }
+        pub fn decompress(data: &[u8], capacity: usize) -> std::io::Result<Vec<u8>> {
+            use std::io::Read as _;
+            let mut decoder = ruzstd::decoding::StreamingDecoder::new(data)
+                .map_err(std::io::Error::other)?;
+            let mut out = Vec::with_capacity(capacity);
+            decoder.read_to_end(&mut out)?;
+            Ok(out)
         }
     }
     pub mod stream {
-        pub fn encode_all<R: std::io::Read>(_source: R, _level: i32) -> std::io::Result<Vec<u8>> {
-            Err(std::io::Error::other("zstd stream compression is not supported on wasm32"))
+        pub fn encode_all<R: std::io::Read>(mut source: R, _level: i32) -> std::io::Result<Vec<u8>> {
+            let mut buf = Vec::new();
+            source.read_to_end(&mut buf)?;
+            super::encode_raw_zstd_frame(&buf)
         }
-        pub fn decode_all<R: std::io::Read>(_source: R) -> std::io::Result<Vec<u8>> {
-            Err(std::io::Error::other("zstd stream decompression is not supported on wasm32"))
+        pub fn decode_all<R: std::io::Read>(source: R) -> std::io::Result<Vec<u8>> {
+            use std::io::Read as _;
+            let mut decoder = ruzstd::decoding::StreamingDecoder::new(source)
+                .map_err(std::io::Error::other)?;
+            let mut out = Vec::new();
+            decoder.read_to_end(&mut out)?;
+            Ok(out)
         }
         pub fn copy_decode<R: std::io::Read, W: std::io::Write>(
-            _source: R,
-            _destination: W,
+            source: R,
+            mut destination: W,
         ) -> std::io::Result<()> {
-            Err(std::io::Error::other("zstd stream decompression is not supported on wasm32"))
+            let mut decoder = ruzstd::decoding::StreamingDecoder::new(source)
+                .map_err(std::io::Error::other)?;
+            std::io::copy(&mut decoder, &mut destination)?;
+            Ok(())
         }
     }
 }

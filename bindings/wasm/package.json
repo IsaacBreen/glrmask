@@ -1,0 +1,49 @@
+{
+  "name": "@glrmask/web",
+  "version": "1.0.0-rc.1",
+  "description": "WebAssembly grammar-constrained decoding for browsers and TypeScript",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "main": "./index.js",
+  "module": "./index.js",
+  "types": "./index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./index.js"
+    },
+    "./manual": {
+      "types": "./manual.d.ts",
+      "default": "./manual.js"
+    },
+    "./pkg/glrmask_wasm_bg.wasm": "./pkg/glrmask_wasm_bg.wasm",
+    "./package.json": "./package.json"
+  },
+  "sideEffects": [
+    "./index.js"
+  ],
+  "files": [
+    "core.js",
+    "index.js",
+    "manual.js",
+    "index.d.ts",
+    "manual.d.ts",
+    "pkg/",
+    "README.md",
+    "LICENSE-MIT",
+    "LICENSE-APACHE",
+    "NOTICE-LARK"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/IsaacBreen/glrmask.git",
+    "directory": "bindings/wasm"
+  },
+  "homepage": "https://glrmask.com/api/javascript/",
+  "bugs": {
+    "url": "https://github.com/IsaacBreen/glrmask/issues"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.3"
+  }
+}
