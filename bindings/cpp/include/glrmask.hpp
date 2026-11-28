@@ -113,6 +113,7 @@ public:
         return false;
     }
 
+    /// Only externs that still need bindings.
     Externs unbound() const {
         if (!unbound_) return Externs{};
         return Externs(*unbound_, *unbound_);
@@ -251,6 +252,7 @@ public:
 
     /// Builds a grammar from an `Expr`.
     static Grammar from_expr(const Expr& value);
+    /// All extern declarations.
     Externs externs() const {
         glrmask_externs* p_all = nullptr;
         detail::check(glrmask_grammar_externs(native_handle(), &p_all));
@@ -325,8 +327,10 @@ class Module : public detail::Owned<glrmask_module, glrmask_module_free, glrmask
     }
 public:
 
+    /// Starts with the grammar and its unbound externs.
     explicit Module(const Grammar& grammar) : Base(create(grammar)) {}
 
+    /// All extern declarations, including bound externs.
     Externs externs() const {
         glrmask_externs* p_all = nullptr;
         detail::check(glrmask_module_externs(native_handle(), &p_all));
@@ -366,6 +370,7 @@ public:
     Constraint compile(const Vocab& vocab, const CompileOptions& options = {}) const;
 
 
+    /// Serializes the module, including any precompiled work.
     Bytes save() const {
         glrmask_bytes* p = nullptr; detail::check(glrmask_module_save(native_handle(), &p)); return detail::take_bytes(p);
     }
@@ -393,6 +398,7 @@ public:
     /// The mask's length in bits (max token ID plus one).
     std::size_t mask_bit_len() const { std::size_t n = 0; detail::check(glrmask_constraint_mask_bit_len(native_handle(), &n)); return n; }
 
+    /// Serializes the compiled constraint for later loading.
     Bytes save() const { glrmask_bytes* p = nullptr; detail::check(glrmask_constraint_save(native_handle(), &p)); return detail::take_bytes(p); }
     /// May fail if saved by a different GLRMask version. Fails if `vocab` differs from the one it was compiled with.
     static Constraint load(const Bytes& bytes, const Vocab& vocab) { return load(bytes.data(), bytes.size(), vocab); }

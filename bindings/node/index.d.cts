@@ -31,11 +31,13 @@ export declare class Grammar implements Disposable {
   static fromJsonSchema(schema: string | boolean | object): Grammar;
   /** Builds a grammar from an `Expr`. */
   static fromExpr(expr: Expr): Grammar;
+  /** All extern declarations. */
   readonly externs: Externs;
 
 
   /** Compiles the grammar into a constraint. */
   compile(vocab: Vocab, options?: CompileOptions): Promise<Constraint>;
+  /** Shares the immutable grammar data. */
   clone(): Grammar;
   /** Frees the native handle now instead of at garbage collection. */
   dispose(): void;
@@ -90,7 +92,9 @@ export declare class TokenSet implements Disposable {
 export declare class Module implements Disposable {
   private readonly __moduleBrand: void;
 
+  /** Starts with the grammar and its unbound externs. */
   constructor(grammar: Grammar);
+  /** All extern declarations, including bound externs. */
   readonly externs: Externs;
 
   /** Binds an extern by name. */
@@ -99,10 +103,12 @@ export declare class Module implements Disposable {
   precompile(vocab: Vocab, options?: CompileOptions): Promise<void>;
   /** Finishes compiling the module into a constraint. */
   compile(vocab: Vocab, options?: CompileOptions): Promise<Constraint>;
+  /** Serializes the module, including any precompiled work. */
   save(): Promise<Uint8Array>;
   /** May fail if saved by a different GLRMask version. */
   static load(data: Uint8Array): Promise<Module>;
 
+  /** Creates a snapshot with independent bindings. */
   clone(): Module;
   /** Frees the native handle now instead of at garbage collection. */
   dispose(): void;
@@ -117,6 +123,7 @@ export declare class Constraint implements Disposable {
   /** The mask's length in bits (max token ID plus one). */
   readonly maskBitLength: number;
 
+  /** Serializes the compiled constraint for later loading. */
   save(): Promise<Uint8Array>;
 
   /** May fail if saved by a different GLRMask version. Fails if `vocab` differs from the one it was compiled with. */
@@ -148,6 +155,7 @@ export declare class ConstraintState implements Disposable {
   isAccepting(): boolean;
   /** Whether nothing more can be committed. */
   isTerminated(): boolean;
+  /** Creates an independent state at the same position. */
   clone(): ConstraintState;
   /** Frees the native handle now instead of at garbage collection. */
   dispose(): void;
@@ -167,6 +175,7 @@ export type MaskStrategy = typeof MaskStrategy[keyof typeof MaskStrategy];
 
 /** A read-only mapping of extern names to `Extern`. */
 export interface Externs extends ReadonlyMap<string, Extern> {
+  /** Only externs that still need bindings. */
   readonly unbound: Externs;
 }
 

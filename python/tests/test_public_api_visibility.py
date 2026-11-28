@@ -131,3 +131,17 @@ def _module_expr(value):
     module = glrmask.Module(glrmask.Grammar.from_glrm("extern grammar VALUE start root nt root = VALUE"))
     module.bind("VALUE", value)
     return module
+
+
+def test_mask_strategy_signature_default_matches_native_default():
+    from pydoc import render_doc
+    vocab = glrmask.Vocab({0: b"a"})
+    grammar = glrmask.Grammar.from_lark('start: "a"')
+    module = glrmask.Module(grammar)
+    for method in (glrmask.Grammar.compile, glrmask.Module.compile, glrmask.Module.precompile):
+        assert inspect.signature(method).parameters["mask_strategy"].default == glrmask.MaskStrategy.AUTO
+        assert "mask_strategy=MaskStrategy.AUTO" in render_doc(method)
+    assert np.array_equal(grammar.compile(vocab).start().mask(),
+                          grammar.compile(vocab, mask_strategy=glrmask.MaskStrategy.AUTO).start().mask())
+    assert module.precompile(vocab) is None
+    assert module.compile(vocab=vocab).start().commit_token(0)

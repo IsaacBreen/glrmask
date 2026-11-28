@@ -409,6 +409,7 @@ impl Grammar {
 
 impl Module {
 
+    /// Starts with the grammar and its unbound externs.
     pub fn new(grammar: &Grammar) -> Self {
         fn convert(grammar: &Grammar, cache: &mut HashMap<usize, Module>) -> Module {
             if let Some(module) = grammar.module_snapshot.get() { return module.clone(); }
@@ -470,6 +471,7 @@ impl Module {
         self.node.source.declarations().map(|_| ())
     }
 
+    /// All extern declarations, including bound externs.
     pub fn externs(&self) -> Externs { Externs::snapshot(ExternsSource::Module(self)) }
 
     fn bound_module(
@@ -1420,6 +1422,7 @@ impl Module {
         Ok(grammar)
     }
 
+    /// Serializes the module, including any precompiled work.
     pub fn save(&self) -> Vec<u8> { with_deep_stack(|| artifact::save(self)) }
     /// May fail if saved by a different GLRMask version.
     pub fn load(bytes: &[u8]) -> Result<Self> {

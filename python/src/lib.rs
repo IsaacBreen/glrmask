@@ -693,6 +693,7 @@ impl PyConstraint {
         format!("<glrmask.Constraint mask_bit_len={}>", self.mask_bit_len)
     }
 
+    /// Serializes the compiled constraint for later loading.
     fn save<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
         let bytes = catch_python_panic(|| py.detach(|| self.inner.save()))?;
         Ok(PyBytes::new(py, &bytes))
@@ -1025,6 +1026,7 @@ impl PyConstraintState {
         Ok(format!("<glrmask.ConstraintState accepting={} terminated={}>", boolean(self.is_accepting()?), boolean(self.is_terminated()?)))
     }
 
+    /// Creates an independent state at the same position.
     fn copy(&self) -> Self {
         Self { inner: self.inner.clone(), mask_bit_len: self.mask_bit_len }
     }

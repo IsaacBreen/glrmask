@@ -113,6 +113,7 @@ fn python_range(value: &Bound<'_, PyAny>, ranges: &mut Vec<std::ops::Range<u32>>
 
 #[pymethods]
 impl PyTokenSet {
+    /// Accepts individual IDs and ranges.
     #[new]
     #[pyo3(signature = (ids, /))]
     fn new(ids: &Bound<'_, PyAny>) -> PyResult<Self> {
@@ -253,6 +254,7 @@ impl PyGrammar {
     }
 
 
+    /// All extern declarations.
     #[getter]
     fn externs(&self) -> PyResult<canonical::PyExterns> {
         let inner = self.inner.clone();
@@ -280,6 +282,7 @@ impl PyGrammar {
         .map_err(api_error)
     }
 
+    /// Shares the immutable grammar data.
     fn copy(&self) -> Self {
         Self {
             inner: self.inner.clone(),

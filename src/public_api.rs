@@ -273,6 +273,7 @@ impl Externs {
     pub fn len(&self) -> usize { self.entries.len() }
     pub fn is_empty(&self) -> bool { self.entries.is_empty() }
 
+    /// Only externs that still need bindings.
     pub fn unbound(&self) -> Self {
         Self { entries: self.unbound.clone(), unbound: self.unbound.clone() }
     }
@@ -864,6 +865,7 @@ impl Grammar {
         self.bind_value(name.as_ref(), GrammarValue::Source(Arc::new(grammar)))
     }
 
+    /// All extern declarations.
     pub fn externs(&self) -> Externs { Externs::snapshot(ExternsSource::Grammar(self)) }
 
     /// Compiles the grammar into a constraint.

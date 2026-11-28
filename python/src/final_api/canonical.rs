@@ -83,6 +83,7 @@ impl PyExterns {
 
 #[pymethods]
 impl PyExterns {
+    /// Only externs that still need bindings.
     #[getter]
     fn unbound(&self) -> Self {
         match &self.unbound_entries {
@@ -368,6 +369,7 @@ pub(super) fn compile_options(mask_strategy: super::PyMaskStrategy) -> glrmask::
 
 #[pymethods]
 impl PyModule {
+    /// Starts with the grammar and its unbound externs.
     #[new]
     #[pyo3(signature = (source, /))]
     fn new(source: &Bound<'_, PyAny>) -> PyResult<Self> {
@@ -430,6 +432,7 @@ impl PyModule {
         Ok(super::constraint(constraint))
     }
 
+    /// All extern declarations, including bound externs.
     #[getter]
     fn externs(slf: &Bound<'_, Self>) -> PyResult<PyExterns> {
         let snapshot = slf.try_borrow()?.snapshot();
@@ -446,6 +449,7 @@ impl PyModule {
         })
     }
 
+    /// Creates a snapshot with independent bindings.
     fn copy(&self) -> Self {
         Self::from_inner(self.snapshot())
     }
@@ -460,6 +464,7 @@ impl PyModule {
         Ok(copy)
     }
 
+    /// Serializes the module, including any precompiled work.
     fn save<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyBytes>> {
         let snapshot = slf.try_borrow()?.snapshot();
         let bytes = super::super::catch_python_panic(|| slf.py().detach(move || snapshot.save()))?;

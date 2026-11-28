@@ -160,6 +160,7 @@ class Grammar:
         ...
     @property
     def externs(self) -> Externs:
+        """All extern declarations."""
         ...
     def compile(
         self,
@@ -170,6 +171,7 @@ class Grammar:
         """Compiles the grammar into a constraint."""
         ...
     def copy(self) -> Grammar:
+        """Shares the immutable grammar data."""
         ...
     def __copy__(self) -> Grammar:
         ...
@@ -197,6 +199,7 @@ class Expr:
 class TokenSet:
     """A set of token IDs."""
     def __init__(self, ids: Iterable[int | range], /) -> None:
+        """Accepts individual IDs and ranges."""
         ...
     def __repr__(self) -> str:
         ...
@@ -209,9 +212,11 @@ class TokenSet:
 class Module:
     """A partially compiled grammar."""
     def __init__(self, source: Grammar, /) -> None:
+        """Starts with the grammar and its unbound externs."""
         ...
     @property
     def externs(self) -> Externs:
+        """All extern declarations, including bound externs."""
         ...
     def bind(self, name: str, value: Grammar | Module | Constraint | Expr | TokenSet, /) -> None:
         """Binds an extern by name."""
@@ -233,12 +238,14 @@ class Module:
         """Finishes compiling the module into a constraint."""
         ...
     def save(self) -> bytes:
+        """Serializes the module, including any precompiled work."""
         ...
     @staticmethod
     def load(data: bytes, /) -> Module:
         """May fail if saved by a different GLRMask version."""
         ...
     def copy(self) -> Module:
+        """Creates a snapshot with independent bindings."""
         ...
     def __copy__(self) -> Module:
         ...
@@ -258,6 +265,7 @@ class Constraint:
         """The mask's length in bits (max token ID plus one)."""
         ...
     def save(self) -> bytes:
+        """Serializes the compiled constraint for later loading."""
         ...
     @staticmethod
     def load(data: bytes, vocab: Vocab, /) -> Constraint:
@@ -295,6 +303,7 @@ class ConstraintState:
         """Whether nothing more can be committed."""
         ...
     def copy(self) -> ConstraintState:
+        """Creates an independent state at the same position."""
         ...
     def __copy__(self) -> ConstraintState:
         ...
@@ -321,6 +330,7 @@ class Externs(Mapping[str, "Extern"]):
     def __new__(cls, _private: NoReturn, /) -> Externs: ...
     @property
     def unbound(self) -> Externs:
+        """Only externs that still need bindings."""
         ...
     def __repr__(self) -> str:
         ...

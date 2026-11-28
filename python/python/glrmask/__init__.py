@@ -129,6 +129,27 @@ from ._glrmask import (
 
 _Mapping.register(Externs)
 
+# Native enum defaults cannot be represented in CPython's __text_signature__.
+# A thin forwarding method supplies the real default for inspect and help().
+from functools import wraps as _wraps
+from inspect import signature as _signature
+
+def _with_mask_strategy_default(native):
+    @_wraps(native)
+    def method(self, /, vocab, *, mask_strategy=MaskStrategy.AUTO):
+        return native(self, vocab, mask_strategy=mask_strategy)
+    sig = _signature(native)
+    method.__signature__ = sig.replace(parameters=[
+        p.replace(default=MaskStrategy.AUTO) if p.name == "mask_strategy" else p
+        for p in sig.parameters.values()
+    ])
+    return method
+
+Grammar.compile = _with_mask_strategy_default(Grammar.compile)
+Module.compile = _with_mask_strategy_default(Module.compile)
+Module.precompile = _with_mask_strategy_default(Module.precompile)
+del _with_mask_strategy_default, _wraps, _signature
+
 __all__ = [
     "Vocab",
     "Grammar",

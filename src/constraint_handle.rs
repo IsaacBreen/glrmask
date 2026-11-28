@@ -17,6 +17,7 @@ impl Constraint {
     /// The mask's length in bits (max token ID plus one).
     pub fn mask_bit_len(&self) -> usize { self.inner.mask_bit_len() }
 
+    /// Serializes the compiled constraint for later loading.
     pub fn save(&self) -> Vec<u8> { self.inner.save() }
 
     /// May fail if saved by a different GLRMask version. Fails if `vocab` differs from the one it was compiled with.
