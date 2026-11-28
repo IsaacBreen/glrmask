@@ -50,5 +50,5 @@
   "Extern.name": "",
   "Extern.kind": "",
   "GLRMaskError": "",
-  "GLRMaskError.kind": "One of `\"syntax\"`, `\"invalid_input\"`, `\"compilation\"`, `\"resource_limit\"`, `\"strategy_unsupported\"`, `\"serialization\"`, `\"vocab_mismatch\"`, `\"buffer_too_small\"`, `\"internal\"`."
+  "GLRMaskError.kind": "The category of this error."
 }

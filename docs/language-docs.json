@@ -68,7 +68,7 @@
     "Extern.name": "",
     "Extern.kind": "",
     "GLRMaskError": "",
-    "GLRMaskError.kind": "One of `\"syntax\"`, `\"invalid_input\"`, `\"compilation\"`, `\"resource_limit\"`, `\"strategy_unsupported\"`, `\"serialization\"`, `\"vocab_mismatch\"`, `\"buffer_too_small\"`, `\"internal\"`."
+    "GLRMaskError.kind": "The category of this error."
   },
   "python_releases": {
     "0.3": {
@@ -272,8 +272,8 @@
     }
   },
   "native_guides": {
-    "bindings/cpp/README.md": "77b6a8a7a07ecff3eed23c86bf7be41ff5f7b9c8442982501c748f4451f9947e",
-    "bindings/node/README.md": "124e361705767247c07b47c5db641a83f0cdbe5db21f2d6277b205d049863f13",
+    "bindings/cpp/README.md": "ec41388b4b20a0476fb5368bb92e726d8fd3d54c5c6e52c5c3eccc506f3ccdf0",
+    "bindings/node/README.md": "02e4d6f4792dfb4e0be52f1889f4b649225f11c72bc14cb1a8074cc1fdb785b2",
     "docs/content/releases/0.3/cpp.md": "be210c50b92906fe2a988af24d798b46585857275b1072d9ae874a918ec8be7c",
     "docs/content/releases/0.3/javascript.md": "4a8891a7013c9e1461b7818759705f1ca8d2a594838701f160aa556663c4cace"
   },
@@ -281,5 +281,5 @@
     "python": "https://glrmask.com/api/python/",
     "rust": "https://docs.rs/glrmask/latest/glrmask/"
   },
-  "content_sha256": "05d4b2bbe0fb449d964ea7cc74fb2cf6b0ba95383af585c154ce47430cfa449d"
+  "content_sha256": "41bd5d5acdf37601494320a2639cca514f4aee62653ccfb01adeb253a73d2742"
 }

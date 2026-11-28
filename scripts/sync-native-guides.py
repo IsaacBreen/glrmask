@@ -109,13 +109,14 @@ def document(language, release=None):
         quickstart = read_release(release, language + '-quickstart')
         details = read_release(release, language + '-details')
     title = LANGUAGES[language]['title']
-    return '\n\n'.join([
+    text = '\n\n'.join([
         f'# {title}', NOTICE, read('introduction'), links(language),
         '## Installation\n\n' + installation(language, release),
         '## Usage\n\n' + usage(release),
         '## Quickstart\n\n' + quickstart,
         learn_more(language, release), details,
     ]) + '\n'
+    return text if release else text.replace(REPO + '/blob/main/', REPO + '/blob/v' + PACKAGE_VERSION + '/')
 
 
 def outputs():
@@ -138,7 +139,10 @@ def validate(files):
     assert 'Optimization' in release_text, 'Published 0.3 guide must document Optimization'
     for path, content in files.items():
         assert content.startswith('# '), f'Missing title: {path}'
-        assert read('introduction') in content, f'Missing shared introduction: {path}'
+        intro = read('introduction')
+        if 'releases' not in path.parts:
+            intro = intro.replace(REPO + '/blob/main/', REPO + '/blob/v' + PACKAGE_VERSION + '/')
+        assert intro in content, f'Missing shared introduction: {path}'
 
 
 def main():

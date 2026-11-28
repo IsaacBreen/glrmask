@@ -4,7 +4,7 @@
 
 GLRMask is a grammar-constrained decoding library for high-throughput LLM serving. It is optimized for fast mask computation with extremely low tail latency, even for complex grammars.
 
-GLRMask supports general context-free grammars, including ambiguous ones. It accepts JSON Schema, Lark and [GLRM](https://github.com/IsaacBreen/glrmask/blob/main/docs/glrm-format.md).
+GLRMask supports general context-free grammars, including ambiguous ones. It accepts JSON Schema, Lark and [GLRM](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.1/docs/glrm-format.md).
 
 [Website](https://glrmask.com) · [GitHub](https://github.com/IsaacBreen/glrmask) · [Paper](https://doi.org/10.5281/zenodo.23273556)
 
@@ -129,7 +129,7 @@ std::cout << std::string(output.begin(), output.end()) << '\n';
 
 ## Learn more
 
-[Full guide](https://github.com/IsaacBreen/glrmask/blob/main/GUIDE.md) · [C++ API reference](https://glrmask.com/api/cpp/) · [Benchmarks](https://glrmask.com/#benchmarks)
+[Full guide](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.1/GUIDE.md) · [C++ API reference](https://glrmask.com/api/cpp/) · [Benchmarks](https://glrmask.com/#benchmarks)
 
 ## Vocabularies and token sets
 
@@ -150,15 +150,15 @@ glrmask::Vocab vocab(
 
 `TokenSet(ids)` is a set of token IDs, and
 `TokenSet::from_ranges({{start, end}})` builds one from ranges that include `start` but not `end`. See [token
-sets](https://github.com/IsaacBreen/glrmask/blob/main/docs/token-sets.md).
+sets](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.1/docs/token-sets.md).
 
 ## Grammars
 
 | Factory | Input |
 | --- | --- |
-| `Grammar::from_glrm(source)` | [GLRM](https://github.com/IsaacBreen/glrmask/blob/main/docs/glrm-format.md) |
+| `Grammar::from_glrm(source)` | [GLRM](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.1/docs/glrm-format.md) |
 | `Grammar::from_json_schema(source)` | JSON Schema, as JSON text |
-| `Grammar::from_lark(source)` | [Lark](https://github.com/IsaacBreen/glrmask/blob/main/docs/lark-dialect.md) |
+| `Grammar::from_lark(source)` | [Lark](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.1/docs/lark-dialect.md) |
 
 ## Composing grammars
 
@@ -254,7 +254,7 @@ Grammar expressions must not contain modules, constraints or token sets, even in
 | `FastMasks` | Faster masks, slower compilation. |
 
 These are preferences, not speed guarantees.
-See [mask strategies](https://github.com/IsaacBreen/glrmask/blob/main/GUIDE.md#mask-strategies).
+See [mask strategies](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.1/GUIDE.md#mask-strategies).
 
 ```cpp
 glrmask::CompileOptions options;
@@ -281,7 +281,7 @@ bytes never match them.
 `is_accepting()` says whether the output so far could end here, and `is_terminated()` whether nothing more can be
 committed. `forced_bytes()` returns the bytes that must come next. Tokenize and commit them yourself; exact token-set items are not included.
 
-[examples/generate.cpp](https://github.com/IsaacBreen/glrmask/blob/main/bindings/cpp/examples/generate.cpp) is a
+[examples/generate.cpp](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.1/bindings/cpp/examples/generate.cpp) is a
 complete generation loop.
 
 ## Saving

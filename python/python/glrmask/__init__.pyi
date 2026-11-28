@@ -1,6 +1,6 @@
 """GLRMask is a grammar-constrained decoding library for high-throughput LLM serving. It is optimized for fast mask computation with extremely low tail latency, even for complex grammars.
 
-GLRMask supports general context-free grammars, including ambiguous ones. It accepts JSON Schema, Lark and [GLRM](https://github.com/IsaacBreen/glrmask/blob/main/docs/glrm-format.md).
+GLRMask supports general context-free grammars, including ambiguous ones. It accepts JSON Schema, Lark and [GLRM](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.1/docs/glrm-format.md).
 
 ## Installation
 
@@ -108,7 +108,7 @@ constraint = call.compile(vocab)
 
 ## Learn more
 
-[Full guide](https://github.com/IsaacBreen/glrmask/blob/main/GUIDE.md) · [API reference](https://glrmask.com/api/python/)
+[Full guide](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.1/GUIDE.md) · [API reference](https://glrmask.com/api/python/)
 """
 from __future__ import annotations
 from collections.abc import Mapping
@@ -345,4 +345,4 @@ class Extern:
 
 class GLRMaskError(Exception):
     kind: Literal["syntax", "invalid_input", "compilation", "resource_limit", "strategy_unsupported", "serialization", "vocab_mismatch", "buffer_too_small", "internal"]
-    """One of `"syntax"`, `"invalid_input"`, `"compilation"`, `"resource_limit"`, `"strategy_unsupported"`, `"serialization"`, `"vocab_mismatch"`, `"buffer_too_small"`, `"internal"`."""
+    """The category of this error."""

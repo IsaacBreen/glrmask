@@ -146,9 +146,11 @@ GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_token_set_clone(const glrma
 GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_token_set_equal(const glrmask_token_set* a,const glrmask_token_set* b,bool* out);
 GLRMASK_API void glrmask_token_set_free(glrmask_token_set* token_set);
 
-/// Parses GLRM, Lark or JSON Schema source, given as text.
+/// Parses GLRM grammar source.
 GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_grammar_from_glrm(const char* source,size_t n,glrmask_grammar** out);
+/// Parses Lark grammar source.
 GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_grammar_from_lark(const char* source,size_t n,glrmask_grammar** out);
+/// Parses JSON Schema source.
 GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_grammar_from_json_schema(const char* source,size_t n,glrmask_grammar** out);
 
 /// Builds a grammar from an `Expr`.
