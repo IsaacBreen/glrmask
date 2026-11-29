@@ -4401,15 +4401,6 @@ impl ConstraintState {
             accepted
         }
 
-        fn dense_contains(acc: &DenseMaskAcc, token: u32) -> bool {
-            let word = token as usize / 64;
-            let bit = token % 64;
-            acc.0.iter().any(|(_, dense)| {
-                dense.get(word)
-                    .is_some_and(|word_value| (*word_value & (1u64 << bit)) != 0)
-            })
-        }
-
         fn or_component_weight(
             outer: &ConstraintState,
             component_index: usize,
@@ -4450,37 +4441,25 @@ impl ConstraintState {
                             weight.tokens_for_tsid(tsid)
                         }
                     });
-                    for internal_token in accepted_tokens.iter() {
-                        if blocked_tokens
-                            .as_ref()
-                            .is_some_and(|tokens| tokens.contains(internal_token))
-                        {
-                            continue;
-                        }
-                        if source.internal_token_to_tokens.is_empty() {
-                            let original = internal_token;
-                            let outer_internal = outer
-                                .constraint
-                                .original_token_internal_at(original)
-                                .unwrap_or(u32::MAX);
-                            if outer_internal != u32::MAX && dense_contains(allowed, outer_internal) {
-                                set_original_mask_bit(buf, original);
-                            }
-                        } else if let Some(originals) =
-                            source.internal_token_to_tokens.get(internal_token as usize)
-                        {
-                            for &original in originals {
-                                let outer_internal = outer
-                                    .constraint
-                                    .original_token_internal_at(original)
-                                    .unwrap_or(u32::MAX);
-                                if outer_internal != u32::MAX
-                                    && dense_contains(allowed, outer_internal)
-                                {
-                                    set_original_mask_bit(buf, original);
-                                }
-                            }
-                        }
+                    let accepted_tokens = match blocked_tokens {
+                        Some(blocked) => &accepted_tokens - &blocked,
+                        None => accepted_tokens,
+                    };
+                    let eligible = outer.project_boundary_eligibility(allowed, buf.len());
+                    let mut projected = vec![0u32; buf.len()];
+                    if source.internal_token_to_tokens.is_empty() {
+                        // This legacy representation uses original coordinates.
+                        DenseMaskAcc::for_each_token_range_word(&accepted_tokens, buf.len().div_ceil(2), |word, bits| {
+                            if let Some(slot) = projected.get_mut(word * 2) { *slot |= bits as u32; }
+                            if let Some(slot) = projected.get_mut(word * 2 + 1) { *slot |= (bits >> 32) as u32; }
+                        });
+                    } else {
+                        let mut dense = vec![0u64; source.internal_token_to_tokens.len().div_ceil(64)];
+                        DenseMaskAcc::for_each_token_range_word(&accepted_tokens, dense.len(), |word, bits| dense[word] |= bits);
+                        source.or_internal_dense_to_buf_fast(&dense, &mut projected, true);
+                    }
+                    for ((out, accepted), allowed) in buf.iter_mut().zip(projected).zip(eligible) {
+                        *out |= accepted & allowed;
                     }
                 }
             }
@@ -5401,15 +5380,6 @@ impl ConstraintState {
     ) -> bool {
         const MAX_NWA_PRODUCT_ENTRIES: usize = 4096;
 
-        fn dense_contains(acc: &DenseMaskAcc, token: u32) -> bool {
-            let word = token as usize / 64;
-            let bit = token % 64;
-            acc.0.iter().any(|(_, dense)| {
-                dense.get(word)
-                    .is_some_and(|word_value| (*word_value & (1u64 << bit)) != 0)
-            })
-        }
-
         #[derive(Clone)]
         enum BoundaryTokenDomain {
             Full,
@@ -5509,25 +5479,9 @@ impl ConstraintState {
                     ParserGSS::from_single_stack(stack.into_vec(), acc.clone())
                 };
 
+                let eligible = self.project_boundary_eligibility(&allowed, buf.len());
                 let mut admit_internal_token = |internal_token: u32| -> bool {
-                    let Some(originals) = boundary
-                        .internal_token_to_originals
-                        .get(internal_token as usize)
-                    else {
-                        return false;
-                    };
-                    for &original in originals {
-                        let outer_internal = self
-                            .constraint
-                            .original_token_internal_at(original)
-                            .unwrap_or(u32::MAX);
-                        let outer_allowed = outer_internal != u32::MAX
-                            && dense_contains(&allowed, outer_internal);
-                        if outer_allowed {
-                            set_original_mask_bit(buf, original);
-                        }
-                    }
-                    true
+                    boundary.original_word_rows.or_row(internal_token as usize, &eligible, buf)
                 };
 
                 if let Some(nwa) = boundary.symbolic_nwa.as_ref() {
@@ -5849,9 +5803,10 @@ impl ConstraintState {
                 }
                 for &local_tokenizer_state in &local_tokenizer_states {
                     let tokens = accepted.tokens_for_tsid(local_tokenizer_state);
-                    for original_token in tokens.iter() {
-                        set_original_mask_bit(buf, original_token);
-                    }
+                    DenseMaskAcc::for_each_token_range_word(&tokens, buf.len().div_ceil(2), |word, bits| {
+                        if let Some(slot) = buf.get_mut(word * 2) { *slot |= bits as u32; }
+                        if let Some(slot) = buf.get_mut(word * 2 + 1) { *slot |= (bits >> 32) as u32; }
+                    });
                 }
             });
             if !traversal_complete || !complete {
@@ -5859,6 +5814,15 @@ impl ConstraintState {
             }
         }
         true
+    }
+
+    fn project_boundary_eligibility(&self, allowed: &DenseMaskAcc, words: usize) -> Vec<u32> {
+        let mut result = vec![0u32; words];
+        if !self.constraint.has_original_token_map() { return result; }
+        for (_, dense) in &allowed.0 {
+            self.constraint.or_internal_dense_to_buf_fast(dense, &mut result, false);
+        }
+        result
     }
 
     /// Admit one exact-DAG group's accepted Weight into `buf`, preserving the
@@ -5874,79 +5838,25 @@ impl ConstraintState {
         allowed: &DenseMaskAcc,
         buf: &mut [u32],
     ) -> bool {
-        fn dense_contains(acc: &DenseMaskAcc, token: u32) -> bool {
-            let word = token as usize / 64;
-            let bit = token % 64;
-            acc.0.iter().any(|(_, dense)| {
-                dense.get(word)
-                    .is_some_and(|word_value| (*word_value & (1u64 << bit)) != 0)
-            })
-        }
+        let eligible = self.project_boundary_eligibility(allowed, buf.len());
         for &boundary_tsid in boundary_tsids {
-            let Some(tokens) = accepted.token_set_for_tsid_ref(boundary_tsid) else {
-                continue;
-            };
-            for range in tokens.ranges() {
-                for internal_token in range {
-                    let Some(originals) = boundary
-                        .internal_token_to_originals
-                        .get(internal_token as usize)
-                    else {
-                        return false;
-                    };
-                    for &original in originals {
-                        let outer_internal = self
-                            .constraint
-                            .original_token_internal_at(original)
-                            .unwrap_or(u32::MAX);
-                        if outer_internal != u32::MAX && dense_contains(allowed, outer_internal)
-                        {
-                            set_original_mask_bit(buf, original);
-                        }
-                    }
-                }
+            let Some(tokens) = accepted.token_set_for_tsid_ref(boundary_tsid) else { continue; };
+            for internal in tokens.iter() {
+                if !boundary.original_word_rows.or_row(internal as usize, &eligible, buf) { return false; }
             }
         }
         true
     }
 
-    /// Admit one exact-DAG group's accepted compact u64 mask into `buf`.
-    /// Same decline contract as `admit_boundary_weight_group`.
     fn admit_boundary_mask64_group(
         &self,
         boundary: &crate::runtime::SegmentedBoundaryParser,
-        mut accepted: u64,
+        accepted: u64,
         allowed: &DenseMaskAcc,
         buf: &mut [u32],
     ) -> bool {
-        fn dense_contains(acc: &DenseMaskAcc, token: u32) -> bool {
-            let word = token as usize / 64;
-            let bit = token % 64;
-            acc.0.iter().any(|(_, dense)| {
-                dense.get(word)
-                    .is_some_and(|word_value| (*word_value & (1u64 << bit)) != 0)
-            })
-        }
-        while accepted != 0 {
-            let internal_token = accepted.trailing_zeros();
-            accepted &= accepted - 1;
-            let Some(originals) = boundary
-                .internal_token_to_originals
-                .get(internal_token as usize)
-            else {
-                return false;
-            };
-            for &original in originals {
-                let outer_internal = self
-                    .constraint
-                    .original_token_internal_at(original)
-                    .unwrap_or(u32::MAX);
-                if outer_internal != u32::MAX && dense_contains(allowed, outer_internal) {
-                    set_original_mask_bit(buf, original);
-                }
-            }
-        }
-        true
+        let eligible = self.project_boundary_eligibility(allowed, buf.len());
+        boundary.original_word_rows.or_dense(&[accepted], &eligible, buf)
     }
 
     fn or_boundary_dag_via_shared_queue(
@@ -5983,24 +5893,9 @@ impl ConstraintState {
                     boundary.internal_token_to_originals.len(), &stacks, top_live)
             };
             let Some(accepted) = accepted else { continue; };
+            let eligible = self.project_boundary_eligibility(&allowed, buf.len());
             for (_, dense) in &accepted.0 {
-                for (word, &bits) in dense.iter().enumerate() {
-                    let mut bits = bits;
-                    while bits != 0 {
-                        let internal = word * 64 + bits.trailing_zeros() as usize;
-                        bits &= bits - 1;
-                        let Some(originals) = boundary.internal_token_to_originals.get(internal)
-                            else { return false; };
-                        for &original in originals {
-                            let Some(outer_internal) = self.constraint.original_token_internal_at(original)
-                                .filter(|&token| token != u32::MAX) else { continue; };
-                            if allowed.0.iter().any(|(_, dense)| {
-                                dense.get(outer_internal as usize / 64)
-                                    .is_some_and(|word| word & (1u64 << (outer_internal % 64)) != 0)
-                            }) { set_original_mask_bit(buf, original); }
-                        }
-                    }
-                }
+                if !boundary.original_word_rows.or_dense(dense, &eligible, buf) { return false; }
             }
         }
         if let Some(started) = started {
@@ -6177,15 +6072,6 @@ impl ConstraintState {
             accepted
         }
 
-        fn dense_contains(acc: &DenseMaskAcc, token: u32) -> bool {
-            let word = token as usize / 64;
-            let bit = token % 64;
-            acc.0.iter().any(|(_, dense)| {
-                dense.get(word)
-                    .is_some_and(|word_value| (*word_value & (1u64 << bit)) != 0)
-            })
-        }
-
         let recursive_parser = self.constraint.uses_compact_segmented_parser_runtime();
         let parser_dwa = if recursive_parser {
             boundary
@@ -6292,7 +6178,7 @@ impl ConstraintState {
                 {
                     let boundary_tsid = boundary_tsids[0];
                     let walk_mark = single_started.is_some().then(Instant::now);
-                    let mut accepted = accepted_mask_for_stack(compact, boundary_tsid, top_first);
+                    let accepted = accepted_mask_for_stack(compact, boundary_tsid, top_first);
                     if let Some(mark) = walk_mark {
                         phase_walk_ns += elapsed_ns(mark);
                     }
@@ -6313,25 +6199,9 @@ impl ConstraintState {
                         );
                     }
                     let admit_mark = single_started.is_some().then(Instant::now);
-                    while accepted != 0 {
-                        let internal_token = accepted.trailing_zeros();
-                        accepted &= accepted - 1;
-                        let Some(originals) = boundary
-                            .internal_token_to_originals
-                            .get(internal_token as usize)
-                        else {
-                            complete = false;
-                            return;
-                        };
-                        for &original in originals {
-                            let outer_internal = self
-                                .constraint
-                                .original_token_internal_at(original)
-                                .unwrap_or(u32::MAX);
-                            if outer_internal != u32::MAX && dense_contains(&allowed, outer_internal) {
-                                set_original_mask_bit(buf, original);
-                            }
-                        }
+                    if !self.admit_boundary_mask64_group(boundary, accepted, &allowed, buf) {
+                        complete = false;
+                        return;
                     }
                     if let Some(mark) = admit_mark {
                         phase_admit_ns += elapsed_ns(mark);
@@ -6349,33 +6219,23 @@ impl ConstraintState {
                             phase_walk_ns += elapsed_ns(mark);
                         }
                         let admit_mark = single_started.is_some().then(Instant::now);
-                        for (word_index, mut bits) in accepted.into_iter().enumerate() {
-                            while bits != 0 {
-                                let internal_token = (word_index * 64) as u32 + bits.trailing_zeros();
-                                bits &= bits - 1;
-                                let Some(originals) = boundary
-                                    .internal_token_to_originals
-                                    .get(internal_token as usize)
-                                else {
-                                    complete = false;
-                                    return;
-                                };
-                                if debug_boundary {
-                                    debug_internal.push(internal_token);
-                                    debug_originals.extend_from_slice(originals);
-                                }
-                                for &original in originals {
-                                    let outer_internal = self
-                                        .constraint
-                                        .original_token_internal_at(original)
-                                        .unwrap_or(u32::MAX);
-                                    if outer_internal != u32::MAX
-                                        && dense_contains(&allowed, outer_internal)
-                                    {
-                                        set_original_mask_bit(buf, original);
+                        if debug_boundary {
+                            for (word_index, &bits) in accepted.iter().enumerate() {
+                                let mut bits = bits;
+                                while bits != 0 {
+                                    let internal = (word_index * 64) as u32 + bits.trailing_zeros();
+                                    bits &= bits - 1;
+                                    debug_internal.push(internal);
+                                    if let Some(originals) = boundary.internal_token_to_originals.get(internal as usize) {
+                                        debug_originals.extend_from_slice(originals);
                                     }
                                 }
                             }
+                        }
+                        let eligible = self.project_boundary_eligibility(&allowed, buf.len());
+                        if !boundary.original_word_rows.or_dense(&accepted, &eligible, buf) {
+                            complete = false;
+                            return;
                         }
                         if let Some(mark) = admit_mark {
                             phase_admit_ns += elapsed_ns(mark);

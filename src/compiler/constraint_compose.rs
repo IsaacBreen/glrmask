@@ -2506,6 +2506,7 @@ fn publish_static_boundary_shard_work(
             recursive_parser_dwa: Some(parser_dwa),
             uses_composed_tsid_coordinate: true,
             tokenizer_state_to_tsid: Vec::new(),
+            original_word_rows: crate::runtime::BoundaryOriginalWordRows::new(&id_map.vocab_tokens.internal_to_originals),
             internal_token_to_originals: id_map.vocab_tokens.internal_to_originals,
         }),
     })
@@ -2732,6 +2733,7 @@ fn finish_walk_shard_publication(
                 recursive_parser_dwa: Some(parser_dwa),
                 uses_composed_tsid_coordinate: false,
                 tokenizer_state_to_tsid,
+                original_word_rows: crate::runtime::BoundaryOriginalWordRows::new(&id_map.vocab_tokens.internal_to_originals),
                 internal_token_to_originals: id_map.vocab_tokens.internal_to_originals.clone(),
             }),
         },
@@ -22479,6 +22481,7 @@ fn compose_constraints_owned_parent_legacy_impl(
                             recursive_parser_dwa: None,
                             uses_composed_tsid_coordinate: false,
                             tokenizer_state_to_tsid,
+                            original_word_rows: crate::runtime::BoundaryOriginalWordRows::new(&internal_token_to_originals),
                             internal_token_to_originals,
                         });
                     overlay.segmented_boundary_parser = Some(Arc::clone(&boundary));
@@ -22554,6 +22557,7 @@ fn compose_constraints_owned_parent_legacy_impl(
                             recursive_parser_dwa: None,
                             uses_composed_tsid_coordinate: false,
                             tokenizer_state_to_tsid,
+                            original_word_rows: crate::runtime::BoundaryOriginalWordRows::new(&internal_token_to_originals),
                             internal_token_to_originals,
                         });
                     overlay.segmented_boundary_parser = Some(Arc::clone(&boundary));
@@ -22594,6 +22598,7 @@ fn compose_constraints_owned_parent_legacy_impl(
                             nodes: trie.nodes,
                             root_by_tsid: trie.root_by_tsid,
                             tokenizer_state_to_tsid,
+                            original_word_rows: crate::runtime::BoundaryOriginalWordRows::new(&internal_token_to_originals),
                             internal_token_to_originals,
                             symbolic_nwa: trie.symbolic_nwa,
                         });
@@ -23116,6 +23121,7 @@ fn compose_constraints_owned_parent_legacy_impl(
             recursive_parser_dwa: None,
             uses_composed_tsid_coordinate: false,
             tokenizer_state_to_tsid,
+            original_word_rows: crate::runtime::BoundaryOriginalWordRows::new(&internal_token_to_originals),
             internal_token_to_originals,
         });
         overlay.segmented_boundary_parser = Some(Arc::clone(&boundary));

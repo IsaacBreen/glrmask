@@ -3543,6 +3543,7 @@ fn restore_boundary_terminal_trie_v22(
             .collect(),
         root_by_tsid: boundary.root_by_tsid,
         tokenizer_state_to_tsid: boundary.tokenizer_state_to_tsid,
+        original_word_rows: crate::runtime::artifact::BoundaryOriginalWordRows::new(&boundary.internal_token_to_originals),
         internal_token_to_originals: boundary.internal_token_to_originals,
         symbolic_nwa: boundary.symbolic_nwa,
     })
@@ -3659,7 +3660,10 @@ fn restore_segmented_runtime_v22(
     overlay.segmented_static_baseline = has_static_baseline;
     overlay.segmented_component_union_root_dispatch =
         runtime.segmented_component_union_root_dispatch;
-    overlay.segmented_boundary_parser = runtime.boundary_parser.map(Arc::new);
+    overlay.segmented_boundary_parser = runtime.boundary_parser.map(|mut boundary| {
+        boundary.original_word_rows = crate::runtime::artifact::BoundaryOriginalWordRows::new(&boundary.internal_token_to_originals);
+        Arc::new(boundary)
+    });
     overlay.segmented_boundary_terminal_trie = runtime
         .boundary_terminal_trie
         .map(|boundary| restore_boundary_terminal_trie_v22(boundary, global_terminal_count))
@@ -3751,6 +3755,7 @@ fn restore_boundary_parser_v23(
         recursive_parser_dwa: None,
         uses_composed_tsid_coordinate: boundary.uses_composed_tsid_coordinate,
         tokenizer_state_to_tsid: boundary.tokenizer_state_to_tsid,
+        original_word_rows: crate::runtime::artifact::BoundaryOriginalWordRows::new(&boundary.internal_token_to_originals),
         internal_token_to_originals: boundary.internal_token_to_originals,
     })
 }
@@ -3859,6 +3864,7 @@ fn restore_recursive_boundary_parser_v27(
         recursive_parser_dwa: Some(boundary.parser_dwa),
         uses_composed_tsid_coordinate: boundary.uses_composed_tsid_coordinate,
         tokenizer_state_to_tsid: boundary.tokenizer_state_to_tsid,
+        original_word_rows: crate::runtime::artifact::BoundaryOriginalWordRows::new(&boundary.internal_token_to_originals),
         internal_token_to_originals: boundary.internal_token_to_originals,
     })
 }

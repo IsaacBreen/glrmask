@@ -10257,12 +10257,71 @@ pub(crate) struct BoundaryTerminalNwa {
     pub(crate) topological_order: Vec<u32>,
 }
 
+/// Compile-time projection from a boundary's internal token classes to
+/// original ID words. Runtime selects class rows, then intersects whole words.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct BoundaryOriginalWordRows {
+    offsets: Vec<usize>,
+    words: Vec<(usize, u32)>,
+}
+
+impl BoundaryOriginalWordRows {
+    pub(crate) fn new(rows: &[Vec<u32>]) -> Self {
+        let mut offsets = Vec::with_capacity(rows.len() + 1);
+        let mut words = Vec::new();
+        offsets.push(0);
+        for row in rows {
+            let mut sorted = row.clone();
+            sorted.sort_unstable();
+            let start = words.len();
+            for id in sorted {
+                let word = id as usize / 32;
+                let bit = 1u32 << (id % 32);
+                if words.len() > start {
+                    let last: &mut (usize, u32) = words.last_mut().unwrap();
+                    if last.0 == word {
+                        last.1 |= bit;
+                        continue;
+                    }
+                }
+                words.push((word, bit));
+            }
+            offsets.push(words.len());
+        }
+        Self { offsets, words }
+    }
+
+    pub(crate) fn or_row(&self, internal: usize, allowed: &[u32], output: &mut [u32]) -> bool {
+        let Some(bounds) = self.offsets.get(internal..internal.saturating_add(2)) else { return false; };
+        for &(word, bits) in &self.words[bounds[0]..bounds[1]] {
+            if let (Some(dst), Some(&eligible)) = (output.get_mut(word), allowed.get(word)) {
+                *dst |= bits & eligible;
+            }
+        }
+        true
+    }
+
+    pub(crate) fn or_dense(&self, accepted: &[u64], allowed: &[u32], output: &mut [u32]) -> bool {
+        for (word, &bits) in accepted.iter().enumerate() {
+            let mut bits = bits;
+            while bits != 0 {
+                let internal = word * 64 + bits.trailing_zeros() as usize;
+                bits &= bits - 1;
+                if !self.or_row(internal, allowed, output) { return false; }
+            }
+        }
+        true
+    }
+}
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct SegmentedBoundaryTerminalTrie {
     pub(crate) nodes: Vec<BoundaryTerminalTrieNode>,
     pub(crate) root_by_tsid: Vec<u32>,
     pub(crate) tokenizer_state_to_tsid: Vec<u32>,
     pub(crate) internal_token_to_originals: Vec<Vec<u32>>,
+    #[serde(skip, default)]
+    pub(crate) original_word_rows: BoundaryOriginalWordRows,
     /// Current representation. The legacy v21 serde shape above is retained so
     /// old artifacts still decode; v22 persists this DAG explicitly.
     #[serde(skip, default)]
@@ -10294,6 +10353,8 @@ pub(crate) struct SegmentedBoundaryParser {
     pub(crate) uses_composed_tsid_coordinate: bool,
     pub(crate) tokenizer_state_to_tsid: Vec<u32>,
     pub(crate) internal_token_to_originals: Vec<Vec<u32>>,
+    #[serde(skip, default)]
+    pub(crate) original_word_rows: BoundaryOriginalWordRows,
 }
 
 #[derive(Debug, Clone)]
