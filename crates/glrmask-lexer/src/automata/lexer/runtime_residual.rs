@@ -16,7 +16,7 @@ use rayon::prelude::*;
 use super::ast::Expr;
 use super::compile::{compile_terminal_expr_dfa, expression_contains_large_bounded_repeat, VocabularyRepeatHorizonCache};
 use super::dfa::DFA;
-use super::observation::{AtomSlice, RadiusSearchWork};
+use super::observation::{ByteSlice, RadiusSearchWork, paired_byte_representatives};
 use super::runtime_repeat_product::{VirtualRuntimeStateOwners, VirtualStateAllocator};
 use super::tokenizer::{CompressedTransitionEntries, CompressedTransitionSegment};
 use crate::ds::bitset::BitSet;
@@ -4138,6 +4138,70 @@ struct ResidualRuntimeStore {
     body_boundary_future_by_completed: Option<Arc<Vec<BitSet>>>,
 }
 
+/// One proof borrows the exact oracle and its optional restored liveness
+/// table. Cache only the queried coordinates for the duration of the walk.
+struct OracleSliceProof<'a> {
+    oracle: &'a mut BoundedCodeIntersectionOracle,
+    body_boundary_future: Option<&'a [BitSet]>,
+    future_cache: FxHashMap<BoundedCodeOracleCoordinate, bool>,
+}
+
+impl OracleSliceProof<'_> {
+    fn step(&mut self, coordinate: BoundedCodeOracleCoordinate, byte: u8)
+        -> Option<BoundedCodeOracleCoordinate>
+    {
+        self.oracle.step_coordinate(coordinate, byte)
+    }
+
+    fn live(&mut self, coordinate: BoundedCodeOracleCoordinate) -> Option<bool> {
+        if self.oracle.coordinate_accepting(coordinate) {
+            return Some(true);
+        }
+        if let Some(&future) = self.future_cache.get(&coordinate) {
+            return Some(future);
+        }
+        let future = self.oracle.has_future_for_slice_proof(
+            coordinate, self.body_boundary_future,
+        )?;
+        self.future_cache.insert(coordinate, future);
+        Some(future)
+    }
+}
+
+impl ResidualRuntimeStore {
+    fn slice_proof(&mut self, slice: &ByteSlice<'_>)
+        -> Option<(smallvec::SmallVec<[u8; 32]>, OracleSliceProof<'_>)>
+    {
+        let classes = self.oracle_byte_to_class.as_ref()?;
+        let representatives = paired_byte_representatives(
+            |byte| slice.byte_to_class[byte as usize],
+            |byte| classes[byte as usize],
+        );
+        Some((representatives, OracleSliceProof {
+            oracle: self.language.oracle_mut()?,
+            body_boundary_future: self.body_boundary_future_by_completed.as_deref().map(Vec::as_slice),
+            future_cache: FxHashMap::default(),
+        }))
+    }
+
+    fn slice_is_transparent(
+        &mut self,
+        slice: &ByteSlice<'_>,
+        coordinate: BoundedCodeOracleCoordinate,
+        slice_language_finite: bool,
+        work_limit: usize,
+    ) -> Option<bool> {
+        if self.oracle_language_finite == Some(true) && !slice_language_finite {
+            return Some(false);
+        }
+        let (representatives, mut proof) = self.slice_proof(slice)?;
+        slice.is_transparent(
+            coordinate, &representatives, work_limit, &mut proof,
+            OracleSliceProof::step, OracleSliceProof::live,
+        )
+    }
+}
+
 /// Immutable byte-step view of a certified bounded-code residual. This is the
 /// same transition semantics as `BoundedCodeIntersectionOracle::step_coordinate`
 /// but keeps only immutable data outside the residual store mutex so a
@@ -4958,94 +5022,17 @@ impl VirtualResidualRuntime {
         slice_language_finite: bool,
         work_limit: usize,
     ) -> Option<bool> {
-        let slice_state_count = slice_can_reach_accepting.len();
-        if source.runtime_index != self.runtime_index
-            || slice_state_count == 0
-            || slice_class_count == 0
-            || slice_class_count > 256
-            || slice_start as usize >= slice_state_count
-            || slice_transitions.len() != slice_state_count.checked_mul(slice_class_count)?
-            || slice_byte_to_class
-                .iter()
-                .any(|&class| class as usize >= slice_class_count)
-        {
+        let slice = ByteSlice {
+            start: slice_start, width: slice_class_count,
+            byte_to_class: slice_byte_to_class, transitions: slice_transitions,
+            productive: slice_can_reach_accepting,
+        };
+        if source.runtime_index != self.runtime_index || !slice.is_valid() {
             return None;
         }
-
-        let mut store = self.store.lock().ok()?;
-        if store.oracle_language_finite == Some(true) && !slice_language_finite {
-            return Some(false);
-        }
-        let oracle_byte_to_class = store.oracle_byte_to_class.as_ref()?;
-        let oracle_class_count = oracle_byte_to_class
-            .iter()
-            .copied()
-            .max()
-            .map_or(0usize, |class| class as usize + 1);
-        if oracle_class_count == 0 {
-            return None;
-        }
-        let mut pair_seen = vec![false; slice_class_count * oracle_class_count];
-        let mut representatives = Vec::<u8>::new();
-        for byte in 0u16..=255 {
-            let byte = byte as u8;
-            let pair = slice_byte_to_class[byte as usize] as usize * oracle_class_count
-                + oracle_byte_to_class[byte as usize] as usize;
-            if !pair_seen[pair] {
-                pair_seen[pair] = true;
-                representatives.push(byte);
-            }
-        }
-
-        // Compact loaded oracles transfer this exact backwards-liveness table
-        // instead of their relation powers. Direct-coordinate proofs must use
-        // the same representation-aware query as state-indexed slice proofs.
-        let body_boundary_future = store.body_boundary_future_by_completed.as_ref().map(Arc::clone);
-        let oracle = store.language.oracle_mut()?;
-        let mut future_cache = FxHashMap::<BoundedCodeOracleCoordinate, bool>::default();
-        let mut seen = FxHashSet::<(u32, BoundedCodeOracleCoordinate)>::default();
-        let mut queue = VecDeque::from([(slice_start, source.coordinate)]);
-        let mut work = 0usize;
-        while let Some((slice_state, coordinate)) = queue.pop_front() {
-            if !seen.insert((slice_state, coordinate)) {
-                continue;
-            }
-            let row = (slice_state as usize).checked_mul(slice_class_count)?;
-            for &byte in &representatives {
-                let class = slice_byte_to_class[byte as usize] as usize;
-                let slice_target = *slice_transitions.get(row + class)?;
-                if slice_target as usize >= slice_state_count
-                    || !slice_can_reach_accepting[slice_target as usize]
-                {
-                    continue;
-                }
-                work = work.saturating_add(1);
-                if work > work_limit {
-                    return None;
-                }
-                let Some(target) = oracle.step_coordinate(coordinate, byte) else {
-                    return Some(false);
-                };
-                let target_future = if oracle.coordinate_accepting(target) {
-                    true
-                } else if let Some(&future) = future_cache.get(&target) {
-                    future
-                } else {
-                    let future = oracle.has_future_for_slice_proof(
-                        target, body_boundary_future.as_deref().map(Vec::as_slice),
-                    )?;
-                    future_cache.insert(target, future);
-                    future
-                };
-                if !target_future {
-                    return Some(false);
-                }
-                if !seen.contains(&(slice_target, target)) {
-                    queue.push_back((slice_target, target));
-                }
-            }
-        }
-        Some(true)
+        self.store.lock().ok()?.slice_is_transparent(
+            &slice, source.coordinate, slice_language_finite, work_limit,
+        )
     }
 
     pub(super) fn state_for_direct_coordinate(
@@ -5284,91 +5271,17 @@ impl VirtualResidualRuntime {
         slice_language_finite: bool,
         work_limit: usize,
     ) -> Option<bool> {
-        let slice_state_count = slice_can_reach_accepting.len();
-        if slice_state_count == 0
-            || slice_class_count == 0
-            || slice_class_count > 256
-            || slice_start as usize >= slice_state_count
-            || slice_transitions.len() != slice_state_count.checked_mul(slice_class_count)?
-            || slice_byte_to_class
-                .iter()
-                .any(|&class| class as usize >= slice_class_count)
-            || !self.handles_state(state)
-        {
+        let slice = ByteSlice {
+            start: slice_start, width: slice_class_count,
+            byte_to_class: slice_byte_to_class, transitions: slice_transitions,
+            productive: slice_can_reach_accepting,
+        };
+        if !slice.is_valid() || !self.handles_state(state) {
             return None;
         }
-
         let mut store = self.store.lock().unwrap();
         let coordinate = self.oracle_coordinate_for_state_locked(&store, state)?;
-        if store.oracle_language_finite == Some(true) && !slice_language_finite {
-            return Some(false);
-        }
-        let oracle_byte_to_class = store.oracle_byte_to_class.as_ref()?;
-        let oracle_class_count = oracle_byte_to_class
-            .iter()
-            .copied()
-            .max()
-            .map_or(0usize, |class| class as usize + 1);
-        if oracle_class_count == 0 {
-            return None;
-        }
-        let mut pair_seen = vec![false; slice_class_count * oracle_class_count];
-        let mut representatives = Vec::<u8>::new();
-        for byte in 0u16..=255 {
-            let byte = byte as u8;
-            let pair = slice_byte_to_class[byte as usize] as usize * oracle_class_count
-                + oracle_byte_to_class[byte as usize] as usize;
-            if !pair_seen[pair] {
-                pair_seen[pair] = true;
-                representatives.push(byte);
-            }
-        }
-        let body_boundary_future = store.body_boundary_future_by_completed.as_ref().map(Arc::clone);
-        let oracle = store.language.oracle_mut()?;
-        let mut future_cache = FxHashMap::<BoundedCodeOracleCoordinate, bool>::default();
-        let mut seen = FxHashSet::<(u32, BoundedCodeOracleCoordinate)>::default();
-        let mut queue = VecDeque::from([(slice_start, coordinate)]);
-        let mut work = 0usize;
-        while let Some((slice_state, coordinate)) = queue.pop_front() {
-            if !seen.insert((slice_state, coordinate)) {
-                continue;
-            }
-            let row = (slice_state as usize).checked_mul(slice_class_count)?;
-            for &byte in &representatives {
-                let class = slice_byte_to_class[byte as usize] as usize;
-                let slice_target = *slice_transitions.get(row + class)?;
-                if slice_target as usize >= slice_state_count
-                    || !slice_can_reach_accepting[slice_target as usize]
-                {
-                    continue;
-                }
-                work = work.saturating_add(1);
-                if work > work_limit {
-                    return None;
-                }
-                let Some(target) = oracle.step_coordinate(coordinate, byte) else {
-                    return Some(false);
-                };
-                let target_future = if oracle.coordinate_accepting(target) {
-                    true
-                } else if let Some(&future) = future_cache.get(&target) {
-                    future
-                } else {
-                    let future = oracle.has_future_for_slice_proof(
-                        target, body_boundary_future.as_deref().map(Vec::as_slice),
-                    )?;
-                    future_cache.insert(target, future);
-                    future
-                };
-                if !target_future {
-                    return Some(false);
-                }
-                if !seen.contains(&(slice_target, target)) {
-                    queue.push_back((slice_target, target));
-                }
-            }
-        }
-        Some(true)
+        store.slice_is_transparent(&slice, coordinate, slice_language_finite, work_limit)
     }
 
     /// Return the largest repetition bound `r <= max_repetitions` for
@@ -5818,58 +5731,20 @@ impl VirtualResidualRuntime {
             return Some(radius);
         }
 
-        let oracle_byte_to_class = store.oracle_byte_to_class.as_ref()?;
-        let oracle_class_count = oracle_byte_to_class
-            .iter()
-            .copied()
-            .max()
-            .map_or(0usize, |class| class as usize + 1);
-        if oracle_class_count == 0 {
-            return None;
-        }
-        let mut pair_seen = vec![false; slice_class_count * oracle_class_count];
-        let mut representatives = Vec::<u8>::new();
-        for byte in 0u16..=255 {
-            let byte = byte as u8;
-            let pair = slice_byte_to_class[byte as usize] as usize * oracle_class_count
-                + oracle_byte_to_class[byte as usize] as usize;
-            if !pair_seen[pair] {
-                pair_seen[pair] = true;
-                representatives.push(byte);
-            }
-        }
-
-        let mut context = (
-            store.language.oracle_mut()?,
-            FxHashMap::<BoundedCodeOracleCoordinate, bool>::default(),
-        );
-        let slice = AtomSlice {
+        let slice = ByteSlice {
             start: slice_start,
             width: slice_class_count,
             byte_to_class: slice_byte_to_class,
             transitions: slice_transitions,
-            accepting: slice_accepting,
             productive: slice_can_reach_accepting,
         };
+        let (representatives, mut proof) = store.slice_proof(&slice)?;
         slice.repeat_radius(
-            coordinate, &representatives, max_repetitions, work_limit,
-            &mut RadiusSearchWork::default(), &mut context,
+            slice_accepting, coordinate, &representatives, max_repetitions, work_limit,
+            &mut RadiusSearchWork::default(), &mut proof,
             |_, _| Some(()),
-            |(oracle, _), _, coordinate, byte| oracle.step_coordinate(coordinate, byte),
-            |(oracle, future_cache), target| {
-                if oracle.coordinate_accepting(target) {
-                    return Some(true);
-                }
-                if let Some(&future) = future_cache.get(&target) {
-                    return Some(future);
-                }
-                let future = oracle.has_future_for_slice_proof(
-                    target,
-                    body_boundary_future_by_completed.as_deref().map(Vec::as_slice),
-                )?;
-                future_cache.insert(target, future);
-                Some(future)
-            },
+            |proof, _, coordinate, byte| proof.step(coordinate, byte),
+            OracleSliceProof::live,
         )
     }
 

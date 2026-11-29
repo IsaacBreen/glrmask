@@ -1135,13 +1135,12 @@ mod u8_256_serde {
 }
 
 impl VocabPartitionDfa {
-    pub fn atom_slice(&self) -> crate::automata::lexer::observation::AtomSlice<'_> {
-        crate::automata::lexer::observation::AtomSlice {
+    pub fn byte_slice(&self) -> crate::automata::lexer::observation::ByteSlice<'_> {
+        crate::automata::lexer::observation::ByteSlice {
             start: self.start_state(),
             width: self.class_count,
             byte_to_class: &self.byte_to_class,
             transitions: &self.transitions,
-            accepting: &self.accepting,
             productive: &self.can_reach_accepting,
         }
     }

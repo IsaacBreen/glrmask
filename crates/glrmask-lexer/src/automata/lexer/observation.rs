@@ -3,19 +3,36 @@ use std::sync::Arc;
 use super::{Lexer, tokenizer::{Tokenizer, TokenizerStateSet}};
 use smallvec::SmallVec;
 use crate::grammar::flat::TerminalID;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::VecDeque;
 
-/// Borrowed regular slice language. Entering an accepting state completes
-/// one atom (e.g. a complete Unicode scalar), while other edges cost zero.
-/// All proof engines use this same interpretation of the slice graph.
-pub struct AtomSlice<'a> {
+/// Borrowed regular slice language, with its productive-prefix subgraph.
+pub struct ByteSlice<'a> {
     pub start: u32,
     pub width: usize,
     pub byte_to_class: &'a [u8; 256],
     pub transitions: &'a [u32],
-    pub accepting: &'a [bool],
     pub productive: &'a [bool],
+}
+
+/// First byte in every class of the intersection of two exact alphabets.
+/// The full domain has only 256 bytes, even when both alphabets are dense.
+pub fn paired_byte_representatives(
+    left: impl Fn(u8) -> u8,
+    right: impl Fn(u8) -> u8,
+) -> SmallVec<[u8; 32]> {
+    let mut seen = [0u64; 1024];
+    let mut representatives = SmallVec::new();
+    for byte in 0..=255u8 {
+        let pair = usize::from(left(byte)) * 256 + usize::from(right(byte));
+        let bit = 1u64 << (pair % 64);
+        let word = &mut seen[pair / 64];
+        if *word & bit == 0 {
+            *word |= bit;
+            representatives.push(byte);
+        }
+    }
+    representatives
 }
 
 #[derive(Default)]
@@ -24,7 +41,53 @@ pub struct RadiusSearchWork {
     pub states: usize,
 }
 
-impl AtomSlice<'_> {
+impl ByteSlice<'_> {
+    pub fn is_valid(&self) -> bool {
+        self.width > 0 && self.width <= 256
+            && (self.start as usize) < self.productive.len()
+            && self.productive.len().checked_mul(self.width) == Some(self.transitions.len())
+            && self.byte_to_class.iter().all(|&class| (class as usize) < self.width)
+    }
+
+    /// Exact unbounded prefix containment. Only productive slice transitions
+    /// can witness failure. A declined liveness query or exhausted budget
+    /// leaves the result unknown.
+    pub fn is_transparent<S: Copy + Eq + std::hash::Hash, C>(
+        &self,
+        source: S,
+        representatives: &[u8],
+        work_limit: usize,
+        context: &mut C,
+        mut step: impl FnMut(&mut C, S, u8) -> Option<S>,
+        mut live: impl FnMut(&mut C, S) -> Option<bool>,
+    ) -> Option<bool> {
+        let mut seen = FxHashSet::default();
+        let mut queue = VecDeque::from([(self.start, source)]);
+        seen.insert((self.start, source));
+        let mut work = 0usize;
+        while let Some((p, q)) = queue.pop_front() {
+            for &byte in representatives {
+                let class = self.byte_to_class[byte as usize] as usize;
+                let next = *self.transitions.get(p as usize * self.width + class)?;
+                if !self.productive.get(next as usize).copied().unwrap_or(false) {
+                    continue;
+                }
+                work = work.saturating_add(1);
+                if work > work_limit {
+                    return None;
+                }
+                let Some(target) = step(context, q, byte) else { return Some(false); };
+                if !live(context, target)? {
+                    return Some(false);
+                }
+                if seen.insert((next, target)) {
+                    queue.push_back((next, target));
+                }
+            }
+        }
+        Some(true)
+    }
+
     /// Shortest completed slice word with a non-live terminal prefix. The
     /// product's terminal coordinate can be a raw state, a quotient state,
     /// or a symbolic residual. `prepare` may build a row-local accelerator;
@@ -33,6 +96,7 @@ impl AtomSlice<'_> {
     /// charged before coalescing equal consecutive product edges.
     pub fn repeat_radius<S: Copy + Eq + std::hash::Hash, C, R>(
         &self,
+        accepting: &[bool],
         source: S,
         representatives: &[u8],
         max_repetitions: u32,
@@ -66,7 +130,7 @@ impl AtomSlice<'_> {
                 if !self.productive.get(p_next as usize).copied().unwrap_or(false) {
                     continue;
                 }
-                let Some(&accepting) = self.accepting.get(p_next as usize) else { continue; };
+                let Some(&accepting) = accepting.get(p_next as usize) else { continue; };
                 let cost = u32::from(accepting);
                 let next = completed.saturating_add(cost);
                 work.edges = work.edges.saturating_add(1);
@@ -964,22 +1028,48 @@ mod config_action_tests {
     use super::*;
 
     #[test]
+    fn paired_alphabet_and_prefix_containment_preserve_unknown() {
+        let representatives = paired_byte_representatives(
+            |byte| byte % 2, |byte| byte % 3,
+        );
+        assert_eq!(representatives.as_slice(), &[0, 1, 2, 3, 4, 5]);
+        let mut classes = [1; 256];
+        classes[b'a' as usize] = 0;
+        let slice = ByteSlice {
+            start: 0, width: 2, byte_to_class: &classes,
+            transitions: &[0, 1, 1, 1], productive: &[true, false],
+        };
+        let prove = |future, budget| {
+            slice.is_transparent(
+                0u32, b"ab", budget, &mut (),
+                |_, state, byte| (byte == b'a').then_some(state),
+                |_, _| future,
+            )
+        };
+        assert!(slice.is_valid());
+        assert_eq!(prove(Some(true), 1), Some(true));
+        assert_eq!(prove(Some(false), 1), Some(false));
+        assert_eq!(prove(None, 1), None);
+        assert_eq!(prove(Some(true), 0), None);
+    }
+
+    #[test]
     fn atom_radius_counts_completions_not_bytes() {
         // The slice is (ab|c)+. Only entering state 2 completes an atom.
         let mut classes = [3; 256];
         classes[b'a' as usize] = 0;
         classes[b'b' as usize] = 1;
         classes[b'c' as usize] = 2;
-        let slice = AtomSlice {
+        let slice = ByteSlice {
             start: 0,
             width: 4,
             byte_to_class: &classes,
             transitions: &[1, 3, 2, 3, 3, 2, 3, 3, 1, 3, 2, 3, 3, 3, 3, 3],
-            accepting: &[false, false, true, false],
             productive: &[true, true, true, false],
         };
         let prove = |byte_limit: u32, work_limit: usize| {
             slice.repeat_radius(
+                &[false, false, true, false],
                 0u32, b"abcd", 3, work_limit, &mut RadiusSearchWork::default(), &mut (),
                 |_, _| Some(()),
                 |_, _, state, _| (state < byte_limit).then_some(state + 1),

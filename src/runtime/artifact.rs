@@ -12,7 +12,7 @@ use crate::automata::lexer::{
     DFA as LexerDfa, Lexer,
     tokenizer::{DeterminizationSubsets, TerminalProjectedQuotient, Tokenizer},
 };
-use crate::automata::lexer::observation::{AdaptiveByteMemo, ByteRows, ExactHashIndex, RadiusSearchWork};
+use crate::automata::lexer::observation::{AdaptiveByteMemo, ByteRows, ExactHashIndex, RadiusSearchWork, paired_byte_representatives};
 use crate::automata::lexer::runtime_repeat_product::VirtualBinaryRepeatIntersectionMaskProjection;
 use crate::automata::lexer::tokenizer::VirtualResidualMaskProjection;
 use crate::automata::lexer::runtime_unit_repeat::VirtualZeroMinUnitRepeatMaskProjection;
@@ -4914,16 +4914,13 @@ impl DynamicMaskVocab {
         slice: &VocabPartitionDfa,
         max_radius: Option<u32>,
     ) -> (Vec<bool>, Vec<u32>, usize, usize) {
-        let mut representatives = SmallVec::<[(usize, u8); 32]>::new();
-        for byte in 0u16..=255 {
-            let pair = (
-                slice.byte_class(byte as u8) as usize,
-                quotient.projected_byte_class(byte as u8),
-            );
-            if !representatives.contains(&pair) {
-                representatives.push(pair);
-            }
-        }
+        let representatives = paired_byte_representatives(
+            |byte| slice.byte_class(byte),
+            |byte| quotient.projected_byte_class(byte),
+        ).into_iter().map(|byte| (
+            slice.byte_class(byte) as usize,
+            quotient.projected_byte_class(byte),
+        )).collect::<SmallVec<[(usize, u8); 32]>>();
         let mut class_sizes = vec![0usize; slice.class_count()];
         if !class_sizes.is_empty() {
             for &(class, _) in &representatives {
@@ -5742,7 +5739,8 @@ impl DynamicMaskVocab {
         let started = diagnostic.then(std::time::Instant::now);
         let mut work = RadiusSearchWork::default();
         let representatives = std::array::from_fn::<_, 256, _>(|byte| byte as u8);
-        let result = slice.atom_slice().repeat_radius(
+        let result = slice.byte_slice().repeat_radius(
+            slice.accepting_map(),
             source, &representatives, max_repetitions, work_limit, &mut work, &mut (),
             |_, state| {
                 if state >= tokenizer.num_states()
@@ -5829,17 +5827,13 @@ impl DynamicMaskVocab {
 
         // Exact representatives for the common refinement of the slice and
         // quotient byte partitions.
-        let mut representatives = Vec::<u8>::new();
-        let mut seen_classes = FxHashSet::<(u8, u8)>::default();
-        for byte in 0u16..=255 {
-            let byte = byte as u8;
-            let pair = (slice.byte_class(byte), quotient.projected_byte_class(byte));
-            if seen_classes.insert(pair) {
-                representatives.push(byte);
-            }
-        }
+        let representatives = paired_byte_representatives(
+            |byte| slice.byte_class(byte),
+            |byte| quotient.projected_byte_class(byte),
+        );
 
-        let radius = slice.atom_slice().repeat_radius(
+        let radius = slice.byte_slice().repeat_radius(
+            slice.accepting_map(),
             quotient_start, &representatives, max_repetitions, work_limit,
             &mut RadiusSearchWork::default(), &mut (),
             |_, _| Some(()),
@@ -5962,52 +5956,16 @@ impl DynamicMaskVocab {
             return Some(true);
         }
 
-        // Refine the two exact global byte partitions. A byte representative is
-        // interchangeable only when both automata put it in the same class.
-        let mut representatives = Vec::<(u8, u8, u8)>::new();
-        for byte in 0u16..=255 {
-            let byte = byte as u8;
-            let partition_class = partition.byte_class(byte);
-            let quotient_class = quotient.projected_byte_class(byte);
-            if !representatives.iter().any(|&(p, q, _)| {
-                p == partition_class && q == quotient_class
-            }) {
-                representatives.push((partition_class, quotient_class, byte));
-            }
-        }
-
-        let mut seen = FxHashSet::<(u32, u32)>::default();
-        let mut queue = VecDeque::from([(partition_start, quotient_start)]);
-        let mut work = 0usize;
-        while let Some((partition_state, quotient_state)) = queue.pop_front() {
-            if !seen.insert((partition_state, quotient_state)) {
-                continue;
-            }
-            for &(_, quotient_class, byte) in &representatives {
-                work = work.saturating_add(1);
-                if work > work_limit {
-                    return None;
-                }
-                let partition_target = partition.step(partition_state, byte);
-                if !partition.can_reach_accepting(partition_target) {
-                    continue;
-                }
-                let Some(quotient_target) =
-                    quotient.projected_step_class(quotient_state, quotient_class)
-                else {
-                    return Some(false);
-                };
-                if !quotient.projected_state_is_accepting(quotient_target)
-                    && !quotient.projected_state_has_future(quotient_target)
-                {
-                    return Some(false);
-                }
-                if !seen.contains(&(partition_target, quotient_target)) {
-                    queue.push_back((partition_target, quotient_target));
-                }
-            }
-        }
-        Some(true)
+        let representatives = paired_byte_representatives(
+            |byte| partition.byte_class(byte),
+            |byte| quotient.projected_byte_class(byte),
+        );
+        partition.byte_slice().is_transparent(
+            quotient_start, &representatives, work_limit, &mut (),
+            |_, state, byte| quotient.projected_step_class(state, quotient.projected_byte_class(byte)),
+            |_, target| Some(quotient.projected_state_is_accepting(target)
+                || quotient.projected_state_has_future(target)),
+        )
     }
 
     pub(crate) fn cached_direct_regular_frontier(
