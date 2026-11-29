@@ -665,6 +665,41 @@ impl<'tok, 'pm, 'nwa, S: EventSink> TerminalNwaBuilder<'tok, 'pm, 'nwa, S> {
         (next != u32::MAX).then_some(next)
     }
 
+    /// The deterministic segment observation is independent of the terminal
+    /// label projection. Keep the original insertion order for event emission.
+    fn scan_dfa_segment(
+        &mut self,
+        input: &[u8],
+        start: u32,
+        longest: &mut FxHashMap<TerminalID, (usize, u32)>,
+        matches: &mut Vec<TokenizerMatch>,
+        mut include: impl FnMut(&Self, TerminalID) -> bool,
+    ) -> (Option<u32>, u64) {
+        longest.clear();
+        let mut state = start;
+        let mut end = Some(start);
+        let mut scanned = 0;
+        for (index, &byte) in input.iter().enumerate() {
+            scanned += 1;
+            let Some(next) = self.fast_step(state, byte) else {
+                end = None;
+                break;
+            };
+            state = next;
+            end = Some(state);
+            for terminal in self.tokenizer.matched_terminals_iter(self.original_state(state)) {
+                if include(self, terminal) {
+                    longest.insert(terminal, (index + 1, state));
+                }
+            }
+        }
+        matches.clear();
+        matches.extend(longest.iter().map(|(&id, &(width, end_state))|
+            TokenizerMatch { id, width, end_state }
+        ));
+        (end, scanned)
+    }
+
     fn leaf_token_ids_for(&mut self,source:u32,label:TerminalID)->&mut LeafTokenIds {
         self.leaf_token_ids_buffer.slot(source, label)
     }
@@ -1348,38 +1383,11 @@ impl<'tok, 'pm, 'nwa, S: EventSink> TerminalNwaBuilder<'tok, 'pm, 'nwa, S> {
                     }
                     ends
                 } else {
-                    match_map_buf.clear();
-                    let mut scan_state = tokenizer_state;
-                    let mut scan_alive = true;
-                    for (index, &byte) in segment_bytes[offset..].iter().enumerate() {
-                        if let Some(next) = self.fast_step(scan_state, byte) {
-                            scan_state = next;
-                            for terminal in self.tokenizer.matched_terminals_iter(self.original_state(scan_state)) {
-                                if !self.terminal_is_active(terminal) {
-                                    continue;
-                                }
-                                match_map_buf.insert(terminal, (index + 1, scan_state));
-                            }
-                        } else {
-                            scan_alive = false;
-                            break;
-                        }
-                    }
-
-                    matches_buf.clear();
-                    matches_buf.extend(match_map_buf.iter().map(
-                        |(&id, &(width, end_state))| TokenizerMatch {
-                            id,
-                            width,
-                            end_state,
-                        },
-                    ));
-
-                    let end_states = if scan_alive {
-                        SmallVec::from_buf([scan_state])
-                    } else {
-                        SmallVec::new()
-                    };
+                    let (end, _) = self.scan_dfa_segment(
+                        remaining, tokenizer_state, &mut match_map_buf, &mut matches_buf,
+                        |builder, terminal| builder.terminal_is_active(terminal),
+                    );
+                    let end_states: SmallVec<[u32; 1]> = end.into_iter().collect();
 
                     if self.dfa_scan_strict_reference {
                         let mut reference = self
@@ -3351,36 +3359,16 @@ impl<'tok, 'pm, 'nwa, 'm> TransportNwaBuilder<'tok, 'pm, 'nwa, 'm> {
             }
 
             for (context, source_nodes) in contexts_at_offset {
-                match_map.clear();
-                let mut scan_state = context.scanner_state;
-                let mut alive = true;
                 let scan_timer = self.transport.timing.start();
-                let mut scanned_bytes = 0_u64;
-                for (index, &byte) in segment_bytes[offset..].iter().enumerate() {
-                    scanned_bytes += 1;
-                    let Some(next) = self.base.fast_step(scan_state, byte) else {
-                        alive = false;
-                        break;
-                    };
-                    scan_state = next;
-                    for terminal in self.base.tokenizer.matched_terminals_iter(scan_state) {
-                        if !self.mapped_labels(context, terminal).is_empty() {
-                            match_map.insert(terminal, (index + 1, scan_state));
-                        }
-                    }
-                }
+                let transport = &mut self.transport;
+                let (end_state, scanned_bytes) = self.base.scan_dfa_segment(
+                    &segment_bytes[offset..], context.scanner_state, &mut match_map, &mut matches,
+                    |_, terminal| !transport.mapped_labels_for(context.mode_set, terminal).is_empty(),
+                );
                 self.transport.timing.trie_scan_ms +=
                     self.transport.timing.elapsed_ms(scan_timer);
                 self.transport.timing.trie_scan_calls += 1;
                 self.transport.timing.trie_scan_bytes += scanned_bytes;
-                let end_state = alive.then_some(scan_state);
-
-                matches.clear();
-                matches.extend(match_map.iter().map(|(&id, &(width, end_state))| TokenizerMatch {
-                    id,
-                    width,
-                    end_state,
-                }));
 
                 if let Some(end_state) = end_state {
                     if child_node.has_token() {
