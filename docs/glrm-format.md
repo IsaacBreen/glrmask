@@ -154,7 +154,7 @@ t TRIPLE = '"""' ('"'? '"'? /[^"]/)* '"""'
 
 It works, but it's hard to read, and harder to get right for longer delimiters.
 
-The [Lark dialect](lark-dialect.md) has a neater option. A `[lazy]` terminal stops at the shortest match:
+The [Lark dialect](https://github.com/IsaacBreen/glrmask/blob/75dd2fa25410219814b436ee80c2ac5e86d1c538/docs/lark-dialect.md) has a neater option. A `[lazy]` terminal stops at the shortest match:
 
 ```lark
 TRIPLE[lazy]: /""".*"""/s
