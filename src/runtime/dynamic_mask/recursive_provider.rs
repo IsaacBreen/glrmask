@@ -4,7 +4,7 @@
 //! traversal, exact lexer execution, guard advancement and product caching are
 //! the ordinary masking implementations, not another composition mask walk.
 use super::*;
-use crate::runtime::artifact::AdaptiveByteMemo;
+use crate::automata::lexer::observation::AdaptiveByteMemo;
 
 #[derive(Clone, Copy)]
 struct ScopedConfig {

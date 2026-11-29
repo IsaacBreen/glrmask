@@ -13,7 +13,7 @@ use crate::automata::lexer::{
     DFA as LexerDfa, Lexer,
     tokenizer::{TerminalProjectedQuotient, Tokenizer},
 };
-use crate::automata::lexer::observation::ByteRows;
+use crate::automata::lexer::observation::{AdaptiveByteMemo, ByteRows, ExactHashIndex};
 use crate::automata::lexer::runtime_repeat_product::VirtualBinaryRepeatIntersectionMaskProjection;
 use crate::automata::lexer::tokenizer::VirtualResidualMaskProjection;
 use crate::automata::lexer::runtime_unit_repeat::VirtualZeroMinUnitRepeatMaskProjection;
@@ -3027,17 +3027,21 @@ where
     R: AsRef<[T]>,
 {
     let mut result = InternedRows::default();
-    let mut intern = FxHashMap::<Vec<T>, u32>::default();
+    let mut intern = ExactHashIndex::<u32>::default();
     for row in rows {
         let row = row.as_ref();
-        let id = if let Some(&id) = intern.get(row) {
+        let hash = ExactHashIndex::<u32>::hash(row);
+        let id = if let Some(id) = intern.find(hash, |id| {
+            let id = id as usize;
+            &result.entries[result.offsets[id] as usize..result.offsets[id + 1] as usize] == row
+        }) {
             id
         } else {
             if result.offsets.is_empty() {
                 result.offsets.push(0);
             }
-            let id = intern.len() as u32;
-            intern.insert(row.to_vec(), id);
+            let id = (result.offsets.len() - 1) as u32;
+            intern.insert(hash, id);
             result.entries.extend_from_slice(row);
             result.offsets.push(result.entries.len() as u32);
             id
@@ -3111,14 +3115,18 @@ impl MasterProofRows {
     fn intern(rows: Vec<MasterProofRow>, safe_plus_complete: Box<[TerminalID]>) -> Self {
         let mut result = Self::empty(safe_plus_complete);
         result.row_ids.reserve(rows.len());
-        let mut ids = FxHashMap::<MasterProofRow, u32>::default();
+        let mut ids = ExactHashIndex::<u32>::default();
         for mut row in rows {
             row.canonicalize();
-            let id = if let Some(&id) = ids.get(&row) {
+            let hash = ExactHashIndex::<u32>::hash(&row);
+            let id = if let Some(id) = ids.find(hash, |id| {
+                let (positive, negative) = result.unique_row(id as usize);
+                positive == row.positive.as_slice() && negative == row.negative.as_slice()
+            }) {
                 id
             } else {
                 let id = result.append_unique(&row);
-                ids.insert(row, id);
+                ids.insert(hash, id);
                 id
             };
             result.row_ids.push(id);
@@ -3333,51 +3341,6 @@ pub(crate) struct DynamicLazyUnionMetadata {
     pub(crate) futures: BitSet,
 }
 
-#[derive(Debug, Clone)]
-pub(crate) enum AdaptiveByteMemo<const UNKNOWN: u32 = { u32::MAX - 1 }> {
-    Sparse(SmallVec<[(u8, u32); 8]>),
-    Dense(Box<[u32; 256]>),
-}
-
-impl<const UNKNOWN: u32> Default for AdaptiveByteMemo<UNKNOWN> {
-    fn default() -> Self {
-        Self::Sparse(SmallVec::new())
-    }
-}
-
-impl<const UNKNOWN: u32> AdaptiveByteMemo<UNKNOWN> {
-
-    #[inline]
-    pub(crate) fn get(&self, byte: u8) -> Option<u32> {
-        match self {
-            Self::Sparse(cells) => cells.iter().find_map(|&(b, value)| (b == byte).then_some(value)),
-            Self::Dense(row) => {
-                let value = row[byte as usize];
-                (value != UNKNOWN).then_some(value)
-            }
-        }
-    }
-
-    pub(crate) fn insert(&mut self, byte: u8, value: u32) {
-        match self {
-            Self::Sparse(cells) => {
-                if let Some((_, existing)) = cells.iter_mut().find(|(b, _)| *b == byte) {
-                    *existing = value;
-                } else if cells.len() < 8 {
-                    cells.push((byte, value));
-                } else {
-                    let mut dense = Box::new([UNKNOWN; 256]);
-                    for &(b, v) in cells.iter() {
-                        dense[b as usize] = v;
-                    }
-                    dense[byte as usize] = value;
-                    *self = Self::Dense(dense);
-                }
-            }
-            Self::Dense(row) => row[byte as usize] = value,
-        }
-    }
-}
 
 /// One canonical exact physical subset, with its lazily computed observations.
 #[derive(Debug)]
@@ -3396,7 +3359,7 @@ pub(crate) struct DynamicLazyUnionCache {
     /// Two-member sets have a lossless packed key. Wider sets are indexed
     /// by hash with exact equality against their sole owned member list.
     pub(crate) state_by_pair: FxHashMap<u64, u32>,
-    pub(crate) state_by_hash: FxHashMap<u64, SmallVec<[u32; 1]>>,
+    pub(crate) state_by_hash: ExactHashIndex,
     /// Bounded memo of unions of two physical or derived input coordinates.
     pub(crate) state_by_union_pair: FxHashMap<u64, u32>,
     pub(crate) states: Vec<DynamicLazyUnionState>,

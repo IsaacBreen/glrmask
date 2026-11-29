@@ -369,12 +369,42 @@ impl ByteRows {
 }
 
 
+/// Candidate-only hash index for an exact interner. The caller owns each
+/// canonical record and supplies its equality predicate; hash collisions
+/// never establish identity. Supports compact IDs and disjoint ID spaces.
+#[derive(Debug, Clone, Default)]
+pub struct ExactHashIndex<I = u32> {
+    buckets: rustc_hash::FxHashMap<u64, smallvec::SmallVec<[I; 1]>>,
+}
+
+impl<I: Copy> ExactHashIndex<I> {
+    #[inline]
+    pub fn hash<Q: std::hash::Hash + ?Sized>(key: &Q) -> u64 {
+        use std::hash::Hasher;
+        let mut hasher = rustc_hash::FxHasher::default();
+        key.hash(&mut hasher);
+        hasher.finish()
+    }
+
+    #[inline]
+    pub fn find(&self, hash: u64, mut equal: impl FnMut(I) -> bool) -> Option<I> {
+        self.buckets.get(&hash)?.iter().copied().find(|&id| equal(id))
+    }
+
+    #[inline]
+    pub fn insert(&mut self, hash: u64, id: I) {
+        self.buckets.entry(hash).or_default().push(id);
+    }
+
+    pub fn clear(&mut self) { self.buckets.clear(); }
+}
+
 /// Exact interning of sequences. The hash index owns only candidate IDs;
 /// a row has one allocation, and collisions are resolved by full equality.
 /// Dense singleton indexing is optional and is used for raw state IDs.
 #[derive(Default)]
 pub struct SliceInterner<T> {
-    ids_by_hash: rustc_hash::FxHashMap<u64, smallvec::SmallVec<[u32; 1]>>,
+    ids_by_hash: ExactHashIndex,
     configs: Vec<Box<[T]>>,
     singleton_ids: Vec<u32>,
 }
@@ -405,22 +435,18 @@ impl<T: Copy + Default + Eq + std::hash::Hash + TryInto<usize>> SliceInterner<T>
     }
 
     fn hash(states: &[T]) -> u64 {
-        use std::hash::Hasher;
-        let mut hasher = rustc_hash::FxHasher::default();
-        std::hash::Hash::hash(states, &mut hasher);
-        hasher.finish()
+        ExactHashIndex::<u32>::hash(states)
     }
 
     fn lookup(&self, hash: u64, states: &[T]) -> Option<u32> {
-        self.ids_by_hash.get(&hash)?.iter().copied()
-            .find(|&id| self.configs[id as usize].as_ref() == states)
+        self.ids_by_hash.find(hash, |id| self.configs[id as usize].as_ref() == states)
     }
 
     fn insert(&mut self, hash: u64, states: Box<[T]>) -> u32 {
         let id = u32::try_from(self.configs.len()).expect("configuration ID overflow");
         assert_ne!(id, u32::MAX, "configuration ID exhausted");
         self.configs.push(states);
-        self.ids_by_hash.entry(hash).or_default().push(id);
+        self.ids_by_hash.insert(hash, id);
         id
     }
 
@@ -457,6 +483,52 @@ impl<T: Copy + Default + Eq + std::hash::Hash + TryInto<usize>> SliceInterner<T>
     pub fn into_configs(self) -> Vec<Box<[T]>> { self.configs }
 }
 
+#[derive(Debug, Clone)]
+pub enum AdaptiveByteMemo<const UNKNOWN: u32 = { u32::MAX - 1 }> {
+    Sparse(smallvec::SmallVec<[(u8, u32); 8]>),
+    Dense(Box<[u32; 256]>),
+}
+
+impl<const UNKNOWN: u32> Default for AdaptiveByteMemo<UNKNOWN> {
+    fn default() -> Self {
+        Self::Sparse(smallvec::SmallVec::new())
+    }
+}
+
+impl<const UNKNOWN: u32> AdaptiveByteMemo<UNKNOWN> {
+
+    #[inline]
+    pub fn get(&self, byte: u8) -> Option<u32> {
+        match self {
+            Self::Sparse(cells) => cells.iter().find_map(|&(b, value)| (b == byte).then_some(value)),
+            Self::Dense(row) => {
+                let value = row[byte as usize];
+                (value != UNKNOWN).then_some(value)
+            }
+        }
+    }
+
+    pub fn insert(&mut self, byte: u8, value: u32) {
+        match self {
+            Self::Sparse(cells) => {
+                if let Some((_, existing)) = cells.iter_mut().find(|(b, _)| *b == byte) {
+                    *existing = value;
+                } else if cells.len() < 8 {
+                    cells.push((byte, value));
+                } else {
+                    let mut dense = Box::new([UNKNOWN; 256]);
+                    for &(b, v) in cells.iter() {
+                        dense[b as usize] = v;
+                    }
+                    dense[byte as usize] = value;
+                    *self = Self::Dense(dense);
+                }
+            }
+            Self::Dense(row) => row[byte as usize] = value,
+        }
+    }
+}
+
 /// A lazy exact configuration action. The caller supplies the byte domain
 /// and, optionally, a physical-column equivalence proof. Bytes outside that
 /// domain may still be evaluated but cannot read or write a memo row.
@@ -470,7 +542,7 @@ pub struct ConfigActionCache {
 
 enum ConfigMemoRows {
     Flat(Vec<u32>),
-    Lazy(Vec<Option<Box<[u32]>>>),
+    Lazy(Vec<AdaptiveByteMemo>),
     Sparse(rustc_hash::FxHashMap<(u32, u8), u32>),
 }
 
@@ -537,7 +609,7 @@ impl ConfigActionCache {
         if inserted {
             match &mut self.transitions {
                 ConfigMemoRows::Flat(rows) => rows.resize(self.configs.len() * self.width, Self::UNKNOWN),
-                ConfigMemoRows::Lazy(rows) => rows.resize_with(self.configs.len(), || None),
+                ConfigMemoRows::Lazy(rows) => rows.resize_with(self.configs.len(), AdaptiveByteMemo::default),
                 ConfigMemoRows::Sparse(_) => {},
             }
         }
@@ -579,7 +651,7 @@ impl ConfigActionCache {
         let column = self.column(byte)?;
         let target = match &self.transitions {
             ConfigMemoRows::Flat(rows) => rows[state as usize * self.width + column],
-            ConfigMemoRows::Lazy(rows) => rows[state as usize].as_ref()?[column],
+            ConfigMemoRows::Lazy(rows) => rows[state as usize].get(column as u8)?,
             ConfigMemoRows::Sparse(rows) => *rows.get(&(state, column as u8))?,
         };
         (target != Self::UNKNOWN).then_some(target)
@@ -590,11 +662,7 @@ impl ConfigActionCache {
         let Some(column) = self.column(byte) else { return; };
         match &mut self.transitions {
             ConfigMemoRows::Flat(rows) => rows[state as usize * self.width + column] = target,
-            ConfigMemoRows::Lazy(rows) => {
-                let row = rows[state as usize].get_or_insert_with(||
-                    vec![Self::UNKNOWN; self.width].into_boxed_slice());
-                row[column] = target;
-            }
+            ConfigMemoRows::Lazy(rows) => rows[state as usize].insert(column as u8, target),
             ConfigMemoRows::Sparse(rows) => { rows.insert((state, column as u8), target); }
         }
     }
@@ -891,6 +959,31 @@ mod config_action_tests {
         assert_eq!(rows.find(&[1u64<<63,0]),Some(a));
         assert_eq!(rows.intern_slice(&[0,1u64<<63]),b);
         assert_eq!(rows.len(),3);
+    }
+
+    #[test]
+    fn exact_index_and_adaptive_rows_do_not_confuse_candidates_or_unknown_cells() {
+        let mut index = ExactHashIndex::<u16>::default();
+        index.insert(17, 3);
+        index.insert(17, 7);
+        assert_eq!(index.find(17, |id| id == 7), Some(7));
+        assert_eq!(index.find(17, |id| id == 5), None);
+        index.clear();
+        assert_eq!(index.find(17, |_| true), None);
+
+        let mut row = AdaptiveByteMemo::<{ u32::MAX - 1 }>::default();
+        for byte in 0..8 {
+            row.insert(byte, u32::from(byte));
+        }
+        row.insert(3, u32::MAX);
+        assert!(matches!(&row, AdaptiveByteMemo::Sparse(_)));
+        row.insert(255, 42);
+        assert!(matches!(&row, AdaptiveByteMemo::Dense(_)));
+        for byte in 0..8 {
+            assert_eq!(row.get(byte), Some(if byte == 3 { u32::MAX } else { u32::from(byte) }));
+        }
+        assert_eq!(row.get(8), None);
+        assert_eq!(row.get(255), Some(42));
     }
 
     #[test]

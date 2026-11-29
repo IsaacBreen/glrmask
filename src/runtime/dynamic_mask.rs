@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use std::hash::{Hash, Hasher};
 
 use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
+use crate::automata::lexer::observation::{AdaptiveByteMemo, ExactHashIndex};
 use smallvec::SmallVec;
 
 use crate::automata::lexer::Lexer;
@@ -1859,7 +1860,7 @@ struct CachedFullWalkProduct {
 /// Bounded memoization of the same product transition. A saturated cache
 /// simply returns owned states, without losing any correlated alternatives.
 struct FullWalkProductCache {
-    ids: FxHashMap<u64, SmallVec<[u16; 1]>>,
+    ids: ExactHashIndex<u16>,
     entries: Vec<CachedFullWalkProduct>,
     capacity: usize,
     memoize_scalar: bool,
@@ -1871,7 +1872,7 @@ impl FullWalkProductCache {
 
     fn new(capacity: usize) -> Self {
         Self {
-            ids: FxHashMap::default(),
+            ids: ExactHashIndex::default(),
             entries: Vec::new(),
             capacity: capacity.min(Self::DEAD as usize),
             memoize_scalar: true,
@@ -1894,20 +1895,15 @@ impl FullWalkProductCache {
         {
             return FullWalkCursor::Owned(product);
         }
-        use std::hash::{Hash, Hasher};
-        let mut hasher = rustc_hash::FxHasher::default();
-        product.hash(&mut hasher);
-        let hash = hasher.finish();
-        if let Some(bucket) = self.ids.get(&hash) {
-            if let Some(&id) = bucket.iter().find(|&&id| self.entries[id as usize].product == product) {
-                return FullWalkCursor::Cached(id);
-            }
+        let hash = ExactHashIndex::<u16>::hash(&product);
+        if let Some(id) = self.ids.find(hash, |id| self.entries[id as usize].product == product) {
+            return FullWalkCursor::Cached(id);
         }
         if self.entries.len() == self.capacity {
             return FullWalkCursor::Owned(product);
         }
         let id = self.entries.len() as u16;
-        self.ids.entry(hash).or_default().push(id);
+        self.ids.insert(hash, id);
         self.entries.push(CachedFullWalkProduct {
             product,
             row: [Self::UNKNOWN; 256],
@@ -2054,7 +2050,7 @@ fn bounded_product_cache_keeps_guard_correlations_and_exact_hash_collisions() {
     let other = guarded(7, 3);
     let mut hash = FxHasher::default();
     other.hash(&mut hash);
-    cache.ids.insert(hash.finish(), smallvec::smallvec![first]);
+    cache.ids.insert(hash.finish(), first);
     let FullWalkCursor::Cached(second) = cache.hold(other.clone()) else { panic!("second") };
     assert_ne!(first, second);
     assert!(cache.view(&FullWalkCursor::Cached(second)) == &other);
@@ -4515,7 +4511,7 @@ struct NfaSubset {
     filter: Option<u32>,
     matched: BitSet,
     futures: BitSet,
-    row: crate::runtime::artifact::AdaptiveByteMemo<DYNAMIC_NFA_CONFIG_UNKNOWN>,
+    row: AdaptiveByteMemo<DYNAMIC_NFA_CONFIG_UNKNOWN>,
     residual: u32,
 }
 
@@ -4530,11 +4526,11 @@ struct DynamicNfaScanCache<'a> {
     max_collection_items: Option<usize>,
     // Hashes narrow the candidates; exact equality is against the sole owned
     // members/filter. Neither interning table owns duplicate language keys.
-    config_ids: FxHashMap<u64, SmallVec<[u32; 1]>>,
+    config_ids: ExactHashIndex,
     configs: Vec<NfaConfig>,
     parser_projection_enabled: bool,
     admitted_sets: Vec<BitSet>,
-    admitted_set_ids: FxHashMap<u64, SmallVec<[u32; 1]>>,
+    admitted_set_ids: ExactHashIndex,
     fresh_reset_ids: FxHashMap<u32, u32>,
     raw_start_config: FxHashMap<u32, u32>,
     profile_transition_work: bool,
@@ -4626,11 +4622,11 @@ impl<'a> DynamicNfaScanCache<'a> {
             subset_union_requested: false,
             deadline,
             max_collection_items: deadline.map(|_| 5_000_000),
-            config_ids: FxHashMap::default(),
+            config_ids: ExactHashIndex::default(),
             configs: Vec::new(),
             parser_projection_enabled: crate::env::var_os("GLRMASK_DISABLE_PARSER_LEXER_PROJECTION").is_none(),
             admitted_sets: Vec::new(),
-            admitted_set_ids: FxHashMap::default(),
+            admitted_set_ids: ExactHashIndex::default(),
             fresh_reset_ids: FxHashMap::default(),
             raw_start_config: FxHashMap::default(),
             profile_transition_work: crate::env::var_os("GLRMASK_PROFILE_DYNAMIC_CONFIG_TRANSITIONS").is_some(),
@@ -4697,15 +4693,11 @@ impl<'a> DynamicNfaScanCache<'a> {
     }
 
     fn config_hash(states: &[u32], filter: Option<u32>) -> u64 {
-        let mut hash = FxHasher::default();
-        states.hash(&mut hash);
-        filter.hash(&mut hash);
-        hash.finish()
+        ExactHashIndex::<u32>::hash(&(states, filter))
     }
 
     fn find_subset(&self, states: &[u32], filter: Option<u32>) -> Option<u32> {
-        self.config_ids.get(&Self::config_hash(states, filter))?.iter().copied()
-            .find(|&id| {
+        self.config_ids.find(Self::config_hash(states, filter), |id| {
                 let NfaConfig::Subset(subset) = &self.configs[id as usize] else { return false; };
                 subset.filter == filter && subset.members.as_ref() == states
             })
@@ -4719,7 +4711,7 @@ impl<'a> DynamicNfaScanCache<'a> {
             return Err("dynamic lexer configuration-id namespace exhausted".to_owned());
         }
         let id = self.configs.len() as u32;
-        self.config_ids.entry(Self::config_hash(&states, filter)).or_default().push(id);
+        self.config_ids.insert(Self::config_hash(&states, filter), id);
         self.configs.push(NfaConfig::Subset(NfaSubset {
             members: states.into_boxed_slice(), filter, matched, futures,
             row: Default::default(), residual: DYNAMIC_NFA_CONFIG_UNKNOWN,
@@ -4834,11 +4826,9 @@ impl<'a> DynamicNfaScanCache<'a> {
         admitted: &BitSet,
     ) -> Result<Option<u32>, String> {
         if self.parser_projection_enabled && !self.deterministic {
-            let mut hash = FxHasher::default();
-            admitted.words().hash(&mut hash);
-            let hash = hash.finish();
-            let existing = self.admitted_set_ids.get(&hash).and_then(|ids| ids.iter().copied()
-                .find(|&id| self.admitted_sets[id as usize].words() == admitted.words()));
+            let hash = ExactHashIndex::<u32>::hash(admitted.words());
+            let existing = self.admitted_set_ids.find(hash,
+                |id| self.admitted_sets[id as usize].words() == admitted.words());
             let filter = if let Some(id) = existing {
                 id
             } else {
@@ -4846,7 +4836,7 @@ impl<'a> DynamicNfaScanCache<'a> {
                 let id = u32::try_from(self.admitted_sets.len())
                     .map_err(|_| "dynamic terminal restriction namespace exhausted".to_owned())?;
                 self.admitted_sets.push(admitted.clone());
-                self.admitted_set_ids.entry(hash).or_default().push(id);
+                self.admitted_set_ids.insert(hash, id);
                 id
             };
             let states = self.tokenizer.singleton_epsilon_closure(state).into_vec();

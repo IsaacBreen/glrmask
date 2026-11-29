@@ -1,5 +1,6 @@
 use super::*;
-use crate::runtime::artifact::{AdaptiveByteMemo, DynamicLazyUnionState};
+use crate::automata::lexer::observation::AdaptiveByteMemo;
+use crate::runtime::artifact::DynamicLazyUnionState;
 use rustc_hash::FxHashSet;
 
 #[inline(always)]
@@ -342,15 +343,11 @@ impl<'a> FullWalkLazyUnion<'a> {
             }
             None
         } else {
-            let mut hasher = FxHasher::default();
-            states.as_slice().hash(&mut hasher);
-            let hash = hasher.finish();
-            if let Some(ids) = cache.state_by_hash.get(&hash) {
-                for &id in ids {
-                    if cache.states[(id - base_state_count) as usize].members == states {
-                        return Some(id);
-                    }
-                }
+            let hash = ExactHashIndex::<u32>::hash(states.as_slice());
+            if let Some(id) = cache.state_by_hash.find(hash, |id| {
+                cache.states[(id - base_state_count) as usize].members == states
+            }) {
+                return Some(id);
             }
             Some(hash)
         };
@@ -361,7 +358,7 @@ impl<'a> FullWalkLazyUnion<'a> {
         if let Some(key) = pair_key {
             cache.state_by_pair.insert(key, id);
         } else if let Some(hash) = hash {
-            cache.state_by_hash.entry(hash).or_default().push(id);
+            cache.state_by_hash.insert(hash, id);
         }
         cache.states.push(DynamicLazyUnionState {
             members: states,
