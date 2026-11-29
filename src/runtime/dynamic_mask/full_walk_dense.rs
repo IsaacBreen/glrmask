@@ -7325,10 +7325,8 @@ fn try_full_walk_mask_with_table_from_initial_in_output_scope<
                 let covered = output_scope_cursor.covers(
                     token_markers, token_marker_index, end_token, |marker| {
                         full_walk_marker_fully_ignored(marker, ignored, |canonical| {
-                            vocab.token_ids(canonical).is_some_and(|aliases| {
-                                aliases.iter().all(|&id| ignored.get(id as usize / 32)
-                                    .is_some_and(|word| word & (1u32 << (id % 32)) != 0))
-                            })
+                            vocab.token_word_masks(canonical).iter().all(|&(word, bits)|
+                                ignored.get(word as usize).is_some_and(|value| bits & !value == 0))
                         })
                     },
                 );

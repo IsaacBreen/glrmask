@@ -11,7 +11,7 @@ use super::*;
 use crate::runtime::state::{StateMaskCache,frontier_is_accepting};
 use crate::compiler::constraint_possible_matches::PreparedOrderedTokens;
 use smallvec::SmallVec;
-use rustc_hash::FxHashSet;
+use rustc_hash::FxHashMap;
 
 const REJECTION:&str="commit rejected: no valid parser states remain";
 const MAX_FORCED:usize=10_000;
@@ -41,36 +41,67 @@ impl<'a> View<'a> {
 
 struct Witnesses {
     ids:SmallVec<[u32;4]>,
-    large:Option<FxHashSet<u32>>,
+    words:SmallVec<[(usize,u32);4]>,
+    large:Option<FxHashMap<usize,u32>>,
     max:usize,
 }
 impl Witnesses {
-    fn new(max:usize)->Self {Self {ids:SmallVec::new(),large:None,max}}
-    fn contains(&self,id:u32)->bool {self.large.as_ref().map_or_else(||self.ids.contains(&id),|s|s.contains(&id))}
-    /// False proves over-limit. Duplicate original IDs never count twice.
-    fn admit(&mut self,id:u32)->crate::Result<bool> {
-        if self.contains(id){return Ok(true);}
-        // No allocation at all is needed to prove K+1 after collecting K.
-        if self.ids.len()==self.max{return Ok(false);}
-        self.ids.try_reserve(1).map_err(|_|crate::Error::Internal("bounded query witness allocation failed".into()))?;
-        if self.ids.len()==8 && self.large.is_none() {
-            let mut set=FxHashSet::default();
-            set.try_reserve(16).map_err(|_|crate::Error::Internal("bounded query witness allocation failed".into()))?;
-            set.extend(self.ids.iter().copied());self.large=Some(set);
+    fn new(max:usize)->Self {Self {ids:SmallVec::new(),words:SmallVec::new(),large:None,max}}
+    fn existing_word(&self,word:usize)->u32 {
+        self.large.as_ref().map_or_else(
+            ||self.words.iter().find(|&&(w,_)|w==word).map_or(0,|&(_,bits)|bits),
+            |rows|rows.get(&word).copied().unwrap_or(0))
+    }
+    fn unseen(&self,word:usize,bits:u32)->u32 {bits & !self.existing_word(word)}
+    /// False proves over-limit by popcount before enumerating any new IDs.
+    /// Only the at-most-K result witnesses are ever enumerated individually.
+    fn admit_word(&mut self,word:usize,bits:u32)->crate::Result<bool> {
+        let bits=self.unseen(word,bits);
+        if bits==0{return Ok(true);}
+        let count=bits.count_ones() as usize;
+        if count>self.max-self.ids.len(){return Ok(false);}
+        self.ids.try_reserve(count).map_err(|_|state_error("bounded witness allocation failed".into()))?;
+        if let Some(rows)=&mut self.large {
+            rows.try_reserve(1).map_err(|_|state_error("bounded word allocation failed".into()))?;
+            *rows.entry(word).or_default()|=bits;
+        } else if let Some(row)=self.words.iter_mut().find(|row|row.0==word) {
+            row.1|=bits;
+        } else {
+            self.words.try_reserve(1).map_err(|_|state_error("bounded word allocation failed".into()))?;
+            self.words.push((word,bits));
+            if self.words.len()>8 {
+                let mut rows=FxHashMap::default();
+                rows.try_reserve(self.words.len()).map_err(|_|state_error("bounded word allocation failed".into()))?;
+                rows.extend(self.words.drain(..));self.large=Some(rows);
+            }
         }
-        if let Some(set)=&mut self.large {
-            set.try_reserve(1).map_err(|_|crate::Error::Internal("bounded query witness allocation failed".into()))?;
-            set.insert(id);
+        let mut remaining=bits;
+        while remaining!=0 {
+            let bit=remaining.trailing_zeros();remaining&=remaining-1;
+            self.ids.push(word as u32 * 32 + bit);
         }
-        self.ids.push(id);Ok(true)
+        Ok(true)
     }
 }
 fn state_error(message:String)->crate::Error {crate::Error::Internal(format!("bounded token proof: {message}"))}
-fn placeholder(c:&Constraint,id:u32)->bool {
-    c.special_token_terminals.iter().any(|s|s.token_id==id && c.is_late_grammar_placeholder_terminal(s.terminal_id))
+fn sparse_word(rows:&[(usize,u32)],word:usize)->u32 {
+    rows.binary_search_by_key(&word,|row|row.0).ok().map_or(0,|index|rows[index].1)
 }
-fn ordinary_id(view:View<'_>,id:u32)->bool {
-    view.constraint.end_tokens.binary_search(&id).is_err() && !placeholder(view.constraint,id)
+fn body_witness_word(view:View<'_>,word:usize,bits:u32,byte_only:bool,exclude_empty:bool)->u32 {
+    let c=view.constraint;
+    let domain=&c.token_mask_domain;
+    let known=if byte_only {&domain.byte_words}else{&domain.known};
+    let mut bits=bits & known.get(word).copied().unwrap_or(0);
+    bits &= !sparse_word(&domain.placeholder,word);
+    bits &= !sparse_word(&c.end_token_words,word);
+    if exclude_empty && empty_bytes_are_events(c) {
+        bits &= !domain.empty.get(word).copied().unwrap_or(0);
+    }
+    bits
+}
+fn first_new_id(view:View<'_>,w:&Witnesses,word:usize,bits:u32)->Option<u32> {
+    let bits=w.unseen(word,body_witness_word(view,word,bits,true,true));
+    (bits!=0).then(||word as u32 *32+bits.trailing_zeros())
 }
 fn empty_bytes_are_events(c:&Constraint)->bool {
     c.has_template_parser() || c.uses_dynamic_runtime() || c.uses_compact_segmented_parser_runtime()
@@ -118,13 +149,8 @@ fn probe_existing_mask(view:View<'_>,witnesses:&mut Witnesses)->crate::Result<Op
     // Exact-event contributions and root controls are handled independently:
     // the final empty-spelling domain filter can add exact events to body data.
     for (wi,&word) in data.mask.iter().enumerate() {
-        let mut bits=word;
-        while bits!=0 {
-            let id=(wi*32+bits.trailing_zeros() as usize) as u32;bits&=bits-1;
-            if !ordinary_id(view,id){continue;}
-            if empty_bytes_are_events(view.constraint)
-                && view.constraint.token_bytes_for_id(id).is_some_and(<[u8]>::is_empty){continue;}
-            if !witnesses.admit(id)?{return Ok(Some(false));}
+        if !witnesses.admit_word(wi,body_witness_word(view,wi,word,false,true))? {
+            return Ok(Some(false));
         }
     }
     Ok(Some(true))
@@ -227,14 +253,14 @@ fn probe_ordered(view:View<'_>,ordered:&PreparedOrderedTokens,buffers:&mut Commi
         };
         let mut start=lo;
         if first.len()==common {
-            let aliases=ordered.originals(lo);
-            let useful=aliases.iter().any(|&id|ordinary_id(view,id)&&!w.contains(id));
-            // Validate the endpoint through the ordinary full-token byte
-            // recognizer once. All byte-spelling aliases share that proof;
-            // their extra exact-event interpretations were already considered.
+            let rows=ordered.words(lo);
+            let useful=rows.iter().any(|&(word,bits)|first_new_id(view,w,word,bits).is_some());
+            // The endpoint proof applies to every byte-identical alias.
             if useful && bytes_successor(view.constraint,view.state,buffers,first,true)?.is_some() {
-                for &id in aliases {
-                    if ordinary_id(view,id) && !w.admit(id)? {return Ok(false);}
+                for &(word,bits) in rows {
+                    if !w.admit_word(word,body_witness_word(view,word,bits,true,true))? {
+                        return Ok(false);
+                    }
                 }
             }
             start+=1;
@@ -259,17 +285,20 @@ fn probe_dynamic_trie(view:View<'_>,vocab:&crate::runtime::DynamicMaskVocab,buff
     // continuation per live path is retained; rejected siblings allocate none.
     let mut pending=vec![(0u32,0usize,true,view.state.clone())];
     while let Some((node,mut child_index,endpoint_pending,source))=pending.pop() {
-        if endpoint_pending
-            && let Some(canonical)=trie.node(node).token_id
-                && let Some(aliases)=vocab.token_ids(canonical) {
-                    let useful=aliases.iter().copied().find(|&id|ordinary_id(view,id)&&!w.contains(id));
-                    if let Some(bytes)=useful.and_then(|id|view.constraint.token_bytes_for_id(id)) {
-                        // Prefix liveness alone is not a final token witness.
-                        if bytes_successor(view.constraint,view.state,buffers,bytes,true)?.is_some() {
-                            for &id in aliases {if ordinary_id(view,id)&&!w.admit(id)?{return Ok(false);}}
+        if endpoint_pending && let Some(canonical)=trie.node(node).token_id {
+            let rows=vocab.token_word_masks(canonical);
+            let useful=rows.iter().find_map(|&(word,bits)|first_new_id(view,w,word as usize,bits));
+            if let Some(bytes)=useful.and_then(|id|view.constraint.token_bytes_for_id(id)) {
+                if bytes_successor(view.constraint,view.state,buffers,bytes,true)?.is_some() {
+                    for &(word,bits) in rows {
+                        let word=word as usize;
+                        if !w.admit_word(word,body_witness_word(view,word,bits,true,true))? {
+                            return Ok(false);
                         }
                     }
                 }
+            }
+        }
         let children=trie.children(node);
         while let Some(edge)=children.get(child_index) {
             child_index+=1;
@@ -287,30 +316,10 @@ fn probe_dynamic_trie(view:View<'_>,vocab:&crate::runtime::DynamicMaskVocab,buff
     Ok(true)
 }
 
-fn eligible_byte_id(view:View<'_>,id:u32)->bool {
-    ordinary_id(view,id) && view.constraint.token_bytes_for_id(id)
-        .is_some_and(|b|!b.is_empty()||!empty_bytes_are_events(view.constraint))
-}
-
-/// Visit original-ID members of the final static class without expanding a
-/// loaded vocabulary map or producing a complete mask. The already-stored
-/// sparse output fragments are just another representation of the same class.
-fn visit_static_class(c:&Constraint,class:usize,visit:&mut impl FnMut(u32)->crate::Result<bool>)->crate::Result<bool> {
-    if let Some(ids)=c.internal_token_to_tokens.get(class) {
-        for &id in ids {if !visit(id)?{return Ok(false);}}
-        return Ok(true);
-    }
-    if let Some(ids)=c.deferred_internal_token_to_tokens.get().and_then(|v|v.get(class)) {
-        for &id in ids {if !visit(id)?{return Ok(false);}}
-        return Ok(true);
-    }
-    let mut word=|index:u16,mut bits:u32|->crate::Result<bool>{
-        while bits!=0 {
-            let id=u32::from(index)*32+bits.trailing_zeros();bits&=bits-1;
-            if !visit(id)?{return Ok(false);}
-        }
-        Ok(true)
-    };
+/// Visit precompiled sparse word rows for a final static class. No
+/// vocabulary aliases or original-token maps are reconstructed at query time.
+fn visit_static_class(c:&Constraint,class:usize,visit:&mut impl FnMut(usize,u32)->crate::Result<bool>)->crate::Result<bool> {
+    let mut word=|index:u16,bits:u32|visit(index as usize,bits);
     if let (Some(&lo),Some(&hi))=(c.internal_token_buf_offsets.get(class),c.internal_token_buf_offsets.get(class+1)) {
         if let Some(entries)=c.internal_token_buf_flat.get(lo as usize..hi as usize) {
             for entry in entries {if !word(entry.word_idx,entry.mask)?{return Ok(false);}}
@@ -357,16 +366,18 @@ fn probe_grammar_classes(view:View<'_>,buffers:&mut CommitBuffers,w:&mut Witness
     // A cost-based structural gate, independent of source grammar families.
     // Trie traversal is preferable to scanning hundreds of classes for K=1.
     if count==0 || count>64 || count.saturating_mul(4)>=c.token_bytes_count(){return Ok(None);}
+    if !quotient && c.internal_token_buf_offsets.len()!=count+1
+        && c.internal_token_buf_masks.len()!=count {return Ok(None);}
     let first=first_byte_bound(view);
     for class in 0..count {
         let mut representative=None;
         if quotient {
-            if let Some(ids)=dynamic.token_ids(class as u32) {
-                representative=ids.iter().copied().find(|&id|eligible_byte_id(view,id)&&!w.contains(id));
-            }
+            representative=dynamic.token_word_masks(class as u32).iter()
+                .find_map(|&(word,bits)|first_new_id(view,w,word as usize,bits));
         } else {
-            visit_static_class(c,class,&mut |id|{
-                if eligible_byte_id(view,id)&&!w.contains(id){representative=Some(id);Ok(false)}else{Ok(true)}
+            visit_static_class(c,class,&mut |word,bits|{
+                representative=first_new_id(view,w,word,bits);
+                Ok(representative.is_none())
             })?;
         }
         let Some(id)=representative else{continue};
@@ -379,12 +390,16 @@ fn probe_grammar_classes(view:View<'_>,buffers:&mut CommitBuffers,w:&mut Witness
         // lexer prefix liveness and not equality of original model token IDs.
         if bytes_successor(c,view.state,buffers,bytes,true)?.is_none(){continue;}
         if quotient {
-            for &id in dynamic.token_ids(class as u32).unwrap_or_default() {
-                if eligible_byte_id(view,id)&&!w.admit(id)?{return Ok(Some(false));}
+            for &(word,bits) in dynamic.token_word_masks(class as u32) {
+                let word=word as usize;
+                if !w.admit_word(word,body_witness_word(view,word,bits,true,true))?{
+                    return Ok(Some(false));
+                }
             }
-        } else if !visit_static_class(c,class,&mut |id|{
-            if eligible_byte_id(view,id){w.admit(id)}else{Ok(true)}
-        })? {return Ok(Some(false));}
+        } else if !visit_static_class(c,class,&mut |word,bits|
+            w.admit_word(word,body_witness_word(view,word,bits,true,true)))? {
+            return Ok(Some(false));
+        }
     }
     Ok(Some(true))
 }
@@ -393,17 +408,17 @@ fn probe_owner(view:View<'_>,w:&mut Witnesses,scratch:Option<&mut CommitBuffers>
     if view.terminated || view.state.is_empty(){return Ok(true);}
     let c=view.constraint;
     if !c.end_tokens.is_empty() && view.stopping() {
-        for &id in c.end_tokens.iter(){if !w.admit(id)?{return Ok(false);}}
+        for &(word,bits) in c.end_token_words.iter(){if !w.admit_word(word,bits)?{return Ok(false);}}
     }
-    if !c.special_token_terminals.is_empty() {
+    if !c.token_mask_domain.special.is_empty() {
         let mut expanded=view.state.clone();expand_runtime_product_states(c,&mut expanded);
-        for special in &c.special_token_terminals {
-            if c.is_late_grammar_placeholder_terminal(special.terminal_id){continue;}
-            let count=u64::from(special.token_id_end)-u64::from(special.token_id)+1;
-            if count==c.end_tokens.iter().filter(|&&id|special.contains(id)).count() as u64 {continue;}
-            if advance_special_terminal_paths(c,&expanded,special.terminal_id).is_some_and(|gss|!gss.is_empty()) {
-                for id in special.token_id..=special.token_id_end {
-                    if ordinary_id(view,id) && !w.admit(id)? {return Ok(false);}
+        for (terminal,rows) in &c.token_mask_domain.special {
+            if !rows.iter().any(|&(word,bits)|w.unseen(word,body_witness_word(view,word,bits,false,false))!=0){
+                continue;
+            }
+            if advance_special_terminal_paths(c,&expanded,*terminal).is_some_and(|gss|!gss.is_empty()) {
+                for &(word,bits) in rows.iter() {
+                    if !w.admit_word(word,body_witness_word(view,word,bits,false,false))? {return Ok(false);}
                 }
             }
         }
@@ -619,6 +634,50 @@ mod tests {
             assert!(mask_for_states_at_most(&states,0).unwrap().is_none());
         }
     }
+    #[test]
+    fn bounded_word_witnesses_count_only_new_ids_and_stop_before_enumeration() {
+        let mut w=Witnesses::new(2);
+        assert!(!w.admit_word(2047,u32::MAX).unwrap());
+        assert!(w.ids.is_empty());
+        assert!(w.admit_word(2047,1).unwrap());
+        assert!(w.admit_word(2047,1).unwrap());
+        assert!(w.admit_word(0,1u32<<31).unwrap());
+        assert!(!w.admit_word(1,1).unwrap());
+        assert_eq!(w.ids.as_slice(), &[65504,31]);
+        let mut w=Witnesses::new(32);
+        for word in 0..16 {assert!(w.admit_word(word*127,0x8000_0001).unwrap());}
+        for word in 0..16 {assert!(w.admit_word(word*127,0x8000_0001).unwrap());}
+        assert_eq!(w.ids.len(),32);
+        assert!(!w.admit_word(99999,1).unwrap());
+    }
+
+    #[test]
+    fn root_control_words_survive_reload_and_clear_without_stale_membership() {
+        let v=Vocab::from_entries_unchecked(vec![(0,b"a".to_vec()),(31,b"a".to_vec()),
+            (32,b"a".to_vec()),(33,b"b".to_vec()),(65535,b"z".to_vec())]);
+        let ends=(31..=127).chain([65535]).collect::<Vec<_>>();
+        for mode in MODES {
+            let c=Grammar::from_glrm("start r nt r=\"a\"").unwrap()
+                .compile_with_build_options(&v,mode.build_options().end_tokens(ends.clone())).unwrap();
+            let loaded=Constraint::load(c.save(), &v).unwrap();
+            for constraint in [&c,&loaded] {
+                let mut s=constraint.start();
+                assert_eq!(ids(&s.mask_if_at_most(1).unwrap().unwrap()),[0]);
+                assert_eq!(ids(&s.mask()),[0]);
+                assert!(s.commit_token(0));
+                assert!(s.mask_if_at_most(ends.len()-1).unwrap().is_none());
+                assert_eq!(ids(&s.mask_if_at_most(ends.len()).unwrap().unwrap()),ends);
+                assert_eq!(ids(&s.mask()),ends);
+                let mut body=constraint.clone();
+                body.clear_end_tokens();
+                assert!(body.end_token_words.is_empty());
+                let s=body.start();
+                assert_eq!(ids(&s.mask_if_at_most(3).unwrap().unwrap()),[0,31,32]);
+                assert_eq!(ids(&s.mask()),[0,31,32]);
+            }
+        }
+    }
+
     #[test]
     fn cold_queries_have_published_prefix_and_fallback_indexes() {
         let vocab = Vocab::from_entries_unchecked(vec![

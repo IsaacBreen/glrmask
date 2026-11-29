@@ -12678,9 +12678,34 @@ impl Constraint {
             return Err(crate::Error::Compilation("duplicate end-token ID".to_owned()));
         }
         self.end_tokens = Arc::from(ids);
+        self.rebuild_end_token_words();
         Ok(self)
     }
 
+
+    /// Embedding removes root-only controls and their derived word rows together.
+    pub(crate) fn clear_end_tokens(&mut self) {
+        let data = Arc::make_mut(&mut self.data);
+        data.end_tokens = Arc::from([]);
+        data.end_token_words = Arc::from([]);
+        data.cached_mask_bit_len.take();
+    }
+
+    /// Root controls are not part of the body vocabulary. Compile their
+    /// exact sparse word representation when the root policy changes.
+    pub(crate) fn rebuild_end_token_words(&mut self) {
+        let mut words = Vec::<(usize, u32)>::new();
+        for &id in self.end_tokens.iter() {
+            let index = id as usize / 32;
+            let bit = 1u32 << (id % 32);
+            if let Some(last) = words.last_mut() && last.0 == index {
+                last.1 |= bit;
+            } else {
+                words.push((index, bit));
+            }
+        }
+        self.end_token_words = words.into();
+    }
 
     #[inline]
     pub(crate) fn direct_regular_wide_frontier_index_for_gss(

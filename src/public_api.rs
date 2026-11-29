@@ -2447,7 +2447,7 @@ fn prepare_compiled_children(
             )?;
             // Root termination is policy, not an embedded grammar terminal.
             // The native artifact cache already contains body-only bytes.
-            constraint.end_tokens = Arc::from([]);
+            constraint.clear_end_tokens();
             // `compose_named_children` always uses the segmented linker. Decode
             // composition-only metadata on this first owned child copy so the
             // linker does not clone the whole compiled child a second time
@@ -3141,7 +3141,7 @@ impl PreparedGrammar {
                     }
                 };
                 // Standalone termination is root policy, never an embedded body.
-                child.end_tokens = Arc::from([]);
+                child.clear_end_tokens();
                 Ok(((*name).clone(), child))
             })
             .collect::<Result<Vec<_>>>()?;
@@ -3208,7 +3208,7 @@ impl PreparedGrammar {
                 ModuleBinding::Constraint(constraint) => constraint.as_ref().clone(),
                 ModuleBinding::TokenSet(ids) => ids.compiled(&vocab)?.as_ref().clone(),
             };
-            child.end_tokens = Arc::from([]);
+            child.clear_end_tokens();
             if child.has_template_parser() {
                 prepare_immutable_template_component_boundary_summary(
                     &mut child,
@@ -3546,7 +3546,7 @@ mod tests {
             let mut p = parent.inner.as_ref().clone();
             prepare_immutable_template_component_boundary_summary(&mut p, &vocab);
             p.install_template_parser().unwrap();
-            let mut c = child.clone(); c.end_tokens = Arc::from([]);
+            let mut c = child.clone(); c.clear_end_tokens();
             prepare_immutable_template_component_boundary_summary(&mut c, &vocab);
             c.install_template_parser().unwrap();
             (p, Arc::new(c))

@@ -4208,6 +4208,7 @@ impl Constraint {
                 }
             }
         }
+        let byte_words = known.clone().into_boxed_slice();
         let mut placeholder = std::collections::BTreeMap::<usize, u32>::new();
         let mut by_terminal = std::collections::BTreeMap::<TerminalID, Vec<&crate::runtime::SpecialTokenTerminal>>::new();
         for special in &self.special_token_terminals {
@@ -4248,7 +4249,7 @@ impl Constraint {
         data.cached_mask_bit_len.take();
         data.token_mask_domain = Arc::new(TokenMaskDomain {
             max_id, max_byte_len, legacy_exclusion_rows: std::sync::OnceLock::new(),
-            known: known.into_boxed_slice(), empty: empty.into_boxed_slice(),
+            known: known.into_boxed_slice(), byte_words, empty: empty.into_boxed_slice(),
             special_ids: special_ids.into_boxed_slice(), special,
             placeholder: placeholder.into_iter().collect(), bounded_vocab,
         });
@@ -8722,11 +8723,12 @@ impl ConstraintState {
         self.enforce_empty_byte_token_domain(bitmask);
         if !self.constraint.end_tokens.is_empty() {
             let accepting = self.frontier_complete();
-            for &id in self.constraint.end_tokens.iter() {
-                let word = &mut bitmask[id as usize / 32];
-                let bit = 1u32 << (id % 32);
+            #[cfg(test)]
+            DOMAIN_WORD_OPS.with(|n| n.set(n.get() + self.constraint.end_token_words.len()));
+            for &(index, bits) in self.constraint.end_token_words.iter() {
+                let word = &mut bitmask[index];
                 // End IDs are reserved generation controls, not byte pieces.
-                if accepting { *word |= bit; } else { *word &= !bit; }
+                if accepting { *word |= bits; } else { *word &= !bits; }
             }
         }
     }

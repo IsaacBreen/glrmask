@@ -196,6 +196,7 @@ pub(crate) fn compose_owned(mut parent: Constraint, children: Vec<(String, Arc<C
         (*components[0].tokenizer).clone(), names, None, outer, Arc::new(parser), vocab, dynamic_vocab);
     constraint.late_grammar_slots = remaining_slots;
     constraint.end_tokens = Arc::clone(&components[0].end_tokens);
+    constraint.end_token_words = Arc::clone(&components[0].end_token_words);
     // DynamicDirect never consumes a coordinator TSID quotient. Preserve the
     // ordinary recursive linker's one-class wire compatibility image, while
     // leaving all actual component lexer and parser coordinates unchanged.

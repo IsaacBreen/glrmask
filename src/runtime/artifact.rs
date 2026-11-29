@@ -10296,10 +10296,14 @@ impl BoundaryOriginalWordRows {
         let mut words = Vec::new();
         offsets.push(0);
         for row in rows {
-            let mut sorted = row.clone();
-            sorted.sort_unstable();
+            let mut unsorted = Vec::new();
+            let sorted = if row.is_sorted() { row.as_slice() } else {
+                unsorted.extend_from_slice(row);
+                unsorted.sort_unstable();
+                unsorted.as_slice()
+            };
             let start = words.len();
-            for id in sorted {
+            for &id in sorted {
                 let word = id as usize / 32;
                 let bit = 1u32 << (id % 32);
                 if words.len() > start {
@@ -10316,9 +10320,14 @@ impl BoundaryOriginalWordRows {
         Self { offsets, words }
     }
 
+    pub(crate) fn words_for(&self, internal: usize) -> Option<&[(usize, u32)]> {
+        let bounds = self.offsets.get(internal..internal.saturating_add(2))?;
+        self.words.get(bounds[0]..bounds[1])
+    }
+
     pub(crate) fn or_row(&self, internal: usize, allowed: &[u32], output: &mut [u32]) -> bool {
-        let Some(bounds) = self.offsets.get(internal..internal.saturating_add(2)) else { return false; };
-        for &(word, bits) in &self.words[bounds[0]..bounds[1]] {
+        let Some(words) = self.words_for(internal) else { return false; };
+        for &(word, bits) in words {
             if let (Some(dst), Some(&eligible)) = (output.get_mut(word), allowed.get(word)) {
                 *dst |= bits & eligible;
             }
@@ -10602,6 +10611,7 @@ pub(crate) struct TokenMaskDomain {
     pub(crate) max_byte_len: usize,
     pub(crate) legacy_exclusion_rows: OnceLock<Vec<Box<[(usize, u64)]>>>,
     pub(crate) known: Box<[u32]>,
+    pub(crate) byte_words: Box<[u32]>,
     pub(crate) empty: Box<[u32]>,
     pub(crate) special_ids: Box<[u32]>,
     pub(crate) special: Vec<(TerminalID, Box<[(usize, u32)]>)>,
@@ -10621,6 +10631,7 @@ pub struct ConstraintData {
     /// Final generation policy, not part of the embeddable compiled body.
     /// The outer root artifact stores these separately from compiler data.
     pub(crate) end_tokens: Arc<[u32]>,
+    pub(crate) end_token_words: Arc<[(usize, u32)]>,
     pub(crate) marker_queries: Option<Arc<crate::runtime::markers::MarkerQueries>>,
     pub(crate) runtime_backend: ConstraintRuntimeBackend,
     pub(crate) static_dynamic_overlay: Option<StaticDynamicOverlayMetadata>,
@@ -11014,6 +11025,8 @@ pub(crate) struct ConstraintSerde {
     pub(crate) token_mask_domain: Arc<TokenMaskDomain>,
     #[serde(skip, default)]
     pub(crate) end_tokens: Arc<[u32]>,
+    #[serde(skip, default)]
+    pub(crate) end_token_words: Arc<[(usize, u32)]>,
     #[serde(skip, default)]
     pub(crate) marker_queries: Option<Arc<crate::runtime::markers::MarkerQueries>>,
     #[serde(default)]

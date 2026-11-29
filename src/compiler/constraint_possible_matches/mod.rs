@@ -147,6 +147,7 @@ struct OrderedVocab {
 struct OrderedVocabTrieArtifacts {
     ordered_vocab: Arc<OrderedVocab>,
     trie: Arc<VocabPrefixTree>,
+    ordered_word_rows: Arc<OnceLock<crate::runtime::BoundaryOriginalWordRows>>,
     /// Fully materialized vocabulary-only dynamic-mask template. Constraint
     /// builds clone its immutable indexes into fresh runtime-local caches.
     runtime_dynamic_vocab: Arc<OnceLock<Arc<DynamicMaskVocab>>>,
@@ -171,6 +172,7 @@ impl OrderedVocabTrieArtifacts {
         Self {
             ordered_vocab,
             trie,
+            ordered_word_rows: Arc::new(OnceLock::new()),
             runtime_dynamic_vocab: Arc::new(OnceLock::new()),
             runtime_dynamic_vocab_llg: Arc::new(OnceLock::new()),
             llg_safe_slice_token_bytes: Arc::new(OnceLock::new()),
@@ -4264,7 +4266,10 @@ impl PreparedOrderedTokens {
         prepared_runtime_dynamic_vocab(&self.data).fresh_runtime_instance()
     }
     pub(crate) fn bytes(&self,index:usize)->&[u8] {&self.data.ordered_vocab.ordered_token_bytes[index]}
-    pub(crate) fn originals(&self,index:usize)->&[u32] {&self.data.ordered_vocab.ordered_to_originals[index]}
+    pub(crate) fn words(&self,index:usize)->&[(usize,u32)] {
+        self.data.ordered_word_rows.get().expect("prepared byte-order word rows")
+            .words_for(index).expect("valid byte-order index")
+    }
     pub(crate) fn child_end(&self,start:usize,end:usize,offset:usize)->usize {
         let byte=self.bytes(start)[offset];
         start+self.data.ordered_vocab.ordered_token_bytes[start..end].partition_point(|b|b[offset]==byte)
@@ -4274,6 +4279,8 @@ impl PreparedOrderedTokens {
 pub(crate) fn prepare_ordered_tokens(vocab:&Vocab)->PreparedOrderedTokens {
     let data = vocab.vocab_derived_cache_get::<OrderedVocabTrieArtifacts>()
         .unwrap_or_else(|| Arc::new(get_ordered_vocab_trie_artifacts_for_vocab(vocab).0));
+    data.ordered_word_rows.get_or_init(||
+        crate::runtime::BoundaryOriginalWordRows::new(&data.ordered_vocab.ordered_to_originals));
     PreparedOrderedTokens { data }
 }
 

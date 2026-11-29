@@ -1004,6 +1004,7 @@ mod clone_and_scratch_tests {
         let mut changed = original.clone();
         assert_eq!(changed.cached_mask_bit_len.get(), Some(&old_len));
         changed.end_tokens = Arc::from([99u32]);
+        changed.rebuild_end_token_words();
         assert_eq!(changed.cached_mask_bit_len.get(), None);
         assert_eq!(changed.mask_bit_len(), 100);
         assert_eq!(original.mask_bit_len(), old_len);
