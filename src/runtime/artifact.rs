@@ -2370,22 +2370,53 @@ impl Default for DynamicMaskTrie {
     }
 }
 
+/// The exact canonical-to-original token relation, shared by transfer-only
+/// and fully indexed vocabularies. Each interval addresses one canonical ID.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub(crate) enum PackedDynamicMaskTokenAliases {
-    Single(u32),
-    Many(Box<[u32]>),
+struct AliasRows {
+    offsets: Arc<Vec<u32>>,
+    originals: Arc<Vec<u32>>,
 }
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub(crate) enum DynamicMaskAliasStore {
-    Ordered(Arc<Vec<Vec<u32>>>),
-    /// Canonical alias groups already flattened into the runtime hot layout.
-    /// Offsets has `canonical_count + 1` entries into `originals`.
-    Flat {
-        offsets: Arc<Vec<u32>>,
-        originals: Arc<Vec<u32>>,
-    },
-    Packed(Arc<Vec<Option<PackedDynamicMaskTokenAliases>>>),
+impl AliasRows {
+    fn len(&self) -> usize {
+        self.offsets.len().saturating_sub(1)
+    }
+
+    fn token_ids(&self, canonical: u32) -> Option<&[u32]> {
+        let index = canonical as usize;
+        let (&start, &end) = self.offsets.get(index)
+            .zip(self.offsets.get(index.checked_add(1)?))?;
+        (start != end).then(|| &self.originals[start as usize..end as usize])
+    }
+
+    fn from_groups(groups: Arc<Vec<Vec<u32>>>) -> Self {
+        let mut offsets = Vec::with_capacity(groups.len() + 1);
+        offsets.push(0u32);
+        for group in groups.iter() {
+            offsets.push(offsets.last().copied().unwrap() + group.len() as u32);
+        }
+        let total = offsets.last().copied().unwrap() as usize;
+        let originals = match Arc::try_unwrap(groups) {
+            Ok(groups) => {
+                let mut iter = groups.into_iter();
+                let mut originals = iter.next().unwrap_or_default();
+                originals.reserve(total.saturating_sub(originals.len()));
+                for group in iter {
+                    originals.extend_from_slice(&group);
+                }
+                originals
+            }
+            Err(groups) => {
+                let mut originals = Vec::with_capacity(total);
+                for group in groups.iter() {
+                    originals.extend_from_slice(group);
+                }
+                originals
+            }
+        };
+        Self { offsets: Arc::new(offsets), originals: Arc::new(originals) }
+    }
 }
 
 #[derive(Debug)]
@@ -3297,7 +3328,7 @@ impl DynamicBoundedObservationSets {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct DynamicMaskVocabArtifact {
     trie: Arc<DynamicMaskTrie>,
-    token_aliases: DynamicMaskAliasStore,
+    token_aliases: AliasRows,
     llg_slice_leftovers: Arc<Vec<Arc<DynamicMaskSliceTrie>>>,
     mask_quotient: Option<DenseMaskProjectionArtifact>,
     grammar_quotiented: bool,
@@ -3460,17 +3491,17 @@ impl DynamicMaskSliceTrie {
         let SliceAliasRows::Flat { offsets, originals } = &self.aliases else { return; };
         let matches = self.trie.all_subtree_tokens().iter().enumerate().all(|(ordinal, &canonical)| {
             let index = canonical as usize;
-            let Some(bounds) = owner.canonical_original_token_offsets.get(index..index + 2) else {
+            let Some(bounds) = owner.tokens.offsets.get(index..index + 2) else {
                 return false;
             };
             let start = offsets[ordinal] as usize;
             let end = offsets[ordinal + 1] as usize;
-            originals[start..end] == owner.canonical_original_tokens[bounds[0] as usize..bounds[1] as usize]
+            originals[start..end] == owner.tokens.originals[bounds[0] as usize..bounds[1] as usize]
         });
         if matches {
             let preorder_offsets = DynamicMaskVocab::permuted_alias_offsets(
-                &self.trie, &owner.canonical_original_token_offsets,
-            ).map_or_else(|| Arc::clone(&owner.canonical_original_token_offsets), Arc::new);
+                &self.trie, &owner.tokens.offsets,
+            ).map_or_else(|| Arc::clone(&owner.tokens.offsets), Arc::new);
             self.aliases = SliceAliasRows::Shared { owner: Arc::clone(owner), preorder_offsets };
         }
     }
@@ -3495,13 +3526,13 @@ impl DynamicMaskSliceTrie {
             SliceAliasRows::Shared { owner, preorder_offsets } => {
                 let start = preorder_offsets[range.start] as usize;
                 let end = preorder_offsets[range.end] as usize;
-                if Arc::ptr_eq(preorder_offsets, &owner.canonical_original_token_offsets) {
-                    SubtreeOriginalTokens::Flat(owner.canonical_original_tokens[start..end].iter())
+                if Arc::ptr_eq(preorder_offsets, &owner.tokens.offsets) {
+                    SubtreeOriginalTokens::Flat(owner.tokens.originals[start..end].iter())
                 } else {
                     SubtreeOriginalTokens::Mapped {
                         canonical: self.trie.all_subtree_tokens()[range].iter(),
-                        offsets: &owner.canonical_original_token_offsets,
-                        originals: &owner.canonical_original_tokens,
+                        offsets: &owner.tokens.offsets,
+                        originals: &owner.tokens.originals,
                         current: [].iter(),
                         remaining: end - start,
                     }
@@ -3723,7 +3754,7 @@ impl MasterAdmissionWords {
 enum VocabAliasState {
     Empty,
     Deferred(DynamicMaskVocabSource),
-    Transfer(Arc<Vec<Vec<u32>>>),
+    Transfer(AliasRows),
     Runtime(Arc<RuntimeVocabIndexes>),
 }
 
@@ -3819,8 +3850,7 @@ impl<'a> WalkTokenMarkers<'a> {
 
 #[derive(Debug)]
 struct CanonicalAliasRows {
-    canonical_original_token_offsets: Arc<Vec<u32>>,
-    canonical_original_tokens: Arc<Vec<u32>>,
+    tokens: AliasRows,
     canonical_original_word_offsets: Arc<Vec<u32>>,
     canonical_original_word_masks: Arc<Vec<(u32, u32)>>,
 }
@@ -3841,11 +3871,6 @@ struct RuntimeVocabIndexes {
     full_walk_token_markers: Arc<Vec<u64>>,
     permuted_subtree_alias_offsets: Option<Vec<u32>>,
     all_original_token_words: Arc<Vec<u32>>,
-}
-
-impl std::ops::Deref for RuntimeVocabIndexes {
-    type Target = CanonicalAliasRows;
-    fn deref(&self) -> &Self::Target { &self.aliases }
 }
 
 /// Runtime-only vocabulary data for direct dynamic mask generation.
@@ -4051,35 +4076,10 @@ impl DynamicMaskVocab {
         token_aliases: Arc<Vec<Vec<u32>>>,
         prepared_all_original_token_words: Option<Arc<Vec<u32>>>,
     ) -> Self {
-        let (offsets, originals) = Self::flatten_owned_ordered_aliases(token_aliases);
-        Self::from_ordered_alias_parts(
-            trie, offsets, originals, prepared_all_original_token_words,
+        Self::from_alias_rows(
+            trie, AliasRows::from_groups(token_aliases), true,
+            prepared_all_original_token_words,
         )
-    }
-
-    fn flatten_owned_ordered_aliases(
-        token_aliases: Arc<Vec<Vec<u32>>>,
-    ) -> (Arc<Vec<u32>>, Arc<Vec<u32>>) {
-        match Arc::try_unwrap(token_aliases) {
-            Ok(groups) => {
-                let mut offsets = Vec::with_capacity(groups.len() + 1);
-                offsets.push(0);
-                for group in &groups {
-                    offsets.push(offsets.last().copied().unwrap_or(0) + group.len() as u32);
-                }
-                let total = offsets.last().copied().unwrap_or(0) as usize;
-                let mut iter = groups.into_iter();
-                let mut originals = iter.next().unwrap_or_default();
-                originals.reserve(total.saturating_sub(originals.len()));
-                for group in iter {
-                    originals.extend_from_slice(&group);
-                }
-                (Arc::new(offsets), Arc::new(originals))
-            }
-            Err(groups) => Self::flatten_canonical_original_tokens(
-                &DynamicMaskAliasStore::Ordered(groups),
-            ),
-        }
     }
 
     /// Build the same owned runtime vocabulary from preflattened, sorted aliases.
@@ -4094,17 +4094,17 @@ impl DynamicMaskVocab {
         assert!(offsets.windows(2).all(|p| p[0] <= p[1]));
         debug_assert!(offsets.windows(2).all(|p| originals[p[0] as usize..p[1] as usize]
             .windows(2).all(|q| q[0] <= q[1])));
-        Self::from_ordered_alias_parts(trie, offsets, originals, None)
+        Self::from_alias_rows(trie, AliasRows { offsets, originals }, true, None)
     }
 
-    fn from_ordered_alias_parts(
+    fn from_alias_rows(
         trie: Arc<DynamicMaskTrie>,
-        offsets: Arc<Vec<u32>>,
-        originals: Arc<Vec<u32>>,
+        tokens: AliasRows,
+        ordered: bool,
         prepared_all_original_token_words: Option<Arc<Vec<u32>>>,
     ) -> Self {
         let indexes = Self::build_vocab_indexes(
-            trie.as_ref(), offsets, originals, true,
+            trie.as_ref(), tokens, ordered,
             prepared_all_original_token_words,
         );
         Self {
@@ -4116,28 +4116,29 @@ impl DynamicMaskVocab {
 
     fn build_vocab_indexes(
         trie: &DynamicMaskTrie,
-        canonical_original_token_offsets: Arc<Vec<u32>>,
-        canonical_original_tokens: Arc<Vec<u32>>,
+        tokens: AliasRows,
         ordered: bool,
         prepared_all_original_token_words: Option<Arc<Vec<u32>>>,
     ) -> RuntimeVocabIndexes {
+        let canonical_original_token_offsets = tokens.offsets.as_slice();
+        let canonical_original_tokens = tokens.originals.as_slice();
         let build_words = || {
             if ordered {
                 Self::build_canonical_original_word_masks_sorted(
-                    &canonical_original_token_offsets, &canonical_original_tokens,
+                    canonical_original_token_offsets, canonical_original_tokens,
                 )
             } else {
                 Self::build_canonical_original_word_masks(
-                    &canonical_original_token_offsets, &canonical_original_tokens,
+                    canonical_original_token_offsets, canonical_original_tokens,
                 )
             }
         };
         let build_markers = || Self::build_full_walk_token_markers(
-            trie, &canonical_original_token_offsets, &canonical_original_tokens,
+            trie, canonical_original_token_offsets, canonical_original_tokens,
         );
         let build_subtree_and_words = || {
             let subtree_tokens = trie.all_subtree_tokens();
-            let offsets = Self::permuted_alias_offsets(trie, &canonical_original_token_offsets);
+            let offsets = Self::permuted_alias_offsets(trie, canonical_original_token_offsets);
             let identity = offsets.is_none();
             let words = prepared_all_original_token_words.unwrap_or_else(|| {
                 if ordered || identity {
@@ -4167,8 +4168,7 @@ impl DynamicMaskVocab {
             };
         RuntimeVocabIndexes {
             aliases: Arc::new(CanonicalAliasRows {
-                canonical_original_token_offsets,
-                canonical_original_tokens,
+                tokens,
                 canonical_original_word_offsets,
                 canonical_original_word_masks,
             }),
@@ -4186,7 +4186,7 @@ impl DynamicMaskVocab {
     ) -> Self {
         Self {
             trie,
-            alias_state: VocabAliasState::Transfer(token_aliases),
+            alias_state: VocabAliasState::Transfer(AliasRows::from_groups(token_aliases)),
             ..Self::default()
         }
     }
@@ -4226,23 +4226,6 @@ impl DynamicMaskVocab {
         self.grammar_quotiented
     }
 
-    pub(crate) fn from_packed(
-        trie: Arc<DynamicMaskTrie>,
-        token_aliases: Arc<Vec<Option<PackedDynamicMaskTokenAliases>>>,
-    ) -> Self {
-        Self::from_alias_store(trie, DynamicMaskAliasStore::Packed(token_aliases))
-    }
-
-    fn from_alias_store(trie: Arc<DynamicMaskTrie>, token_aliases: DynamicMaskAliasStore) -> Self {
-        let (offsets, originals) = Self::flatten_canonical_original_tokens(&token_aliases);
-        let indexes = Self::build_vocab_indexes(&trie, offsets, originals, false, None);
-        Self {
-            trie,
-            alias_state: VocabAliasState::Runtime(Arc::new(indexes)),
-            ..Self::default()
-        }
-    }
-
     /// The trie and exact aliases are available for transfer and bounded queries.
     pub(crate) fn is_initialized(&self) -> bool {
         matches!(self.alias_state, VocabAliasState::Transfer(_) | VocabAliasState::Runtime(_))
@@ -4264,7 +4247,7 @@ impl DynamicMaskVocab {
         let (aliases, ordered) = match std::mem::replace(&mut self.alias_state, VocabAliasState::Empty) {
             VocabAliasState::Deferred(source) => {
                 self.trie = Arc::new(DynamicMaskTrie::from_vocab_prefix_tree(source.trie.as_ref()));
-                (source.token_aliases, false)
+                (AliasRows::from_groups(source.token_aliases), false)
             }
             VocabAliasState::Transfer(aliases) => (aliases, true),
             state => {
@@ -4272,49 +4255,10 @@ impl DynamicMaskVocab {
                 return false;
             }
         };
-        let (offsets, originals) = Self::flatten_owned_ordered_aliases(aliases);
         self.alias_state = VocabAliasState::Runtime(Arc::new(Self::build_vocab_indexes(
-            &self.trie, offsets, originals, ordered, None,
+            &self.trie, aliases, ordered, None,
         )));
         true
-    }
-
-    fn flatten_canonical_original_tokens(
-        token_aliases: &DynamicMaskAliasStore,
-    ) -> (Arc<Vec<u32>>, Arc<Vec<u32>>) {
-        if let DynamicMaskAliasStore::Flat { offsets, originals } = token_aliases {
-            return (Arc::clone(offsets), Arc::clone(originals));
-        }
-        let alias_slots = match token_aliases {
-            DynamicMaskAliasStore::Ordered(aliases) => aliases.len(),
-            DynamicMaskAliasStore::Flat { .. } => unreachable!("flat alias store returned above"),
-            DynamicMaskAliasStore::Packed(aliases) => aliases.len(),
-        };
-        let mut offsets = Vec::with_capacity(alias_slots + 1);
-        let mut originals = Vec::new();
-        offsets.push(0);
-        for canonical_token in 0..alias_slots {
-            match token_aliases {
-                DynamicMaskAliasStore::Ordered(aliases) => {
-                    originals.extend_from_slice(&aliases[canonical_token]);
-                }
-                DynamicMaskAliasStore::Flat { .. } => unreachable!("flat alias store returned above"),
-                DynamicMaskAliasStore::Packed(aliases) => {
-                    if let Some(alias) = aliases[canonical_token].as_ref() {
-                        match alias {
-                            PackedDynamicMaskTokenAliases::Single(token_id) => {
-                                originals.push(*token_id);
-                            }
-                            PackedDynamicMaskTokenAliases::Many(token_ids) => {
-                                originals.extend_from_slice(token_ids);
-                            }
-                        }
-                    }
-                }
-            }
-            offsets.push(originals.len() as u32);
-        }
-        (Arc::new(offsets), Arc::new(originals))
     }
 
     fn build_canonical_original_word_masks(
@@ -4452,12 +4396,12 @@ impl DynamicMaskVocab {
         ) in slices
         {
             let full_walk_token_markers = Self::build_full_walk_token_markers(
-                trie.as_ref(), &self.indexes().canonical_original_token_offsets,
-                &self.indexes().canonical_original_tokens,
+                trie.as_ref(), &self.indexes().aliases.tokens.offsets,
+                &self.indexes().aliases.tokens.originals,
             );
             let owner = Arc::clone(&self.indexes().aliases);
-            let preorder_offsets = Self::permuted_alias_offsets(trie.as_ref(), &owner.canonical_original_token_offsets)
-                .map_or_else(|| Arc::clone(&owner.canonical_original_token_offsets), Arc::new);
+            let preorder_offsets = Self::permuted_alias_offsets(trie.as_ref(), &owner.tokens.offsets)
+                .map_or_else(|| Arc::clone(&owner.tokens.offsets), Arc::new);
             built.push(Arc::new(DynamicMaskSliceTrie {
                 cache_id,
                 dfa,
@@ -5929,8 +5873,8 @@ impl DynamicMaskVocab {
     pub(crate) fn subtree_original_tokens(&self, node: u32) -> SubtreeOriginalTokens<'_> {
         let range = self.trie.subtree_token_index_range(node);
         let indexes = self.indexes();
-        let offsets = indexes.canonical_original_token_offsets.as_slice();
-        let originals = indexes.canonical_original_tokens.as_slice();
+        let offsets = indexes.aliases.tokens.offsets.as_slice();
+        let originals = indexes.aliases.tokens.originals.as_slice();
         if let Some(counts) = &indexes.permuted_subtree_alias_offsets {
             let remaining = (counts[range.end] - counts[range.start]) as usize;
             SubtreeOriginalTokens::Mapped {
@@ -5951,22 +5895,15 @@ impl DynamicMaskVocab {
     pub(crate) fn canonical_token_count(&self) -> usize {
         match &self.alias_state {
             VocabAliasState::Transfer(aliases) => aliases.len(),
-            VocabAliasState::Runtime(indexes) => indexes.canonical_original_token_offsets.len().saturating_sub(1),
+            VocabAliasState::Runtime(indexes) => indexes.aliases.tokens.len(),
             _ => 0,
         }
     }
 
     pub(crate) fn token_ids(&self, canonical_token_id: u32) -> Option<&[u32]> {
-        let index = canonical_token_id as usize;
         match &self.alias_state {
-            VocabAliasState::Transfer(aliases) => aliases.get(index)
-                .filter(|ids| !ids.is_empty()).map(Vec::as_slice),
-            VocabAliasState::Runtime(indexes) => {
-                let end_index = index.checked_add(1)?;
-                let (&start, &end) = indexes.canonical_original_token_offsets.get(index)
-                    .zip(indexes.canonical_original_token_offsets.get(end_index))?;
-                (start != end).then(|| &indexes.canonical_original_tokens[start as usize..end as usize])
-            }
+            VocabAliasState::Transfer(aliases) => aliases.token_ids(canonical_token_id),
+            VocabAliasState::Runtime(indexes) => indexes.aliases.tokens.token_ids(canonical_token_id),
             _ => None,
         }
     }
@@ -7505,11 +7442,8 @@ impl DynamicMaskVocab {
 impl DynamicMaskVocab {
     fn to_artifact_impl(&self, include_mask_quotient: bool) -> Option<DynamicMaskVocabArtifact> {
         let token_aliases = match &self.alias_state {
-            VocabAliasState::Transfer(aliases) => DynamicMaskAliasStore::Ordered(Arc::clone(aliases)),
-            VocabAliasState::Runtime(indexes) => DynamicMaskAliasStore::Flat {
-                offsets: Arc::clone(&indexes.canonical_original_token_offsets),
-                originals: Arc::clone(&indexes.canonical_original_tokens),
-            },
+            VocabAliasState::Transfer(aliases) => aliases.clone(),
+            VocabAliasState::Runtime(indexes) => indexes.aliases.tokens.clone(),
             _ => return None,
         };
         let mask_quotient = include_mask_quotient
@@ -7580,7 +7514,7 @@ impl DynamicMaskVocab {
         if artifact.trie.nodes.is_empty() {
             return Err("dynamic-mask vocabulary artifact has no trie root".to_owned());
         }
-        let (offsets, originals) = Self::flatten_canonical_original_tokens(&artifact.token_aliases);
+        let AliasRows { offsets, originals } = artifact.token_aliases;
         if offsets.first() != Some(&0)
             || offsets.last().copied().map(|n| n as usize) != Some(originals.len())
             || offsets.windows(2).any(|pair| pair[0] > pair[1])
@@ -7601,9 +7535,11 @@ impl DynamicMaskVocab {
         let external_acceleration = artifact.grammar_quotiented
             && llg_slice_leftovers.is_empty()
             && full_vocab_template.is_some();
-        let mut result = Self::from_alias_store(
+        let mut result = Self::from_alias_rows(
             artifact.trie,
-            DynamicMaskAliasStore::Flat { offsets, originals },
+            AliasRows { offsets, originals },
+            false,
+            None,
         );
         if external_acceleration {
             result.inherit_llg_vocab_acceleration_without_master_from(
@@ -7690,7 +7626,7 @@ impl DynamicMaskVocab {
         if self.grammar_quotiented {
             return self.matches_grammar_quotiented_token_bytes(token_bytes);
         }
-        if self.indexes().canonical_original_tokens.len() != token_bytes.len() {
+        if self.indexes().aliases.tokens.originals.len() != token_bytes.len() {
             return false;
         }
 
@@ -7753,11 +7689,11 @@ impl DynamicMaskVocab {
         &self,
         token_bytes: &BTreeMap<u32, Vec<u8>>,
     ) -> bool {
-        if self.indexes().canonical_original_tokens.len() != token_bytes.len() {
+        if self.indexes().aliases.tokens.originals.len() != token_bytes.len() {
             return false;
         }
         let mut covered = FxHashSet::<u32>::default();
-        for &token_id in self.indexes().canonical_original_tokens.iter() {
+        for &token_id in self.indexes().aliases.tokens.originals.iter() {
             if !token_bytes.contains_key(&token_id) || !covered.insert(token_id) {
                 return false;
             }
@@ -8614,6 +8550,30 @@ mod dynamic_mask_vocab_cache_boundary_tests {
         assert!(
             PackedDwaDenseWeightMaskCache::from_flat(2, 1, vec![2], vec![7]).is_err()
         );
+    }
+
+    #[test]
+    fn transfer_and_runtime_share_exact_alias_rows() {
+        let trie = Arc::new(DynamicMaskTrie::from_sorted_token_refs(&[
+            (0, 0, b"a"), (0, 1, b"b"),
+        ]));
+        let mut vocab = DynamicMaskVocab::from_materialized_ordered_for_transfer(
+            trie, Arc::new(vec![vec![1, 33], vec![2]]),
+        );
+        let transfer = vocab.to_vocab_artifact().unwrap().token_aliases;
+        assert_eq!(vocab.token_ids(0), Some(&[1, 33][..]));
+        assert_eq!(vocab.token_ids(2), None);
+        assert!(vocab.materialize_pending_source());
+        let runtime = vocab.to_vocab_artifact().unwrap().token_aliases;
+        assert!(Arc::ptr_eq(&transfer.offsets, &runtime.offsets));
+        assert!(Arc::ptr_eq(&transfer.originals, &runtime.originals));
+        assert_eq!(vocab.token_ids(1), Some(&[2][..]));
+        assert_eq!(vocab.token_word_masks(0), &[(0, 2), (1, 2)]);
+        let wire = bincode::serialize(&vocab.to_vocab_artifact().unwrap()).unwrap();
+        let loaded = DynamicMaskVocab::from_artifact(bincode::deserialize(&wire).unwrap()).unwrap();
+        assert_eq!(loaded.token_ids(0), vocab.token_ids(0));
+        assert_eq!(loaded.token_ids(1), vocab.token_ids(1));
+        assert_eq!(loaded.all_original_token_words(), vocab.all_original_token_words());
     }
 
     #[test]

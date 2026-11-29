@@ -53,7 +53,6 @@ use super::artifact::{
     DynamicFirstMatchSecondRow,
     DynamicBoundedObservationSets, DynamicConfigSubtreeCertificate,
     DynamicSelfLoopProjection,
-    PackedDynamicMaskTokenAliases,
     RecursiveParserLayout, RecursiveParserLeafLayout,
     DynamicMaskTrie,
     DynamicMaskVocab,
@@ -3419,7 +3418,9 @@ impl Constraint {
         // token ids are dense byte-order ids, and each id maps back to one or
         // more original model token ids. Using an original token id as the trie
         // id is incorrect when lexical byte order differs from token-id order.
-        let mut token_aliases = Vec::with_capacity(sorted_tokens.len());
+        let mut alias_offsets = Vec::with_capacity(sorted_tokens.len() + 1);
+        let mut original_tokens = Vec::with_capacity(sorted_tokens.len());
+        alias_offsets.push(0);
         let mut trie_entries = Vec::with_capacity(sorted_tokens.len());
 
         let mut start = 0usize;
@@ -3430,20 +3431,10 @@ impl Constraint {
                 end += 1;
             }
 
-            let ordered_id = token_aliases.len() as u32;
-            let aliases = if end == start + 1 {
-                PackedDynamicMaskTokenAliases::Single(sorted_tokens[start].0)
-            } else {
-                PackedDynamicMaskTokenAliases::Many(
-                    sorted_tokens[start..end]
-                        .iter()
-                        .map(|(token_id, _)| *token_id)
-                        .collect::<Vec<_>>()
-                        .into_boxed_slice(),
-                )
-            };
-            token_aliases.push(Some(aliases));
-            trie_entries.push((ordered_id as usize, bytes));
+            let ordered_id = trie_entries.len();
+            original_tokens.extend(sorted_tokens[start..end].iter().map(|(token_id, _)| *token_id));
+            alias_offsets.push(original_tokens.len() as u32);
+            trie_entries.push((ordered_id, bytes));
             start = end;
         }
 
@@ -3460,11 +3451,9 @@ impl Constraint {
         let trie_ms = trie_started_at
             .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
         if let Some(total_started_at) = total_started_at {
-            let alias_groups = token_aliases.iter().flatten().count();
-            let alias_many = token_aliases
-                .iter()
-                .flatten()
-                .filter(|aliases| matches!(aliases, PackedDynamicMaskTokenAliases::Many(_)))
+            let alias_groups = alias_offsets.len() - 1;
+            let alias_many = alias_offsets.windows(2)
+                .filter(|bounds| bounds[1] - bounds[0] > 1)
                 .count();
             eprintln!(
                 "[glrmask/profile][runtime_dynamic_vocab] tokens={} unique_bytes={} aliases={} alias_many={} collect_ms={:.3} sort_ms={:.3} aliases_ms={:.3} trie_ms={:.3} trie_nodes={} trie_edges={} trie_bytes={} total_ms={:.3}",
@@ -3482,7 +3471,9 @@ impl Constraint {
                 total_started_at.elapsed().as_secs_f64() * 1000.0,
             );
         }
-        DynamicMaskVocab::from_packed(Arc::new(trie), Arc::new(token_aliases))
+        DynamicMaskVocab::from_materialized_flat_ordered(
+            Arc::new(trie), Arc::new(alias_offsets), Arc::new(original_tokens),
+        )
     }
 
     fn prepare_llg_slice_leftovers(&self, vocab: &mut DynamicMaskVocab) {

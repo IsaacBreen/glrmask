@@ -39,11 +39,11 @@ const CONSTRAINT_ARTIFACT_MAGIC: &[u8; 8] = b"GLRCON02";
 const CONSTRAINT_ARTIFACT_HEADER_LEN: usize = CONSTRAINT_ARTIFACT_MAGIC.len() + 32;
 
 const CONSTRAINT_MAGIC: [u8; 8] = *b"GLRCONS\0";
-const EXTERNAL_TEMPLATE_CONSTRAINT_VERSION: u16 = 73;
+const EXTERNAL_TEMPLATE_CONSTRAINT_VERSION: u16 = 76;
 /// External-vocabulary envelope that retains an executable LR table for
 /// ordinary Dynamic's retained LR backend.
-const EXTERNAL_LR_CONSTRAINT_VERSION: u16 = 74;
-const EXTERNAL_LINKED_LR_CONSTRAINT_VERSION: u16 = 75;
+const EXTERNAL_LR_CONSTRAINT_VERSION: u16 = 77;
+const EXTERNAL_LINKED_LR_CONSTRAINT_VERSION: u16 = 78;
 const CONSTRAINT_HEADER_LEN: usize = CONSTRAINT_MAGIC.len() + 2 + 8;
 const COMPRESSED_PAYLOAD_HEADER_LEN: usize = 8;
 const CONSTRAINT_COMPRESSION_LEVEL: i32 = 1;
@@ -117,7 +117,7 @@ impl NativeSectionSource<'_> {
         }
     }
 }
-const CURRENT_RUNTIME_MAGIC: [u8; 4] = *b"R42\0";
+const CURRENT_RUNTIME_MAGIC: [u8; 4] = *b"R43\0";
 const CURRENT_RUNTIME_HEADER_LEN: usize = CURRENT_RUNTIME_MAGIC.len() + 2 * 8;
 const STATIC_RESIDUAL_MASK_MAGIC: [u8; 4] = *b"SRM3";
 const CURRENT_CORE_MAGIC: [u8; 4] = *b"C30\0";
