@@ -468,6 +468,7 @@ pub struct ConfigActionCache {
 enum ConfigMemoRows {
     Flat(Vec<u32>),
     Lazy(Vec<Option<Box<[u32]>>>),
+    Sparse(rustc_hash::FxHashMap<(u32, u8), u32>),
 }
 
 impl ConfigActionCache {
@@ -479,21 +480,31 @@ impl ConfigActionCache {
         physical_class: impl Fn(u8) -> usize,
         singleton_state_count: Option<usize>,
     ) -> Self {
-        Self::new_with_layout(bytes, physical_class, singleton_state_count, false)
+        Self::new_with_layout(bytes, physical_class, singleton_state_count, ConfigMemoRows::Flat(Vec::new()))
     }
 
     pub fn new_lazy(
         bytes: impl IntoIterator<Item = u8>,
         physical_class: impl Fn(u8) -> usize,
     ) -> Self {
-        Self::new_with_layout(bytes, physical_class, None, true)
+        Self::new_with_layout(bytes, physical_class, None, ConfigMemoRows::Lazy(Vec::new()))
+    }
+
+    /// Sparse edge retention for bounded observations with few visited cells
+    /// per configuration. The caller can cap actual inserted cells instead
+    /// of allocating a full-width row on its first observed transition.
+    pub fn new_sparse(
+        bytes: impl IntoIterator<Item = u8>,
+        physical_class: impl Fn(u8) -> usize,
+    ) -> Self {
+        Self::new_with_layout(bytes, physical_class, None, ConfigMemoRows::Sparse(Default::default()))
     }
 
     fn new_with_layout(
         bytes: impl IntoIterator<Item = u8>,
         physical_class: impl Fn(u8) -> usize,
         singleton_state_count: Option<usize>,
-        lazy: bool,
+        mut transitions: ConfigMemoRows,
     ) -> Self {
         let mut byte_slot = [u16::MAX; 256];
         let mut physical_slots = [u16::MAX; 256];
@@ -509,14 +520,10 @@ impl ConfigActionCache {
         let configs = singleton_state_count.map_or_else(
             ConfigInterner::default, ConfigInterner::with_singletons,
         );
-        Self {
-            configs, byte_slot, width,
-            transitions: if lazy {
-                ConfigMemoRows::Lazy(Vec::new())
-            } else {
-                ConfigMemoRows::Flat(Vec::with_capacity(singleton_state_count.unwrap_or(0).saturating_mul(width)))
-            },
+        if let ConfigMemoRows::Flat(rows) = &mut transitions {
+            rows.reserve(singleton_state_count.unwrap_or(0).saturating_mul(width));
         }
+        Self { configs, byte_slot, width, transitions }
     }
 
     pub fn configs(&self) -> &ConfigInterner { &self.configs }
@@ -528,15 +535,22 @@ impl ConfigActionCache {
             match &mut self.transitions {
                 ConfigMemoRows::Flat(rows) => rows.resize(self.configs.len() * self.width, Self::UNKNOWN),
                 ConfigMemoRows::Lazy(rows) => rows.resize_with(self.configs.len(), || None),
+                ConfigMemoRows::Sparse(_) => {},
             }
         }
         (id, inserted)
     }
 
     pub fn intern(&mut self, mut states: Vec<u32>) -> (u32, bool) {
-        if states.is_empty() { return (Self::DEAD, false); }
         states.sort_unstable();
         states.dedup();
+        self.intern_canonical(states)
+    }
+
+    /// Take ownership of an already sorted, deduplicated configuration.
+    pub fn intern_canonical(&mut self, states: Vec<u32>) -> (u32, bool) {
+        if states.is_empty() { return (Self::DEAD, false); }
+        debug_assert!(states.windows(2).all(|w| w[0] < w[1]));
         let before = self.configs.len();
         let id = self.configs.intern(states);
         self.publish_config(before, id)
@@ -563,6 +577,7 @@ impl ConfigActionCache {
         let target = match &self.transitions {
             ConfigMemoRows::Flat(rows) => rows[state as usize * self.width + column],
             ConfigMemoRows::Lazy(rows) => rows[state as usize].as_ref()?[column],
+            ConfigMemoRows::Sparse(rows) => *rows.get(&(state, column as u8))?,
         };
         (target != Self::UNKNOWN).then_some(target)
     }
@@ -577,6 +592,7 @@ impl ConfigActionCache {
                     vec![Self::UNKNOWN; self.width].into_boxed_slice());
                 row[column] = target;
             }
+            ConfigMemoRows::Sparse(rows) => { rows.insert((state, column as u8), target); }
         }
     }
 }
@@ -864,9 +880,10 @@ mod config_action_tests {
 
     #[test]
     fn memo_rows_share_only_proven_observed_columns() {
-        let mut cache = ConfigActionCache::new([b'a', b'b', b'c'],
-            |byte| if byte == b'b' || byte == b'd' { b'a' as usize } else { byte as usize },
-            Some(8));
+        let physical_class=|byte| if byte == b'b' || byte == b'd' { b'a' as usize } else { byte as usize };
+        for mut cache in [ConfigActionCache::new([b'a', b'b', b'c'],physical_class,Some(8)),
+            ConfigActionCache::new_lazy([b'a',b'b',b'c'],physical_class),
+            ConfigActionCache::new_sparse([b'a',b'b',b'c'],physical_class)] {
         let (a, inserted) = cache.intern_canonical_slice(&[3]);
         assert!(inserted);
         assert_eq!(cache.intern(vec![3, 3]), (a, false));
@@ -882,5 +899,6 @@ mod config_action_tests {
         cache.set(b, b'c', ConfigActionCache::DEAD);
         assert_eq!(cache.get(b, b'c'), Some(ConfigActionCache::DEAD));
         assert_eq!(cache.intern(Vec::new()), (ConfigActionCache::DEAD, false));
+        }
     }
 }

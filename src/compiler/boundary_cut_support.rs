@@ -1,6 +1,6 @@
 //! Exact factorization of the existing necessary crossing-token observer.
 //! This is not an admission oracle and does not build a parser automaton.
-use crate::automata::lexer::observation::{ByteRows, ConfigInterner, EpsilonImageScratch};
+use crate::automata::lexer::observation::{ByteRows, ConfigActionCache, EpsilonImageScratch};
 use glrmask_lexer::__private::automata::lexer::tokenizer::SingletonEpsilonClosures;
 use glrmask_lexer::__private::automata::lexer::{Lexer, tokenizer::Tokenizer};
 use glrmask_lexer::__private::ds::bitset::BitSet;
@@ -51,24 +51,23 @@ struct SegmentCache<'a> {
     flat: Option<&'a ByteRows>,
     closures: Arc<SingletonEpsilonClosures>,
     image: EpsilonImageScratch,
-    configs: ConfigInterner,
+    action: ConfigActionCache,
     observations: Vec<Observation>,
-    edges: FxHashMap<(u32, u8), u32>,
+    edges: usize,
     work: usize,
     retained_raw: usize,
 }
 impl<'a> SegmentCache<'a> {
     fn new(tok: &'a Tokenizer, flat: Option<&'a ByteRows>) -> Self {
-        let mut configs = ConfigInterner::default();
-        assert_eq!(configs.intern(Vec::new()), 0);
         Self {
             tok,
             flat,
             closures: tok.all_singleton_epsilon_closures(),
             image: EpsilonImageScratch::new(tok.num_states() as usize),
-            configs,
-            observations: vec![Observation::from_states(tok, &[])],
-            edges: FxHashMap::default(),
+            action: ConfigActionCache::new_sparse(0..=u8::MAX, |byte|
+                flat.map_or(byte as usize, |rows| rows.byte_to_column[byte as usize] as usize)),
+            observations: Vec::new(),
+            edges: 0,
             work: 0,
             retained_raw: 0,
         }
@@ -76,22 +75,23 @@ impl<'a> SegmentCache<'a> {
     fn intern(&mut self, mut states: Vec<u32>) -> Option<u32> {
         states.sort_unstable();
         states.dedup();
-        if let Some(id) = self.configs.find(&states) {
+        if states.is_empty() { return Some(ConfigActionCache::DEAD); }
+        if let Some(id) = self.action.configs().find(&states) {
             return Some(id);
         }
-        if self.configs.len() >= 32768 || states.iter().any(|&q| q >= self.tok.num_states()) {
+        if self.action.configs().len() >= 32767 || states.iter().any(|&q| q >= self.tok.num_states()) {
             return None;
         }
         self.retained_raw = self.retained_raw.checked_add(states.len())?;
         if self.retained_raw > 4_000_000
-            || self.configs.len().checked_add(1)?
+            || self.action.configs().len().checked_add(2)?
                 .checked_mul((self.tok.num_terminals() as usize).div_ceil(64))?
                 .checked_mul(2)? > 4_000_000
         {
             return None;
         }
         self.observations.push(Observation::from_states(self.tok, &states));
-        Some(self.configs.intern(states))
+        Some(self.action.intern_canonical(states).0)
     }
     fn start(&mut self, seeds: &[u32]) -> Option<u32> {
         let mut closed = Vec::new();
@@ -104,28 +104,29 @@ impl<'a> SegmentCache<'a> {
         self.intern(closed)
     }
     fn step(&mut self, q: u32, byte: u8) -> Option<u32> {
-        if q == 0 {
-            return Some(0);
+        if q == ConfigActionCache::DEAD {
+            return Some(q);
         }
-        if let Some(&next) = self.edges.get(&(q, byte)) {
+        if let Some(next) = self.action.get(q, byte) {
             return Some(next);
         }
-        if self.edges.len() >= 1_000_000 {
+        if self.edges >= 1_000_000 {
             return None;
         }
-        self.work = self.work.checked_add(self.configs[q as usize].len())?;
+        self.work = self.work.checked_add(self.action.configs()[q as usize].len())?;
         if self.work > 16_000_000 {
             return None;
         }
         let tok = self.tok;
         let flat = self.flat;
         let raw = self.image.step(
-            &self.configs[q as usize], byte, true, &self.closures, None,
+            &self.action.configs()[q as usize], byte, true, &self.closures, None,
             |state, byte| flat.map_or_else(|| tok.get_transition(state, byte),
                 |rows| rows.trans(state as usize, byte as usize)),
         ).to_vec();
         let next = self.intern(raw)?;
-        self.edges.insert((q, byte), next);
+        self.action.set(q, byte, next);
+        self.edges += 1;
         Some(next)
     }
 }
@@ -303,7 +304,7 @@ fn crossing_support_with_flat(
     // with their local/crossed eligibility sets. Equal configurations can
     // join eligibility: both byte images and existential label transfer
     // distribute over this union. Thus no cut positions need be replayed.
-    let mut frames: Vec<Vec<Cohort>> = vec![if first == 0 { Vec::new() } else { vec![(first, [1, 0])] }];
+    let mut frames: Vec<Vec<Cohort>> = vec![if first == ConfigActionCache::DEAD { Vec::new() } else { vec![(first, [1, 0])] }];
     let mut previous: &[u8] = &[];
     let mut joined = Vec::<[u32; 2]>::new();
     let mut touched = Vec::<u32>::new();
@@ -329,7 +330,7 @@ fn crossing_support_with_flat(
                     return None;
                 }
                 let state = cache.step(source, byte)?;
-                if state == 0 { continue; }
+                if state == ConfigActionCache::DEAD { continue; }
                 let index = state as usize;
                 if joined.len() <= index { joined.resize(index+1, [0,0]); }
                 if joined[index] == [0,0] { touched.push(state); }
@@ -366,7 +367,7 @@ fn crossing_support_with_flat(
             }
             // Reset after endpoint observation, not before: the fresh
             // terminal must consume a byte before it can witness a crossing.
-            if retain && reset != 0 && reset_masks != [0,0] {
+            if retain && reset != ConfigActionCache::DEAD && reset_masks != [0,0] {
                 if let Some((_, eligible)) = next.iter_mut().find(|(q,_)|*q==reset) {
                     join_lanes(eligible, reset_masks, &mut pool)?;
                 } else {
@@ -382,8 +383,8 @@ fn crossing_support_with_flat(
     }
     tokens.sort_unstable();
     profile.solve_ms = solve.elapsed().as_secs_f64() * 1000.0;
-    profile.states = cache.configs.len();
-    profile.edges = cache.edges.len();
+    profile.states = cache.action.configs().len()+1;
+    profile.edges = cache.edges;
     profile.raw_step_work = cache.work;
     profile.mask_classes = pool.rows.len();
     profile.transfer_cache_entries = transfers.rows.len();
