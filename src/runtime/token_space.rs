@@ -223,6 +223,34 @@ impl Constraint {
 		Some(internal)
 	}
 
+    /// OR a complete possible-match row into the public mask without
+    /// enumerating original token IDs. The runtime token-set ranges and
+    /// compiled class-to-original word mapping are the only coordinates.
+    pub(crate) fn or_possible_match_original_words(
+        &self, tokenizer_state: u32, terminal: TerminalID, output: &mut [u32],
+    ) -> bool {
+        if !self.possible_matches_complete { return false; }
+        let Some(weight) = self.runtime_possible_match_weight(terminal) else { return true; };
+        let mapped = self.has_original_token_map() || !self.internal_token_to_tokens.is_empty();
+        let words = if mapped { self.internal_token_count().div_ceil(64) }
+                    else { output.len().div_ceil(2) };
+        let mut dense = vec![0u64; words];
+        for &tsid in self.internal_tsids_for_state(tokenizer_state) {
+            if let Some(tokens) = weight.token_set_for_tsid(tsid) {
+                Self::fill_dense_words_from_runtime_token_set(&mut dense, tokens);
+            }
+        }
+        if mapped {
+            self.or_internal_dense_to_buf_fast(&dense, output, false);
+        } else {
+            for (index, &word) in dense.iter().enumerate() {
+                if let Some(lo) = output.get_mut(index * 2) { *lo |= word as u32; }
+                if let Some(hi) = output.get_mut(index * 2 + 1) { *hi |= (word >> 32) as u32; }
+            }
+        }
+        true
+    }
+
 	/// Visit the original vocabulary tokens that can complete `terminal` from
 	/// `tokenizer_state`. Returns `false` only for legacy artifacts that omitted
 	/// possible matches.
@@ -231,6 +259,7 @@ impl Constraint {
 	/// strategy. The dynamic possible-matches fallback is terrible, is planned
 	/// for removal, and MUST NOT be used by new compiler paths. DO NOT REMOVE OR
 	/// WEAKEN THIS COMMENT.
+	#[cfg(test)]
 	pub(crate) fn visit_possible_match_original_tokens(
 		&self,
 		tokenizer_state: u32,
@@ -305,9 +334,9 @@ impl Constraint {
 		if !self.possible_matches_complete {
 			return None;
 		}
-		let Some(weight) = self.runtime_possible_match_weight(terminal) else {
+		if self.runtime_possible_match_weight(terminal).is_none() {
 			return Some(true);
-		};
+		}
 		let internal_count = self.internal_token_count();
 		let flat_ready = self.internal_token_buf_offsets.len() == internal_count.saturating_add(1)
 			&& self
@@ -329,46 +358,11 @@ impl Constraint {
 		if !flat_ready && !materialized_ready {
 			return None;
 		}
-		for &internal_tsid in self.internal_tsids_for_state(tokenizer_state) {
-			let Some(tokens) = weight.token_set_for_tsid(internal_tsid) else {
-				continue;
-			};
-			if tokens.is_empty() {
-				continue;
-			}
-			let mut has_public = false;
-			tokens.for_each_range(|start, end| {
-				if has_public {
-					return;
-				}
-				let start = start as usize;
-				let end = (end as usize).min(internal_count.saturating_sub(1));
-				if start > end {
-					return;
-				}
-				if flat_ready {
-					for internal in start..=end {
-						if self.internal_token_buf_offsets[internal]
-							!= self.internal_token_buf_offsets[internal + 1]
-						{
-							has_public = true;
-							break;
-						}
-					}
-				} else {
-					for internal in start..=end {
-						if !self.internal_token_buf_masks[internal].is_empty() {
-							has_public = true;
-							break;
-						}
-					}
-				}
-			});
-			if has_public {
-				return Some(false);
-			}
-		}
-		Some(true)
+        let mut output = vec![0u32; self.body_mask_len()];
+        if !self.or_possible_match_original_words(tokenizer_state, terminal, &mut output) {
+            return None;
+        }
+        return Some(!output.iter().any(|&word| word != 0));
 	}
 
 	fn ordinary_terminal_match_impossible_within(

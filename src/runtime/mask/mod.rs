@@ -246,12 +246,6 @@ fn set_original_mask_bit(buf: &mut [u32], token_id: u32) {
     }
 }
 
-#[inline(always)]
-fn original_mask_contains(buf: &[u32], token_id: u32) -> bool {
-    buf.get(token_id as usize / 32)
-        .is_some_and(|word| word & (1u32 << (token_id % 32)) != 0)
-}
-
 /// Test-only switch for the segmented-mask stage trace. Enabled by
 /// `GLRMASK_DEBUG_MASK_STAGES`; compiled only under `cfg(test)`.
 #[cfg(test)]
@@ -2114,6 +2108,29 @@ mod tests {
     }
 
     #[test]
+    fn scoped_fusion_word_rows_match_independent_pair_oracle() {
+        use crate::runtime::artifact::FusionWordRow;
+        let pairs = vec![(0, 31), (65535, 32), (65535, 31), (0, 31),
+            (4096, 65535), (32, 0), (31, 1), (127, 4096), (1, 4)];
+        let rows = FusionWordRow::compile(&pairs);
+        for seed in [0u32, 1, 0x5555_5555, 0xaaaa_aaaa, u32::MAX] {
+            for rotate in 0..32 {
+                let input: Vec<_> = (0..2048)
+                    .map(|word| seed.rotate_left((word + rotate) % 32)).collect();
+                let mut actual = vec![0x1234_5678; input.len()];
+                let mut expected = actual.clone();
+                for &(fused, suffix) in &pairs {
+                    if input[suffix as usize / 32] & (1u32 << (suffix % 32)) != 0 {
+                        expected[fused as usize / 32] |= 1u32 << (fused % 32);
+                    }
+                }
+                for row in rows.iter() { row.or_into(&input, &mut actual); }
+                assert_eq!(actual, expected);
+            }
+        }
+    }
+
+    #[test]
     fn boundary_word_rows_match_independent_original_id_oracle() {
         use crate::runtime::BoundaryOriginalWordRows;
         // Empty/unsorted/duplicate rows, aliases crossing word boundaries,
@@ -2649,6 +2666,7 @@ mod tests {
             .expect("A terminal should have a display name") as u32;
         constraint.possible_matches.clear();
         constraint.possible_matches_complete = false;
+        constraint.prepare_runtime_mask_vocabulary();
 
         let tokenizer_state = constraint.tokenizer.initial_state();
         let disallowed = TerminalsDisallowed::new().with_insert(tokenizer_state, terminal_a);
@@ -4176,7 +4194,9 @@ impl Constraint {
         let mut known = vec![0u32; len];
         let mut empty = vec![0u32; len];
         let mut special_ids = vec![0u32; len];
+        let mut max_byte_len = 0;
         for (id, bytes) in self.token_bytes_iter() {
+            max_byte_len = max_byte_len.max(bytes.len());
             set_original_mask_bit(&mut known, id);
             if bytes.is_empty() { set_original_mask_bit(&mut empty, id); }
         }
@@ -4227,7 +4247,8 @@ impl Constraint {
         let data = Arc::make_mut(&mut self.data);
         data.cached_mask_bit_len.take();
         data.token_mask_domain = Arc::new(TokenMaskDomain {
-            max_id, known: known.into_boxed_slice(), empty: empty.into_boxed_slice(),
+            max_id, max_byte_len, legacy_exclusion_rows: std::sync::OnceLock::new(),
+            known: known.into_boxed_slice(), empty: empty.into_boxed_slice(),
             special_ids: special_ids.into_boxed_slice(), special,
             placeholder: placeholder.into_iter().collect(), bounded_vocab,
         });
@@ -8497,10 +8518,8 @@ impl ConstraintState {
                     if !super::commit::parser_may_advance_on(&self.constraint, gss, terminal) {
                         continue;
                     }
-                    self.constraint.visit_possible_match_original_tokens(
-                        tokenizer_state,
-                        terminal,
-                        |token| set_original_mask_bit(buf, token),
+                    self.constraint.or_possible_match_original_words(
+                        tokenizer_state, terminal, buf,
                     );
                 }
             }
@@ -8513,8 +8532,8 @@ impl ConstraintState {
                 if !super::commit::parser_may_advance_on(&self.constraint, gss, *terminal) {
                     continue;
                 }
-                for &token in tokens.iter() {
-                    set_original_mask_bit(buf, token);
+                for &(word, bits) in tokens.iter() {
+                    if let Some(slot) = buf.get_mut(word) { *slot |= bits; }
                 }
                 if !use_fusions {
                     continue;
@@ -8537,15 +8556,10 @@ impl ConstraintState {
                 // the global union mask: another residual tokenizer branch may
                 // admit the same suffix token for unrelated reasons.
                 self.static_mask_for_reset_branch(gss, suffix_mask);
-                for &(fused, suffix) in fusions.iter() {
-                    if original_mask_contains(suffix_mask, suffix) {
-                        set_original_mask_bit(
-                            candidate_mask
-                                .as_deref_mut()
-                                .expect("fusion candidate mask was requested"),
-                            fused,
-                        );
-                    }
+                let candidates = candidate_mask.as_deref_mut()
+                    .expect("fusion candidate mask was requested");
+                for row in fusions.iter() {
+                    row.or_into(suffix_mask, candidates);
                 }
             }
         }

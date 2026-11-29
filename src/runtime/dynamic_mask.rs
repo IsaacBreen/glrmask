@@ -6810,9 +6810,7 @@ fn try_full_walk_mask_with_table<
                 buf[copy_len..].fill(0);
             }
             for child in deferred_dead_subtrees {
-                for &token_id in vocab.subtree_original_tokens_for(trie, child) {
-                    clear_mask_bit_known_in_range(buf, token_id);
-                }
+                clear_subtree_words(vocab, trie, child, buf);
             }
             for marker in deferred_rejected_markers {
                 clear_dynamic_token_marker(vocab, marker, buf);
@@ -6904,9 +6902,7 @@ fn full_walk_skip_dead_subtree_generic<'a>(
     let op_index = walk_ops.len() - remaining_ops.as_slice().len() - 1;
     let (child, subtree_end_op) = trie.full_walk_dead_subtree(op_index);
     let tokens = vocab.subtree_original_tokens_for(trie, child);
-    for &token_id in tokens {
-        clear_mask_bit_known_in_range(buf, token_id);
-    }
+    clear_subtree_words(vocab, trie, child, buf);
     let root_token_offset = usize::from(trie.node(0).token_id.is_some());
     let token_end = trie
         .subtree_token_index_range(child)
@@ -7000,11 +6996,11 @@ fn set_mask_bit_known_in_range(buf: &mut [u32], token_id: u32) {
 }
 
 #[inline(always)]
-fn clear_mask_bit_known_in_range(buf: &mut [u32], token_id: u32) {
-    let word = token_id as usize / 32;
-    let bit = token_id % 32;
-    debug_assert!(word < buf.len());
-    unsafe { *buf.get_unchecked_mut(word) &= !(1u32 << bit); }
+fn clear_subtree_words(vocab: &DynamicMaskVocab, trie: &DynamicMaskTrie, node: u32, buf: &mut [u32]) {
+    vocab.for_each_subtree_word(trie, node, |word, bits| {
+        debug_assert!(word < buf.len());
+        if let Some(slot) = buf.get_mut(word) { *slot &= !bits; }
+    });
 }
 
 
@@ -7960,16 +7956,12 @@ impl<'a> DynamicNfaScanCache<'a> {
 
 }
 
-fn for_each_token_matching_terminal_from_state(
+fn for_each_matching_terminal_subtree(
     constraint: &Constraint,
     start_state: u32,
     terminal: TerminalID,
-    mut visit_token: impl FnMut(u32),
+    mut visit: impl FnMut(&DynamicMaskVocab, &DynamicMaskTrie, u32),
 ) -> Result<(), String> {
-    if constraint.visit_possible_match_original_tokens(start_state, terminal, &mut visit_token) {
-        return Ok(());
-    }
-
     let vocab = constraint.dynamic_mask_vocab_for_runtime();
     let trie = vocab.trie.as_ref();
     let mut scan_cache = DynamicNfaScanCache::new(constraint, None);
@@ -8000,19 +7992,46 @@ fn for_each_token_matching_terminal_from_state(
             }
 
             if matched {
-                for &canonical_token in trie.subtree_tokens(edge.child) {
-                    if let Some(token_ids) = vocab.token_ids(canonical_token) {
-                        for &token_id in token_ids {
-                            visit_token(token_id);
-                        }
-                    }
-                }
+                visit(vocab, trie, edge.child);
             } else if alive {
                 work.push((edge.child, config));
             }
         }
     }
 
+    Ok(())
+}
+
+/// The complete relation and the exact lexical walk share word-valued output.
+fn or_matching_terminal_words(
+    constraint: &Constraint, start_state: u32, terminal: TerminalID, buf: &mut [u32],
+) -> Result<(), String> {
+    if constraint.or_possible_match_original_words(start_state, terminal, buf) {
+        return Ok(());
+    }
+    for_each_matching_terminal_subtree(constraint, start_state, terminal, |vocab, trie, node| {
+        vocab.for_each_subtree_word(trie, node, |word, bits| {
+            if let Some(slot) = buf.get_mut(word) { *slot |= bits; }
+        });
+    })
+}
+
+#[cfg(test)]
+fn for_each_token_matching_terminal_from_state(
+    constraint: &Constraint,
+    start_state: u32,
+    terminal: TerminalID,
+    mut visit_token: impl FnMut(u32),
+) -> Result<(), String> {
+    let mut words = vec![0u32; constraint.body_mask_len()];
+    or_matching_terminal_words(constraint, start_state, terminal, &mut words)?;
+    for (word, mut bits) in words.into_iter().enumerate() {
+        while bits != 0 {
+            let bit = bits.trailing_zeros();
+            bits &= bits - 1;
+            visit_token(word as u32 * 32 + bit);
+        }
+    }
     Ok(())
 }
 
@@ -8360,13 +8379,9 @@ fn flat16_mask_vocab_terminal_matches(
                 if !originals.is_empty() {
                     any_match = true;
                     if let Some(words) = blocked_words.as_deref_mut() {
-                        for &token_id in originals {
-                            let word = token_id as usize / 32;
-                            let bit = token_id % 32;
-                            if let Some(slot) = words.get_mut(word) {
-                                *slot |= 1u32 << bit;
-                            }
-                        }
+                        vocab.for_each_subtree_word(trie, edge.child, |word, bits| {
+                            if let Some(slot) = words.get_mut(word) { *slot |= bits; }
+                        });
                     } else {
                         return Some(true);
                     }
@@ -8388,18 +8403,14 @@ pub(crate) fn or_blocked_internal_tokens_for_exclusions(
 ) -> Result<(), String> {
     for (&lexer_state, terminals) in exclusions.iter() {
         for &terminal in terminals.iter() {
-            for_each_token_matching_terminal_from_state(
-                constraint,
-                lexer_state,
-                terminal,
-                |token_id| {
-                    if let Some(internal_token) =
-                        constraint.final_internal_token_for_original(token_id)
-                    {
-                        let word = internal_token as usize / 64;
-                        let bit = internal_token % 64;
-                        if let Some(slot) = dense.get_mut(word) {
-                            *slot |= 1u64 << bit;
+            let rows = constraint.token_mask_domain.legacy_exclusion_rows.get()
+                .expect("legacy exclusion projection must be published before serving");
+            for_each_matching_terminal_subtree(
+                constraint, lexer_state, terminal,
+                |_, trie, node| {
+                    for &canonical in trie.subtree_tokens(node) {
+                        for &(word, bits) in rows[canonical as usize].iter() {
+                            if let Some(slot) = dense.get_mut(word) { *slot |= bits; }
                         }
                     }
                 },
@@ -8527,18 +8538,7 @@ impl InitialPruneGuard {
             {
                 continue;
             }
-            for_each_token_matching_terminal_from_state(
-                constraint,
-                source_state,
-                terminal,
-                |token_id| {
-                    let word = token_id as usize / 32;
-                    let bit = token_id % 32;
-                    if let Some(slot) = blocked.get_mut(word) {
-                        *slot |= 1u32 << bit;
-                    }
-                },
-            )?;
+            or_matching_terminal_words(constraint, source_state, terminal, &mut blocked)?;
         }
         if crate::env::var_os("GLRMASK_PROFILE_DYNAMIC_MASK").is_some() {
             eprintln!(

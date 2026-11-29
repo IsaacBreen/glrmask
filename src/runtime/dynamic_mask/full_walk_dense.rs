@@ -4659,9 +4659,7 @@ fn full_walk_skip_lexically_dead_subtree<'a>(
     let cleared = if clear_dead_tokens || record_deferred {
         let tokens = vocab.subtree_original_tokens_for(trie, child);
         if clear_dead_tokens {
-            for &token_id in tokens {
-                clear_mask_bit_known_in_range(buf, token_id);
-            }
+            clear_subtree_words(vocab, trie, child, buf);
         }
         tokens.len()
     } else {
@@ -5413,9 +5411,7 @@ fn dense_hot_skip_dead_subtree<'a, const POSITIVE: bool, const OBSERVE_DENSITY: 
             .saturating_add(vocab.subtree_original_tokens_for(trie, child).len());
     }
     if !POSITIVE {
-        for &token_id in vocab.subtree_original_tokens_for(trie, child) {
-            clear_mask_bit_known_in_range(buf, token_id);
-        }
+        clear_subtree_words(vocab, trie, child, buf);
     }
     let root_token_offset = usize::from(trie.node(0).token_id.is_some());
     *token_marker_index = trie
@@ -8503,9 +8499,7 @@ fn try_full_walk_mask_with_table_from_initial_in_output_scope<
                 buf[copy_len..].fill(0);
             }
             for child in deferred_dead_subtrees {
-                for &token_id in vocab.subtree_original_tokens_for(trie, child) {
-                    clear_mask_bit_known_in_range(buf, token_id);
-                }
+                clear_subtree_words(vocab, trie, child, buf);
             }
             for marker in deferred_rejected_markers {
                 clear_dynamic_token_marker(vocab, marker, buf);

@@ -6472,6 +6472,31 @@ impl DynamicMaskVocab {
     }
 
 
+    /// Emit precomputed word rows for a lexical subtree. Candidate tries
+    /// carry coalesced rows; ordinary/slice tries reuse canonical word rows.
+    /// This is output projection, not a vocabulary membership test.
+    #[inline]
+    pub(crate) fn for_each_subtree_word(
+        &self,
+        trie: &DynamicMaskTrie,
+        node: u32,
+        mut visit: impl FnMut(usize, u32),
+    ) {
+        if let Some(index) = self.candidate_subtree_words.as_ref()
+            && std::ptr::eq(trie, self.trie.as_ref()) {
+            let node = node as usize;
+            for &(word, bits) in &index.1[index.0[node]..index.0[node + 1]] {
+                visit(word as usize, bits);
+            }
+            return;
+        }
+        for &canonical in trie.subtree_tokens(node) {
+            for &(word, bits) in self.token_word_masks(canonical) {
+                visit(word as usize, bits);
+            }
+        }
+    }
+
     fn flatten_subtree_original_tokens(
         trie: &DynamicMaskTrie,
         canonical_offsets: &[u32],
@@ -10530,11 +10555,52 @@ impl std::ops::DerefMut for Constraint {
     }
 }
 
+/// One precompiled nibble-to-output-word row of the scoped-ignore fusion
+/// relation. A runtime query never enumerates fused/suffix token pairs.
+#[derive(Debug, Clone)]
+pub(crate) struct FusionWordRow {
+    source_word: usize,
+    shift: u32,
+    target_word: usize,
+    outputs: [u32; 16],
+}
+
+impl FusionWordRow {
+    pub(crate) fn compile(pairs: &[(u32, u32)]) -> Box<[Self]> {
+        let mut rows = BTreeMap::<(usize, u32, usize), [u32; 16]>::new();
+        for &(fused, suffix) in pairs {
+            let source_word = suffix as usize / 32;
+            let shift = (suffix % 32) & !3;
+            let target_word = fused as usize / 32;
+            let source_bit = 1usize << (suffix % 4);
+            let target_bit = 1u32 << (fused % 32);
+            let table = rows.entry((source_word, shift, target_word)).or_default();
+            for (nibble, output) in table.iter_mut().enumerate() {
+                if nibble & source_bit != 0 { *output |= target_bit; }
+            }
+        }
+        rows.into_iter().map(|((source_word, shift, target_word), outputs)|
+            Self { source_word, shift, target_word, outputs }
+        ).collect::<Vec<_>>().into_boxed_slice()
+    }
+
+    pub(crate) fn or_into(&self, input: &[u32], output: &mut [u32]) {
+        if let (Some(&source), Some(target)) = (
+            input.get(self.source_word), output.get_mut(self.target_word),
+        ) {
+            let nibble = ((source >> self.shift) & 15) as usize;
+            *target |= self.outputs[nibble];
+        }
+    }
+}
+
 /// Eager, immutable original-token coordinates. Sparse output rows contain
 /// one entry per occupied word, never one entry per original token.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct TokenMaskDomain {
     pub(crate) max_id: Option<u32>,
+    pub(crate) max_byte_len: usize,
+    pub(crate) legacy_exclusion_rows: OnceLock<Vec<Box<[(usize, u64)]>>>,
     pub(crate) known: Box<[u32]>,
     pub(crate) empty: Box<[u32]>,
     pub(crate) special_ids: Box<[u32]>,
@@ -10591,13 +10657,13 @@ pub struct ConstraintData {
     /// not serialized; it is cheap to rebuild from the retained terminal
     /// expression and vocabulary and therefore does not change artifact wire
     /// compatibility.
-    pub(crate) scoped_ignore_only_tokens: Vec<(TerminalID, Box<[u32]>)>,
+    pub(crate) scoped_ignore_only_tokens: Vec<(TerminalID, Box<[(usize, u32)]>)>,
     /// Exact byte-token fusions `(fused, suffix)` grouped by scoped Skip. The
     /// fused token begins with one or more complete instances of the Skip
     /// language and the remaining bytes equal `suffix` exactly. If `suffix`
     /// is admitted by the ordinary static mask, `fused` is therefore admitted
     /// as well. Runtime-only for the same wire-compatibility reason as above.
-    pub(crate) scoped_ignore_prefix_fusions: Vec<(TerminalID, Box<[(u32, u32)]>)>,
+    pub(crate) scoped_ignore_prefix_fusions: Vec<(TerminalID, Box<[FusionWordRow]>)>,
     pub(crate) parser_dwa: DWA,
     /// Current-format loaded constraints retain the immutable parser DWA in
     /// its compact canonical pools instead of reconstructing RangeSet/Weight
@@ -10653,9 +10719,8 @@ pub struct ConstraintData {
 
     /// Runtime-only vocabulary data for direct dynamic masking.
     pub(crate) dynamic_mask_vocab: DynamicMaskVocab,
-    /// Lazily materialized static-mode fallback vocabulary. Ordinary static
-    /// masking never touches this; it is initialized only if an empty
-    /// possible-matches table encounters a token-start exclusion.
+    /// Eagerly prepared fallback vocabulary for legacy exclusion and exact
+    /// dynamic walkers. Published before serving, not on the first query.
     pub(crate) prepared_fallback_mask_vocab: OnceLock<DynamicMaskVocab>,
     /// Original IDs with an empty byte spelling. Derived at compile/load,
     /// never by constructing the full vocabulary trie on a mask call. Shared
@@ -10975,14 +11040,14 @@ pub(crate) struct ConstraintSerde {
     /// expression and vocabulary and therefore does not change artifact wire
     /// compatibility.
     #[serde(skip, default)]
-    pub(crate) scoped_ignore_only_tokens: Vec<(TerminalID, Box<[u32]>)>,
+    pub(crate) scoped_ignore_only_tokens: Vec<(TerminalID, Box<[(usize, u32)]>)>,
     /// Exact byte-token fusions `(fused, suffix)` grouped by scoped Skip. The
     /// fused token begins with one or more complete instances of the Skip
     /// language and the remaining bytes equal `suffix` exactly. If `suffix`
     /// is admitted by the ordinary static mask, `fused` is therefore admitted
     /// as well. Runtime-only for the same wire-compatibility reason as above.
     #[serde(skip, default)]
-    pub(crate) scoped_ignore_prefix_fusions: Vec<(TerminalID, Box<[(u32, u32)]>)>,
+    pub(crate) scoped_ignore_prefix_fusions: Vec<(TerminalID, Box<[FusionWordRow]>)>,
     pub(crate) parser_dwa: DWA,
     /// Current-format loaded constraints retain the immutable parser DWA in
     /// its compact canonical pools instead of reconstructing RangeSet/Weight

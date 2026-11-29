@@ -2261,10 +2261,7 @@ impl Constraint {
 
     #[inline]
     pub(crate) fn max_token_byte_len(&self) -> usize {
-        self.packed_token_bytes.as_ref().map_or_else(
-            || self.token_bytes.values().map(Vec::len).max().unwrap_or(0),
-            |packed| packed.iter().map(|(_, bytes)| bytes.len()).max().unwrap_or(0),
-        )
+        self.token_mask_domain.max_byte_len
     }
 
     pub(crate) fn token_bytes_iter(&self) -> Box<dyn Iterator<Item = (u32, &[u8])> + '_> {
@@ -4102,9 +4099,10 @@ impl Constraint {
         let needs_runtime_projection = self.tokenizer.has_any_virtual_runtime()
             && self.dynamic_mask_vocab.mask_projection_tokenizer().is_none();
         if self.dynamic_mask_vocab.is_initialized() && !needs_runtime_projection {
+            self.prepare_legacy_exclusion_rows(&self.dynamic_mask_vocab);
             return;
         }
-        self.prepared_fallback_mask_vocab.get_or_init(|| {
+        let vocab = self.prepared_fallback_mask_vocab.get_or_init(|| {
             let profile_runtime_mask = crate::env::var_os("GLRMASK_PROFILE_DYNAMIC_MASK").is_some();
             let total_started = profile_runtime_mask.then(glrmask_invariant::Instant::now);
             let mut vocab = self.dynamic_mask_vocab.clone();
@@ -4154,6 +4152,30 @@ impl Constraint {
                 );
             }
             vocab
+        });
+        self.prepare_legacy_exclusion_rows(vocab);
+    }
+
+    /// Only historical incomplete-PM static artifacts can enter this
+    /// exclusion walk. Compile its alias-to-class projection once, so the
+    /// walk emits internal words instead of looking up each original ID.
+    fn prepare_legacy_exclusion_rows(&self, vocab: &DynamicMaskVocab) {
+        if self.possible_matches_complete || self.uses_dynamic_runtime() {
+            return;
+        }
+        self.token_mask_domain.legacy_exclusion_rows.get_or_init(|| {
+            (0..vocab.canonical_token_count()).map(|canonical| {
+                let mut words = BTreeMap::<usize, u64>::new();
+                if let Some(ids) = vocab.token_ids(canonical as u32) {
+                    for &id in ids {
+                        if let Some(internal) = self.final_internal_token_for_original(id) {
+                            *words.entry(internal as usize / 64).or_default() |=
+                                1u64 << (internal % 64);
+                        }
+                    }
+                }
+                words.into_iter().collect::<Vec<_>>().into_boxed_slice()
+            }).collect()
         });
     }
 
@@ -9846,8 +9868,16 @@ impl Constraint {
             return;
         }
         let (tokens, fusions) = self.compute_scoped_ignore_runtime_tokens();
-        self.scoped_ignore_only_tokens = tokens;
-        self.scoped_ignore_prefix_fusions = fusions;
+        self.scoped_ignore_only_tokens = tokens.into_iter().map(|(terminal, ids)| {
+            let mut words = BTreeMap::<usize, u32>::new();
+            for id in ids.iter().copied() {
+                *words.entry(id as usize / 32).or_default() |= 1u32 << (id % 32);
+            }
+            (terminal, words.into_iter().collect::<Vec<_>>().into_boxed_slice())
+        }).collect();
+        self.scoped_ignore_prefix_fusions = fusions.into_iter().map(|(terminal, pairs)|
+            (terminal, super::artifact::FusionWordRow::compile(&pairs))
+        ).collect();
     }
 
     /// Build the expensive caches whose source of truth is the final parser
@@ -9939,7 +9969,7 @@ impl Constraint {
             .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
         if profile && !self.scoped_ignore_only_tokens.is_empty() {
             eprintln!(
-                "[glrmask/profile][scoped_ignore_only_tokens] terminals={} tokens={} fusions={} ms={:.3}",
+                "[glrmask/profile][scoped_ignore_only_tokens] terminals={} words={} fusion_rows={} ms={:.3}",
                 self.scoped_ignore_only_tokens.len(),
                 self.scoped_ignore_only_tokens
                     .iter()
@@ -12524,7 +12554,7 @@ impl Constraint {
         Self::dense_words_from_internal_set_with_words(internal_tokens, self.internal_token_dense_words)
     }
 
-    fn fill_dense_words_from_runtime_token_set(
+    pub(crate) fn fill_dense_words_from_runtime_token_set(
         words: &mut [u64],
         internal_tokens: RuntimeTokenSetRef<'_>,
     ) {
