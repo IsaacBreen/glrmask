@@ -3543,6 +3543,8 @@ pub(crate) struct DynamicMaskSliceTrie {
     full_walk_token_markers: Arc<Vec<u64>>,
     subtree_original_token_offsets: Arc<Vec<u32>>,
     subtree_original_tokens: Arc<Vec<u32>>,
+    #[serde(skip, default)]
+    subtree_word_rows: Arc<(Vec<usize>, Vec<(u32, u32)>)>,
     slice_original_token_words: Arc<Vec<u32>>,
     /// Conservative byte family containing every byte of every current-vocab
     /// token in this slice. Proving this whole family parser-transparent through
@@ -3640,8 +3642,8 @@ pub(crate) struct DynamicMaskVocab {
     full_walk_token_markers: Arc<Vec<u64>>,
     subtree_original_token_offsets: Arc<Vec<u32>>,
     subtree_original_tokens: Arc<Vec<u32>>,
-    /// Eager word rows for the fixed candidate trie. No ID-wise subset probe.
-    candidate_subtree_words: Option<Arc<(Vec<usize>, Vec<(u32, u32)>)>>,
+    /// Coalesced output rows for every lexical subtree.
+    subtree_word_rows: Option<Arc<(Vec<usize>, Vec<(u32, u32)>)>>,
     all_original_token_words: Arc<Vec<u32>>,
     llg_slice_leftovers: Arc<Vec<Arc<DynamicMaskSliceTrie>>>,
     /// Cumulative admitted-token bitsets for the dynamic-radius master trie.
@@ -4071,6 +4073,9 @@ impl DynamicMaskVocab {
                 build_all_words(),
             )
         };
+        let subtree_word_rows = Self::build_subtree_word_rows(
+            &trie, &subtree_original_token_offsets, &subtree_original_tokens,
+        );
         Self {
             trie,
             token_aliases,
@@ -4082,7 +4087,7 @@ impl DynamicMaskVocab {
             full_walk_token_markers,
             subtree_original_token_offsets,
             subtree_original_tokens,
-            candidate_subtree_words: None,
+            subtree_word_rows: Some(subtree_word_rows),
             all_original_token_words,
             llg_slice_leftovers: Arc::new(Vec::new()),
             llg_master_admitted_words: Arc::new(Vec::new()),
@@ -4179,7 +4184,7 @@ impl DynamicMaskVocab {
                 &self.subtree_original_token_offsets,
             ),
             subtree_original_tokens: Arc::clone(&self.subtree_original_tokens),
-            candidate_subtree_words: self.candidate_subtree_words.clone(),
+            subtree_word_rows: self.subtree_word_rows.clone(),
             all_original_token_words: Arc::clone(&self.all_original_token_words),
             llg_slice_leftovers: Arc::clone(&self.llg_slice_leftovers),
             llg_master_admitted_words: Arc::clone(&self.llg_master_admitted_words),
@@ -4249,7 +4254,7 @@ impl DynamicMaskVocab {
             full_walk_token_markers: Arc::new(Vec::new()),
             subtree_original_token_offsets: Arc::new(vec![0]),
             subtree_original_tokens: Arc::new(Vec::new()),
-            candidate_subtree_words: None,
+            subtree_word_rows: None,
             all_original_token_words: Arc::new(Vec::new()),
             llg_slice_leftovers: Arc::new(Vec::new()),
             llg_master_admitted_words: Arc::new(Vec::new()),
@@ -4375,6 +4380,9 @@ impl DynamicMaskVocab {
             );
         let all_original_token_words =
             Self::build_all_original_token_words(&subtree_original_tokens);
+        let subtree_word_rows = Self::build_subtree_word_rows(
+            &trie, &subtree_original_token_offsets, &subtree_original_tokens,
+        );
         Self {
             trie,
             token_aliases,
@@ -4386,7 +4394,7 @@ impl DynamicMaskVocab {
             full_walk_token_markers,
             subtree_original_token_offsets,
             subtree_original_tokens,
-            candidate_subtree_words: None,
+            subtree_word_rows: Some(subtree_word_rows),
             all_original_token_words,
             llg_slice_leftovers: Arc::new(Vec::new()),
             llg_master_admitted_words: fused_master_admission
@@ -4474,6 +4482,9 @@ impl DynamicMaskVocab {
             );
         self.all_original_token_words =
             Self::build_all_original_token_words(&self.subtree_original_tokens);
+        self.subtree_word_rows = Some(Self::build_subtree_word_rows(
+            &self.trie, &self.subtree_original_token_offsets, &self.subtree_original_tokens,
+        ));
         self.initialized = true;
         true
     }
@@ -4797,6 +4808,9 @@ impl DynamicMaskVocab {
                     &self.canonical_original_token_offsets,
                     &self.canonical_original_tokens,
                 );
+            let subtree_word_rows = Self::build_subtree_word_rows(
+                &trie, &subtree_original_token_offsets, &subtree_original_tokens,
+            );
             built.push(Arc::new(DynamicMaskSliceTrie {
                 cache_id,
                 dfa,
@@ -4804,6 +4818,7 @@ impl DynamicMaskVocab {
                 full_walk_token_markers,
                 subtree_original_token_offsets,
                 subtree_original_tokens,
+                subtree_word_rows,
                 slice_original_token_words,
                 slice_token_bytes,
                 slice_max_token_byte_len,
@@ -6472,28 +6487,21 @@ impl DynamicMaskVocab {
     }
 
 
-    /// Emit precomputed word rows for a lexical subtree. Candidate tries
-    /// carry coalesced rows; ordinary/slice tries reuse canonical word rows.
-    /// This is output projection, not a vocabulary membership test.
+    /// Replay coalesced lexical-subtree output words.
     #[inline]
     pub(crate) fn for_each_subtree_word(
-        &self,
-        trie: &DynamicMaskTrie,
-        node: u32,
-        mut visit: impl FnMut(usize, u32),
+        &self, trie: &DynamicMaskTrie, node: u32, mut visit: impl FnMut(usize, u32),
     ) {
-        if let Some(index) = self.candidate_subtree_words.as_ref()
-            && std::ptr::eq(trie, self.trie.as_ref()) {
-            let node = node as usize;
-            for &(word, bits) in &index.1[index.0[node]..index.0[node + 1]] {
-                visit(word as usize, bits);
-            }
-            return;
-        }
-        for &canonical in trie.subtree_tokens(node) {
-            for &(word, bits) in self.token_word_masks(canonical) {
-                visit(word as usize, bits);
-            }
+        let index = if std::ptr::eq(trie, self.trie.as_ref()) {
+            self.subtree_word_rows.as_ref().expect("runtime vocabulary must have subtree words")
+        } else {
+            &self.llg_slice_leftovers.iter()
+                .find(|slice| std::ptr::eq(trie, slice.trie()))
+                .expect("unknown runtime vocabulary trie").subtree_word_rows
+        };
+        let node = node as usize;
+        for &(word, bits) in &index.1[index.0[node]..index.0[node + 1]] {
+            visit(word as usize, bits);
         }
     }
 
@@ -6580,19 +6588,19 @@ impl DynamicMaskVocab {
         &self.subtree_original_tokens[start..end]
     }
 
-    pub(crate) fn prepare_candidate_subtree_words(&mut self) -> Result<(), String> {
-        let mut offsets = Vec::new();
+    fn build_subtree_word_rows(
+        trie: &DynamicMaskTrie, original_offsets: &[u32], originals: &[u32],
+    ) -> Arc<(Vec<usize>, Vec<(u32, u32)>)> {
+        let mut offsets = Vec::with_capacity(trie.node_count() + 1);
         let mut entries = Vec::<(u32, u32)>::new();
         let mut scratch = Vec::<u32>::new();
-        offsets.try_reserve_exact(self.trie.node_count() + 1)
-            .map_err(|_| "candidate subtree word index exceeds available memory")?;
         offsets.push(0);
-        for node in 0..self.trie.node_count() {
-            let originals = self.subtree_original_tokens(node as u32);
+        for node in 0..trie.node_count() {
+            let range = trie.subtree_token_index_range(node as u32);
+            let start = original_offsets[range.start] as usize;
+            let end = original_offsets[range.end] as usize;
             scratch.clear();
-            scratch.try_reserve(originals.len())
-                .map_err(|_| "candidate subtree word scratch exceeds available memory")?;
-            scratch.extend_from_slice(originals);
+            scratch.extend_from_slice(&originals[start..end]);
             scratch.sort_unstable();
             let start = entries.len();
             for &id in &scratch {
@@ -6601,22 +6609,19 @@ impl DynamicMaskVocab {
                 if entries.len() > start && entries.last().unwrap().0 == word {
                     entries.last_mut().unwrap().1 |= bits;
                 } else {
-                    entries.try_reserve(1)
-                        .map_err(|_| "candidate subtree word rows exceed available memory")?;
                     entries.push((word, bits));
                 }
             }
             offsets.push(entries.len());
         }
-        self.candidate_subtree_words = Some(Arc::new((offsets, entries)));
-        Ok(())
+        Arc::new((offsets, entries))
     }
 
     #[inline]
     pub(crate) fn candidate_subtree_fully_admitted(&self, trie: &DynamicMaskTrie, node: u32, already: &[u32]) -> bool {
         // Only prepared candidate walks use this proof. If another walk has
         // no word index, skip the optional pruning, never probe original IDs.
-        let Some(index) = &self.candidate_subtree_words else { return false; };
+        let Some(index) = &self.subtree_word_rows else { return false; };
         if !std::ptr::eq(trie, self.trie.as_ref()) { return false; }
         let node = node as usize;
         index.1[index.0[node]..index.0[node + 1]].iter().all(|&(word, bits)|
@@ -8509,7 +8514,14 @@ impl DynamicMaskVocab {
                 full_vocab_template.expect("external acceleration template checked above"),
             );
         } else {
-            result.llg_slice_leftovers = Arc::new(llg_slice_leftovers);
+            result.llg_slice_leftovers = Arc::new(llg_slice_leftovers.into_iter().map(|mut slice| {
+                let slice_mut = Arc::make_mut(&mut slice);
+                slice_mut.subtree_word_rows = Self::build_subtree_word_rows(
+                    &slice_mut.trie, &slice_mut.subtree_original_token_offsets,
+                    &slice_mut.subtree_original_tokens,
+                );
+                slice
+            }).collect());
             if result.llg_master_admitted_words.is_empty() {
                 result.rebuild_llg_master_admitted_words_from_master_trie();
             } else {
@@ -8788,7 +8800,7 @@ impl Default for DynamicMaskVocab {
             full_walk_token_markers: Arc::new(Vec::new()),
             subtree_original_token_offsets: Arc::new(vec![0]),
             subtree_original_tokens: Arc::new(Vec::new()),
-            candidate_subtree_words: None,
+            subtree_word_rows: None,
             all_original_token_words: Arc::new(Vec::new()),
             llg_slice_leftovers: Arc::new(Vec::new()),
             llg_master_admitted_words: Arc::new(Vec::new()),
@@ -10282,6 +10294,54 @@ pub(crate) struct BoundaryTerminalNwa {
     pub(crate) topological_order: Vec<u32>,
 }
 
+/// Four-class patterns projected to coalesced original-ID words.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct GroupedWordProjection {
+    class_count: usize,
+    offsets: Vec<usize>,
+    rows: Vec<(usize, [u32; 16])>,
+}
+
+impl GroupedWordProjection {
+    pub(crate) fn new(class_count: usize, mut visit: impl FnMut(usize, &mut dyn FnMut(usize, u32))) -> Self {
+        let mut offsets = vec![0];
+        let mut rows = Vec::new();
+        for first in (0..class_count).step_by(4) {
+            let mut group = BTreeMap::<usize, [u32; 16]>::new();
+            for lane in 0..4.min(class_count - first) {
+                visit(first + lane, &mut |word, bits| {
+                    let patterns = group.entry(word).or_default();
+                    for pattern in 1..16 {
+                        if pattern & (1 << lane) != 0 {
+                            patterns[pattern] |= bits;
+                        }
+                    }
+                });
+            }
+            rows.extend(group);
+            offsets.push(rows.len());
+        }
+        Self { class_count, offsets, rows }
+    }
+
+    pub(crate) fn class_count(&self) -> usize { self.class_count }
+
+    pub(crate) fn for_each_word(&self, word: usize, bits: u64, mut visit: impl FnMut(usize, u32)) -> usize {
+        let mut count = 0;
+        for lane in 0..16 {
+            let pattern = ((bits >> (lane * 4)) & 15) as usize;
+            if pattern == 0 { continue; }
+            let index = word * 16 + lane;
+            let Some(bounds) = self.offsets.get(index..index + 2) else { continue; };
+            for (target, patterns) in &self.rows[bounds[0]..bounds[1]] {
+                let selected = patterns[pattern];
+                if selected != 0 { visit(*target, selected); count += 1; }
+            }
+        }
+        count
+    }
+}
+
 /// Compile-time projection from a boundary's internal token classes to
 /// original ID words. Runtime selects class rows, then intersects whole words.
 #[derive(Debug, Clone, Default)]
@@ -10290,6 +10350,7 @@ pub(crate) struct BoundaryOriginalWordRows {
     words: Vec<(usize, u32)>,
     group_offsets: Vec<usize>,
     group_words: Vec<(usize, u32)>,
+    partial: GroupedWordProjection,
 }
 
 impl BoundaryOriginalWordRows {
@@ -10333,7 +10394,17 @@ impl BoundaryOriginalWordRows {
             group_words.extend(group);
             group_offsets.push(group_words.len());
         }
-        Self { offsets, words, group_offsets, group_words }
+        let partial = GroupedWordProjection::new(rows.len(), |internal, visit| {
+            for &(word, bits) in &words[offsets[internal]..offsets[internal + 1]] {
+                visit(word, bits);
+            }
+        });
+        Self { offsets, words, group_offsets, group_words, partial }
+    }
+
+    pub(crate) fn has_class_count(&self, count: usize) -> bool {
+        self.offsets.len() == count.saturating_add(1)
+            && self.partial.class_count() == count
     }
 
     pub(crate) fn words_for(&self, internal: usize) -> Option<&[(usize, u32)]> {
@@ -10362,7 +10433,7 @@ impl BoundaryOriginalWordRows {
         true
     }
 
-    fn or_class_word(&self, word: usize, mut bits: u64, allowed: &[u32], output: &mut [u32]) -> bool {
+    fn or_class_word(&self, word: usize, bits: u64, allowed: &[u32], output: &mut [u32]) -> bool {
         if bits == 0 { return true; }
         let count = self.offsets.len().saturating_sub(1);
         let remaining = count.saturating_sub(word * 64).min(64);
@@ -10372,11 +10443,11 @@ impl BoundaryOriginalWordRows {
             let Some(bounds) = self.group_offsets.get(word..word + 2) else { return false; };
             Self::or_words(&self.group_words[bounds[0]..bounds[1]], allowed, output);
         } else {
-            while bits != 0 {
-                let internal = word * 64 + bits.trailing_zeros() as usize;
-                bits &= bits - 1;
-                if !self.or_row(internal, allowed, output) { return false; }
-            }
+            self.partial.for_each_word(word, bits, |target, value| {
+                if let (Some(dst), Some(&eligible)) = (output.get_mut(target), allowed.get(target)) {
+                    *dst |= value & eligible;
+                }
+            });
         }
         true
     }
@@ -10613,45 +10684,6 @@ impl std::ops::DerefMut for Constraint {
     }
 }
 
-/// One precompiled nibble-to-output-word row of the scoped-ignore fusion
-/// relation. A runtime query never enumerates fused/suffix token pairs.
-#[derive(Debug, Clone)]
-pub(crate) struct FusionWordRow {
-    source_word: usize,
-    shift: u32,
-    target_word: usize,
-    outputs: [u32; 16],
-}
-
-impl FusionWordRow {
-    pub(crate) fn compile(pairs: &[(u32, u32)]) -> Box<[Self]> {
-        let mut rows = BTreeMap::<(usize, u32, usize), [u32; 16]>::new();
-        for &(fused, suffix) in pairs {
-            let source_word = suffix as usize / 32;
-            let shift = (suffix % 32) & !3;
-            let target_word = fused as usize / 32;
-            let source_bit = 1usize << (suffix % 4);
-            let target_bit = 1u32 << (fused % 32);
-            let table = rows.entry((source_word, shift, target_word)).or_default();
-            for (nibble, output) in table.iter_mut().enumerate() {
-                if nibble & source_bit != 0 { *output |= target_bit; }
-            }
-        }
-        rows.into_iter().map(|((source_word, shift, target_word), outputs)|
-            Self { source_word, shift, target_word, outputs }
-        ).collect::<Vec<_>>().into_boxed_slice()
-    }
-
-    pub(crate) fn or_into(&self, input: &[u32], output: &mut [u32]) {
-        if let (Some(&source), Some(target)) = (
-            input.get(self.source_word), output.get_mut(self.target_word),
-        ) {
-            let nibble = ((source >> self.shift) & 15) as usize;
-            *target |= self.outputs[nibble];
-        }
-    }
-}
-
 /// Eager, immutable original-token coordinates. Sparse output rows contain
 /// one entry per occupied word, never one entry per original token.
 #[derive(Debug, Clone, Default)]
@@ -10664,6 +10696,10 @@ pub(crate) struct TokenMaskDomain {
     pub(crate) empty: Box<[u32]>,
     pub(crate) special_ids: Box<[u32]>,
     pub(crate) special: Vec<(TerminalID, Box<[(usize, u32)]>)>,
+    pub(crate) special_candidates: crate::ds::bitset::BitSet,
+    pub(crate) special_empty_candidates: crate::ds::bitset::BitSet,
+    pub(crate) special_projection: GroupedWordProjection,
+    pub(crate) special_top_admission: Option<super::parser_backend::SpecialTopAdmission>,
     pub(crate) placeholder: Box<[(usize, u32)]>,
     pub(crate) bounded_vocab: Option<crate::compiler::constraint_possible_matches::PreparedOrderedTokens>,
 }
@@ -10710,20 +10746,6 @@ pub struct ConstraintData {
     /// Exact-only token IDs recorded by a pending artifact's root policy.
     /// Runtime-only.
     pub(crate) pending_special_token_ids: Option<Vec<u32>>,
-    /// Runtime-derived exact original-token sets for `Skip` terminals in a
-    /// composed grammar. Each token is wholly in `L(skip)+`: it can be
-    /// consumed as one or more complete instances of that scoped-ignore
-    /// terminal with a lexer reset between instances. This is deliberately
-    /// not serialized; it is cheap to rebuild from the retained terminal
-    /// expression and vocabulary and therefore does not change artifact wire
-    /// compatibility.
-    pub(crate) scoped_ignore_only_tokens: Vec<(TerminalID, Box<[(usize, u32)]>)>,
-    /// Exact byte-token fusions `(fused, suffix)` grouped by scoped Skip. The
-    /// fused token begins with one or more complete instances of the Skip
-    /// language and the remaining bytes equal `suffix` exactly. If `suffix`
-    /// is admitted by the ordinary static mask, `fused` is therefore admitted
-    /// as well. Runtime-only for the same wire-compatibility reason as above.
-    pub(crate) scoped_ignore_prefix_fusions: Vec<(TerminalID, Box<[FusionWordRow]>)>,
     pub(crate) parser_dwa: DWA,
     /// Current-format loaded constraints retain the immutable parser DWA in
     /// its compact canonical pools instead of reconstructing RangeSet/Weight
@@ -10781,7 +10803,7 @@ pub struct ConstraintData {
     pub(crate) dynamic_mask_vocab: DynamicMaskVocab,
     /// Eagerly prepared fallback vocabulary for legacy exclusion and exact
     /// dynamic walkers. Published before serving, not on the first query.
-    pub(crate) prepared_fallback_mask_vocab: OnceLock<DynamicMaskVocab>,
+    pub(crate) prepared_dynamic_execution_vocab: OnceLock<DynamicMaskVocab>,
     /// Original IDs with an empty byte spelling. Derived at compile/load,
     /// never by constructing the full vocabulary trie on a mask call. Shared
     /// with clones; special-token admission is checked against the live state.
@@ -11014,6 +11036,7 @@ pub struct ConstraintData {
     pub(crate) word_group_buf_op_costs: Vec<usize>,
     /// Self-contained final internal-token -> original-token bitset materializer.
     pub(crate) final_mask_mapping: FinalMaskMapping,
+    pub(crate) grouped_word_projection: Arc<GroupedWordProjection>,
     /// Optional exact quotient of positive parser-state labels used by composed
     /// parser DWAs. Entry `s` is a synthetic fallback label for parser state
     /// `s`; `i32::MAX` means no component-local fallback. Concrete parser-state
@@ -11090,22 +11113,6 @@ pub(crate) struct ConstraintSerde {
     pub(crate) pending_vocab_fingerprint: Option<[u8; 32]>,
     #[serde(skip, default)]
     pub(crate) pending_special_token_ids: Option<Vec<u32>>,
-    /// Runtime-derived exact original-token sets for `Skip` terminals in a
-    /// composed grammar. Each token is wholly in `L(skip)+`: it can be
-    /// consumed as one or more complete instances of that scoped-ignore
-    /// terminal with a lexer reset between instances. This is deliberately
-    /// not serialized; it is cheap to rebuild from the retained terminal
-    /// expression and vocabulary and therefore does not change artifact wire
-    /// compatibility.
-    #[serde(skip, default)]
-    pub(crate) scoped_ignore_only_tokens: Vec<(TerminalID, Box<[(usize, u32)]>)>,
-    /// Exact byte-token fusions `(fused, suffix)` grouped by scoped Skip. The
-    /// fused token begins with one or more complete instances of the Skip
-    /// language and the remaining bytes equal `suffix` exactly. If `suffix`
-    /// is admitted by the ordinary static mask, `fused` is therefore admitted
-    /// as well. Runtime-only for the same wire-compatibility reason as above.
-    #[serde(skip, default)]
-    pub(crate) scoped_ignore_prefix_fusions: Vec<(TerminalID, Box<[FusionWordRow]>)>,
     pub(crate) parser_dwa: DWA,
     /// Current-format loaded constraints retain the immutable parser DWA in
     /// its compact canonical pools instead of reconstructing RangeSet/Weight
@@ -11180,7 +11187,7 @@ pub(crate) struct ConstraintSerde {
     /// masking never touches this; it is initialized only if an empty
     /// possible-matches table encounters a token-start exclusion.
     #[serde(skip, default)]
-    pub(crate) prepared_fallback_mask_vocab: OnceLock<DynamicMaskVocab>,
+    pub(crate) prepared_dynamic_execution_vocab: OnceLock<DynamicMaskVocab>,
     #[serde(skip, default)]
     pub(crate) empty_byte_token_ids: Arc<[u32]>,
 
@@ -11479,6 +11486,8 @@ pub(crate) struct ConstraintSerde {
     /// Self-contained final internal-token -> original-token bitset materializer.
     #[serde(skip)]
     pub(crate) final_mask_mapping: FinalMaskMapping,
+    #[serde(skip, default)]
+    pub(crate) grouped_word_projection: Arc<GroupedWordProjection>,
     /// Optional exact quotient of positive parser-state labels used by composed
     /// parser DWAs. Entry `s` is a synthetic fallback label for parser state
     /// `s`; `i32::MAX` means no component-local fallback. Concrete parser-state

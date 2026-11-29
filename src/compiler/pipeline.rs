@@ -6253,8 +6253,6 @@ fn compile_prepared_with_profile_and_table_construction(
             late_bind_vocab: std::sync::OnceLock::from(vocab.clone()),
             pending_vocab_fingerprint: None,
             pending_special_token_ids: None,
-            scoped_ignore_only_tokens: Vec::new(),
-            scoped_ignore_prefix_fusions: Vec::new(),
             parser_dwa,
             packed_parser_dwa: None,
             parser_start_final_override: None,
@@ -6274,7 +6272,7 @@ fn compile_prepared_with_profile_and_table_construction(
             ignore_terminal: prepared_grammar.ignore_terminal,
             special_token_terminals,
             dynamic_mask_vocab,
-            prepared_fallback_mask_vocab: std::sync::OnceLock::new(),
+            prepared_dynamic_execution_vocab: std::sync::OnceLock::new(),
             empty_byte_token_ids: crate::compiler::compile::vocab_empty_byte_token_ids(vocab),
             possible_matches: possible_matches.into_artifact(),
             possible_matches_complete,
@@ -6357,6 +6355,7 @@ fn compile_prepared_with_profile_and_table_construction(
             internal_token_buf_op_costs: Vec::new(),
             word_group_buf_op_costs: Vec::new(),
             final_mask_mapping: crate::runtime::mask_mapping::FinalMaskMapping::default(),
+            grouped_word_projection: Default::default(),
             parser_state_domain_labels: Vec::new(),
             ignore_expr,
             serialized_artifact_cache: None,
@@ -6660,7 +6659,7 @@ fn compile_dynamic_owned_with_vocab_partition_impl(
     // quotient before finalization instead of rebuilding or discarding them.
     quotient.inherit_dynamic_lexer_metadata_from(&constraint.inner.dynamic_mask_vocab);
     constraint.inner.dynamic_mask_vocab = quotient;
-    constraint.inner.prepared_fallback_mask_vocab = std::sync::OnceLock::new();
+    constraint.inner.prepared_dynamic_execution_vocab = std::sync::OnceLock::new();
     let rebuild_started = profile.then(Instant::now);
     if finalize_runtime {
         {

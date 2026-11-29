@@ -1007,8 +1007,6 @@ impl DynamicConstraint {
             late_bind_vocab: source_vocab.map(|v| std::sync::OnceLock::from(v.clone())).unwrap_or_default(),
             pending_vocab_fingerprint: None,
             pending_special_token_ids: None,
-            scoped_ignore_only_tokens: Vec::new(),
-            scoped_ignore_prefix_fusions: Vec::new(),
             parser_dwa: DWA::new(payload.tokenizer.num_states(), max_token_id),
             packed_parser_dwa: None,
             parser_start_final_override: None,
@@ -1028,7 +1026,7 @@ impl DynamicConstraint {
             ignore_terminal: payload.ignore_terminal,
             special_token_terminals,
             dynamic_mask_vocab,
-            prepared_fallback_mask_vocab: std::sync::OnceLock::new(),
+            prepared_dynamic_execution_vocab: std::sync::OnceLock::new(),
             empty_byte_token_ids,
             possible_matches: BTreeMap::new(),
             possible_matches_complete: false,
@@ -1101,6 +1099,7 @@ impl DynamicConstraint {
             internal_token_buf_op_costs: Vec::new(),
             word_group_buf_op_costs: Vec::new(),
             final_mask_mapping: Default::default(),
+            grouped_word_projection: Default::default(),
             parser_state_domain_labels: Vec::new(),
             ignore_expr: payload.ignore_expr,
             serialized_artifact_cache: None,
@@ -5190,7 +5189,7 @@ mod tests {
             .expect("build finalization must prepare the finite exact product");
         let start_mask = constraint.start().mask();
         assert!(
-            constraint.inner.prepared_fallback_mask_vocab.get().is_none(),
+            constraint.inner.prepared_dynamic_execution_vocab.get().is_none(),
             "first mask must not hide projection construction in a lazy runtime cache",
         );
         assert!(

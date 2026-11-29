@@ -1210,6 +1210,37 @@ fn special_terminal_admissible(
     advance_single_special_terminal(constraint, tokenizer_state, gss, terminal_id).is_some()
 }
 
+/// Batch exact-event admission by reset coordinate and correlated exclusions.
+pub(super) fn admitted_special_terminals(
+    constraint: &Constraint,
+    state: &ParserStateMap,
+    candidates: &crate::ds::bitset::BitSet,
+) -> crate::ds::bitset::BitSet {
+    let mut admitted = crate::ds::bitset::BitSet::new(candidates.len());
+    for (&initial_state, initial_gss) in state.iter() {
+        if !runtime_tokenizer_is_reset_state(constraint, initial_state) { continue; }
+        for (stacks, accumulator) in initial_gss.partition_by_accumulator() {
+            let mut eligible = candidates.clone();
+            if let Some(blocked) = accumulator.get(&initial_state) {
+                for &terminal in blocked {
+                    if (terminal as usize) < eligible.len() { eligible.clear(terminal as usize); }
+                }
+            }
+            if eligible.is_empty() { continue; }
+            let gss = stacks.apply(|_| TerminalsDisallowed::new());
+            let selected = if let (Some(parser), Some(index)) = (
+                &constraint.template_parser, &constraint.token_mask_domain.special_top_admission,
+            ) {
+                index.admitted(parser, &gss, &eligible)
+            } else {
+                exact_admitted_terminals_for_candidates(constraint, &gss, &eligible)
+            };
+            admitted.union_with(&selected);
+        }
+    }
+    admitted
+}
+
 pub(super) fn advance_special_terminal_paths(
     constraint: &Constraint,
     state: &ParserStateMap,

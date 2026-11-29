@@ -7220,9 +7220,8 @@ impl Constraint {
             constraint.empty_byte_token_ids = empty_byte_token_ids.into();
         }
         let rebuild_started = profile.then(glrmask_invariant::Instant::now);
-        let skip_runtime_rebuild_for_profile = deferred
-            || crate::env::var_os("GLRMASK_SKIP_RUNTIME_REBUILD_FOR_PROFILE").is_some();
-        if !skip_runtime_rebuild_for_profile {
+        if !deferred {
+            constraint.validate_local_mask_plan().map_err(crate::Error::Serialization)?;
             // Current late-bind artifacts are written with linker-only
             // placeholder token IDs removed from the public token coordinate.
             // Repair older/current-process artifacts that were saved before
@@ -7287,11 +7286,6 @@ impl Constraint {
             if crate::env::var_os("GLRMASK_PROFILE_COMPOSE").is_some(){
                 eprintln!("[glrmask/profile][component_completion_load] certified=true ms={:.3}",started.elapsed().as_secs_f64()*1000.0);
             }
-        }
-        if !deferred && !constraint.uses_dynamic_runtime() && !constraint.possible_matches_complete {
-            return Err(crate::Error::Serialization(
-                "static artifact has incomplete possible-match tables; recompile it".into(),
-            ));
         }
         if !deferred { constraint.prepare_boundary_mask_vocabularies().map_err(crate::Error::Serialization)?; }
         Ok(*constraint)
@@ -7371,8 +7365,8 @@ mod tests {
         // preserving the source-specific proof restore order.
         let mut reference = original.inner.clone();
         reference.dynamic_mask_vocab = Default::default();
-        reference.prepared_fallback_mask_vocab = Default::default();
-        assert!(reference.prepared_fallback_mask_vocab.get().is_none());
+        reference.prepared_dynamic_execution_vocab = Default::default();
+        assert!(reference.prepared_dynamic_execution_vocab.get().is_none());
         crate::dynamic_constraint::TemplateDynamicProofs::from_constraint(&original.inner)
             .restore(&mut reference).unwrap();
         reference.rebuild_dynamic_runtime_caches();

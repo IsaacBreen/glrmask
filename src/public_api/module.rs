@@ -1157,10 +1157,7 @@ impl Module {
         let te_first = !any_retained && experiment.terminal_ended_rescue
             && experiment.terminal_ended_first
             && self.node.bindings.is_empty()
-            && matches!(
-                requested,
-                Engine::ParserDwa | Engine::MergedTokenTrie | Engine::Auto
-            );
+            && requested == Engine::Auto;
         let mut route = crate::compiler::terminal_ended_rescue::Route::Normal;
         let mut outcome = crate::compiler::terminal_ended_rescue::RescueOutcome::NotTried;
         let result = (|| -> Result<RuntimeConstraint> {
@@ -1212,7 +1209,7 @@ impl Module {
                     // the original flattened source, restricted to plain single
                     // modules. Without the switch, the typed decline is returned
                     // unchanged.
-                    if !any_retained && experiment.terminal_ended_rescue
+                    if requested == Engine::Auto && !any_retained && experiment.terminal_ended_rescue
                         && self.node.bindings.is_empty()
                         && !te_first
                     {
@@ -2183,7 +2180,7 @@ mod public_preference_tests {
     fn assert_static_without_dynamic_execution(c: &RuntimeConstraint) {
         assert!(c.has_local_static_mask_plan());
         assert!(!c.dynamic_mask_vocab.is_initialized());
-        assert!(c.prepared_fallback_mask_vocab.get().is_none());
+        assert!(c.prepared_dynamic_execution_vocab.get().is_none());
         if let Some(overlay) = &c.static_dynamic_overlay {
             for component in &overlay.segmented_parser_components {
                 assert_static_without_dynamic_execution(&component.constraint);

@@ -2587,6 +2587,67 @@ impl Constraint {
         })
     }
 
+    /// Validate the selected local evaluator; retained children validate their own plans.
+    pub(crate) fn validate_local_mask_plan(&self) -> Result<(), String> {
+        use crate::runtime::SegmentedBoundaryShardBackend as Backend;
+        let mut has_static = !self.uses_dynamic_runtime();
+        if let Some(overlay) = &self.static_dynamic_overlay {
+            let mut dynamic_boundary = false;
+            let mut static_boundary = overlay.segmented_boundary_parser.is_some();
+            let check_boundary = |boundary: &crate::runtime::SegmentedBoundaryParser| {
+                if !boundary.original_word_rows.has_class_count(boundary.internal_token_to_originals.len()) {
+                    return Err("boundary token projection is incomplete; recompile the artifact".to_owned());
+                }
+                Ok(())
+            };
+            if let Some(boundary) = &overlay.segmented_boundary_parser {
+                check_boundary(boundary)?;
+            }
+            if overlay.segmented_boundary_terminal_trie.is_some() {
+                return Err("legacy terminal-trie boundary has no total published evaluator; recompile the artifact".into());
+            }
+            for shard in overlay.segmented_boundary_shards.iter().chain(
+                overlay.segmented_parser_components.iter().filter_map(|part| part.boundary.as_ref())
+            ) {
+                match &shard.backend {
+                    Backend::StaticParser(boundary) => {
+                        static_boundary = true;
+                        check_boundary(boundary)?;
+                    }
+                    Backend::DynamicDirect => dynamic_boundary = true,
+                    Backend::DynamicTerminalTrie(_) => {
+                        return Err("legacy terminal-trie boundary has no total published evaluator; recompile the artifact".into());
+                    }
+                }
+            }
+            if dynamic_boundary && (!overlay.segmented_mask_authoritative
+                || overlay.segmented_parser_components.is_empty())
+            {
+                return Err("dynamic boundary has no authoritative component plan".into());
+            }
+            if overlay.segmented_mask_authoritative && overlay.segmented_parser_components.is_empty()
+                && !overlay.segmented_static_baseline {
+                return Err("segmented mask has no component or static baseline".into());
+            }
+            // A dynamic coordinator may retain static components. Its own
+            // static exclusion tables are necessary only for a static shard
+            // or materialized static baseline.
+            has_static = static_boundary || overlay.segmented_static_baseline
+                || (has_static && !dynamic_boundary);
+            if static_boundary && self.uses_compact_segmented_parser_runtime() {
+                if let Some(observation) = &overlay.recursive_static_observation {
+                    observation.validate(self)?;
+                } else if overlay.recursive_tokenizer_internal_tsids.get().is_none() {
+                    return Err("static boundary has no recursive tokenizer observation coordinate".into());
+                }
+            }
+        }
+        if has_static && !self.possible_matches_complete {
+            return Err("static mask plan has incomplete possible-match tables; recompile it".into());
+        }
+        Ok(())
+    }
+
     #[inline]
     pub(crate) fn has_recursive_segmented_parser_tree(&self) -> bool {
         self.static_dynamic_overlay.as_ref().is_some_and(|overlay| {
@@ -4163,7 +4224,7 @@ impl Constraint {
         if self.dynamic_mask_vocab.is_initialized() && !needs_runtime_projection {
             return;
         }
-        self.prepared_fallback_mask_vocab.get_or_init(|| {
+        self.prepared_dynamic_execution_vocab.get_or_init(|| {
             let profile_runtime_mask = crate::env::var_os("GLRMASK_PROFILE_DYNAMIC_MASK").is_some();
             let total_started = profile_runtime_mask.then(glrmask_invariant::Instant::now);
             let mut vocab = self.dynamic_mask_vocab.clone();
@@ -4179,9 +4240,7 @@ impl Constraint {
                     started.elapsed().as_secs_f64() * 1e3,
                 );
             }
-            // A loaded/static fallback may have had only the compact vocab
-            // source serialized. Rebuild vocabulary-only slice metadata before
-            // any lazy lexer quotient tries to consume those proof languages.
+            // Rebuild vocabulary-only slice metadata for the selected dynamic plan.
             let slice_started = profile_runtime_mask.then(glrmask_invariant::Instant::now);
             // Recursive masking uses scoped leaf lexers, not this transitional
             // outer tokenizer. Its source-only projection/slice proofs cannot
@@ -4232,7 +4291,7 @@ impl Constraint {
     /// memoization cache must use this instead of `dynamic_mask_vocab_for_runtime`.
     #[inline]
     fn initialized_dynamic_mask_vocab_for_runtime(&self) -> Option<&DynamicMaskVocab> {
-        if let Some(vocab) = self.prepared_fallback_mask_vocab.get() {
+        if let Some(vocab) = self.prepared_dynamic_execution_vocab.get() {
             return Some(vocab);
         }
         self.dynamic_mask_vocab.is_initialized().then_some(&self.dynamic_mask_vocab)
@@ -7983,7 +8042,7 @@ impl Constraint {
     }
 
     pub(crate) fn rebuild_dynamic_runtime_caches(&mut self) {
-        self.prepared_fallback_mask_vocab = Default::default();
+        self.prepared_dynamic_execution_vocab = Default::default();
         self.rebuild_token_mask_domain();
         self.tokenizer_has_epsilon_transitions = self.tokenizer.has_epsilon_transitions();
         if !self.has_template_parser() && (self.table.unconditional_advance.len() != self.parser_symbol_count() as usize
@@ -8544,7 +8603,6 @@ impl Constraint {
     ) -> DeltaReplayProfileStats {
         let mut stats = DeltaReplayProfileStats::default();
         let offsets = &self.internal_token_buf_offsets;
-        let heavy = &self.heavy_token_dense_masks;
         let n_internal = if offsets.len() > 1 { offsets.len() - 1 } else { 0 };
 
         if n_internal == 0 {
@@ -8607,23 +8665,9 @@ impl Constraint {
                     }
                 }
             }
-            while added != 0 {
-                stats.added_token_iterations += 1;
-                let bit = added.trailing_zeros() as usize;
-                let internal_token = wi * 64 + bit;
-                if internal_token < heavy.len()
-                    && let Some(ref dense_mask) = heavy[internal_token] {
-                        stats.added_token_entries += dense_mask.len() as u64;
-                        or_dense_buf(buf, dense_mask);
-                        added &= added - 1;
-                        continue;
-                    }
-                let start = offsets[internal_token] as usize;
-                let end = offsets[internal_token + 1] as usize;
-                stats.added_token_entries += (end - start) as u64;
-                self.or_internal_token_buf_range(start, end, buf);
-                added &= added - 1;
-            }
+            stats.added_token_entries += self.grouped_word_projection.for_each_word(wi, added, |word, value| {
+                if let Some(slot) = buf.get_mut(word) { *slot |=value; }
+            }) as u64;
 
         }
 
@@ -8682,23 +8726,9 @@ impl Constraint {
                     }
                 }
             }
-            while removed != 0 {
-                stats.removed_token_iterations += 1;
-                let bit = removed.trailing_zeros() as usize;
-                let internal_token = wi * 64 + bit;
-                if internal_token < heavy.len()
-                    && let Some(ref dense_mask) = heavy[internal_token] {
-                        stats.removed_token_entries += dense_mask.len() as u64;
-                        andnot_dense_buf(buf, dense_mask);
-                        removed &= removed - 1;
-                        continue;
-                    }
-                let start = offsets[internal_token] as usize;
-                let end = offsets[internal_token + 1] as usize;
-                stats.removed_token_entries += (end - start) as u64;
-                self.andnot_internal_token_buf_range(start, end, buf);
-                removed &= removed - 1;
-            }
+            stats.removed_token_entries += self.grouped_word_projection.for_each_word(wi, removed, |word, value| {
+                if let Some(slot) = buf.get_mut(word) { *slot &= !value; }
+            }) as u64;
         }
 
         stats
@@ -9461,9 +9491,19 @@ impl Constraint {
         }
     }
 
+    fn rebuild_grouped_word_projection(&mut self) {
+        let count = self.internal_token_buf_mask_count();
+        self.grouped_word_projection = Arc::new(super::artifact::GroupedWordProjection::new(
+            count, |internal, visit| {
+                self.for_each_internal_token_buf_mask_entry(internal, |word, bits| visit(word as usize, bits));
+            },
+        ));
+    }
+
     pub(crate) fn prebuild_token_mask_caches(&mut self) {
         self.internal_token_buf_masks = self.compute_buf_masks();
         let _ = self.rebuild_token_mask_derived_caches(false);
+        self.rebuild_grouped_word_projection();
     }
 
     fn rebuild_token_mask_derived_caches(
@@ -9694,135 +9734,6 @@ impl Constraint {
         }
     }
 
-    fn compute_scoped_ignore_runtime_tokens(
-        &self,
-    ) -> (
-        Vec<(TerminalID, Box<[u32]>)>,
-        Vec<(TerminalID, Box<[(u32, u32)]>)>,
-    ) {
-        if self.static_dynamic_overlay.is_none() || self.parser_skip_terminals().is_empty() {
-            return (Vec::new(), Vec::new());
-        }
-
-        let special_tokens = self
-            .special_token_terminals
-            .iter()
-            .map(|special| special.token_ids())
-            .collect::<range_set_blaze::RangeSetBlaze<_>>();
-        let mut tokens_by_bytes = FxHashMap::<&[u8], SmallVec<[u32; 2]>>::default();
-        for (&token, bytes) in self.token_bytes.iter() {
-            // A suffix is replayed as ordinary bytes inside a larger model
-            // token. Do not use an exact-special-token-only identity as the
-            // witness for that byte suffix.
-            if !special_tokens.contains(token) {
-                tokens_by_bytes.entry(bytes.as_slice()).or_default().push(token);
-            }
-        }
-
-        let rows = self
-            .table
-            .skip_terminals
-            .par_iter()
-            .filter_map(|&terminal| {
-                let expr = self.tokenizer.terminal_expr(terminal)?;
-                let dfa = crate::automata::lexer::compile::compile_terminal_expr_dfa(expr);
-                if dfa.has_epsilon_transitions() || dfa.finalizers(0).contains(0) {
-                    return None;
-                }
-
-                let mut tokens = Vec::<u32>::new();
-                let mut fusions = Vec::<(u32, u32)>::new();
-                for (&token, bytes) in self.token_bytes.iter() {
-                    if bytes.is_empty() {
-                        continue;
-                    }
-                    let mut states = SmallVec::<[u32; 8]>::new();
-                    states.push(0);
-                    let mut valid_end = false;
-                    for (index, &byte) in bytes.iter().enumerate() {
-                        let mut next = SmallVec::<[u32; 8]>::new();
-                        for &state in &states {
-                            if let Some(target) = dfa.step(state, byte)
-                                && !next.contains(&target)
-                            {
-                                next.push(target);
-                            }
-                        }
-                        if next.is_empty() {
-                            valid_end = false;
-                            states.clear();
-                            break;
-                        }
-                        let completed_here = next
-                            .iter()
-                            .any(|&state| dfa.finalizers(state).contains(0));
-                        valid_end = completed_here
-                            || next.iter().any(|&state| {
-                                dfa.possible_future_group_ids(state).contains(0)
-                            });
-
-                        let prefix_end = index + 1;
-                        if completed_here && prefix_end < bytes.len() {
-                            let suffix_bytes = &bytes[prefix_end..];
-                            if let Some(suffix_tokens) = tokens_by_bytes.get(suffix_bytes) {
-                                // This is deliberately a permissive candidate
-                                // relation, not an acceptance proof. Runtime
-                                // correlates the suffix with the exact parser
-                                // branch and then sends the fused token through
-                                // the exact dynamic recognizer before admitting
-                                // it. Keeping unfinished suffixes here is what
-                                // recovers model tokens such as " (" or " &&\n".
-                                fusions.extend(
-                                    suffix_tokens
-                                        .iter()
-                                        .copied()
-                                        .map(|suffix| (token, suffix)),
-                                );
-                            }
-                            if !next.contains(&0) {
-                                // The completed Skip may reset before the next
-                                // byte, while the current accepting DFA state
-                                // remains live for a possible longer match.
-                                next.push(0);
-                            }
-                        }
-                        states = next;
-                    }
-                    if valid_end && !states.is_empty() {
-                        tokens.push(token);
-                    }
-                }
-                tokens.sort_unstable();
-                tokens.dedup();
-                fusions.sort_unstable_by_key(|&(fused, suffix)| {
-                    (
-                        self.token_bytes.get(&fused).map_or(usize::MAX, Vec::len),
-                        fused,
-                        suffix,
-                    )
-                });
-                fusions.dedup();
-                Some((
-                    terminal,
-                    tokens.into_boxed_slice(),
-                    fusions.into_boxed_slice(),
-                ))
-            })
-            .collect::<Vec<_>>();
-
-        let mut tokens = Vec::with_capacity(rows.len());
-        let mut fusions = Vec::with_capacity(rows.len());
-        for (terminal, token_row, fusion_row) in rows {
-            if !token_row.is_empty() {
-                tokens.push((terminal, token_row));
-            }
-            if !fusion_row.is_empty() {
-                fusions.push((terminal, fusion_row));
-            }
-        }
-        (tokens, fusions)
-    }
-
     /// Materialize non-DWA weights retained in the compact current-artifact
     /// pool. Compiler transformations still have a few mutable/map-oriented
     /// consumers, so one-time composition preparation reconstructs those maps
@@ -9896,31 +9807,6 @@ impl Constraint {
         Ok(())
     }
 
-    pub(crate) fn rebuild_scoped_ignore_runtime_tokens(&mut self) {
-        // This cache is consumed only by the opt-in exact scoped-ignore mask
-        // overlay. Building it eagerly can require a vocabulary-wide fusion
-        // scan (tens of milliseconds on selected10) even when that runtime
-        // path is disabled. Keep ordinary/static constraints at zero cost.
-        if self.static_dynamic_overlay.is_none()
-            || crate::env::var_os("GLRMASK_EXPERIMENT_SCOPED_IGNORE_EXACT_OVERLAY").is_none()
-        {
-            self.scoped_ignore_only_tokens.clear();
-            self.scoped_ignore_prefix_fusions.clear();
-            return;
-        }
-        let (tokens, fusions) = self.compute_scoped_ignore_runtime_tokens();
-        self.scoped_ignore_only_tokens = tokens.into_iter().map(|(terminal, ids)| {
-            let mut words = BTreeMap::<usize, u32>::new();
-            for id in ids.iter().copied() {
-                *words.entry(id as usize / 32).or_default() |= 1u32 << (id % 32);
-            }
-            (terminal, words.into_iter().collect::<Vec<_>>().into_boxed_slice())
-        }).collect();
-        self.scoped_ignore_prefix_fusions = fusions.into_iter().map(|(terminal, pairs)|
-            (terminal, super::artifact::FusionWordRow::compile(&pairs))
-        ).collect();
-    }
-
     /// Build the expensive caches whose source of truth is the final parser
     /// DWA. Composition can do this at the final parser-union boundary; later
     /// generic finalization then reuses them instead of rescanning the same
@@ -9964,7 +9850,7 @@ impl Constraint {
         preserve_packed_dwa_dense_masks: bool,
         prepared_template_indices: Option<FastTemplateDfasByTerminal>,
     ) {
-        self.prepared_fallback_mask_vocab = Default::default();
+        self.prepared_dynamic_execution_vocab = Default::default();
         self.rebuild_token_mask_domain();
         let mut packed_weight_token_sets =
             crate::automata::weighted::dwa::take_packed_decode_token_set_inventory();
@@ -10003,25 +9889,6 @@ impl Constraint {
                     reset_started_at.map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0),
                 );
             }
-        }
-        let scoped_ignore_started_at = profile.then(glrmask_invariant::Instant::now);
-        self.rebuild_scoped_ignore_runtime_tokens();
-        let scoped_ignore_ms = scoped_ignore_started_at
-            .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
-        if profile && !self.scoped_ignore_only_tokens.is_empty() {
-            eprintln!(
-                "[glrmask/profile][scoped_ignore_only_tokens] terminals={} words={} fusion_rows={} ms={:.3}",
-                self.scoped_ignore_only_tokens.len(),
-                self.scoped_ignore_only_tokens
-                    .iter()
-                    .map(|(_, tokens)| tokens.len())
-                    .sum::<usize>(),
-                self.scoped_ignore_prefix_fusions
-                    .iter()
-                    .map(|(_, pairs)| pairs.len())
-                    .sum::<usize>(),
-                scoped_ignore_ms,
-            );
         }
         if self.uses_sparse_direct_regular_runtime() {
             let support = self
@@ -10146,13 +10013,10 @@ impl Constraint {
         // independent cache builders so the direct sparse weight-cache branch
         // observes the same default mapping as the historical serial path.
         self.final_mask_mapping = FinalMaskMapping::default();
-        // Static cache finalization never constructs the direct-dynamic
-        // vocabulary. Deferred possible-match fallback materializes it lazily
-        // on the first state that actually requires a dynamic mask.
+        // Static cache finalization does not construct a dynamic execution vocabulary.
         let dynamic_vocab_reused = false;
         let dynamic_vocab_ms = 0.0;
-        let token_mask_caches_prebuilt = self.token_mask_caches_ready()
-            || crate::env::var_os("GLRMASK_SKIP_TOKEN_MASK_REBUILD_FOR_PROFILE").is_some();
+        let token_mask_caches_prebuilt = self.token_mask_caches_ready();
         // v13+ cache artifacts can persist the portable per-internal-token
         // output fragments without persisting every derived aggregate cache.
         // Reuse those fragments independently; the remaining derived caches
@@ -10377,6 +10241,9 @@ impl Constraint {
         } else {
             self.rebuild_token_mask_derived_caches(profile)
         };
+        if self.grouped_word_projection.class_count() != self.internal_token_buf_mask_count() || !token_mask_caches_prebuilt {
+            self.rebuild_grouped_word_projection();
+        }
         let TokenMaskCacheBuildProfile {
             word_block_ms,
             quad_block_ms,
@@ -11286,10 +11153,6 @@ impl Constraint {
             // original token IDs. Use the grouped replay for dense words.
             if bits == u64::MAX && self.word_group_sparse_masks.get(word).is_some() {
                 self.or_full_internal_word_run_to_buf::<false>(word, word + 1, buf, &mut stats);
-            } else if bits.is_power_of_two() {
-                self.or_internal_token_to_buf_fast::<false>(
-                    word * 64 + bits.trailing_zeros() as usize, buf, &mut stats.normal_sparse_entries,
-                );
             } else {
                 let valid = u64::MAX >> (64 - (n_internal - word * 64).min(64));
                 self.or_internal_bits_to_buf_grouped::<false>(word, bits, valid, buf, &mut stats);
@@ -12382,6 +12245,7 @@ impl Constraint {
         );
         self.word_group_buf_op_costs =
             Self::compute_word_group_buf_op_costs(&self.internal_token_buf_op_costs);
+        self.rebuild_grouped_word_projection();
     }
 
     pub(crate) fn build_dense_token_bytes(&mut self) {
@@ -13486,6 +13350,7 @@ impl Constraint {
         // the reduced public token domain; subsequent save/load can reuse the
         // clean caches normally.
         self.internal_token_buf_masks.clear();
+        self.grouped_word_projection = Default::default();
         self.internal_token_buf_flat = Box::new([]);
         self.backed_internal_token_buf_flat = None;
         self.internal_token_buf_offsets = Box::new([]);
@@ -13841,61 +13706,15 @@ impl Constraint {
     }
 
     #[inline(always)]
-    fn internal_bits_buf_op_cost(&self, wi: usize, mut bits: u64, buf_len: usize) -> usize {
-        let mut cost = 0usize;
-        while bits != 0 {
-            let bit = bits.trailing_zeros() as usize;
-            let internal_token = wi * 64 + bit;
-            cost += self.internal_token_buf_op_cost(internal_token, buf_len);
-            bits &= bits - 1;
-        }
-        cost
+    fn internal_bits_buf_op_cost(&self, wi: usize, bits: u64, _buf_len: usize) -> usize {
+        self.grouped_word_projection.for_each_word(wi, bits, |_, _| {})
     }
 
     #[inline(always)]
     pub(crate) fn internal_bits_grouped_buf_op_cost(
-        &self,
-        wi: usize,
-        mut bits: u64,
-        valid_mask: u64,
-        buf_len: usize,
+        &self, wi: usize, bits: u64, valid_mask: u64, buf_len: usize,
     ) -> usize {
-        let mut cost = 0usize;
-        for byte_idx in 0..8 {
-            let shift = byte_idx * 8;
-            let byte_valid = (valid_mask >> shift) & 0xff;
-            let byte_bits = (bits >> shift) & 0xff;
-            if byte_valid == 0xff && byte_bits == 0xff {
-                let group_idx = wi * 8 + byte_idx;
-                if let Some(group_mask) = self.byte_group_sparse_masks.get(group_idx) {
-                    let dense_mask = self
-                        .byte_group_dense_masks
-                        .get(group_idx)
-                        .and_then(Option::as_deref);
-                    cost += group_buf_mask_cost(group_mask, dense_mask);
-                    bits &= !(0xffu64 << shift);
-                }
-            }
-        }
-
-        for quad_idx in 0..16 {
-            let shift = quad_idx * 4;
-            let quad_valid = (valid_mask >> shift) & 0x0f;
-            let quad_bits = (bits >> shift) & 0x0f;
-            if quad_valid == 0x0f && quad_bits == 0x0f {
-                let group_idx = wi * 16 + quad_idx;
-                if let Some(group_mask) = self.quad_group_sparse_masks.get(group_idx) {
-                    let dense_mask = self
-                        .quad_group_dense_masks
-                        .get(group_idx)
-                        .and_then(Option::as_deref);
-                    cost += group_buf_mask_cost(group_mask, dense_mask);
-                    bits &= !(0x0fu64 << shift);
-                }
-            }
-        }
-
-        cost + self.internal_bits_buf_op_cost(wi, bits, buf_len)
+        self.internal_bits_buf_op_cost(wi, bits & valid_mask, buf_len)
     }
 
     fn full_internal_word_run_buf_op_cost(
@@ -14063,182 +13882,22 @@ impl Constraint {
         cost
     }
 
-    #[inline(always)]
-    fn or_internal_token_to_buf_fast<const PROFILE: bool>(
-        &self,
-        internal_token: usize,
-        buf: &mut [u32],
-        stats_entries: &mut u64,
-    ) {
-        if internal_token < self.heavy_token_dense_masks.len()
-            && let Some(ref dense_mask) = self.heavy_token_dense_masks[internal_token] {
-                if PROFILE {
-                    *stats_entries += dense_mask.len() as u64;
-                }
-                or_dense_buf(buf, dense_mask);
-                return;
-            }
-        let start = self.internal_token_buf_offsets[internal_token] as usize;
-        let end = self.internal_token_buf_offsets[internal_token + 1] as usize;
-        if PROFILE {
-            *stats_entries += end.saturating_sub(start) as u64;
-        }
-        self.or_internal_token_buf_range(start, end, buf);
-    }
-
-    #[inline(always)]
-    fn andnot_internal_token_from_buf_fast<const PROFILE: bool>(
-        &self,
-        internal_token: usize,
-        buf: &mut [u32],
-        stats_entries: &mut u64,
-    ) {
-        if internal_token < self.heavy_token_dense_masks.len()
-            && let Some(ref dense_mask) = self.heavy_token_dense_masks[internal_token] {
-                if PROFILE {
-                    *stats_entries += dense_mask.len() as u64;
-                }
-                andnot_dense_buf(buf, dense_mask);
-                return;
-            }
-        let start = self.internal_token_buf_offsets[internal_token] as usize;
-        let end = self.internal_token_buf_offsets[internal_token + 1] as usize;
-        if PROFILE {
-            *stats_entries += end.saturating_sub(start) as u64;
-        }
-        self.andnot_internal_token_buf_range(start, end, buf);
-    }
-
     fn or_internal_bits_to_buf_grouped<const PROFILE: bool>(
-        &self,
-        wi: usize,
-        mut bits: u64,
-        valid_mask: u64,
-        buf: &mut [u32],
-        stats: &mut DenseToBufProfileStats,
+        &self, wi: usize, bits: u64, valid_mask: u64, buf: &mut [u32], stats: &mut DenseToBufProfileStats,
     ) {
-        for byte_idx in 0..8 {
-            let shift = byte_idx * 8;
-            let byte_valid = (valid_mask >> shift) & 0xff;
-            let byte_bits = (bits >> shift) & 0xff;
-            if byte_valid == 0xff && byte_bits == 0xff {
-                let group_idx = wi * 8 + byte_idx;
-                if let Some(group_mask) = self.byte_group_sparse_masks.get(group_idx) {
-                    let dense_mask = self
-                        .byte_group_dense_masks
-                        .get(group_idx)
-                        .and_then(Option::as_deref);
-                    let replay_cost = or_group_buf_mask(buf, group_mask, dense_mask);
-                    if PROFILE {
-                        stats.group_or_sparse_entries += replay_cost as u64;
-                    }
-                    bits &= !(0xffu64 << shift);
-                }
-            }
-        }
-
-        for quad_idx in 0..16 {
-            let shift = quad_idx * 4;
-            let quad_valid = (valid_mask >> shift) & 0x0f;
-            let quad_bits = (bits >> shift) & 0x0f;
-            if quad_valid == 0x0f && quad_bits == 0x0f {
-                let group_idx = wi * 16 + quad_idx;
-                if let Some(group_mask) = self.quad_group_sparse_masks.get(group_idx) {
-                    let dense_mask = self
-                        .quad_group_dense_masks
-                        .get(group_idx)
-                        .and_then(Option::as_deref);
-                    let replay_cost = or_group_buf_mask(buf, group_mask, dense_mask);
-                    if PROFILE {
-                        stats.group_or_sparse_entries += replay_cost as u64;
-                    }
-                    bits &= !(0x0fu64 << shift);
-                }
-            }
-        }
-
-        while bits != 0 {
-            if PROFILE {
-                stats.normal_token_iterations += 1;
-            }
-            let bit = bits.trailing_zeros() as usize;
-            let internal_token = wi * 64 + bit;
-            if internal_token < self.internal_token_buf_offsets.len().saturating_sub(1) {
-                self.or_internal_token_to_buf_fast::<PROFILE>(
-                    internal_token,
-                    buf,
-                    &mut stats.normal_sparse_entries,
-                );
-            }
-            bits &= bits - 1;
-        }
+        let count = self.grouped_word_projection.for_each_word(wi, bits & valid_mask, |word, value| {
+            if let Some(slot) = buf.get_mut(word) { *slot |= value; }
+        });
+        if PROFILE { stats.group_or_sparse_entries += count as u64; }
     }
 
     fn andnot_internal_bits_from_buf_grouped<const PROFILE: bool>(
-        &self,
-        wi: usize,
-        mut bits: u64,
-        valid_mask: u64,
-        buf: &mut [u32],
-        stats: &mut DenseToBufProfileStats,
+        &self, wi: usize, bits: u64, valid_mask: u64, buf: &mut [u32], stats: &mut DenseToBufProfileStats,
     ) {
-        for byte_idx in 0..8 {
-            let shift = byte_idx * 8;
-            let byte_valid = (valid_mask >> shift) & 0xff;
-            let byte_bits = (bits >> shift) & 0xff;
-            if byte_valid == 0xff && byte_bits == 0xff {
-                let group_idx = wi * 8 + byte_idx;
-                if let Some(group_mask) = self.byte_group_sparse_masks.get(group_idx) {
-                    let dense_mask = self
-                        .byte_group_dense_masks
-                        .get(group_idx)
-                        .and_then(Option::as_deref);
-                    let replay_cost = andnot_group_buf_mask(buf, group_mask, dense_mask);
-                    if PROFILE {
-                        stats.complement_full_byte_groups += 1;
-                        stats.group_andnot_sparse_entries += replay_cost as u64;
-                    }
-                    bits &= !(0xffu64 << shift);
-                }
-            }
-        }
-
-        for quad_idx in 0..16 {
-            let shift = quad_idx * 4;
-            let quad_valid = (valid_mask >> shift) & 0x0f;
-            let quad_bits = (bits >> shift) & 0x0f;
-            if quad_valid == 0x0f && quad_bits == 0x0f {
-                let group_idx = wi * 16 + quad_idx;
-                if let Some(group_mask) = self.quad_group_sparse_masks.get(group_idx) {
-                    let dense_mask = self
-                        .quad_group_dense_masks
-                        .get(group_idx)
-                        .and_then(Option::as_deref);
-                    let replay_cost = andnot_group_buf_mask(buf, group_mask, dense_mask);
-                    if PROFILE {
-                        stats.complement_full_nibble_groups += 1;
-                        stats.group_andnot_sparse_entries += replay_cost as u64;
-                    }
-                    bits &= !(0x0fu64 << shift);
-                }
-            }
-        }
-
-        while bits != 0 {
-            if PROFILE {
-                stats.complement_token_iterations += 1;
-            }
-            let bit = bits.trailing_zeros() as usize;
-            let internal_token = wi * 64 + bit;
-            if internal_token < self.internal_token_buf_offsets.len().saturating_sub(1) {
-                self.andnot_internal_token_from_buf_fast::<PROFILE>(
-                    internal_token,
-                    buf,
-                    &mut stats.complement_sparse_entries,
-                );
-            }
-            bits &= bits - 1;
-        }
+        let count = self.grouped_word_projection.for_each_word(wi, bits & valid_mask, |word, value| {
+            if let Some(slot) = buf.get_mut(word) { *slot &= !value; }
+        });
+        if PROFILE { stats.group_andnot_sparse_entries += count as u64; }
     }
 
     fn fill_internal_dense_complement_to_buf<const PROFILE: bool>(
@@ -14692,7 +14351,7 @@ mod dense_internal_token_mask_tests {
         assert!(loaded.direct_regular_wide_frontier_acceptance.is_empty());
         assert!(loaded.initialized_dynamic_mask_vocab_for_runtime().is_none(),
             "static load must not prepare a dynamic vocabulary");
-        let prepared_before = loaded.prepared_fallback_mask_vocab.get().is_some();
+        let prepared_before = loaded.prepared_dynamic_execution_vocab.get().is_some();
 
         let initial = loaded.initial_state_map();
         for gss in initial.values() {
@@ -14700,7 +14359,7 @@ mod dense_internal_token_mask_tests {
         }
 
         assert!(
-            loaded.prepared_fallback_mask_vocab.get().is_some() == prepared_before,
+            loaded.prepared_dynamic_execution_vocab.get().is_some() == prepared_before,
             "empty wide-frontier lookup must not build vocabulary data",
         );
     }
@@ -14724,7 +14383,7 @@ mod dense_internal_token_mask_tests {
         .unwrap();
         let mut loaded = Constraint::load(constraint.save(), &vocab).unwrap();
         assert!(loaded.initialized_dynamic_mask_vocab_for_runtime().is_none());
-        let prepared_before = loaded.prepared_fallback_mask_vocab.get().is_some();
+        let prepared_before = loaded.prepared_dynamic_execution_vocab.get().is_some();
 
         let initial = loaded.initial_state_map();
         let gss = initial.values().next().unwrap().clone();
@@ -14751,7 +14410,7 @@ mod dense_internal_token_mask_tests {
         assert!(loaded.direct_regular_wide_frontier_for_gss(&gss).is_none(),
             "native relations decline LR frontier memoization without materializing vocabulary");
         assert!(
-            loaded.prepared_fallback_mask_vocab.get().is_some() == prepared_before,
+            loaded.prepared_dynamic_execution_vocab.get().is_some() == prepared_before,
             "wide-frontier memoization must not materialize the dynamic vocab",
         );
     }

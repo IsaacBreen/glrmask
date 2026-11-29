@@ -214,6 +214,81 @@ fn intersecting_bits<'a>(
     })
 }
 
+/// Sparse certificates for exact-event actions in a composed parser.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct SpecialTopAdmission {
+    always: BTreeMap<u32, Vec<(usize, u64)>>,
+    conditional: BTreeMap<u32, Vec<(usize, u64)>>,
+    any_top: BitSet,
+}
+
+impl SpecialTopAdmission {
+    pub(crate) fn build(parser: &TemplateParser, candidates: &BitSet) -> Option<Self> {
+        let composition = parser.composition.as_ref()?;
+        let mut always = BTreeMap::<u32, BTreeMap<usize, u64>>::new();
+        let mut conditional = BTreeMap::<u32, BTreeMap<usize, u64>>::new();
+        let mut any_top = BitSet::new(candidates.len());
+        for terminal in candidates.iter() {
+            let Some(view) = composition.outer_views.get(terminal) else { continue; };
+            if !view.guard_owner && matches!(view.domain.start(), DomainProbe::Accept) {
+                any_top.set(terminal);
+                continue;
+            }
+            let (default, exceptions) = view.domain.top_admission_partition();
+            let mut insert = |local: u32, admission: TopAdmission| {
+                if local >= view.symbols { return; }
+                let rows = match admission {
+                    TopAdmission::Never => return,
+                    TopAdmission::Always => &mut always,
+                    TopAdmission::DependsOnSuffix => &mut conditional,
+                };
+                *rows.entry(view.offset + local).or_default()
+                    .entry(terminal / 64).or_default() |= 1u64 << (terminal % 64);
+            };
+            if default == TopAdmission::Never {
+                for (local, admission) in exceptions { insert(local, admission); }
+            } else {
+                let exceptions: BTreeMap<_, _> = exceptions.collect();
+                for local in 0..view.symbols {
+                    insert(local, exceptions.get(&local).copied().unwrap_or(default));
+                }
+            }
+        }
+        Some(Self {
+            always: always.into_iter().map(|(top, row)| (top, row.into_iter().collect())).collect(),
+            conditional: conditional.into_iter().map(|(top, row)| (top, row.into_iter().collect())).collect(),
+            any_top,
+        })
+    }
+
+    pub(crate) fn admitted(&self, parser: &TemplateParser, stack: &ParserGSS, candidates: &BitSet) -> BitSet {
+        let mut result = BitSet::new(candidates.len());
+        if stack.is_empty() { return result; }
+        let provider = parser.composition_provider().expect("composed exact-event certificates");
+        let closed = crate::compiler::glr::parser::close_provider_control_stacks(&provider, stack);
+        if closed.is_empty() { return result; }
+        result.union_with(&self.any_top);
+        let mut unresolved = BitSet::new(candidates.len());
+        for top in closed.peek_values() {
+            if let Some(row) = self.always.get(&top) {
+                for &(word, bits) in row { result.words_mut()[word] |= bits; }
+            }
+            if let Some(row) = self.conditional.get(&top) {
+                for &(word, bits) in row { unresolved.words_mut()[word] |= bits; }
+            }
+        }
+        result.intersect_with(candidates);
+        unresolved.intersect_with(candidates);
+        for (word, &known) in unresolved.words_mut().iter_mut().zip(result.words()) {
+            *word &= !known;
+        }
+        for terminal in unresolved.iter() {
+            if parser.admits_control_closed(&closed, terminal as u32) { result.set(terminal); }
+        }
+        result
+    }
+}
+
 impl TemplateParser {
     pub(crate) fn compile(
         state_count: u32,

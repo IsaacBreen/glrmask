@@ -46,7 +46,7 @@ impl Constraint {
 	pub(crate) fn internal_token_count(&self) -> usize {
 		self.resident_internal_token_count()
 			.or(self.token_mask_domain.mapped_internal_count)
-			.unwrap_or_else(|| self.max_original_token_id().map_or(0, |id| id as usize + 1))
+			.unwrap_or_else(|| self.token_mask_domain.max_id.map_or(0, |id| id as usize + 1))
 	}
 
 	/// Already published quotient dimensions are constant-time, even when the

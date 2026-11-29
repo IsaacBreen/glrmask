@@ -452,7 +452,7 @@ fn probe_owner(view:View<'_>,w:&mut Witnesses,scratch:Option<&mut CommitBuffers>
     let dynamic=if c.dynamic_mask_vocab.is_initialized() && !c.dynamic_mask_vocab.is_grammar_quotiented() {
         Some(&c.dynamic_mask_vocab)
     } else {
-        c.prepared_fallback_mask_vocab.get().filter(|v|v.is_initialized()&&!v.is_grammar_quotiented())
+        c.prepared_dynamic_execution_vocab.get().filter(|v|v.is_initialized()&&!v.is_grammar_quotiented())
     };
     if let Some(vocab)=dynamic{return probe_dynamic_trie(view,vocab,buffers,w);}
     if let Some(ordered)=c.token_mask_domain.bounded_vocab.as_ref() {
@@ -710,16 +710,16 @@ mod tests {
                 assert_eq!(ordered.len(), 4);
                 if constraint.needs_dynamic_mask_vocabulary() {
                     assert!(constraint.dynamic_mask_vocab.is_initialized()
-                        || constraint.prepared_fallback_mask_vocab.get().is_some());
+                        || constraint.prepared_dynamic_execution_vocab.get().is_some());
                 } else {
                     assert!(!constraint.dynamic_mask_vocab.is_initialized());
-                    assert!(constraint.prepared_fallback_mask_vocab.get().is_none());
+                    assert!(constraint.prepared_dynamic_execution_vocab.get().is_none());
                 }
                 let state = constraint.start();
-                let before = constraint.prepared_fallback_mask_vocab.get().is_some();
+                let before = constraint.prepared_dynamic_execution_vocab.get().is_some();
                 let limited = state.mask_if_at_most(4).unwrap().unwrap();
                 assert_eq!(limited, state.mask());
-                assert_eq!(constraint.prepared_fallback_mask_vocab.get().is_some(), before);
+                assert_eq!(constraint.prepared_dynamic_execution_vocab.get().is_some(), before);
             }
         }
     }
@@ -762,7 +762,7 @@ mod tests {
                     let dynamic=if c.dynamic_mask_vocab.is_initialized() && !c.dynamic_mask_vocab.is_grammar_quotiented() {
                         Some(&c.dynamic_mask_vocab)
                     } else {
-                        c.prepared_fallback_mask_vocab.get().filter(|v|v.is_initialized()&&!v.is_grammar_quotiented())
+                        c.prepared_dynamic_execution_vocab.get().filter(|v|v.is_initialized()&&!v.is_grammar_quotiented())
                     };
                     if let Some(vocab)=dynamic {
                         let mut w=Witnesses::new(usize::MAX);

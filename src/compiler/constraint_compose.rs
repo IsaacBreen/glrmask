@@ -19112,8 +19112,6 @@ fn build_composed_constraint_unfinalized(
         late_bind_vocab: OnceLock::from(vocab.clone()),
         pending_vocab_fingerprint: None,
         pending_special_token_ids: None,
-        scoped_ignore_only_tokens: Vec::new(),
-        scoped_ignore_prefix_fusions: Vec::new(),
         parser_dwa,
         packed_parser_dwa: None,
         parser_start_final_override: None,
@@ -19138,7 +19136,7 @@ fn build_composed_constraint_unfinalized(
         ignore_terminal,
         special_token_terminals,
         dynamic_mask_vocab,
-        prepared_fallback_mask_vocab: OnceLock::new(),
+        prepared_dynamic_execution_vocab: OnceLock::new(),
         empty_byte_token_ids: crate::compiler::compile::vocab_empty_byte_token_ids(vocab),
         // Constraint composition is not allowed to rely on the legacy dynamic
         // possible-matches fallback. This is the exact transported and
@@ -19215,6 +19213,7 @@ fn build_composed_constraint_unfinalized(
         internal_token_buf_op_costs: Vec::new(),
         word_group_buf_op_costs: Vec::new(),
         final_mask_mapping: crate::runtime::mask_mapping::FinalMaskMapping::default(),
+        grouped_word_projection: Default::default(),
         parser_state_domain_labels,
         ignore_expr,
         serialized_artifact_cache: None,
@@ -20304,7 +20303,6 @@ pub(crate) fn compose_constraints(
         );
         result.constraint.static_dynamic_overlay = static_dynamic_overlay;
         result.constraint.composition_grammar_summary = composed_grammar_summary.clone();
-        result.constraint.rebuild_scoped_ignore_runtime_tokens();
         let finalize_ms = finalize_started_at.elapsed().as_secs_f64() * 1000.0;
         if compose_profile_enabled() {
             eprintln!(
@@ -20747,8 +20745,12 @@ fn compose_constraints_owned_parent_impl(
         let source_state_counts = std::iter::once(parent.parser_symbol_count())
             .chain(children.iter().map(|input| input.constraint.parser_symbol_count())).collect::<Vec<_>>();
         parent.rebuild_token_mask_domain();
-        let mut constraint = crate::runtime::parser_backend::link::compose(parent, &named_children, vocab)
-            .map_err(|error| error.to_string())?;
+        let mut constraint = if explicit_segmented_boundary == Some(SegmentedBoundaryBackend::Dynamic)
+            || static_boundary_components.is_some() {
+            crate::runtime::parser_backend::link::compose(parent, &named_children, vocab)
+        } else {
+            crate::runtime::parser_backend::link::compose_owned_for_static(parent, named_children, vocab)
+        }.map_err(|error| error.to_string())?;
         let dynamic_boundaries = static_boundary_components.map(|_| constraint.static_dynamic_overlay.as_ref()
             .unwrap().segmented_parser_components.iter().map(|component| component.boundary.clone()).collect::<Vec<_>>());
         if explicit_segmented_boundary != Some(SegmentedBoundaryBackend::Dynamic) {
