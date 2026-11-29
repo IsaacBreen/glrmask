@@ -3780,7 +3780,7 @@ fn compute_constraint_possible_matches_with_artifacts(
 
     let (artifacts, ordered_vocab_cache_profile) = artifacts_and_profile;
     emit_ordered_vocab_cache_profile(ordered_vocab_cache_profile);
-    let runtime_dynamic_vocab = runtime_dynamic_vocab_artifacts(&artifacts);
+    let runtime_dynamic_vocab = lazy_runtime_dynamic_vocab_artifacts();
     let ordered_vocab = artifacts.ordered_vocab;
     let trie = artifacts.trie;
 
@@ -4144,9 +4144,7 @@ fn compute_constraint_possible_matches_for_vocab_impl(
     raw_byte_to_class: Option<&[u8; 256]>,
 ) -> ConstraintPossibleMatchesComputation {
     if config.defer_to_dynamic_mask {
-        let (full_artifacts, full_profile) = get_ordered_vocab_trie_artifacts_for_vocab(vocab);
-        emit_ordered_vocab_cache_profile(full_profile);
-        let runtime_dynamic_vocab = runtime_dynamic_vocab_artifacts(&full_artifacts);
+        let runtime_dynamic_vocab = lazy_runtime_dynamic_vocab_artifacts();
         return empty_possible_matches_computation(
             tokenizer,
             vocab.entries_map().len(),
@@ -4171,7 +4169,7 @@ fn compute_constraint_possible_matches_for_vocab_impl(
 
     if pm_vocab_equiv_enabled() && pm_vocab_equiv_supported(tokenizer) {
         let (full_artifacts, full_profile) = get_ordered_vocab_trie_artifacts_for_vocab(vocab);
-        let runtime_dynamic_vocab = runtime_dynamic_vocab_artifacts(&full_artifacts);
+        let runtime_dynamic_vocab = lazy_runtime_dynamic_vocab_artifacts();
         emit_ordered_vocab_cache_profile(full_profile);
         let vocab_equiv_started_at = Instant::now();
         let use_naive = crate::env::var("GLRMASK_PM_VOCAB_EQUIV_NAIVE")

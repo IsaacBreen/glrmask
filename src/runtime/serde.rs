@@ -7288,6 +7288,11 @@ impl Constraint {
                 eprintln!("[glrmask/profile][component_completion_load] certified=true ms={:.3}",started.elapsed().as_secs_f64()*1000.0);
             }
         }
+        if !deferred && !constraint.uses_dynamic_runtime() && !constraint.possible_matches_complete {
+            return Err(crate::Error::Serialization(
+                "static artifact has incomplete possible-match tables; recompile it".into(),
+            ));
+        }
         if !deferred { constraint.prepare_boundary_mask_vocabularies().map_err(crate::Error::Serialization)?; }
         Ok(*constraint)
     }

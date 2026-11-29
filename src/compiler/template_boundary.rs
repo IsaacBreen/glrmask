@@ -465,6 +465,10 @@ pub(crate) fn install(constraint: &mut Constraint, vocab: &Vocab) -> Result<()> 
     constraint.seed_terminal_dense.clear();
     constraint.parser_runtime_caches_prebuilt = false;
     constraint.runtime_backend = ConstraintRuntimeBackend::Static;
+    // The static boundary owns its finite observation and exact weights.
+    // Discard any earlier dynamic execution data when upgrading an existing
+    // dynamic coordinator; a new static link has never constructed it.
+    constraint.dynamic_mask_vocab = Default::default();
     constraint.serialized_artifact_cache = None;
     constraint.validate_template_composition_layout().map_err(fail)?;
     constraint.rebuild_runtime_caches();

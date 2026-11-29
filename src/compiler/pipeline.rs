@@ -5185,9 +5185,7 @@ fn compile_prepared_with_profile_and_table_construction(
                     tokenizer_ready_ms: elapsed_ms(analysis_started_for_tokenizer),
                 };
 
-                let eager_possible_matches =
-                    env_flag_enabled_by_default("GLRMASK_EAGER_POSSIBLE_MATCHES")
-                        && !derive_single_use_terminal_possible_matches;
+                let eager_possible_matches = !derive_single_use_terminal_possible_matches;
                 if !eager_possible_matches {
                     let possible_matches_tokenizer = Arc::clone(&tokenizer_lane.tokenizer);
                     let compile_started_for_cpm = compile_started_for_tokenizer;
@@ -6342,7 +6340,6 @@ fn compile_prepared_with_profile_and_table_construction(
             weight_token_sparse_buf_masks: rustc_hash::FxHashMap::default(),
             direct_sparse_weight_token_sets: rustc_hash::FxHashSet::default(),
             seed_terminal_dense: rustc_hash::FxHashMap::default(),
-            seed_terminal_dense_fallback: Default::default(),
             seed_universe_dense: std::sync::Arc::<[u64]>::from(Vec::<u64>::new().into_boxed_slice()),
             dwa_fast_transitions: Default::default(),
             parser_runtime_caches_prebuilt: false,

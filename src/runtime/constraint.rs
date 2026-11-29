@@ -2569,6 +2569,24 @@ impl Constraint {
         )
     }
 
+    /// Validate this node's static execution plan before publishing it. A
+    /// retained, explicitly compiled child owns its own masking engine.
+    pub(crate) fn has_local_static_mask_plan(&self) -> bool {
+        if self.uses_dynamic_runtime() || !self.possible_matches_complete {
+            return false;
+        }
+        self.static_dynamic_overlay.as_ref().is_none_or(|overlay| {
+            let static_shard = |shard: &crate::runtime::SegmentedBoundaryShard| {
+                matches!(shard.backend, crate::runtime::SegmentedBoundaryShardBackend::StaticParser(_))
+            };
+            overlay.segmented_boundary_terminal_trie.is_none()
+                && overlay.segmented_boundary_shards.iter().all(static_shard)
+                && overlay.segmented_parser_components.iter().all(|component| {
+                    component.boundary.as_ref().is_none_or(static_shard)
+                })
+        })
+    }
+
     #[inline]
     pub(crate) fn has_recursive_segmented_parser_tree(&self) -> bool {
         self.static_dynamic_overlay.as_ref().is_some_and(|overlay| {
@@ -4120,17 +4138,32 @@ impl Constraint {
         // proof survives the cheap runtime eligibility gates.
     }
 
-    /// Eagerly prepare the exact fallback walker at compile/link/load time.
-    /// The source-only and virtual-lexer cases must not build a vocabulary
-    /// or projection when the first mask is requested.
+    /// Only a selected dynamic walker needs the dynamic vocabulary.
+    /// A deliberately mixed link can own a dynamic boundary while its retained
+    /// components keep static masks. Preparing those components is unnecessary.
+    pub(crate) fn needs_dynamic_mask_vocabulary(&self) -> bool {
+        self.uses_dynamic_runtime()
+            || self.static_dynamic_overlay.as_ref().is_some_and(|overlay| {
+                overlay.segmented_boundary_shards.iter().chain(
+                    overlay.segmented_parser_components.iter().filter_map(|part| part.boundary.as_ref())
+                ).any(|shard| matches!(shard.backend, crate::runtime::SegmentedBoundaryShardBackend::DynamicDirect))
+            })
+    }
+
+    /// Publish only the artifacts required by the selected runtime plan.
     pub(crate) fn prepare_runtime_mask_vocabulary(&self) {
+        if self.needs_dynamic_mask_vocabulary() {
+            self.prepare_dynamic_mask_vocabulary();
+        }
+    }
+
+    pub(crate) fn prepare_dynamic_mask_vocabulary(&self) {
         let needs_runtime_projection = self.tokenizer.has_any_virtual_runtime()
             && self.dynamic_mask_vocab.mask_projection_tokenizer().is_none();
         if self.dynamic_mask_vocab.is_initialized() && !needs_runtime_projection {
-            self.prepare_legacy_exclusion_rows(&self.dynamic_mask_vocab);
             return;
         }
-        let vocab = self.prepared_fallback_mask_vocab.get_or_init(|| {
+        self.prepared_fallback_mask_vocab.get_or_init(|| {
             let profile_runtime_mask = crate::env::var_os("GLRMASK_PROFILE_DYNAMIC_MASK").is_some();
             let total_started = profile_runtime_mask.then(glrmask_invariant::Instant::now);
             let mut vocab = self.dynamic_mask_vocab.clone();
@@ -4181,35 +4214,15 @@ impl Constraint {
             }
             vocab
         });
-        self.prepare_legacy_exclusion_rows(vocab);
-    }
-
-    /// Only historical incomplete-PM static artifacts can enter this
-    /// exclusion walk. Compile its alias-to-class projection once, so the
-    /// walk emits internal words instead of looking up each original ID.
-    fn prepare_legacy_exclusion_rows(&self, vocab: &DynamicMaskVocab) {
-        if self.possible_matches_complete || self.uses_dynamic_runtime() {
-            return;
-        }
-        self.token_mask_domain.legacy_exclusion_rows.get_or_init(|| {
-            (0..vocab.canonical_token_count()).map(|canonical| {
-                let mut words = BTreeMap::<usize, u64>::new();
-                if let Some(ids) = vocab.token_ids(canonical as u32) {
-                    for &id in ids {
-                        if let Some(internal) = self.final_internal_token_for_original(id) {
-                            *words.entry(internal as usize / 64).or_default() |=
-                                1u64 << (internal % 64);
-                        }
-                    }
-                }
-                words.into_iter().collect::<Vec<_>>().into_boxed_slice()
-            }).collect()
-        });
     }
 
     /// Serving is read-only: a missing index is an invariant failure, never
     /// an invitation to reconstruct a vocabulary in the mask hot path.
     pub(crate) fn dynamic_mask_vocab_for_runtime(&self) -> &DynamicMaskVocab {
+        #[cfg(test)]
+        if !self.needs_dynamic_mask_vocabulary() {
+            self.prepare_dynamic_mask_vocabulary();
+        }
         self.initialized_dynamic_mask_vocab_for_runtime()
             .expect("dynamic mask vocabulary must be prepared before serving")
     }
@@ -12458,10 +12471,6 @@ impl Constraint {
     /// pair, plus the universe bitmap. This lets seed_weight_dense use bitwise ANDNOT
     /// instead of RangeSetBlaze subtraction.
     pub(crate) fn build_seed_dense_masks(&mut self) {
-        self.seed_terminal_dense_fallback
-            .lock()
-            .expect("seed exclusion cache poisoned")
-            .clear();
         let dw = self.internal_token_dense_words;
         if dw == 0 {
             self.seed_terminal_dense.clear();
@@ -14681,8 +14690,8 @@ mod dense_internal_token_mask_tests {
         .unwrap();
         let loaded = Constraint::load(constraint.save(), &vocab).unwrap();
         assert!(loaded.direct_regular_wide_frontier_acceptance.is_empty());
-        assert!(loaded.initialized_dynamic_mask_vocab_for_runtime().is_some(),
-            "load must prepare exact fallback vocabulary");
+        assert!(loaded.initialized_dynamic_mask_vocab_for_runtime().is_none(),
+            "static load must not prepare a dynamic vocabulary");
         let prepared_before = loaded.prepared_fallback_mask_vocab.get().is_some();
 
         let initial = loaded.initial_state_map();
@@ -14714,7 +14723,7 @@ mod dense_internal_token_mask_tests {
         )
         .unwrap();
         let mut loaded = Constraint::load(constraint.save(), &vocab).unwrap();
-        assert!(loaded.initialized_dynamic_mask_vocab_for_runtime().is_some());
+        assert!(loaded.initialized_dynamic_mask_vocab_for_runtime().is_none());
         let prepared_before = loaded.prepared_fallback_mask_vocab.get().is_some();
 
         let initial = loaded.initial_state_map();

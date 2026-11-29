@@ -19198,7 +19198,6 @@ fn build_composed_constraint_unfinalized(
         weight_token_sparse_buf_masks: FxHashMap::default(),
         direct_sparse_weight_token_sets: FxHashSet::default(),
         seed_terminal_dense: FxHashMap::default(),
-        seed_terminal_dense_fallback: Default::default(),
         seed_universe_dense: Arc::<[u64]>::from(Vec::<u64>::new().into_boxed_slice()),
         dwa_fast_transitions: Default::default(),
         parser_runtime_caches_prebuilt: false,
@@ -20763,6 +20762,10 @@ fn compose_constraints_owned_parent_impl(
             overlay.segmented_boundary_shards = overlay.segmented_parser_components.iter()
                 .filter_map(|component| component.boundary.clone()).collect();
             constraint.serialized_artifact_cache = None;
+            // This is a deliberately mixed boundary plan selected by the
+            // compiler. Publish dynamic data only after its final shards are
+            // installed, not during ordinary static compilation.
+            constraint.prepare_boundary_mask_vocabularies()?;
         }
         let (terminal_offsets, tokenizer_state_offsets) = constraint.static_dynamic_overlay.as_ref()
             .map(|overlay| (overlay.terminal_offsets.clone(), overlay.tokenizer_state_offsets.clone()))

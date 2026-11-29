@@ -469,6 +469,7 @@ fn indexed_dag_mask_profile_enabled() -> bool {
     crate::env::var_os("GLRMASK_PROFILE_INDEXED_DAG_MASK").is_some()
 }
 
+#[cfg(test)]
 fn dynamic_mask_equivalence_assert_enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
     *ENABLED.get_or_init(|| {
@@ -482,12 +483,14 @@ fn dynamic_mask_equivalence_assert_enabled() -> bool {
 }
 
 pub(crate) fn initialize_runtime_config() {
+    #[cfg(test)]
     let _ = dynamic_mask_equivalence_assert_enabled();
     let _ = indexed_dag_mask_enabled();
     initialize_mask_profile_config();
     let _ = mask_queue_mode();
 }
 
+#[cfg(test)]
 fn assert_dynamic_mask_equivalence(state: &ConstraintState, static_mask: &[u32]) {
     if !dynamic_mask_equivalence_assert_enabled() {
         return;
@@ -2020,7 +2023,6 @@ mod tests {
         MASK_SINGLE_PATH_DIRECT_MAX_PATHS_PER_GSS,
         MASK_SINGLE_PATH_DIRECT_MAX_TOTAL_STACK_VALUES,
     };
-    use crate::automata::lexer::Lexer;
     use crate::compiler::glr::accumulator::TerminalsDisallowed;
     use crate::compiler::glr::parser::ParserGSS;
     use crate::{runtime::Constraint as Constraint, Grammar, Vocab};
@@ -2662,60 +2664,18 @@ mod tests {
     }
 
     #[test]
-    fn empty_possible_matches_uses_exact_seed_exclusion_scan() {
+    fn static_artifact_with_incomplete_possible_matches_is_rejected() {
+        let vocab = Vocab::from_entries_unchecked(vec![
+            (0, b"a".to_vec()), (1, b"b".to_vec()), (2, b"ab".to_vec()),
+        ]);
         let mut constraint = Constraint::from_glrm_grammar(
-            r#"
-                start start;
-                t A = "a";
-                t B = "b";
-                nt start = A | B;
-            "#,
-            &Vocab::from_entries_unchecked(
-                vec![
-                    (0, b"a".to_vec()),
-                    (1, b"b".to_vec()),
-                    (2, b"ab".to_vec()),
-                ]),
-        )
-        .expect("test constraint should compile");
-        let terminal_a = constraint
-            .terminal_display_names
-            .iter()
-            .position(|name| name == "A")
-            .expect("A terminal should have a display name") as u32;
+            "start start; t A = 'a'+; t B = 'b'; nt start = A | B;", &vocab,
+        ).expect("static fixture");
+        assert!(!constraint.uses_dynamic_runtime());
         constraint.possible_matches.clear();
         constraint.possible_matches_complete = false;
-        constraint.prepare_runtime_mask_vocabulary();
-
-        let tokenizer_state = constraint.tokenizer.initial_state();
-        let disallowed = TerminalsDisallowed::new().with_insert(tokenizer_state, terminal_a);
-        let mut state = constraint.start_dynamic();
-        state.state = crate::runtime::state::ParserStateMap::singleton(
-            tokenizer_state,
-            ParserGSS::from_stacks(&[(vec![0u32], disallowed)]),
-        );
-
-        let mut expected = vec![0u32; constraint.body_mask_len()];
-        state.fill_mask_dynamic(&mut expected);
-        let mut actual = vec![0u32; constraint.body_mask_len()];
-        state.fill_mask(&mut actual);
-        assert_eq!(actual, expected);
-
-        let loaded = Constraint::load(constraint.save(), &crate::public_api::constraint_vocab(&constraint)).expect("empty-PM constraint should roundtrip");
-        assert!(loaded.possible_matches.is_empty());
-        let mut loaded_state = loaded.start_dynamic();
-        let loaded_tokenizer_state = loaded.tokenizer.initial_state();
-        let loaded_disallowed =
-            TerminalsDisallowed::new().with_insert(loaded_tokenizer_state, terminal_a);
-        loaded_state.state = crate::runtime::state::ParserStateMap::singleton(
-            loaded_tokenizer_state,
-            ParserGSS::from_stacks(&[(vec![0u32], loaded_disallowed)]),
-        );
-        let mut loaded_expected = vec![0u32; loaded.body_mask_len()];
-        loaded_state.fill_mask_dynamic(&mut loaded_expected);
-        let mut loaded_actual = vec![0u32; loaded.body_mask_len()];
-        loaded_state.fill_mask(&mut loaded_actual);
-        assert_eq!(loaded_actual, loaded_expected);
+        let loaded = Constraint::load(constraint.save(), &vocab);
+        assert!(loaded.is_err(), "a static artifact must not request runtime PM construction");
     }
 
     #[test]
@@ -4268,7 +4228,7 @@ impl Constraint {
         let data = Arc::make_mut(&mut self.data);
         data.cached_mask_bit_len.take();
         data.token_mask_domain = Arc::new(TokenMaskDomain {
-            max_id, max_byte_len, mapped_internal_count, legacy_exclusion_rows: std::sync::OnceLock::new(),
+            max_id, max_byte_len, mapped_internal_count,
             known: known.into_boxed_slice(), byte_words, empty: empty.into_boxed_slice(),
             special_ids: special_ids.into_boxed_slice(), special,
             placeholder: placeholder.into_iter().collect(), bounded_vocab,
@@ -6565,110 +6525,23 @@ impl ConstraintState {
         terminals_disallowed: &TerminalsDisallowed,
         blocked: &mut Vec<u64>,
     ) {
-        const MAX_FALLBACK_MASKS: usize = 512;
-
-        let profile = crate::env::var_os("GLRMASK_PROFILE_SEED_EXCLUSIONS").is_some();
-        let started = profile.then(Instant::now);
         blocked.clear();
         blocked.resize(self.constraint.seed_universe_dense.len(), 0);
         if terminals_disallowed.is_empty() {
             return;
         }
-
-        let mut missing_pairs = SmallVec::<[(u32, TerminalID); 4]>::new();
+        assert!(self.constraint.possible_matches_complete,
+            "static masking requires complete possible-match tables");
         for (&continuation_tokenizer_state, terminals) in terminals_disallowed.iter() {
             let exclusion_state = self.constraint.static_exclusion_state(continuation_tokenizer_state)
                 .expect("validated recursive lexer state must have a static observation");
             for &terminal_id in terminals.iter() {
-                if let Some(mask) = self
-                    .constraint
-                    .seed_terminal_dense
-                    .get(&(exclusion_state, terminal_id))
-                {
+                if let Some(mask) = self.constraint.seed_terminal_dense.get(&(exclusion_state, terminal_id)) {
                     for (blocked_word, mask_word) in blocked.iter_mut().zip(mask.iter()) {
                         *blocked_word |= mask_word;
                     }
-                } else if !self.constraint.possible_matches_complete {
-                    // IMPORTANT: this is a legacy-only escape hatch. The
-                    // dynamic possible-matches fallback is terrible and will
-                    // be removed. New compiler paths MUST provide complete
-                    // exact possible matches instead of reaching this branch.
-                    // DO NOT REMOVE OR WEAKEN THIS COMMENT.
-                    missing_pairs.push((continuation_tokenizer_state, terminal_id));
                 }
             }
-        }
-
-        let mut cache_hits = 0usize;
-        let mut uncached = SmallVec::<[(u32, TerminalID); 4]>::new();
-        if !missing_pairs.is_empty() {
-            let cache = self
-                .constraint
-                .seed_terminal_dense_fallback
-                .lock()
-                .expect("seed exclusion cache poisoned");
-            for &pair in &missing_pairs {
-                if let Some(mask) = cache.get(&pair) {
-                    cache_hits += 1;
-                    for (blocked_word, mask_word) in blocked.iter_mut().zip(mask.iter()) {
-                        *blocked_word |= mask_word;
-                    }
-                } else if !uncached.contains(&pair) {
-                    uncached.push(pair);
-                }
-            }
-        }
-
-        let dynamic_started = profile.then(Instant::now);
-        for (continuation_tokenizer_state, terminal_id) in uncached.iter().copied() {
-            let exclusions = TerminalsDisallowed::new()
-                .with_insert(continuation_tokenizer_state, terminal_id);
-            let mut computed = vec![0u64; blocked.len()];
-            super::dynamic_mask::or_blocked_internal_tokens_for_exclusions(
-                &self.constraint,
-                &exclusions,
-                &mut computed,
-            )
-            .expect("unbounded seed-exclusion scan cannot fail");
-            let computed: Arc<[u64]> = computed.into();
-
-            let selected = {
-                let mut cache = self
-                    .constraint
-                    .seed_terminal_dense_fallback
-                    .lock()
-                    .expect("seed exclusion cache poisoned");
-                if let Some(existing) = cache.get(&(continuation_tokenizer_state, terminal_id)) {
-                    Arc::clone(existing)
-                } else {
-                    if cache.len() < MAX_FALLBACK_MASKS {
-                        cache.insert(
-                            (continuation_tokenizer_state, terminal_id),
-                            Arc::clone(&computed),
-                        );
-                    }
-                    computed
-                }
-            };
-            for (blocked_word, mask_word) in blocked.iter_mut().zip(selected.iter()) {
-                *blocked_word |= mask_word;
-            }
-        }
-
-        if let Some(started) = started {
-            eprintln!(
-                "[glrmask/profile][seed_exclusions] total_ns={} dynamic_ns={} remembered_pairs={} fallback_pairs={} cache_hits={} computed_pairs={} missing={:?}",
-                elapsed_ns(started),
-                dynamic_started.map(elapsed_ns).unwrap_or(0),
-                terminals_disallowed
-                    .iter()
-                    .map(|(_, terminals)| terminals.len())
-                    .sum::<usize>(),
-                missing_pairs.len(),
-                cache_hits,
-                uncached.len(),
-                missing_pairs,
-            );
         }
     }
 
@@ -8814,24 +8687,9 @@ impl ConstraintState {
                 self.store_mask_cache_reuse_dense(mask);
                 return;
             }
-            // Segmented projection is the common authoritative A/B path. A
-            // recursive exceptional GSS must stay in the same scoped provider
-            // coordinate, so dynamic evaluation selects a scoped provider for
-            // the same shared walker rather than the transitional outer
-            // parser/tokenizer. This fallback is a
-            // hidden dynamic mask on a claimed static path: trap loudly under
-            // the strict-static flag instead of silently contributing exact
-            // dynamic admissions.
-            if authoritative_dynamic_direct {
-                crate::compiler::boundary_transfer::permit_strict_static_dynamic(|| self.fill_mask_dynamic(mask));
-            } else {
-                crate::compiler::boundary_transfer::strict_static_trap_dynamic(
-                    "authoritative_segmented_projection_decline",
-                );
-                self.fill_mask_dynamic(mask);
-            }
-            self.clear_late_grammar_placeholder_mask(mask);
-            return;
+            // The linked plan is fixed before serving. A declined evaluator is
+            // an invariant failure, not permission to change masking engines.
+            panic!("compiled segmented mask evaluator declined its runtime frontier");
         }
         if self.constraint.uses_dynamic_runtime() {
             // Diagnostic escape hatch used by dynamic-mask performance tests:
@@ -8929,9 +8787,8 @@ impl ConstraintState {
                 let factor_ns = factor_started.map_or(0, elapsed_ns);
                 let fill_started = factor_profile.then(Instant::now);
                 shadow.fill_mask_uncached(mask);
-                if !shadow.or_two_dwa_boundary_parser_mask(mask) {
-                    mask.fill(0);
-                }
+                assert!(shadow.or_two_dwa_boundary_parser_mask(mask),
+                    "compiled boundary mask evaluator declined its runtime frontier");
                 if let Some(fill_started) = fill_started {
                     eprintln!(
                         "[glrmask/profile][lookahead_factor] built_ns={} fill_ns={} original_branches={} shadow_branches={}",
@@ -8951,9 +8808,8 @@ impl ConstraintState {
                     );
                 }
                 self.fill_mask_uncached(mask);
-                if !self.or_two_dwa_boundary_parser_mask(mask) {
-                    mask.fill(0);
-                }
+                assert!(self.or_two_dwa_boundary_parser_mask(mask),
+                    "compiled boundary mask evaluator declined its runtime frontier");
             }
             self.update_control_special_token_mask(mask);
             // Template exact-token admissions are overlaid on the byte DWA.
@@ -8966,10 +8822,8 @@ impl ConstraintState {
             }
         }
         self.add_admissible_scoped_ignore_tokens(mask);
-        if crate::env::var_os("GLRMASK_EXPERIMENT_STATIC_DYNAMIC_OVERLAY").is_some() {
-            super::dynamic_mask::or_mask_dynamic_additions(self, mask);
-        }
         self.clear_late_grammar_placeholder_mask(mask);
+        #[cfg(test)]
         assert_dynamic_mask_equivalence(self, mask);
     }
 

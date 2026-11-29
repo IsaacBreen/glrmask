@@ -708,8 +708,13 @@ mod tests {
                 let ordered = constraint.token_mask_domain.bounded_vocab.as_ref()
                     .expect("ordered prefix index must be published before serving");
                 assert_eq!(ordered.len(), 4);
-                assert!(constraint.dynamic_mask_vocab.is_initialized()
-                    || constraint.prepared_fallback_mask_vocab.get().is_some());
+                if constraint.needs_dynamic_mask_vocabulary() {
+                    assert!(constraint.dynamic_mask_vocab.is_initialized()
+                        || constraint.prepared_fallback_mask_vocab.get().is_some());
+                } else {
+                    assert!(!constraint.dynamic_mask_vocab.is_initialized());
+                    assert!(constraint.prepared_fallback_mask_vocab.get().is_none());
+                }
                 let state = constraint.start();
                 let before = constraint.prepared_fallback_mask_vocab.get().is_some();
                 let limited = state.mask_if_at_most(4).unwrap().unwrap();

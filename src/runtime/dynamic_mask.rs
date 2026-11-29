@@ -8396,30 +8396,6 @@ fn flat16_mask_vocab_terminal_matches(
     Some(any_match)
 }
 
-pub(crate) fn or_blocked_internal_tokens_for_exclusions(
-    constraint: &Constraint,
-    exclusions: &TerminalsDisallowed,
-    dense: &mut [u64],
-) -> Result<(), String> {
-    for (&lexer_state, terminals) in exclusions.iter() {
-        for &terminal in terminals.iter() {
-            let rows = constraint.token_mask_domain.legacy_exclusion_rows.get()
-                .expect("legacy exclusion projection must be published before serving");
-            for_each_matching_terminal_subtree(
-                constraint, lexer_state, terminal,
-                |_, trie, node| {
-                    for &canonical in trie.subtree_tokens(node) {
-                        for &(word, bits) in rows[canonical as usize].iter() {
-                            if let Some(slot) = dense.get_mut(word) { *slot |= bits; }
-                        }
-                    }
-                },
-            )?;
-        }
-    }
-    Ok(())
-}
-
 fn update_special_token_mask(state: &ConstraintState, buf: &mut [u32]) {
     state.or_live_special_token_words(buf);
 }
@@ -12823,14 +12799,7 @@ nt start = A;
             3,
             "derived single-use terminal possible matches",
         );
-        assert!(
-            constraint
-                .seed_terminal_dense_fallback
-                .lock()
-                .expect("fallback cache poisoned")
-                .is_empty(),
-            "complete derived possible matches must not invoke runtime fallback",
-        );
+        assert!(constraint.possible_matches_complete);
     }
 
     #[test]

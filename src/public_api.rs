@@ -42,11 +42,11 @@ pub struct MaskStrategy(MaskPreference);
 enum MaskPreference { Auto, FastCompile, FastMasks }
 
 impl MaskStrategy {
-    /// The default; currently `FAST_MASKS`.
+    /// The default; prefers static masking and may choose dynamic masking during compilation.
     pub const AUTO: Self = Self(MaskPreference::Auto);
-    /// Faster compilation, slower masks.
+    /// Dynamic masking for new work; compilation never retries as static.
     pub const FAST_COMPILE: Self = Self(MaskPreference::FastCompile);
-    /// Faster masks, slower compilation.
+    /// Static masking; returns an error if static compilation cannot succeed.
     pub const FAST_MASKS: Self = Self(MaskPreference::FastMasks);
 }
 
@@ -3223,11 +3223,13 @@ impl PreparedGrammar {
         }).collect::<Result<Vec<_>>>()?;
         if children.is_empty(){return Ok(parent);}
         crate::error::catch_internal_invariant(|| {
-            let mut linked = crate::runtime::parser_backend::link::compose_owned(parent, children, &vocab)?;
             if optimization == Engine::ParserDwa {
+                let mut linked = crate::runtime::parser_backend::link::compose_owned_for_static(parent, children, &vocab)?;
                 crate::compiler::template_boundary::install(&mut linked, &vocab)?;
+                Ok(linked)
+            } else {
+                crate::runtime::parser_backend::link::compose_owned(parent, children, &vocab)
             }
-            Ok(linked)
         })?
     }
 

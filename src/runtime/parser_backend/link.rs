@@ -36,7 +36,17 @@ pub(crate) fn compose(parent: Constraint, children: &[(String, Arc<Constraint>)]
 
 /// Consume private component handles before materializing deferred metadata.
 /// Shared inputs retain ordinary copy-on-write isolation through `make_mut`.
-pub(crate) fn compose_owned(mut parent: Constraint, children: Vec<(String, Arc<Constraint>)>, vocab: &Vocab) -> Result<Constraint> {
+pub(crate) fn compose_owned(parent: Constraint, children: Vec<(String, Arc<Constraint>)>, vocab: &Vocab) -> Result<Constraint> {
+    compose_owned_impl(parent, children, vocab, true)
+}
+
+/// Compiler-only intermediate for the static boundary builder. It is never
+/// published as a runnable dynamic constraint.
+pub(crate) fn compose_owned_for_static(parent: Constraint, children: Vec<(String, Arc<Constraint>)>, vocab: &Vocab) -> Result<Constraint> {
+    compose_owned_impl(parent, children, vocab, false)
+}
+
+fn compose_owned_impl(mut parent: Constraint, children: Vec<(String, Arc<Constraint>)>, vocab: &Vocab, prepare_dynamic: bool) -> Result<Constraint> {
     parent.materialize_composition_link_metadata_for_compilation().map_err(fail)?;
     // Internal callers can register slots after ordinary source compilation.
     // Remove their non-vocabulary sentinels before retaining the component:
@@ -191,7 +201,11 @@ pub(crate) fn compose_owned(mut parent: Constraint, children: Vec<(String, Arc<C
             metadata_started.elapsed().as_secs_f64()*1000.0,
             parser.link_grammar.as_ref().is_some_and(|grammar| grammar.is_materialized()));
     }
-    let dynamic_vocab = crate::compiler::constraint_possible_matches::runtime_dynamic_vocab_for_recursive_provider(vocab);
+    let dynamic_vocab = if prepare_dynamic {
+        crate::compiler::constraint_possible_matches::runtime_dynamic_vocab_for_recursive_provider(vocab)
+    } else {
+        Default::default()
+    };
     let mut constraint = crate::dynamic_constraint::DynamicConstraint::from_template_runtime_parts_unfinalized(
         (*components[0].tokenizer).clone(), names, None, outer, Arc::new(parser), vocab, dynamic_vocab);
     constraint.late_grammar_slots = remaining_slots;
@@ -261,7 +275,11 @@ pub(crate) fn compose_owned(mut parent: Constraint, children: Vec<(String, Arc<C
     });
     constraint.sanitize_late_grammar_placeholder_token_domain();
     constraint.validate_template_composition_layout().map_err(fail)?;
-    constraint.rebuild_dynamic_runtime_caches();
+    if prepare_dynamic {
+        constraint.rebuild_dynamic_runtime_caches();
+    } else {
+        constraint.rebuild_token_mask_domain();
+    }
     constraint.install_marker_terminals(markers).map_err(fail)?;
     // Sparse/data-only components can have an interface-tail proof without
     // source grammar rules. Its reusable fingerprint is then unavailable;
@@ -292,7 +310,9 @@ pub(crate) fn compose_owned(mut parent: Constraint, children: Vec<(String, Arc<C
             constraint.template_parser.as_ref().and_then(|parser| parser.link_grammar.as_ref())
                 .is_some_and(|grammar| grammar.is_materialized()));
     }
-    constraint.prepare_boundary_mask_vocabularies().map_err(fail)?;
+    if prepare_dynamic {
+        constraint.prepare_boundary_mask_vocabularies().map_err(fail)?;
+    }
     Ok(constraint)
 }
 

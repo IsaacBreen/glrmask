@@ -51,7 +51,17 @@ impl CompileOptions {
     }
 
     fn selected_boundary(&self) -> InternalBoundaryMaskStrategy {
-        self.internal_boundary.unwrap_or(InternalBoundaryMaskStrategy::Auto)
+        self.internal_boundary.unwrap_or_else(|| {
+            if self.internal_mask.is_none() {
+                match self.selected_strategy() {
+                    InternalMaskStrategy::ParserDwa => InternalBoundaryMaskStrategy::ParserDwa,
+                    InternalMaskStrategy::TokenTrie(_) => InternalBoundaryMaskStrategy::TokenTrie,
+                    InternalMaskStrategy::Auto => InternalBoundaryMaskStrategy::Auto,
+                }
+            } else {
+                InternalBoundaryMaskStrategy::Auto
+            }
+        })
     }
 
     fn can_fallback(&self, error: &Error) -> bool {
@@ -59,8 +69,13 @@ impl CompileOptions {
         else { error.is_strategy_decline() }
     }
     fn soft(&self) -> bool { self.internal_mask.is_none() }
-    fn prefers_fast_masks(&self) -> bool { self.soft() && self.retry_mask.is_none() && self.mask_strategy == MaskStrategy::FAST_MASKS }
-    fn prefers_fast_compile(&self) -> bool { self.soft() && self.retry_mask.is_none() && self.mask_strategy == MaskStrategy::FAST_COMPILE }
+    fn public_auto(&self) -> bool {
+        self.soft() && self.retry_mask.is_none() && self.mask_strategy == MaskStrategy::AUTO
+    }
+    fn strict_public_static(&self) -> bool {
+        self.soft() && self.mask_strategy == MaskStrategy::FAST_MASKS
+            && self.internal_boundary.is_none()
+    }
     fn retry_with(&self, engine: InternalMaskStrategy) -> Self {
         let mut retry = self.clone();
         retry.retry_mask = Some(engine);
@@ -163,7 +178,13 @@ impl CompiledPart {
         let wrapper = Module::new(&grammar)
             .bound("BODY", Binding::Constraint(Constraint::from_runtime(child).into()))?
             .bound("END", Binding::TokenSet(TokenSet::new(ids)))?;
-        let options = CompileOptions::default().mask_strategy(MaskStrategy::FAST_COMPILE);
+        // The synthetic END wrapper is new work, not a retained engine.
+        // It must follow the requested composition strategy.
+        let options = CompileOptions::default().mask_strategy(match boundary_strategy {
+            InternalBoundaryMaskStrategy::ParserDwa => MaskStrategy::FAST_MASKS,
+            InternalBoundaryMaskStrategy::Auto => MaskStrategy::AUTO,
+            InternalBoundaryMaskStrategy::TokenTrie => MaskStrategy::FAST_COMPILE,
+        });
         let mut wrapper = wrapper;
         wrapper.precompile_for_compile(vocab, &options)?;
         wrapper.materialize(vocab, &mut HashMap::new(), boundary_strategy)
@@ -671,7 +692,7 @@ impl Module {
                 let mut candidate = self.clone();
                 // Preserve the existing internal benchmark path. Public
                 // preparation has the same bounded attempt as final compile.
-                if opts.soft() && !opts.prefers_fast_compile() {
+                if opts.soft() && !opts.engine()?.is_token_trie() {
                     let budget = crate::compiler::build_budget::BuildBudgetScope::enter();
                     budget.install(|| crate::error::catch_template_attempt(|| {
                         candidate.precompile_on_stack(vocab, opts, true)
@@ -682,10 +703,8 @@ impl Module {
                 Ok(candidate)
             };
             let result = match run(&options) {
-                Err(error) if options.can_fallback(&error) && (options.prefers_fast_masks() || (options.soft() && options.mask_strategy == MaskStrategy::AUTO)) =>
+                Err(error) if options.public_auto() && options.can_fallback(&error) =>
                     run(&options.clone().mask_strategy(MaskStrategy::FAST_COMPILE)),
-                Err(error) if options.can_fallback(&error) && options.prefers_fast_compile() =>
-                    run(&options.clone().mask_strategy(MaskStrategy::FAST_MASKS)),
                 other => other,
             }?;
             *self = result;
@@ -789,7 +808,7 @@ impl Module {
             let source = local_preparation_key(m);
             let (engine, prepared) = match m.prepare_local_for(vocab, plan.engine, target_b, build_boundary, backend_of(plan)) {
                 Ok(p) => (plan.engine, retain_local(p)),
-                Err(error) if (requested == Engine::Auto || options.prefers_fast_masks())
+                Err(error) if requested == Engine::Auto
                     && plan.engine == Engine::ParserDwa
                     && any_retained
                     && options.can_fallback(&error) =>
@@ -857,6 +876,12 @@ impl Module {
             }
             upgraded.boundary_trigger = target_b;
             return Ok(upgraded);
+        }
+        #[cfg(test)]
+        if matches!(engine, Engine::Auto | Engine::ParserDwa)
+            && self.node.force_parser_dwa_decline.load(std::sync::atomic::Ordering::Relaxed)
+        {
+            return Err(Error::ResourceLimit("the grammar is too large to normalize".into()));
         }
         let source = &self.node.source;
         if matches!(source.source, GrammarSource::Lark(_)) {
@@ -955,16 +980,6 @@ impl Module {
                 }
             },
             Engine::Auto | Engine::ParserDwa => {
-                #[cfg(test)]
-                if self
-                    .node
-                    .force_parser_dwa_decline
-                    .load(std::sync::atomic::Ordering::Relaxed)
-                {
-                    return Err(Error::ResourceLimit(
-                        "the grammar is too large to normalize".into(),
-                    ));
-                }
                 let mut p = source.prepare_unlinked(vocab, BuildOptions::default())?;
                 let inner = Arc::make_mut(&mut p.inner);
                 crate::compiler::boundary_candidates::persist_boundary_candidate_summary(inner, vocab);
@@ -1068,7 +1083,13 @@ impl Module {
     }
 
     pub(crate) fn compile_inner_with(&self, vocab: &Vocab, options: CompileOptions) -> Result<RuntimeConstraint> {
+        let strict_static = options.strict_public_static();
         let mut constraint = with_deep_stack(|| self.compile_with_on_stack(vocab, options, &[]))?;
+        if strict_static && !constraint.has_local_static_mask_plan() {
+            return Err(Error::StrategyUnsupported(
+                "FAST_MASKS requires static masking for newly compiled components and composition boundaries".into(),
+            ));
+        }
         constraint.mask_bit_len();
         constraint.rebuild_token_mask_domain();
         constraint.prepare_boundary_mask_vocabularies().map_err(Error::Compilation)?;
@@ -1123,12 +1144,7 @@ impl Module {
                     vocab, BoundaryTriggerDetail::TokenSet,
                     options.parser_backend(), options.merge_equivalent_tokens(),
                 ).and_then(|c| c.with_end_tokens(end_tokens));
-            let result = match result {
-                Err(error) if options.prefers_fast_compile() && options.can_fallback(&error) => {
-                    return self.compile_with_on_stack(vocab, options.retry_with(InternalMaskStrategy::ParserDwa), end_tokens);
-                }
-                other => other?,
-            };
+            let result = result?;
             crate::compiler::terminal_ended_rescue::report_route(
                 experiment.report_route,
                 crate::compiler::terminal_ended_rescue::Route::Normal,
@@ -1232,12 +1248,8 @@ impl Module {
                             error.decline_stage(),
                         );
                     }
-                    // Public Auto/FastMasks may fall back; strict internal
-                    // selectors retain their original behavior. With retained
-                    // work the per-part fallback above already kept it; the
-                    // whole-composition retry is only allowed when nothing is
-                    // retained.
-                    if (requested == Engine::Auto || options.prefers_fast_masks()) && !any_retained && options.can_fallback(&error) {
+                    // Only Auto may choose another engine at compile time.
+                    if requested == Engine::Auto && !any_retained && options.can_fallback(&error) {
                         // The fallback is exactly an explicit TokenTrie request
                         // with the same switches.
                         if let Ok(grammar) = self.flatten_source() {
@@ -1257,14 +1269,9 @@ impl Module {
                     // Budget unwinds during parallel preparation can reach this outer
                     // handler instead of the per-node fallback. Retry with a fresh
                     // budget and a trie preference without discarding retained work.
-                    if options.soft() && any_retained
-                        && (requested == Engine::Auto || options.prefers_fast_masks()) {
+                    if options.public_auto() && any_retained && requested == Engine::Auto {
                         return self.compile_with_on_stack(
                             vocab, options.retry_with(InternalMaskStrategy::FAST_COMPILE), end_tokens);
-                    }
-                    if options.prefers_fast_compile() {
-                        return self.compile_with_on_stack(
-                            vocab, options.retry_with(InternalMaskStrategy::ParserDwa), end_tokens);
                     }
                     Err(error)
                 }
@@ -1315,7 +1322,7 @@ impl Module {
             Ok((name.clone(), Arc::new(child)))
         }).collect::<Result<Vec<_>>>()?;
         let linked = !children.is_empty();
-        let all_static = parent.has_template_parser()
+        let all_template = parent.has_template_parser()
             && children.iter().all(|(_, child)| child.has_template_parser());
         let mut child_token_union = Vec::new();
         for (_, child) in &children {
@@ -1327,10 +1334,17 @@ impl Module {
             // Composition consumes the pre-composition parent. Factor it into
             // a closure so the rare `Auto` decline can redo composition from
             // the same inputs without a full `Constraint` snapshot per build.
-            let compose = |parent: RuntimeConstraint| -> Result<RuntimeConstraint> {
-                let composed = if all_static {
+            let want_static_boundary = boundary_strategy == InternalBoundaryMaskStrategy::ParserDwa
+                || (boundary_strategy == InternalBoundaryMaskStrategy::Auto
+                    && all_template && matches!(engine, Engine::ParserDwa | Engine::Auto));
+            let compose = |parent: RuntimeConstraint, static_boundary: bool| -> Result<RuntimeConstraint> {
+                let composed = if all_template {
                     crate::error::catch_internal_invariant(|| {
-                        crate::runtime::parser_backend::link::compose_owned(parent, children.clone(), vocab)
+                        if static_boundary {
+                            crate::runtime::parser_backend::link::compose_owned_for_static(parent, children.clone(), vocab)
+                        } else {
+                            crate::runtime::parser_backend::link::compose_owned(parent, children.clone(), vocab)
+                        }
                     })??
                 } else {
                     crate::error::catch_internal_invariant(|| {
@@ -1339,13 +1353,15 @@ impl Module {
                 };
                 Ok(composed)
             };
-            parent = compose(parent)?;
-            // All-template compositions may still install the static boundary
-            // parser; retained parts keep their own machinery.
-            if boundary_strategy != InternalBoundaryMaskStrategy::TokenTrie
-                && all_static
-                && matches!(engine, Engine::ParserDwa | Engine::Auto)
-            {
+            // Reject an incompatible explicit static request before constructing
+            // any dynamic coordinator. Retained parts keep their machinery.
+            if boundary_strategy == InternalBoundaryMaskStrategy::ParserDwa && !all_template {
+                return Err(Error::StrategyUnsupported(
+                    "static boundary masking requires table-free parser components".into(),
+                ));
+            }
+            parent = compose(parent, want_static_boundary)?;
+            if want_static_boundary {
                 // `Auto` mirrors `InternalMaskStrategy::Auto`: prefer the static
                 // boundary parser, and fall back to the token-trie boundary
                 // when it declines on budget instead of failing the build.
@@ -1373,7 +1389,7 @@ impl Module {
                     ));
                 }
                 if declined {
-                    parent = compose(build_base()?)?;
+                    parent = compose(build_base()?, false)?;
                 }
             }
             let target_b = target_boundary();
@@ -2164,8 +2180,131 @@ mod boundary_error_tests {
 mod public_preference_tests {
     use super::*;
 
+    fn assert_static_without_dynamic_execution(c: &RuntimeConstraint) {
+        assert!(c.has_local_static_mask_plan());
+        assert!(!c.dynamic_mask_vocab.is_initialized());
+        assert!(c.prepared_fallback_mask_vocab.get().is_none());
+        if let Some(overlay) = &c.static_dynamic_overlay {
+            for component in &overlay.segmented_parser_components {
+                assert_static_without_dynamic_execution(&component.constraint);
+                if let Some(shard) = &component.boundary {
+                    assert!(shard.mask_vocabulary.get().is_none());
+                }
+            }
+        }
+    }
+
     #[test]
-    fn public_fast_masks_falls_back_on_deterministic_parser_decline() {
+    fn explicit_public_static_build_and_load_have_no_dynamic_execution_vocabulary() {
+        let vocab = Vocab::new(vec![
+            (0, b"x".to_vec()), (1, b"a".to_vec()), (2, b"y".to_vec()),
+            (6, b"xay".to_vec()), (31, b"aa".to_vec()), (4096, b"a".to_vec()),
+        ]).unwrap();
+        let host = Grammar::from_glrm("extern grammar CHILD start root nt root = 'x' CHILD 'y'").unwrap();
+        let child = Grammar::from_glrm("start item t A = 'a'+ nt item = A").unwrap();
+        let mut parent = Module::new(&host);
+        parent.bind("CHILD", Module::new(&child)).unwrap();
+        let static_opts = CompileOptions::default().mask_strategy(MaskStrategy::FAST_MASKS);
+        let dynamic_opts = CompileOptions::default().mask_strategy(MaskStrategy::FAST_COMPILE);
+        let compiled = parent.compile_inner_with(&vocab, static_opts).unwrap();
+        let dynamic = parent.compile_inner_with(&vocab, dynamic_opts).unwrap();
+        assert!(dynamic.uses_dynamic_runtime());
+        assert_static_without_dynamic_execution(&compiled);
+        let loaded = RuntimeConstraint::load(compiled.save(), &vocab).unwrap();
+        for c in [&compiled, &loaded] {
+            assert_static_without_dynamic_execution(c);
+            let mut a = c.start();
+            let mut b = dynamic.start();
+            for token in [0, 1, 31, 2] {
+                assert_eq!(a.mask(), b.mask());
+                assert_eq!(a.commit_token(token), b.commit_token(token));
+            }
+            assert_eq!(a.mask(), b.mask());
+            assert!(a.is_accepting() && b.is_accepting());
+            assert_static_without_dynamic_execution(c);
+        }
+    }
+
+    #[test]
+    fn explicit_public_static_does_not_retry_a_declined_boundary() {
+        let vocab = Vocab::new(vec![
+            (0, b"x".to_vec()), (1, b"y".to_vec()), (2, b"xy".to_vec()),
+        ]).unwrap();
+        let mut parent = Module::new(&Grammar::from_glrm(
+            "extern grammar CHILD start root nt root = 'x' CHILD",
+        ).unwrap());
+        parent.bind("CHILD", Module::new(&Grammar::from_glrm(
+            "start child nt child = 'y'",
+        ).unwrap())).unwrap();
+        parent.force_boundary_dwa_decline();
+        let error = parent.compile_inner_with(&vocab,
+            CompileOptions::default().mask_strategy(MaskStrategy::FAST_MASKS)).unwrap_err();
+        assert_eq!(error.kind(), crate::ErrorKind::ResourceLimit);
+        let dynamic = parent.compile_inner_with(&vocab,
+            CompileOptions::default().mask_strategy(MaskStrategy::FAST_COMPILE)).unwrap();
+        let auto = parent.compile_inner_with(&vocab, CompileOptions::default()).unwrap();
+        assert!(auto.uses_dynamic_runtime());
+        assert_eq!(dynamic.start().mask(), auto.start().mask());
+    }
+
+    #[test]
+    fn explicit_dynamic_composition_retains_static_children_without_preparing_them_dynamically() {
+        let vocab = Vocab::new(vec![
+            (0, b"x".to_vec()), (1, b"a".to_vec()), (2, b"y".to_vec()),
+            (3, b"xay".to_vec()),
+        ]).unwrap();
+        let mut child = Module::new(&Grammar::from_glrm("start child nt child = 'a'").unwrap());
+        child.precompile_with(&vocab, CompileOptions::default().mask_strategy(MaskStrategy::FAST_MASKS)).unwrap();
+        let mut parent = Module::new(&Grammar::from_glrm(
+            "extern grammar CHILD start root nt root = 'x' CHILD 'y'",
+        ).unwrap());
+        parent.bind("CHILD", child).unwrap();
+        let compiled = parent.compile_inner_with(&vocab,
+            CompileOptions::default().mask_strategy(MaskStrategy::FAST_COMPILE)).unwrap();
+        assert!(compiled.uses_dynamic_runtime());
+        let overlay = compiled.static_dynamic_overlay.as_ref().unwrap();
+        assert!(overlay.segmented_parser_components.iter().all(|part|
+            part.boundary.as_ref().is_some_and(|shard| matches!(
+                shard.backend, crate::runtime::SegmentedBoundaryShardBackend::DynamicDirect))));
+        let retained = &overlay.segmented_parser_components[1].constraint;
+        assert_static_without_dynamic_execution(retained);
+        let mut state = compiled.start();
+        assert!(state.commit_token(3));
+        assert!(state.is_accepting());
+        assert_static_without_dynamic_execution(retained);
+    }
+
+    #[test]
+    fn explicit_static_composition_retains_compiled_dynamic_child_with_static_boundaries() {
+        let vocab = Vocab::new(vec![
+            (0, b"x".to_vec()), (1, b"a".to_vec()), (2, b"y".to_vec()),
+            (3, b"xay".to_vec()),
+        ]).unwrap();
+        let dynamic_options = CompileOptions::default().mask_strategy(MaskStrategy::FAST_COMPILE);
+        let static_options = CompileOptions::default().mask_strategy(MaskStrategy::FAST_MASKS);
+        let child = Grammar::from_glrm("start child nt child = 'a'").unwrap()
+            .compile_with(&vocab, dynamic_options).unwrap();
+        assert!(child.runtime().uses_dynamic_runtime());
+        let mut parent = Module::new(&Grammar::from_glrm(
+            "extern grammar CHILD start root nt root = 'x' CHILD 'y'",
+        ).unwrap());
+        parent.bind("CHILD", child).unwrap();
+        let compiled = parent.compile_inner_with(&vocab, static_options).unwrap();
+        assert!(compiled.has_local_static_mask_plan());
+        assert!(!compiled.dynamic_mask_vocab.is_initialized());
+        let overlay = compiled.static_dynamic_overlay.as_ref().unwrap();
+        assert!(overlay.segmented_parser_components[1].constraint.uses_dynamic_runtime());
+        for c in [compiled.clone(), RuntimeConstraint::load(compiled.save(), &vocab).unwrap()] {
+            assert!(c.has_local_static_mask_plan());
+            assert!(!c.dynamic_mask_vocab.is_initialized());
+            let mut state = c.start();
+            assert!(state.commit_token(3));
+            assert!(state.is_accepting());
+        }
+    }
+
+    #[test]
+    fn only_auto_falls_back_on_deterministic_parser_decline() {
         let vocab = Vocab::new(vec![(0, b"a".to_vec()), (1, b"b".to_vec())]).unwrap();
         let source = Grammar::from_lark("start: \"a\"").unwrap();
         let mut module = Module::new(&source);
@@ -2173,8 +2312,10 @@ mod public_preference_tests {
         let preferred = CompileOptions::default().mask_strategy(MaskStrategy::FAST_MASKS);
         let fast = CompileOptions::default().mask_strategy(MaskStrategy::FAST_COMPILE);
         let expected = module.compile_inner_with(&vocab, fast).unwrap().start().mask();
-        assert_eq!(module.compile_inner_with(&vocab, preferred.clone()).unwrap().start().mask(), expected);
-        module.precompile_with(&vocab, preferred.clone()).unwrap();
-        assert_eq!(module.compile_inner_with(&vocab, preferred).unwrap().start().mask(), expected);
+        assert!(module.compile_inner_with(&vocab, preferred.clone()).is_err());
+        assert!(module.precompile_with(&vocab, preferred).is_err());
+        assert_eq!(module.compile_inner_with(&vocab, CompileOptions::default()).unwrap().start().mask(), expected);
+        module.precompile_with(&vocab, CompileOptions::default()).unwrap();
+        assert_eq!(module.compile_inner_with(&vocab, CompileOptions::default()).unwrap().start().mask(), expected);
     }
 }
