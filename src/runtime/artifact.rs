@@ -2133,8 +2133,16 @@ impl DynamicMaskTrie {
         Self::from_partitioned_sorted_direct(entries)
     }
 
-    pub(crate) fn from_structurally_partitioned_token_refs(entries: &[(u16, usize, &[u8])]) -> Self {
-        let mut trie = Self::from_partitioned_sorted_direct(entries);
+    /// Group the same exact canonical leaves by layout class. The runtime
+    /// walk sees only the resulting structural partition edges.
+    pub(crate) fn from_classified_token_refs(mut entries: Vec<(u16, usize, &[u8])>) -> Self {
+        entries.sort_unstable_by(|left, right| {
+            right.2.is_empty().cmp(&left.2.is_empty())
+                .then_with(|| left.0.cmp(&right.0))
+                .then_with(|| left.2.cmp(right.2))
+                .then_with(|| left.1.cmp(&right.1))
+        });
+        let mut trie = Self::from_partitioned_sorted_direct(&entries);
         trie.root_layout_classes.clear();
         trie.root_layout_all_valid_utf8.clear();
         trie
@@ -2373,13 +2381,13 @@ impl Default for DynamicMaskTrie {
 /// The exact canonical-to-original token relation, shared by transfer-only
 /// and fully indexed vocabularies. Each interval addresses one canonical ID.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-struct AliasRows {
+pub(super) struct AliasRows {
     offsets: Arc<Vec<u32>>,
     originals: Arc<Vec<u32>>,
 }
 
 impl AliasRows {
-    fn len(&self) -> usize {
+    pub(super) fn len(&self) -> usize {
         self.offsets.len().saturating_sub(1)
     }
 
@@ -2388,6 +2396,31 @@ impl AliasRows {
         let (&start, &end) = self.offsets.get(index)
             .zip(self.offsets.get(index.checked_add(1)?))?;
         (start != end).then(|| &self.originals[start as usize..end as usize])
+    }
+
+    /// Collapse byte-identical tokens in lexical order, preserving every
+    /// original ID in sorted order. Classification affects layout only.
+    pub(super) fn from_sorted_byte_entries<'a>(
+        entries: &[(u32, &'a [u8])],
+        classify: impl Fn(&[u8]) -> u16,
+    ) -> Result<(Self, Vec<(u16, usize, &'a [u8])>), String> {
+        u32::try_from(entries.len()).map_err(|_| "too many vocabulary aliases")?;
+        let mut canonical = Vec::<(u16, usize, &[u8])>::with_capacity(entries.len());
+        let mut offsets = Vec::with_capacity(entries.len() + 1);
+        let mut originals = Vec::with_capacity(entries.len());
+        for &(id, bytes) in entries {
+            if canonical.last().is_none_or(|last| last.2 != bytes) {
+                offsets.push(originals.len() as u32);
+                canonical.push((classify(bytes), canonical.len(), bytes));
+            }
+            originals.push(id);
+        }
+        offsets.push(originals.len() as u32);
+        Ok((Self { offsets: Arc::new(offsets), originals: Arc::new(originals) }, canonical))
+    }
+
+    pub(super) fn multiple_alias_count(&self) -> usize {
+        self.offsets.windows(2).filter(|bounds| bounds[1] - bounds[0] > 1).count()
     }
 
     fn from_groups(groups: Arc<Vec<Vec<u32>>>) -> Self {
@@ -4084,17 +4117,17 @@ impl DynamicMaskVocab {
 
     /// Build the same owned runtime vocabulary from preflattened, sorted aliases.
     /// Each offsets interval corresponds to one canonical trie token.
-    pub(crate) fn from_materialized_flat_ordered(
+    pub(super) fn from_materialized_flat_ordered(
         trie: Arc<DynamicMaskTrie>,
-        offsets: Arc<Vec<u32>>,
-        originals: Arc<Vec<u32>>,
+        tokens: AliasRows,
     ) -> Self {
+        let AliasRows { offsets, originals } = &tokens;
         assert_eq!(offsets.first(), Some(&0));
         assert_eq!(offsets.last().copied().map(|n| n as usize), Some(originals.len()));
         assert!(offsets.windows(2).all(|p| p[0] <= p[1]));
         debug_assert!(offsets.windows(2).all(|p| originals[p[0] as usize..p[1] as usize]
             .windows(2).all(|q| q[0] <= q[1])));
-        Self::from_alias_rows(trie, AliasRows { offsets, originals }, true, None)
+        Self::from_alias_rows(trie, tokens, true, None)
     }
 
     fn from_alias_rows(
@@ -8550,6 +8583,25 @@ mod dynamic_mask_vocab_cache_boundary_tests {
         assert!(
             PackedDwaDenseWeightMaskCache::from_flat(2, 1, vec![2], vec![7]).is_err()
         );
+    }
+
+    #[test]
+    fn sorted_byte_entries_preserve_aliases_across_layout_classes() {
+        let entries = [(17, b"".as_slice()), (3, b"a"), (33, b"a"), (2, b"b")];
+        let (aliases, refs) = AliasRows::from_sorted_byte_entries(&entries, |bytes| {
+            if bytes == b"a" { 2 } else { 1 }
+        }).unwrap();
+        assert_eq!(aliases.len(), 3);
+        assert_eq!(aliases.multiple_alias_count(), 1);
+        assert_eq!(aliases.token_ids(0), Some(&[17][..]));
+        assert_eq!(aliases.token_ids(1), Some(&[3, 33][..]));
+        assert_eq!(aliases.token_ids(2), Some(&[2][..]));
+        assert_eq!(refs, vec![(1, 0, b"".as_slice()), (2, 1, b"a"), (1, 2, b"b")]);
+        let trie = DynamicMaskTrie::from_classified_token_refs(refs);
+        assert_eq!(trie.node(0).token_id, Some(0));
+        let vocab = DynamicMaskVocab::from_materialized_flat_ordered(Arc::new(trie), aliases);
+        assert_eq!(vocab.token_ids(1), Some(&[3, 33][..]));
+        assert_eq!(vocab.token_ids(2), Some(&[2][..]));
     }
 
     #[test]

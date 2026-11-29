@@ -42,6 +42,7 @@ use crate::ds::weight::{PackedRuntimePoolTokenSetRef, PackedRuntimePoolWeightRef
 use crate::grammar::flat::{DirectRegularAutomaton, DirectRegularState, TerminalID};
 
 use super::artifact::{
+    AliasRows,
     NonDwaWeightStorage, ParserDwaStorage,
     dynamic_mask_vocab_layout_class, empty_dense_words, DenseAcceptanceRows,
     DirectRegularDynamicFrontierCacheEntry,
@@ -3418,25 +3419,9 @@ impl Constraint {
         // token ids are dense byte-order ids, and each id maps back to one or
         // more original model token ids. Using an original token id as the trie
         // id is incorrect when lexical byte order differs from token-id order.
-        let mut alias_offsets = Vec::with_capacity(sorted_tokens.len() + 1);
-        let mut original_tokens = Vec::with_capacity(sorted_tokens.len());
-        alias_offsets.push(0);
-        let mut trie_entries = Vec::with_capacity(sorted_tokens.len());
-
-        let mut start = 0usize;
-        while start < sorted_tokens.len() {
-            let bytes = sorted_tokens[start].1;
-            let mut end = start + 1;
-            while end < sorted_tokens.len() && sorted_tokens[end].1 == bytes {
-                end += 1;
-            }
-
-            let ordered_id = trie_entries.len();
-            original_tokens.extend(sorted_tokens[start..end].iter().map(|(token_id, _)| *token_id));
-            alias_offsets.push(original_tokens.len() as u32);
-            trie_entries.push((ordered_id, bytes));
-            start = end;
-        }
+        let (aliases, trie_entries) = AliasRows::from_sorted_byte_entries(
+            &sorted_tokens, |bytes| dynamic_mask_vocab_layout_class(classify_vocab_char_type(bytes), bytes),
+        ).expect("model vocabulary must fit canonical token coordinates");
 
         let aliases_ms = aliases_started_at
             .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
@@ -3447,18 +3432,16 @@ impl Constraint {
         // families without introducing a second trie type or per-partition
         // dense masks. The ordinary walker treats these as no-op edges and can
         // certify an entire partition subtree in one bounded-continuation test.
-        let trie = Self::build_dynamic_mask_trie_partitioned(&trie_entries);
+        let trie = DynamicMaskTrie::from_classified_token_refs(trie_entries);
         let trie_ms = trie_started_at
             .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
         if let Some(total_started_at) = total_started_at {
-            let alias_groups = alias_offsets.len() - 1;
-            let alias_many = alias_offsets.windows(2)
-                .filter(|bounds| bounds[1] - bounds[0] > 1)
-                .count();
+            let alias_groups = aliases.len();
+            let alias_many = aliases.multiple_alias_count();
             eprintln!(
                 "[glrmask/profile][runtime_dynamic_vocab] tokens={} unique_bytes={} aliases={} alias_many={} collect_ms={:.3} sort_ms={:.3} aliases_ms={:.3} trie_ms={:.3} trie_nodes={} trie_edges={} trie_bytes={} total_ms={:.3}",
                 self.token_bytes_count(),
-                trie_entries.len(),
+                alias_groups,
                 alias_groups,
                 alias_many,
                 collect_ms,
@@ -3471,9 +3454,7 @@ impl Constraint {
                 total_started_at.elapsed().as_secs_f64() * 1000.0,
             );
         }
-        DynamicMaskVocab::from_materialized_flat_ordered(
-            Arc::new(trie), Arc::new(alias_offsets), Arc::new(original_tokens),
-        )
+        DynamicMaskVocab::from_materialized_flat_ordered(Arc::new(trie), aliases)
     }
 
     fn prepare_llg_slice_leftovers(&self, vocab: &mut DynamicMaskVocab) {
@@ -7328,16 +7309,10 @@ impl Constraint {
     pub(crate) fn build_dynamic_mask_trie_partitioned(
         entries: &[(usize, &[u8])],
     ) -> DynamicMaskTrie {
-        let mut classified_entries: Vec<_> = entries.iter().map(|&(id, bytes)| {
+        let classified_entries: Vec<_> = entries.iter().map(|&(id, bytes)| {
             (dynamic_mask_vocab_layout_class(classify_vocab_char_type(bytes), bytes), id, bytes)
         }).collect();
-        classified_entries.sort_unstable_by(|left, right| {
-            right.2.is_empty().cmp(&left.2.is_empty())
-                .then_with(|| left.0.cmp(&right.0))
-                .then_with(|| left.2.cmp(right.2))
-                .then_with(|| left.1.cmp(&right.1))
-        });
-        DynamicMaskTrie::from_structurally_partitioned_token_refs(&classified_entries)
+        DynamicMaskTrie::from_classified_token_refs(classified_entries)
     }
 
     pub(crate) fn table_ambiguous_actions(&self) -> Vec<TableAmbiguity> {

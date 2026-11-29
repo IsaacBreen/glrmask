@@ -25,6 +25,7 @@ use crate::ds::u8set::U8Set;
 use crate::grammar::flat::TerminalID;
 
 use super::artifact::{
+    AliasRows,
     Constraint, DynamicLazyUnionCache, DynamicLazyUnionMetadata, DynamicMaskLexerStateKey,
     DynamicMaskStateKey, DynamicMaskTrie, DynamicMaskTrieFullWalkOp, DynamicMaskVocab,
     FastTokenizerTransitions, WalkMarkerAliases, WalkTokenMarkers, dynamic_mask_llg_master_is_whitespace,
@@ -6797,20 +6798,10 @@ impl PreparedMaskVocabulary {
             }
         }
         entries.sort_unstable_by(|a,b| a.1.cmp(b.1).then_with(|| a.0.cmp(&b.0)));
-        let mut refs = Vec::<(u16, usize, &[u8])>::with_capacity(entries.len());
-        let mut offsets = Vec::<u32>::with_capacity(entries.len() + 1);
-        let mut originals = Vec::<u32>::with_capacity(entries.len());
-        for (id, bytes) in entries {
-            if refs.last().is_none_or(|last| last.2 != bytes) {
-                offsets.push(u32::try_from(originals.len()).map_err(|_| "too many vocabulary aliases")?);
-                refs.push((0, refs.len(), bytes));
-            }
-            originals.push(id);
-        }
-        offsets.push(u32::try_from(originals.len()).map_err(|_| "too many vocabulary aliases")?);
+        let (aliases, refs) = AliasRows::from_sorted_byte_entries(&entries, |_| 0)?;
         let trie = Arc::new(DynamicMaskTrie::from_partitioned_token_refs(&refs));
         Ok(Arc::new(DynamicMaskVocab::from_materialized_flat_ordered(
-            trie, Arc::new(offsets), Arc::new(originals),
+            trie, aliases,
         ).with_mask_cache_entry_cap(64)))
     }
 
