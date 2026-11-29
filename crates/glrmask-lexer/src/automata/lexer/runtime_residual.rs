@@ -1986,43 +1986,27 @@ impl BoundedCodeIntersectionOracle {
     }
     fn slice_atom_is_exact_body_code(
         &self,
-        slice_start: u32,
-        slice_class_count: usize,
-        slice_byte_to_class: &[u8; 256],
-        slice_transitions: &[u32],
-        slice_accepting: &[bool],
-        slice_can_reach_accepting: &[bool],
+        slice: &ByteSlice<'_>,
+        accepting: &[bool],
     ) -> bool {
-        let slice_state_count = slice_accepting.len();
-        if slice_state_count == 0
-            || slice_can_reach_accepting.len() != slice_state_count
-            || slice_start as usize >= slice_state_count
-            || slice_class_count == 0
-            || slice_transitions.len() != slice_state_count.saturating_mul(slice_class_count)
-        {
+        if !slice.is_valid() || accepting.len() != slice.productive.len() {
             return false;
         }
         let mut seen = FxHashSet::<(u32, u32)>::default();
-        let mut queue = VecDeque::from([(slice_start, 0u32)]);
-        seen.insert((slice_start, 0));
+        let mut queue = VecDeque::from([(slice.start, 0u32)]);
+        seen.insert((slice.start, 0));
         while let Some((slice_state, body_state)) = queue.pop_front() {
-            let row = slice_state as usize * slice_class_count;
-            for byte in 0u16..=255 {
-                let byte = byte as u8;
-                let class = slice_byte_to_class[byte as usize] as usize;
-                if class >= slice_class_count {
-                    return false;
-                }
-                let slice_target = slice_transitions[row + class];
-                if slice_target as usize >= slice_state_count
-                    || !slice_can_reach_accepting[slice_target as usize]
-                {
+            let row = slice_state as usize * slice.width;
+            for byte in 0..=255u8 {
+                let class = slice.byte_to_class[byte as usize] as usize;
+                let slice_target = slice.transitions[row + class];
+                if !slice.productive.get(slice_target as usize).copied().unwrap_or(false) {
                     continue;
                 }
                 let Some(body_target) = self.body.step(body_state, byte) else {
                     return false;
                 };
-                let slice_done = slice_accepting[slice_target as usize];
+                let slice_done = accepting[slice_target as usize];
                 let body_done = !self.body.finalizers(body_target).is_empty();
                 if slice_done {
                     // One complete slice atom must end exactly at one complete
@@ -2098,23 +2082,14 @@ impl BoundedCodeIntersectionOracle {
     /// boundary is exactly one body code word. Unlike
     /// `invariant_body_repeat_radius`, the pattern state may advance after each
     /// slice atom (for example through a bounded-length counter). The proof only
-    /// succeeds when *every* word in one slice atom converges to the same next
-    /// pattern state, so chaining that transition preserves universal
+    /// requires *every* word in one slice atom to have a next pattern state.
+    /// Chaining the complete sets of targets preserves universal
     /// containment without exploring the full byte-level oracle product.
-    #[allow(clippy::too_many_arguments)]
     fn uniform_slice_repeat_radius(
         &self,
         coordinate: BoundedCodeOracleCoordinate,
-        atom_is_exact_body_code: bool,
-        slice_atom_fingerprint: u64,
-        pattern_targets_cache: &mut FxHashMap<(u64, u32), Option<BitSet>>,
+        atom: &mut SliceAtomProof,
         body_boundary_future_by_completed: Option<&[BitSet]>,
-        slice_start: u32,
-        slice_class_count: usize,
-        slice_byte_to_class: &[u8; 256],
-        slice_transitions: &[u32],
-        slice_accepting: &[bool],
-        slice_can_reach_accepting: &[bool],
         max_repetitions: u32,
     ) -> Option<u32> {
         let BoundedCodeEnvelopeState::Body {
@@ -2127,43 +2102,36 @@ impl BoundedCodeIntersectionOracle {
         if completed > self.max {
             return Some(0);
         }
-        if !atom_is_exact_body_code {
+        if !atom.body_exact {
             return None;
         }
-        let slice_state_count = slice_accepting.len();
+        let slice = atom.language.view()?;
+        let accepting = &atom.language.accepting;
+        let pattern_targets_cache = &mut atom.pattern_targets;
 
         let slice_targets = |pattern_start: u32| -> Option<BitSet> {
-            let mut seen = FxHashSet::<(u32, u32, u32)>::default();
-            let mut queue = VecDeque::from([(slice_start, pattern_start, 0u32)]);
-            seen.insert((slice_start, pattern_start, 0));
+            // The atom/body proof already covers every productive prefix.
+            // The body coordinate cannot affect this pattern-only image.
+            let mut seen = FxHashSet::<(u32, u32)>::default();
+            let mut queue = VecDeque::from([(slice.start, pattern_start)]);
+            seen.insert((slice.start, pattern_start));
             let mut final_targets = BitSet::new(self.pattern.num_states());
-            while let Some((slice_state, pattern_state, body_state)) = queue.pop_front() {
-                let row = (slice_state as usize).checked_mul(slice_class_count)?;
-                for byte in 0u16..=255 {
-                    let byte = byte as u8;
-                    let class = slice_byte_to_class[byte as usize] as usize;
-                    let slice_target = *slice_transitions.get(row + class)?;
-                    if slice_target as usize >= slice_state_count
-                        || !slice_can_reach_accepting[slice_target as usize]
-                    {
+            while let Some((slice_state, pattern_state)) = queue.pop_front() {
+                let row = (slice_state as usize).checked_mul(slice.width)?;
+                for byte in 0..=255u8 {
+                    let class = slice.byte_to_class[byte as usize] as usize;
+                    let slice_target = *slice.transitions.get(row + class)?;
+                    if !slice.productive.get(slice_target as usize).copied().unwrap_or(false) {
                         continue;
                     }
-                    let body_target = self.body.step(body_state, byte)?;
-                    let body_accepting = !self.body.finalizers(body_target).is_empty();
                     let pattern_target = self.pattern.step(pattern_state, byte)?;
-                    if slice_accepting[slice_target as usize] {
-                        if !body_accepting {
-                            return None;
-                        }
+                    if accepting[slice_target as usize] {
                         final_targets.set(pattern_target as usize);
                         // First slice-accepting boundary is one atom. Do not
                         // follow the `slice+` DFA into a second atom here.
                         continue;
                     }
-                    if body_accepting || !self.body_productive[body_target as usize] {
-                        return None;
-                    }
-                    let key = (slice_target, pattern_target, body_target);
+                    let key = (slice_target, pattern_target);
                     if seen.insert(key) {
                         queue.push_back(key);
                     }
@@ -2183,7 +2151,7 @@ impl BoundedCodeIntersectionOracle {
             let mut complete = true;
             for pattern_state in pattern_states.iter_ones() {
                 let cached = pattern_targets_cache
-                    .entry((slice_atom_fingerprint, pattern_state as u32))
+                    .entry(pattern_state as u32)
                     .or_insert_with(|| slice_targets(pattern_state as u32));
                 let Some(targets) = cached.as_ref() else {
                     complete = false;
@@ -2608,6 +2576,75 @@ impl CompactResidualDfaArtifact {
     }
 }
 
+/// The actual atom language owns its proof data. Fingerprints alone are
+/// insufficient identity for a certificate that can admit model tokens.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct SliceAtomLanguage {
+    start: u32,
+    width: usize,
+    byte_to_class: Vec<u8>,
+    transitions: Vec<u32>,
+    accepting: Vec<bool>,
+    productive: Vec<bool>,
+}
+
+impl SliceAtomLanguage {
+    fn from_view(slice: &ByteSlice<'_>, accepting: &[bool]) -> Self {
+        Self {
+            start: slice.start,
+            width: slice.width,
+            byte_to_class: slice.byte_to_class.to_vec(),
+            transitions: slice.transitions.to_vec(),
+            accepting: accepting.to_vec(),
+            productive: slice.productive.to_vec(),
+        }
+    }
+
+    fn view(&self) -> Option<ByteSlice<'_>> {
+        Some(ByteSlice {
+            start: self.start,
+            width: self.width,
+            byte_to_class: self.byte_to_class.as_slice().try_into().ok()?,
+            transitions: &self.transitions,
+            productive: &self.productive,
+        })
+    }
+
+    fn matches(&self, slice: &ByteSlice<'_>, accepting: &[bool]) -> bool {
+        self.start == slice.start
+            && self.width == slice.width
+            && self.byte_to_class.as_slice() == slice.byte_to_class
+            && self.transitions.as_slice() == slice.transitions
+            && self.accepting.as_slice() == accepting
+            && self.productive.as_slice() == slice.productive
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct SliceAtomProof {
+    language: SliceAtomLanguage,
+    body_exact: bool,
+    pattern_targets: FxHashMap<u32, Option<BitSet>>,
+}
+
+impl SliceAtomProof {
+    fn is_valid(&self, pattern_states: usize) -> bool {
+        let Some(slice) = self.language.view() else { return false; };
+        slice.is_valid()
+            && self.language.accepting.len() == slice.productive.len()
+            && !self.language.accepting[slice.start as usize]
+            && self.pattern_targets.iter().all(|(&state, row)| {
+                (state as usize) < pattern_states && row.as_ref().is_none_or(|bits| {
+                    bits.len() == pattern_states
+                        && bits.words().len() == pattern_states.div_ceil(64)
+                        && (pattern_states % 64 == 0 || bits.words().last().is_some_and(|word| {
+                            word >> (pattern_states % 64) == 0
+                        }))
+                })
+            })
+    }
+}
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[doc(hidden)]
 pub struct VirtualResidualMasterSliceArtifact {
@@ -2628,10 +2665,7 @@ pub struct VirtualResidualMasterSliceArtifact {
     pub(crate) pattern_states: u32,
     pub(crate) rows: u32,
     pub(crate) words: Vec<u64>,
-    #[serde(default)]
-    pub(crate) body_exact: Vec<(u64, bool)>,
-    #[serde(default)]
-    pub(crate) pattern_targets: Vec<(u64, u32, Option<Vec<u64>>)>,
+    slice_atoms: Vec<SliceAtomProof>,
 }
 
 impl VirtualResidualMaskProjectionArtifact {
@@ -4133,8 +4167,7 @@ struct ResidualRuntimeStore {
     oracle_byte_to_class: Option<Arc<[u8; 256]>>,
     oracle_language_finite: Option<bool>,
     parser_transparent_byte_family_cache: FxHashSet<(u32, U8Set, u32)>,
-    slice_atom_body_exact_cache: FxHashMap<u64, bool>,
-    slice_atom_pattern_targets_cache: FxHashMap<(u64, u32), Option<BitSet>>,
+    slice_atoms: Vec<SliceAtomProof>,
     body_boundary_future_by_completed: Option<Arc<Vec<BitSet>>>,
 }
 
@@ -4169,6 +4202,35 @@ impl OracleSliceProof<'_> {
 }
 
 impl ResidualRuntimeStore {
+    fn atom_proof(&mut self, slice: &ByteSlice<'_>, accepting: &[bool]) -> Option<usize> {
+        if let Some(index) = self.slice_atoms.iter()
+            .position(|atom| atom.language.matches(slice, accepting)) {
+            return Some(index);
+        }
+        let body_exact = self.language.oracle()?.slice_atom_is_exact_body_code(slice, accepting);
+        let index = self.slice_atoms.len();
+        self.slice_atoms.push(SliceAtomProof {
+            language: SliceAtomLanguage::from_view(slice, accepting),
+            body_exact,
+            pattern_targets: FxHashMap::default(),
+        });
+        Some(index)
+    }
+
+    fn uniform_slice_radius(
+        &mut self,
+        coordinate: BoundedCodeOracleCoordinate,
+        atom: usize,
+        max_repetitions: u32,
+    ) -> Option<u32> {
+        self.language.oracle()?.uniform_slice_repeat_radius(
+            coordinate,
+            &mut self.slice_atoms[atom],
+            self.body_boundary_future_by_completed.as_deref().map(Vec::as_slice),
+            max_repetitions,
+        )
+    }
+
     fn slice_proof(&mut self, slice: &ByteSlice<'_>)
         -> Option<(smallvec::SmallVec<[u8; 32]>, OracleSliceProof<'_>)>
     {
@@ -4360,22 +4422,7 @@ impl VirtualResidualRuntime {
             pattern_states: u32::try_from(pattern_states).ok()?,
             rows: u32::try_from(rows.len()).ok()?,
             words,
-            body_exact: store
-                .slice_atom_body_exact_cache
-                .iter()
-                .map(|(&fingerprint, &exact)| (fingerprint, exact))
-                .collect(),
-            pattern_targets: store
-                .slice_atom_pattern_targets_cache
-                .iter()
-                .map(|(&(fingerprint, pattern_state), targets)| {
-                    (
-                        fingerprint,
-                        pattern_state,
-                        targets.as_ref().map(|targets| targets.words().to_vec()),
-                    )
-                })
-                .collect(),
+            slice_atoms: store.slice_atoms.clone(),
         })
     }
 
@@ -4406,30 +4453,11 @@ impl VirtualResidualRuntime {
                     .ok_or_else(|| "virtual residual master-slice artifact has invalid dense row".to_owned())?,
             );
         }
-        let mut body_exact = FxHashMap::default();
-        for (fingerprint, exact) in artifact.body_exact {
-            body_exact.insert(fingerprint, exact);
-        }
-        let mut pattern_targets = FxHashMap::default();
-        for (fingerprint, pattern_state, words) in artifact.pattern_targets {
-            if pattern_state as usize >= pattern_states {
-                return Err(
-                    "virtual residual master-slice artifact pattern state is out of range"
-                        .to_owned(),
-                );
-            }
-            let targets = words
-                .map(|words| {
-                    BitSet::from_dense_words(pattern_states, &words).ok_or_else(|| {
-                        "virtual residual master-slice artifact has invalid target row".to_owned()
-                    })
-                })
-                .transpose()?;
-            pattern_targets.insert((fingerprint, pattern_state), targets);
+        if artifact.slice_atoms.iter().any(|atom| !atom.is_valid(pattern_states)) {
+            return Err("virtual residual master-slice artifact has invalid atom proof".to_owned());
         }
         store.body_boundary_future_by_completed = Some(Arc::new(rows));
-        store.slice_atom_body_exact_cache = body_exact;
-        store.slice_atom_pattern_targets_cache = pattern_targets;
+        store.slice_atoms = artifact.slice_atoms;
         Ok(())
     }
 
@@ -4789,8 +4817,7 @@ impl VirtualResidualRuntime {
                 oracle_byte_to_class,
                 oracle_language_finite,
                 parser_transparent_byte_family_cache: FxHashSet::default(),
-                slice_atom_body_exact_cache: FxHashMap::default(),
-                slice_atom_pattern_targets_cache: FxHashMap::default(),
+                slice_atoms: Vec::new(),
                 body_boundary_future_by_completed: None,
             }),
         })
@@ -5304,16 +5331,14 @@ impl VirtualResidualRuntime {
         slice_can_reach_accepting: &[bool],
         max_repetitions: u32,
     ) {
-        let slice_state_count = slice_can_reach_accepting.len();
-        if max_repetitions == 0
-            || slice_state_count == 0
-            || slice_accepting.len() != slice_state_count
-            || slice_class_count == 0
-            || slice_class_count > 256
-            || slice_start as usize >= slice_state_count
-            || slice_transitions.len() != slice_state_count.checked_mul(slice_class_count).unwrap_or(0)
-            || slice_byte_to_class.iter().any(|&class| class as usize >= slice_class_count)
-            || slice_accepting.get(slice_start as usize).copied().unwrap_or(false)
+        let slice = ByteSlice {
+            start: slice_start, width: slice_class_count,
+            byte_to_class: slice_byte_to_class, transitions: slice_transitions,
+            productive: slice_can_reach_accepting,
+        };
+        if max_repetitions == 0 || !slice.is_valid()
+            || slice_accepting.len() != slice.productive.len()
+            || slice_accepting[slice.start as usize]
         {
             return;
         }
@@ -5358,118 +5383,36 @@ impl VirtualResidualRuntime {
             }
         }
 
-        let slice_atom_fingerprint = {
-            let mut hasher = rustc_hash::FxHasher::default();
-            slice_start.hash(&mut hasher);
-            slice_class_count.hash(&mut hasher);
-            slice_byte_to_class.hash(&mut hasher);
-            slice_transitions.hash(&mut hasher);
-            slice_accepting.hash(&mut hasher);
-            slice_can_reach_accepting.hash(&mut hasher);
-            hasher.finish()
-        };
-
-        let atom_is_exact_body_code = if let Some(&cached) =
-            store.slice_atom_body_exact_cache.get(&slice_atom_fingerprint)
-        {
-            cached
-        } else {
-            let certified = store
-                .language.oracle()
-                .is_some_and(|oracle| {
-                    oracle.slice_atom_is_exact_body_code(
-                        slice_start,
-                        slice_class_count,
-                        slice_byte_to_class,
-                        slice_transitions,
-                        slice_accepting,
-                        slice_can_reach_accepting,
-                    )
-                });
-            store
-                .slice_atom_body_exact_cache
-                .insert(slice_atom_fingerprint, certified);
-            certified
-        };
-
-        if !atom_is_exact_body_code {
+        let Some(atom) = store.atom_proof(&slice, slice_accepting) else { return; };
+        if !store.slice_atoms[atom].body_exact {
             return;
         }
 
-        let body_boundary_future =
-            store.body_boundary_future_by_completed.as_ref().map(Arc::clone);
-        let ResidualRuntimeStore {
-            language,
-            slice_atom_pattern_targets_cache,
-            ..
-        } = &mut *store;
-        let Some(oracle) = language.oracle() else {
-            return;
-        };
-
-        let mut coord = oracle.root_coordinate();
-        let mut prefix_valid = true;
+        let Some(oracle) = store.language.oracle() else { return; };
+        let mut coordinate = oracle.root_coordinate();
         for &byte in oracle.prefix.iter() {
-            if let Some(next) = oracle.step_coordinate(coord, byte) {
-                coord = next;
-            } else {
-                prefix_valid = false;
-                break;
-            }
+            let Some(next) = oracle.step_coordinate(coordinate, byte) else { return; };
+            coordinate = next;
         }
-
-        if prefix_valid
-            && matches!(
-                coord.envelope,
-                BoundedCodeEnvelopeState::Body { body_state: 0, .. }
-            )
-        {
-            let _ = oracle.uniform_slice_repeat_radius(
-                coord,
-                atom_is_exact_body_code,
-                slice_atom_fingerprint,
-                slice_atom_pattern_targets_cache,
-                body_boundary_future.as_deref().map(Vec::as_slice),
-                slice_start,
-                slice_class_count,
-                slice_byte_to_class,
-                slice_transitions,
-                slice_accepting,
-                slice_can_reach_accepting,
-                max_repetitions,
-            );
-
-            for byte in 0u16..=255 {
-                let byte = byte as u8;
-                let class = slice_byte_to_class[byte as usize] as usize;
-                let row = slice_start as usize * slice_class_count;
-                if let Some(&slice_target) = slice_transitions.get(row + class)
-                    && slice_accepting.get(slice_target as usize).copied().unwrap_or(false)
-                    && let Some(stepped) = oracle.step_coordinate(coord, byte)
-                    && matches!(
-                        stepped.envelope,
-                        BoundedCodeEnvelopeState::Body { body_state: 0, .. }
-                    )
-                {
-                    let _ = oracle.uniform_slice_repeat_radius(
-                        stepped,
-                        atom_is_exact_body_code,
-                        slice_atom_fingerprint,
-                        slice_atom_pattern_targets_cache,
-                        body_boundary_future.as_deref().map(Vec::as_slice),
-                        slice_start,
-                        slice_class_count,
-                        slice_byte_to_class,
-                        slice_transitions,
-                        slice_accepting,
-                        slice_can_reach_accepting,
-                        max_repetitions,
-                    );
-                    break;
-                }
-            }
+        if !matches!(coordinate.envelope, BoundedCodeEnvelopeState::Body { body_state: 0, .. }) {
+            return;
         }
-
+        // Prewarm the root and the first single-byte atom successor. Find
+        // both immutable coordinates before mutably borrowing the proof.
+        let successor = (0..=255u8).find_map(|byte| {
+            let class = slice.byte_to_class[byte as usize] as usize;
+            let target = slice.transitions[slice.start as usize * slice.width + class];
+            if !slice_accepting.get(target as usize).copied().unwrap_or(false) {
+                return None;
+            }
+            let next = oracle.step_coordinate(coordinate, byte)?;
+            matches!(next.envelope, BoundedCodeEnvelopeState::Body { body_state: 0, .. })
+                .then_some(next)
+        });
+        let _ = store.uniform_slice_radius(coordinate, atom, max_repetitions);
+        if let Some(next) = successor {
+            let _ = store.uniform_slice_radius(next, atom, max_repetitions);
+        }
     }
 
     /// Upper bound on complete atoms consumed before this residual must use
@@ -5487,46 +5430,30 @@ impl VirtualResidualRuntime {
         slice_accepting: &[bool],
         slice_can_reach_accepting: &[bool],
     ) -> Option<u32> {
-        if slice_class_count == 0 || slice_class_count > 256
-            || slice_start as usize >= slice_accepting.len()
-            || slice_accepting.len() != slice_can_reach_accepting.len()
-            || slice_transitions.len() != slice_accepting.len().checked_mul(slice_class_count)?
-            || slice_accepting[slice_start as usize]
-            || slice_byte_to_class.iter().any(|&x| x as usize >= slice_class_count)
-        { return None; }
+        let slice = ByteSlice {
+            start: slice_start, width: slice_class_count,
+            byte_to_class: slice_byte_to_class, transitions: slice_transitions,
+            productive: slice_can_reach_accepting,
+        };
+        if !slice.is_valid() || slice_accepting.len() != slice.productive.len()
+            || slice_accepting[slice.start as usize]
+        {
+            return None;
+        }
         let mut store = self.store.lock().unwrap();
         let coordinate = self.oracle_coordinate_for_state_locked(&store, state)?;
         let BoundedCodeEnvelopeState::Body { completed, body_state: 0 } = coordinate.envelope
         else { return None; };
         let oracle = store.language.oracle()?;
         let closing_first = *oracle.suffix.first()?;
-        let next = slice_transitions[(slice_start as usize)*slice_class_count
-            + slice_byte_to_class[closing_first as usize] as usize];
-        if slice_can_reach_accepting.get(next as usize).copied().unwrap_or(false) {
+        let next = slice.transitions[slice.start as usize * slice.width
+            + slice.byte_to_class[closing_first as usize] as usize];
+        if slice.productive.get(next as usize).copied().unwrap_or(false) {
             return None;
         }
         let remaining = oracle.max.checked_sub(completed)?;
-        let fingerprint = {
-            let mut hash = rustc_hash::FxHasher::default();
-            slice_start.hash(&mut hash);
-            slice_class_count.hash(&mut hash);
-            slice_byte_to_class.hash(&mut hash);
-            slice_transitions.hash(&mut hash);
-            slice_accepting.hash(&mut hash);
-            slice_can_reach_accepting.hash(&mut hash);
-            hash.finish()
-        };
-        let exact_atom = if let Some(&v) = store.slice_atom_body_exact_cache.get(&fingerprint) {
-            v
-        } else {
-            let v = store.language.oracle()?.slice_atom_is_exact_body_code(
-                slice_start, slice_class_count, slice_byte_to_class, slice_transitions,
-                slice_accepting, slice_can_reach_accepting,
-            );
-            store.slice_atom_body_exact_cache.insert(fingerprint, v);
-            v
-        };
-        exact_atom.then_some(u32::try_from(remaining).unwrap_or(u32::MAX))
+        let atom = store.atom_proof(&slice, slice_accepting)?;
+        store.slice_atoms[atom].body_exact.then_some(u32::try_from(remaining).unwrap_or(u32::MAX))
     }
 
     pub(super) fn parser_transparent_byte_dfa_repeat_radius(
@@ -5541,18 +5468,14 @@ impl VirtualResidualRuntime {
         max_repetitions: u32,
         work_limit: usize,
     ) -> Option<u32> {
-        let slice_state_count = slice_can_reach_accepting.len();
-        if max_repetitions == 0
-            || slice_state_count == 0
-            || slice_accepting.len() != slice_state_count
-            || slice_class_count == 0
-            || slice_class_count > 256
-            || slice_start as usize >= slice_state_count
-            || slice_transitions.len() != slice_state_count.checked_mul(slice_class_count)?
-            || slice_byte_to_class
-                .iter()
-                .any(|&class| class as usize >= slice_class_count)
-            || slice_accepting.get(slice_start as usize).copied().unwrap_or(false)
+        let slice = ByteSlice {
+            start: slice_start, width: slice_class_count,
+            byte_to_class: slice_byte_to_class, transitions: slice_transitions,
+            productive: slice_can_reach_accepting,
+        };
+        if max_repetitions == 0 || !slice.is_valid()
+            || slice_accepting.len() != slice.productive.len()
+            || slice_accepting[slice.start as usize]
             || !self.handles_state(state)
         {
             return None;
@@ -5560,37 +5483,8 @@ impl VirtualResidualRuntime {
 
         let mut store = self.store.lock().unwrap();
         let coordinate = self.oracle_coordinate_for_state_locked(&store, state)?;
-
-        let slice_atom_fingerprint = {
-            let mut hasher = rustc_hash::FxHasher::default();
-            slice_start.hash(&mut hasher);
-            slice_class_count.hash(&mut hasher);
-            slice_byte_to_class.hash(&mut hasher);
-            slice_transitions.hash(&mut hasher);
-            slice_accepting.hash(&mut hasher);
-            slice_can_reach_accepting.hash(&mut hasher);
-            hasher.finish()
-        };
-        let atom_is_exact_body_code = if let Some(&cached) =
-            store.slice_atom_body_exact_cache.get(&slice_atom_fingerprint)
-        {
-            cached
-        } else {
-            let certified = store
-                .language.oracle()?
-                .slice_atom_is_exact_body_code(
-                    slice_start,
-                    slice_class_count,
-                    slice_byte_to_class,
-                    slice_transitions,
-                    slice_accepting,
-                    slice_can_reach_accepting,
-                );
-            store
-                .slice_atom_body_exact_cache
-                .insert(slice_atom_fingerprint, certified);
-            certified
-        };
+        let atom = store.atom_proof(&slice, slice_accepting)?;
+        let atom_is_exact_body_code = store.slice_atoms[atom].body_exact;
         if std::env::var_os("GLRMASK_PROFILE_DYNAMIC_PROOF_PHASES").is_some() {
             eprintln!(
                 "[glrmask/profile][virtual_radius_fast] state={} terminal={} envelope={:?} atom_body={} max_repeat={}",
@@ -5610,30 +5504,7 @@ impl VirtualResidualRuntime {
         // whether the first complete slice atom already fails.  This detects a
         // zero radius without paying for the large future table, while avoiding
         // the expensive no-table search for genuinely large positive radii.
-        let existing_body_boundary_future =
-            store.body_boundary_future_by_completed.as_ref().map(Arc::clone);
-        let zero_probe_limit = max_repetitions.min(1);
-        let zero_probe = {
-            let ResidualRuntimeStore {
-                language,
-                slice_atom_pattern_targets_cache,
-                ..
-            } = &mut *store;
-            language.oracle()?.uniform_slice_repeat_radius(
-                coordinate,
-                atom_is_exact_body_code,
-                slice_atom_fingerprint,
-                slice_atom_pattern_targets_cache,
-                existing_body_boundary_future.as_deref().map(Vec::as_slice),
-                slice_start,
-                slice_class_count,
-                slice_byte_to_class,
-                slice_transitions,
-                slice_accepting,
-                slice_can_reach_accepting,
-                zero_probe_limit,
-            )
-        };
+        let zero_probe = store.uniform_slice_radius(coordinate, atom, 1);
         if zero_probe == Some(0) || (max_repetitions <= 1 && zero_probe.is_some()) {
             let radius = zero_probe.expect("checked Some above");
             if std::env::var_os("GLRMASK_PROFILE_DYNAMIC_PROOF_PHASES").is_some() {
@@ -5696,29 +5567,7 @@ impl VirtualResidualRuntime {
                 store.body_boundary_future_by_completed = built;
             }
         }
-        let body_boundary_future_by_completed =
-            store.body_boundary_future_by_completed.as_ref().map(Arc::clone);
-        let uniform_radius = {
-            let ResidualRuntimeStore {
-                language,
-                slice_atom_pattern_targets_cache,
-                ..
-            } = &mut *store;
-            language.oracle()?.uniform_slice_repeat_radius(
-                coordinate,
-                atom_is_exact_body_code,
-                slice_atom_fingerprint,
-                slice_atom_pattern_targets_cache,
-                body_boundary_future_by_completed.as_deref().map(Vec::as_slice),
-                slice_start,
-                slice_class_count,
-                slice_byte_to_class,
-                slice_transitions,
-                slice_accepting,
-                slice_can_reach_accepting,
-                max_repetitions,
-            )
-        };
+        let uniform_radius = store.uniform_slice_radius(coordinate, atom, max_repetitions);
         if let Some(radius) = uniform_radius {
             if std::env::var_os("GLRMASK_PROFILE_DYNAMIC_PROOF_PHASES").is_some() {
                 eprintln!(
@@ -5731,13 +5580,6 @@ impl VirtualResidualRuntime {
             return Some(radius);
         }
 
-        let slice = ByteSlice {
-            start: slice_start,
-            width: slice_class_count,
-            byte_to_class: slice_byte_to_class,
-            transitions: slice_transitions,
-            productive: slice_can_reach_accepting,
-        };
         let (representatives, mut proof) = store.slice_proof(&slice)?;
         slice.repeat_radius(
             slice_accepting, coordinate, &representatives, max_repetitions, work_limit,
@@ -7830,8 +7672,27 @@ mod tests {
             .master_slice_artifact()
             .expect("master-slice preparation should produce a transfer artifact");
         assert!(!artifact.words.is_empty());
-        assert!(!artifact.body_exact.is_empty());
-        assert!(!artifact.pattern_targets.is_empty());
+        assert_eq!(artifact.slice_atoms.len(), 1);
+        assert!(artifact.slice_atoms[0].body_exact);
+        assert!(!artifact.slice_atoms[0].pattern_targets.is_empty());
+        let slice = ByteSlice {
+            start: 0,
+            width: class_count,
+            byte_to_class: &byte_to_class,
+            transitions: &transitions,
+            productive: &productive,
+        };
+        let atom = &artifact.slice_atoms[0];
+        assert!(atom.language.matches(&slice, &accepting));
+        // Equal shape and alphabet are not enough to reuse an atom proof.
+        assert!(!atom.language.matches(&slice, &[false, false, true]));
+        let mut different_transitions = transitions.clone();
+        different_transitions[b'a' as usize] = dead;
+        let different = ByteSlice {
+            transitions: &different_transitions,
+            ..slice
+        };
+        assert!(!atom.language.matches(&different, &accepting));
 
         let oracle_bytes = original.serialized_bounded_code_oracle();
         let loaded_allocator = Arc::new(VirtualStateAllocator::new(2).unwrap());
@@ -7856,14 +7717,7 @@ mod tests {
             loaded_store.body_boundary_future_by_completed,
             original_store.body_boundary_future_by_completed,
         );
-        assert_eq!(
-            loaded_store.slice_atom_body_exact_cache,
-            original_store.slice_atom_body_exact_cache,
-        );
-        assert_eq!(
-            loaded_store.slice_atom_pattern_targets_cache,
-            original_store.slice_atom_pattern_targets_cache,
-        );
+        assert_eq!(loaded_store.slice_atoms, original_store.slice_atoms);
         drop(loaded_store);
         drop(original_store);
 
@@ -7876,7 +7730,7 @@ mod tests {
         let coordinate = compact.root_coordinate();
         assert_eq!(compact.has_future_for_slice_proof(coordinate, None), None,
             "missing proof data must decline, not certify a dead language");
-        loaded.store.lock().unwrap().liveness_oracle = Some(compact);
+        *loaded.store.lock().unwrap().language.oracle_mut().unwrap() = compact;
 
         for prefix in [b"<".as_slice(), b"<a", b"<bc", b"<b"] {
             let mut old_state = 1;
