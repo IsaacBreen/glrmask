@@ -7,8 +7,12 @@ import numpy as np
 token_bytes = {i: bytes([i]) for i in range(256)}
 EOS = 256
 rng = np.random.default_rng(0)
+
+
 def model(output):
     return rng.standard_normal(EOS + 1)  # 256 byte tokens + EOS
+
+
 def sample(logits, mask, accepting):
     allowed = np.zeros(len(logits), dtype=bool)
     bits = np.unpackbits(mask.astype('<u4').view(np.uint8), bitorder='little')
@@ -17,6 +21,8 @@ def sample(logits, mask, accepting):
     if not allowed.any():
         raise RuntimeError('no allowed token and cannot stop')
     return int(np.argmax(np.where(allowed, logits, -np.inf)))
+
+
 # [/hidden]
 grammar = Grammar.from_json_schema(
     {
