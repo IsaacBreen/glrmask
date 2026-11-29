@@ -185,16 +185,16 @@ fn malformed_projected_observation_offsets_are_rejected_on_load() {
         b"p\"x:a".to_vec(), b"p\"x:a\"".to_vec(), b"p\"x:a\"q".to_vec()];
     compare(&candidate, &loaded, &tokens, &prefixes);
     let envelope = 40;
-    assert_eq!(u16::from_le_bytes(saved[envelope + 8..envelope + 10].try_into().unwrap()), 76);
+    assert_eq!(u16::from_le_bytes(saved[envelope + 8..envelope + 10].try_into().unwrap()), 79);
     assert_eq!(&saved[envelope + 18..envelope + 22], b"S31\0");
     let sizes = (0..10).map(|index| u64::from_le_bytes(saved[envelope + 22 + index * 8..envelope + 30 + index * 8].try_into().unwrap()) as usize).collect::<Vec<_>>();
     let start = envelope + 18 + 4 + 10 * 8 + sizes[..4].iter().sum::<usize>();
     let runtime = &saved[start..start + sizes[4]];
-    // R43 retains the 20-byte header (magic, metadata length, residual length).
+    // R44 retains the 20-byte header (magic, metadata length, residual length).
     // Its metadata now starts with variable-size native dynamic proofs, so
     // locate the observation inventory inside that bounded metadata section.
     const RUNTIME_HEADER_LEN: usize = 20;
-    assert_eq!(&runtime[..4], b"R43\0");
+    assert_eq!(&runtime[..4], b"R44\0");
     let metadata_len = u64::from_le_bytes(runtime[4..12].try_into().unwrap()) as usize;
     let residual_len = u64::from_le_bytes(runtime[12..20].try_into().unwrap()) as usize;
     assert_eq!(runtime.len(), RUNTIME_HEADER_LEN + metadata_len + residual_len);

@@ -2387,6 +2387,52 @@ pub(super) struct AliasRows {
 }
 
 impl AliasRows {
+    fn validate(&self) -> Result<(), String> {
+        if self.offsets.first() != Some(&0)
+            || self.offsets.last().copied().map(|n| n as usize) != Some(self.originals.len())
+            || self.offsets.windows(2).any(|pair| pair[0] > pair[1])
+            || self.originals.iter().any(|&id| id > crate::MAX_TOKEN_ID)
+        {
+            return Err("dynamic-mask vocabulary artifact has invalid alias rows".into());
+        }
+        Ok(())
+    }
+
+    fn check_trie(&self, trie: &DynamicMaskTrie) -> Result<(), String> {
+        if trie.nodes.is_empty() {
+            return Err("dynamic-mask vocabulary artifact has no trie root".into());
+        }
+        let mut total = 0u32;
+        for &canonical in trie.all_subtree_tokens() {
+            let index = canonical as usize;
+            let Some(bounds) = self.offsets.get(index..index + 2) else {
+                return Err("dynamic-mask vocabulary artifact references an invalid alias row".into());
+            };
+            total = total.checked_add(bounds[1] - bounds[0])
+                .ok_or("dynamic-mask vocabulary artifact alias length overflow")?;
+        }
+        Ok(())
+    }
+
+    fn subtree_tokens<'a>(
+        &'a self, trie: &'a DynamicMaskTrie, node: u32, preorder: Option<&[u32]>,
+    ) -> SubtreeOriginalTokens<'a> {
+        let range = trie.subtree_token_index_range(node);
+        if let Some(counts) = preorder {
+            SubtreeOriginalTokens::Mapped {
+                canonical: trie.all_subtree_tokens()[range.clone()].iter(),
+                offsets: &self.offsets,
+                originals: &self.originals,
+                current: [].iter(),
+                remaining: (counts[range.end] - counts[range.start]) as usize,
+            }
+        } else {
+            SubtreeOriginalTokens::Flat(
+                self.originals[self.offsets[range.start] as usize..self.offsets[range.end] as usize].iter(),
+            )
+        }
+    }
+
     pub(super) fn len(&self) -> usize {
         self.offsets.len().saturating_sub(1)
     }
@@ -3362,7 +3408,7 @@ impl DynamicBoundedObservationSets {
 pub(crate) struct DynamicMaskVocabArtifact {
     trie: Arc<DynamicMaskTrie>,
     token_aliases: AliasRows,
-    llg_slice_leftovers: Arc<Vec<Arc<DynamicMaskSliceTrie>>>,
+    slices: SliceInventoryArtifact,
     mask_quotient: Option<DenseMaskProjectionArtifact>,
     grammar_quotiented: bool,
     source_vocab_digest: Option<[u8; 32]>,
@@ -3436,33 +3482,16 @@ pub(crate) struct DynamicLazyUnionCache {
     /// Learned output-polarity hint; cleared with the coordinate space.
     pub(crate) dense_output_hints: FxHashMap<u32, u8>,
 }
-/// One overlapping runtime slice language and the residual vocabulary trie
-/// to walk after that language has been proved contained. The slice language
-/// itself is not a compiler partition and may overlap/nest with other slices.
-#[derive(Debug, Clone)]
-enum SliceAliasRows {
-    Shared { owner: Arc<CanonicalAliasRows>, preorder_offsets: Arc<Vec<u32>> },
-    // Legacy standalone slice wire data may use a foreign canonical
-    // coordinate. The flat preorder rows remain an independent authority.
-    Flat { offsets: Arc<Vec<u32>>, originals: Arc<Vec<u32>> },
-}
-
-impl SliceAliasRows {
-    fn offsets(&self) -> &[u32] {
-        match self {
-            Self::Shared { preorder_offsets, .. } => preorder_offsets,
-            Self::Flat { offsets, .. } => offsets,
-        }
-    }
-}
-
+/// One overlapping runtime slice language and its residual trie. Its alias
+/// coordinate is explicitly owned, even if inherited from a different vocab.
 #[derive(Debug, Clone)]
 pub(crate) struct DynamicMaskSliceTrie {
     cache_id: u32,
     dfa: Arc<VocabPartitionDfa>,
     trie: Arc<DynamicMaskTrie>,
     full_walk_token_markers: Arc<Vec<u64>>,
-    aliases: SliceAliasRows,
+    aliases: Arc<CanonicalAliasRows>,
+    preorder_offsets: Option<Vec<u32>>,
     slice_original_token_words: Arc<Vec<u32>>,
     /// Conservative byte family containing every byte of every current-vocab
     /// token in this slice. Proving this whole family parser-transparent through
@@ -3475,6 +3504,21 @@ pub(crate) struct DynamicMaskSliceTrie {
 }
 
 impl DynamicMaskSliceTrie {
+    fn from_artifact(wire: SliceArtifact, aliases: Arc<CanonicalAliasRows>) -> Result<Self, String> {
+        aliases.tokens.check_trie(&wire.trie)?;
+        let full_walk_token_markers = DynamicMaskVocab::build_full_walk_token_markers(
+            &wire.trie, &aliases.tokens.offsets, &aliases.tokens.originals,
+        );
+        let preorder_offsets = DynamicMaskVocab::permuted_alias_offsets(&wire.trie, &aliases.tokens.offsets);
+        Ok(Self {
+            cache_id: wire.cache_id, dfa: wire.dfa, trie: wire.trie,
+            full_walk_token_markers, aliases, preorder_offsets,
+            slice_original_token_words: wire.slice_original_token_words,
+            slice_token_bytes: wire.slice_token_bytes,
+            slice_max_token_byte_len: wire.slice_max_token_byte_len,
+            first_bytes: OnceLock::new(),
+        })
+    }
     #[inline(always)]
     pub(crate) fn cache_id(&self) -> u32 {
         self.cache_id
@@ -3518,63 +3562,9 @@ impl DynamicMaskSliceTrie {
         self.full_walk_token_markers.as_ref()
     }
 
-    /// Share only if every logical row has exactly the same original IDs.
-    /// Foreign canonical coordinates remain independently flat.
-    fn try_share_aliases(&mut self, owner: &Arc<CanonicalAliasRows>) {
-        let SliceAliasRows::Flat { offsets, originals } = &self.aliases else { return; };
-        let matches = self.trie.all_subtree_tokens().iter().enumerate().all(|(ordinal, &canonical)| {
-            let index = canonical as usize;
-            let Some(bounds) = owner.tokens.offsets.get(index..index + 2) else {
-                return false;
-            };
-            let start = offsets[ordinal] as usize;
-            let end = offsets[ordinal + 1] as usize;
-            originals[start..end] == owner.tokens.originals[bounds[0] as usize..bounds[1] as usize]
-        });
-        if matches {
-            let preorder_offsets = DynamicMaskVocab::permuted_alias_offsets(
-                &self.trie, &owner.tokens.offsets,
-            ).map_or_else(|| Arc::clone(&owner.tokens.offsets), Arc::new);
-            self.aliases = SliceAliasRows::Shared { owner: Arc::clone(owner), preorder_offsets };
-        }
-    }
-    fn original_aliases_at(&self, ordinal: usize) -> WalkMarkerAliases<'_> {
-        match &self.aliases {
-            SliceAliasRows::Shared { owner, .. } => {
-                let canonical = self.trie.all_subtree_tokens()[ordinal];
-                WalkMarkerAliases::Words(owner.word_masks(canonical))
-            }
-            SliceAliasRows::Flat { offsets, originals } => {
-                let start = offsets[ordinal] as usize;
-                let end = offsets[ordinal + 1] as usize;
-                WalkMarkerAliases::Tokens(&originals[start..end])
-            }
-        }
-    }
-
     #[inline(always)]
     fn subtree_original_tokens(&self, node: u32) -> SubtreeOriginalTokens<'_> {
-        let range = self.trie.subtree_token_index_range(node);
-        match &self.aliases {
-            SliceAliasRows::Shared { owner, preorder_offsets } => {
-                let start = preorder_offsets[range.start] as usize;
-                let end = preorder_offsets[range.end] as usize;
-                if Arc::ptr_eq(preorder_offsets, &owner.tokens.offsets) {
-                    SubtreeOriginalTokens::Flat(owner.tokens.originals[start..end].iter())
-                } else {
-                    SubtreeOriginalTokens::Mapped {
-                        canonical: self.trie.all_subtree_tokens()[range].iter(),
-                        offsets: &owner.tokens.offsets,
-                        originals: &owner.tokens.originals,
-                        current: [].iter(),
-                        remaining: end - start,
-                    }
-                }
-            }
-            SliceAliasRows::Flat { offsets, originals } => SubtreeOriginalTokens::Flat(
-                originals[offsets[range.start] as usize..offsets[range.end] as usize].iter(),
-            ),
-        }
+        self.aliases.tokens.subtree_tokens(&self.trie, node, self.preorder_offsets.as_deref())
     }
 
     #[inline(always)]
@@ -3593,79 +3583,63 @@ impl DynamicMaskSliceTrie {
     }
 }
 
-struct SliceWireOriginals<'a>(&'a DynamicMaskSliceTrie);
-
-impl serde::Serialize for SliceWireOriginals<'_> {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::SerializeSeq;
-        let originals = self.0.subtree_original_tokens(0);
-        let mut seq = serializer.serialize_seq(Some(originals.len()))?;
-        for token in originals { seq.serialize_element(token)?; }
-        seq.end()
-    }
-}
-
-impl serde::Serialize for DynamicMaskSliceTrie {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::SerializeStruct;
-        let mut wire = serializer.serialize_struct("DynamicMaskSliceTrie", 8)?;
-        wire.serialize_field("cache_id", &self.cache_id)?;
-        wire.serialize_field("dfa", &self.dfa)?;
-        wire.serialize_field("trie", &self.trie)?;
-        wire.serialize_field("subtree_original_token_offsets", self.aliases.offsets())?;
-        wire.serialize_field("subtree_original_tokens", &SliceWireOriginals(self))?;
-        wire.serialize_field("slice_original_token_words", &self.slice_original_token_words)?;
-        wire.serialize_field("slice_token_bytes", &self.slice_token_bytes)?;
-        wire.serialize_field("slice_max_token_byte_len", &self.slice_max_token_byte_len)?;
-        wire.end()
-    }
-}
-
-#[derive(serde::Deserialize)]
-#[serde(rename = "DynamicMaskSliceTrie")]
-struct SliceWire {
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+struct SliceArtifact {
     cache_id: u32,
     dfa: Arc<VocabPartitionDfa>,
     trie: Arc<DynamicMaskTrie>,
-    subtree_original_token_offsets: Arc<Vec<u32>>,
-    subtree_original_tokens: Arc<Vec<u32>>,
+    alias_owner: u32,
     slice_original_token_words: Arc<Vec<u32>>,
     slice_token_bytes: U8Set,
     slice_max_token_byte_len: u32,
 }
 
-impl<'de> serde::Deserialize<'de> for DynamicMaskSliceTrie {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        use serde::de::Error;
-        let wire = <SliceWire as serde::Deserialize>::deserialize(deserializer)?;
-        let offsets = &wire.subtree_original_token_offsets;
-        let count = wire.trie.all_subtree_tokens().len();
-        if offsets.len() != count + 1 || offsets.first() != Some(&0)
-            || offsets.windows(2).any(|pair| pair[0] > pair[1])
-            || offsets.last().copied().map(|n| n as usize) != Some(wire.subtree_original_tokens.len())
-            || wire.subtree_original_tokens.iter().any(|&id| id > crate::MAX_TOKEN_ID)
-        {
-            return Err(D::Error::custom("invalid dynamic mask slice alias rows"));
+/// Owner zero denotes the enclosing vocabulary. Foreign alias coordinates
+/// are each persisted once, rather than flattening every slice's preorder.
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+struct SliceInventoryArtifact {
+    foreign_aliases: Vec<AliasRows>,
+    slices: Vec<SliceArtifact>,
+}
+
+impl SliceInventoryArtifact {
+    fn from_slices(slices: &[Arc<DynamicMaskSliceTrie>], main: &AliasRows) -> Self {
+        let mut inventory = Self::default();
+        for slice in slices {
+            let tokens = &slice.aliases.tokens;
+            let same_owner = |other: &AliasRows| Arc::ptr_eq(&tokens.offsets, &other.offsets)
+                && Arc::ptr_eq(&tokens.originals, &other.originals);
+            let alias_owner = if slice.trie.all_subtree_tokens().is_empty() || same_owner(main) {
+                0
+            } else if let Some(index) = inventory.foreign_aliases.iter().position(same_owner) {
+                index as u32 + 1
+            } else {
+                inventory.foreign_aliases.push(tokens.clone());
+                inventory.foreign_aliases.len() as u32
+            };
+            inventory.slices.push(SliceArtifact {
+                cache_id: slice.cache_id, dfa: Arc::clone(&slice.dfa),
+                trie: Arc::clone(&slice.trie), alias_owner,
+                slice_original_token_words: Arc::clone(&slice.slice_original_token_words),
+                slice_token_bytes: slice.slice_token_bytes,
+                slice_max_token_byte_len: slice.slice_max_token_byte_len,
+            });
         }
-        let markers = wire.trie.all_subtree_tokens().iter().enumerate()
-            .skip(usize::from(wire.trie.node(0).token_id.is_some()))
-            .map(|(ordinal, &canonical)| {
-                let start = offsets[ordinal] as usize;
-                let end = offsets[ordinal + 1] as usize;
-                DynamicMaskVocab::encode_walk_marker(canonical, &wire.subtree_original_tokens[start..end])
-            }).collect();
-        Ok(Self {
-            cache_id: wire.cache_id, dfa: wire.dfa, trie: wire.trie,
-            full_walk_token_markers: Arc::new(markers),
-            aliases: SliceAliasRows::Flat {
-                offsets: wire.subtree_original_token_offsets,
-                originals: wire.subtree_original_tokens,
-            },
-            slice_original_token_words: wire.slice_original_token_words,
-            slice_token_bytes: wire.slice_token_bytes,
-            slice_max_token_byte_len: wire.slice_max_token_byte_len,
-            first_bytes: OnceLock::new(),
-        })
+        inventory
+    }
+
+    fn restore(self, main: &Arc<CanonicalAliasRows>) -> Result<Arc<Vec<Arc<DynamicMaskSliceTrie>>>, String> {
+        let mut owners = vec![Arc::clone(main)];
+        for tokens in self.foreign_aliases {
+            tokens.validate()?;
+            owners.push(Arc::new(CanonicalAliasRows::from_tokens(tokens, false)));
+        }
+        let slices = self.slices.into_iter().map(|slice| {
+            let owner = owners.get(slice.alias_owner as usize)
+                .ok_or("invalid dynamic mask slice alias owner")?;
+            DynamicMaskSliceTrie::from_artifact(slice, Arc::clone(owner)).map(Arc::new)
+        }).collect::<Result<Vec<_>, String>>()?;
+        Ok(Arc::new(slices))
     }
 }
 
@@ -3791,8 +3765,8 @@ enum VocabAliasState {
     Runtime(Arc<RuntimeVocabIndexes>),
 }
 
-/// Exact subtree alias iterator: a contiguous slice for identity order and
-/// wire-owned slices, or a concatenation of borrowed canonical alias rows.
+/// Exact subtree alias iterator: a contiguous slice for identity order, or
+/// a concatenation of borrowed canonical alias rows.
 pub(crate) enum SubtreeOriginalTokens<'a> {
     Flat(std::slice::Iter<'a, u32>),
     Mapped {
@@ -3840,44 +3814,21 @@ impl<'a> Iterator for SubtreeOriginalTokens<'a> {
 
 impl ExactSizeIterator for SubtreeOriginalTokens<'_> {}
 
-/// The encoded marker's direct word is coordinate-free. Its fallback is
-/// not: inherited slice tries may use an entirely different canonical ID
-/// space. Resolve the owner once before walking, and use preorder ordinals
-/// for legacy slice alias rows.
-pub(crate) enum WalkMarkerAliases<'a> {
-    Words(&'a [(u32, u32)]),
-    Tokens(&'a [u32]),
-}
-
-#[derive(Clone, Copy)]
-enum WalkMarkerOwner<'a> {
-    Main(&'a DynamicMaskVocab),
-    Slice(&'a DynamicMaskSliceTrie),
-}
-
+/// Inherited slice tries can use an entirely different canonical ID space.
+/// Resolve their alias owner once, before walking.
 pub(crate) struct WalkTokenMarkers<'a> {
     pub(crate) values: &'a [u64],
-    owner: WalkMarkerOwner<'a>,
+    owner: &'a CanonicalAliasRows,
+    root: Option<u32>,
 }
 
 impl<'a> WalkTokenMarkers<'a> {
-    pub(crate) fn fallback(&self, ordinal: usize, canonical: u32) -> WalkMarkerAliases<'a> {
-        match self.owner {
-            WalkMarkerOwner::Main(vocab) => WalkMarkerAliases::Words(vocab.token_word_masks(canonical)),
-            WalkMarkerOwner::Slice(slice) => {
-                let index = ordinal + usize::from(slice.trie.node(0).token_id.is_some());
-                slice.original_aliases_at(index)
-            }
-        }
+    pub(crate) fn fallback(&self, canonical: u32) -> &'a [(u32, u32)] {
+        self.owner.word_masks(canonical)
     }
 
-    pub(crate) fn root(&self) -> Option<WalkMarkerAliases<'a>> {
-        match self.owner {
-            WalkMarkerOwner::Main(vocab) => vocab.trie.node(0).token_id
-                .map(|canonical| WalkMarkerAliases::Words(vocab.token_word_masks(canonical))),
-            WalkMarkerOwner::Slice(slice) => slice.trie.node(0).token_id
-                .map(|_| slice.original_aliases_at(0)),
-        }
+    pub(crate) fn root(&self) -> Option<&'a [(u32, u32)]> {
+        self.root.map(|canonical| self.owner.word_masks(canonical))
     }
 }
 
@@ -3889,6 +3840,15 @@ struct CanonicalAliasRows {
 }
 
 impl CanonicalAliasRows {
+    fn from_tokens(tokens: AliasRows, ordered: bool) -> Self {
+        let (canonical_original_word_offsets, canonical_original_word_masks) = if ordered {
+            DynamicMaskVocab::build_canonical_original_word_masks_sorted(&tokens.offsets, &tokens.originals)
+        } else {
+            DynamicMaskVocab::build_canonical_original_word_masks(&tokens.offsets, &tokens.originals)
+        };
+        Self { tokens, canonical_original_word_offsets, canonical_original_word_masks }
+    }
+
     #[inline(always)]
     fn word_masks(&self, canonical: u32) -> &[(u32, u32)] {
         let index = canonical as usize;
@@ -4155,17 +4115,7 @@ impl DynamicMaskVocab {
     ) -> RuntimeVocabIndexes {
         let canonical_original_token_offsets = tokens.offsets.as_slice();
         let canonical_original_tokens = tokens.originals.as_slice();
-        let build_words = || {
-            if ordered {
-                Self::build_canonical_original_word_masks_sorted(
-                    canonical_original_token_offsets, canonical_original_tokens,
-                )
-            } else {
-                Self::build_canonical_original_word_masks(
-                    canonical_original_token_offsets, canonical_original_tokens,
-                )
-            }
-        };
+        let build_words = || CanonicalAliasRows::from_tokens(tokens.clone(), ordered);
         let build_markers = || Self::build_full_walk_token_markers(
             trie, canonical_original_token_offsets, canonical_original_tokens,
         );
@@ -4188,7 +4138,7 @@ impl DynamicMaskVocab {
             });
             (offsets, words)
         };
-        let ((canonical_original_word_offsets, canonical_original_word_masks),
+        let (aliases,
             full_walk_token_markers, (permuted_subtree_alias_offsets, all_original_token_words)) =
             if canonical_original_tokens.len() >= 4_096 && rayon::current_num_threads() > 1 {
                 let ((words, markers), subtree) = rayon::join(
@@ -4200,11 +4150,7 @@ impl DynamicMaskVocab {
                 (build_words(), build_markers(), build_subtree_and_words())
             };
         RuntimeVocabIndexes {
-            aliases: Arc::new(CanonicalAliasRows {
-                tokens,
-                canonical_original_word_offsets,
-                canonical_original_word_masks,
-            }),
+            aliases: Arc::new(aliases),
             full_walk_token_markers,
             permuted_subtree_alias_offsets,
             all_original_token_words,
@@ -4428,24 +4374,13 @@ impl DynamicMaskVocab {
             slice_max_token_byte_len,
         ) in slices
         {
-            let full_walk_token_markers = Self::build_full_walk_token_markers(
-                trie.as_ref(), &self.indexes().aliases.tokens.offsets,
-                &self.indexes().aliases.tokens.originals,
-            );
             let owner = Arc::clone(&self.indexes().aliases);
-            let preorder_offsets = Self::permuted_alias_offsets(trie.as_ref(), &owner.tokens.offsets)
-                .map_or_else(|| Arc::clone(&owner.tokens.offsets), Arc::new);
-            built.push(Arc::new(DynamicMaskSliceTrie {
-                cache_id,
-                dfa,
-                trie,
-                full_walk_token_markers,
-                aliases: SliceAliasRows::Shared { owner, preorder_offsets },
+            built.push(Arc::new(DynamicMaskSliceTrie::from_artifact(SliceArtifact {
+                cache_id, dfa, trie, alias_owner: 0,
                 slice_original_token_words,
                 slice_token_bytes,
                 slice_max_token_byte_len,
-                first_bytes: OnceLock::new(),
-            }));
+            }, owner).expect("slice trie uses the vocabulary alias coordinate")));
         }
         self.llg_slice_leftovers = Arc::new(built);
         self.rebuild_llg_master_residual_ops_from_master_trie();
@@ -5827,15 +5762,15 @@ impl DynamicMaskVocab {
     #[inline(always)]
     pub(crate) fn full_walk_token_markers_for(&self, trie: &DynamicMaskTrie) -> WalkTokenMarkers<'_> {
         if std::ptr::eq(trie, self.trie.as_ref()) {
-            return WalkTokenMarkers { values: self.full_walk_token_markers(), owner: WalkMarkerOwner::Main(self) };
+            return WalkTokenMarkers { values: self.full_walk_token_markers(), owner: &self.indexes().aliases, root: self.trie.node(0).token_id };
         }
         if let Some(slice) = self.llg_slice_leftovers.iter()
             .find(|slice| std::ptr::eq(trie, slice.trie()))
         {
-            return WalkTokenMarkers { values: slice.full_walk_token_markers(), owner: WalkMarkerOwner::Slice(slice) };
+            return WalkTokenMarkers { values: slice.full_walk_token_markers(), owner: &slice.aliases, root: slice.trie.node(0).token_id };
         }
         debug_assert!(false, "unknown dynamic-mask walk trie");
-        WalkTokenMarkers { values: &[], owner: WalkMarkerOwner::Main(self) }
+        WalkTokenMarkers { values: &[], owner: &self.indexes().aliases, root: None }
     }
 
     #[inline(always)]
@@ -5904,24 +5839,8 @@ impl DynamicMaskVocab {
     }
     #[inline]
     pub(crate) fn subtree_original_tokens(&self, node: u32) -> SubtreeOriginalTokens<'_> {
-        let range = self.trie.subtree_token_index_range(node);
         let indexes = self.indexes();
-        let offsets = indexes.aliases.tokens.offsets.as_slice();
-        let originals = indexes.aliases.tokens.originals.as_slice();
-        if let Some(counts) = &indexes.permuted_subtree_alias_offsets {
-            let remaining = (counts[range.end] - counts[range.start]) as usize;
-            SubtreeOriginalTokens::Mapped {
-                canonical: self.trie.all_subtree_tokens()[range].iter(),
-                offsets,
-                originals,
-                current: [].iter(),
-                remaining,
-            }
-        } else {
-            SubtreeOriginalTokens::Flat(
-                originals[offsets[range.start] as usize..offsets[range.end] as usize].iter(),
-            )
-        }
+        indexes.aliases.tokens.subtree_tokens(&self.trie, node, indexes.permuted_subtree_alias_offsets.as_deref())
     }
 
     #[inline]
@@ -7473,7 +7392,7 @@ impl DynamicMaskVocab {
 
 
 impl DynamicMaskVocab {
-    fn to_artifact_impl(&self, include_mask_quotient: bool) -> Option<DynamicMaskVocabArtifact> {
+    fn to_artifact_impl(&self, include_mask_quotient: bool, external_vocab: bool) -> Option<DynamicMaskVocabArtifact> {
         let token_aliases = match &self.alias_state {
             VocabAliasState::Transfer(aliases) => aliases.clone(),
             VocabAliasState::Runtime(indexes) => indexes.aliases.tokens.clone(),
@@ -7484,8 +7403,12 @@ impl DynamicMaskVocab {
             .flatten();
         Some(DynamicMaskVocabArtifact {
             trie: Arc::clone(&self.trie),
+            slices: if external_vocab && self.grammar_quotiented {
+                SliceInventoryArtifact::default()
+            } else {
+                SliceInventoryArtifact::from_slices(&self.llg_slice_leftovers, &token_aliases)
+            },
             token_aliases,
-            llg_slice_leftovers: Arc::clone(&self.llg_slice_leftovers),
             mask_quotient,
             grammar_quotiented: self.grammar_quotiented,
             source_vocab_digest: self.source_vocab_digest,
@@ -7493,7 +7416,7 @@ impl DynamicMaskVocab {
     }
 
     pub(crate) fn to_artifact(&self) -> Option<DynamicMaskVocabArtifact> {
-        self.to_artifact_impl(true)
+        self.to_artifact_impl(true, false)
     }
 
     /// Preserve the exact O2 execution coordinate while omitting accelerators
@@ -7505,28 +7428,20 @@ impl DynamicMaskVocab {
         // identity/full cache has no quotient source digest and must not be
         // misidentified as a grammar quotient by the transfer reader.
         if !self.grammar_quotiented { return None; }
-        let mut artifact = self.to_artifact_impl(true)?;
-        if artifact.grammar_quotiented {
-            artifact.llg_slice_leftovers = Arc::new(Vec::new());
-        }
-        Some(artifact)
+        self.to_artifact_impl(true, true)
     }
 
     /// Serialize only vocabulary-derived runtime data. Constraint-specific
     /// mask-tokenizer quotients and projections are reconstructed after load.
     pub(crate) fn to_vocab_artifact(&self) -> Option<DynamicMaskVocabArtifact> {
-        self.to_artifact_impl(false)
+        self.to_artifact_impl(false, false)
     }
 
     /// External-vocabulary transfer can omit model-vocabulary-only slice/master
     /// acceleration for grammar quotients. `load_with_vocab` reattaches the
     /// already-prepared full-vocabulary structure in the parent process.
     pub(crate) fn to_external_vocab_artifact(&self) -> Option<DynamicMaskVocabArtifact> {
-        let mut artifact = self.to_artifact_impl(false)?;
-        if artifact.grammar_quotiented {
-            artifact.llg_slice_leftovers = Arc::new(Vec::new());
-        }
-        Some(artifact)
+        self.to_artifact_impl(false, true)
     }
 
     pub(crate) fn from_artifact(artifact: DynamicMaskVocabArtifact) -> Result<Self, String> {
@@ -7544,33 +7459,14 @@ impl DynamicMaskVocab {
         artifact: DynamicMaskVocabArtifact,
         full_vocab_template: Option<&DynamicMaskVocab>,
     ) -> Result<Self, String> {
-        if artifact.trie.nodes.is_empty() {
-            return Err("dynamic-mask vocabulary artifact has no trie root".to_owned());
-        }
-        let AliasRows { offsets, originals } = artifact.token_aliases;
-        if offsets.first() != Some(&0)
-            || offsets.last().copied().map(|n| n as usize) != Some(originals.len())
-            || offsets.windows(2).any(|pair| pair[0] > pair[1])
-            || originals.iter().any(|&id| id > crate::MAX_TOKEN_ID)
-        {
-            return Err("dynamic-mask vocabulary artifact has invalid alias rows".into());
-        }
-        let mut total = 0u32;
-        for &canonical in artifact.trie.all_subtree_tokens() {
-            let index = canonical as usize;
-            let Some(bounds) = offsets.get(index..index + 2) else {
-                return Err("dynamic-mask vocabulary artifact references an invalid alias row".into());
-            };
-            total = total.checked_add(bounds[1] - bounds[0])
-                .ok_or("dynamic-mask vocabulary artifact alias length overflow")?;
-        }
-        let mut llg_slice_leftovers = artifact.llg_slice_leftovers;
+        artifact.token_aliases.validate()?;
+        artifact.token_aliases.check_trie(&artifact.trie)?;
         let external_acceleration = artifact.grammar_quotiented
-            && llg_slice_leftovers.is_empty()
+            && artifact.slices.slices.is_empty()
             && full_vocab_template.is_some();
         let mut result = Self::from_alias_rows(
             artifact.trie,
-            AliasRows { offsets, originals },
+            artifact.token_aliases,
             false,
             None,
         );
@@ -7579,11 +7475,7 @@ impl DynamicMaskVocab {
                 full_vocab_template.expect("external acceleration template checked above"),
             );
         } else {
-            let owner = Arc::clone(&result.indexes().aliases);
-            for slice in Arc::make_mut(&mut llg_slice_leftovers) {
-                Arc::make_mut(slice).try_share_aliases(&owner);
-            }
-            result.llg_slice_leftovers = llg_slice_leftovers;
+            result.llg_slice_leftovers = artifact.slices.restore(&result.indexes().aliases)?;
             result.rebuild_llg_master_admitted_words_from_master_trie();
         }
         result.grammar_quotiented = artifact.grammar_quotiented;
@@ -8626,6 +8518,41 @@ mod dynamic_mask_vocab_cache_boundary_tests {
         assert_eq!(loaded.token_ids(0), vocab.token_ids(0));
         assert_eq!(loaded.token_ids(1), vocab.token_ids(1));
         assert_eq!(loaded.all_original_token_words(), vocab.all_original_token_words());
+    }
+
+    #[test]
+    fn slice_artifact_keeps_foreign_alias_coordinates_and_shares_owners() {
+        let mut vocab = DynamicMaskVocab::from_materialized_ordered(
+            Arc::new(DynamicMaskTrie::from_sorted_token_refs(&[(0, 0, b"a")])),
+            Arc::new(vec![vec![9]]),
+        );
+        let mut foreign = DynamicMaskVocab::from_materialized_ordered(
+            Arc::new(DynamicMaskTrie::from_sorted_token_refs(&[(0, 0, b"a"), (0, 1, b"b")])),
+            Arc::new(vec![vec![2, 35], vec![9]]),
+        );
+        let dfa = Arc::new(VocabPartitionDfa::compile_byte_regex("test-slice", "a").unwrap());
+        let trie = Arc::new(DynamicMaskTrie::from_sorted_token_refs(&[(0, 0, b"a")]));
+        foreign.set_llg_slice_leftovers(vec![
+            (501, Arc::clone(&dfa), Arc::clone(&trie), Arc::new(vec![4, 8]), U8Set::empty(), 1),
+            (502, Arc::clone(&dfa), Arc::clone(&trie), Arc::new(vec![4, 8]), U8Set::empty(), 1),
+        ]);
+        vocab.inherit_llg_vocab_acceleration_without_master_from(&foreign);
+        let artifact = vocab.to_vocab_artifact().unwrap();
+        assert_eq!(artifact.slices.foreign_aliases.len(), 1);
+        assert_eq!(artifact.slices.slices.iter().map(|s| s.alias_owner).collect::<Vec<_>>(), [1, 1]);
+        let wire = bincode::serialize(&artifact).unwrap();
+        let loaded = DynamicMaskVocab::from_artifact(bincode::deserialize(&wire).unwrap()).unwrap();
+        let slices = loaded.llg_slice_leftovers();
+        assert!(Arc::ptr_eq(&slices[0].aliases, &slices[1].aliases));
+        assert!(!Arc::ptr_eq(&slices[0].aliases, &loaded.indexes().aliases));
+        assert_eq!(slices[0].subtree_original_tokens(0).copied().collect::<Vec<_>>(), [2, 35]);
+        assert_eq!(loaded.full_walk_token_markers_for(slices[0].trie()).fallback(0), &[(0, 4), (1, 8)]);
+        let mut invalid = artifact.clone();
+        invalid.slices.slices[0].alias_owner = 2;
+        assert!(DynamicMaskVocab::from_artifact(invalid).is_err());
+        let mut invalid = artifact;
+        invalid.slices.foreign_aliases[0] = AliasRows::from_groups(Arc::new(Vec::new()));
+        assert!(DynamicMaskVocab::from_artifact(invalid).is_err());
     }
 
     #[test]

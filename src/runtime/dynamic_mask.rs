@@ -28,7 +28,7 @@ use super::artifact::{
     AliasRows,
     Constraint, DynamicLazyUnionCache, DynamicLazyUnionMetadata, DynamicMaskLexerStateKey,
     DynamicMaskStateKey, DynamicMaskTrie, DynamicMaskTrieFullWalkOp, DynamicMaskVocab,
-    FastTokenizerTransitions, WalkMarkerAliases, WalkTokenMarkers, dynamic_mask_llg_master_is_whitespace,
+    FastTokenizerTransitions, WalkTokenMarkers, dynamic_mask_llg_master_is_whitespace,
     dynamic_mask_llg_master_safe_chars,
 };
 use super::state::ConstraintState;
@@ -4118,14 +4118,11 @@ fn execute_full_walk_product<T: FullWalkTransitionTable>(
                 let (child, _) = trie.full_walk_dead_subtree(op_index);
                 let end_token = trie.subtree_token_index_range(child).end
                     .saturating_sub(usize::from(trie.node(0).token_id.is_some()));
-                if output_scope.covers(token_markers.values, token_marker_index, end_token, |ordinal, marker| {
+                if output_scope.covers(token_markers.values, token_marker_index, end_token, |_ordinal, marker| {
                     full_walk_dense::full_walk_marker_fully_ignored(marker, already, |canonical| {
-                        match token_markers.fallback(ordinal, canonical) {
-                            WalkMarkerAliases::Words(words) => !words.is_empty() && words.iter().all(|&(word, bits)|
-                                already.get(word as usize).is_some_and(|&w| w & bits == bits)),
-                            WalkMarkerAliases::Tokens(tokens) => !tokens.is_empty() && tokens.iter().all(|&id|
-                                already.get(id as usize / 32).is_some_and(|&w| w & (1 << (id % 32)) != 0)),
-                        }
+                        let words = token_markers.fallback(canonical);
+                        !words.is_empty() && words.iter().all(|&(word, bits)|
+                            already.get(word as usize).is_some_and(|&w| w & bits == bits))
                     })
                 }) {
                     #[cfg(test)]
@@ -4439,10 +4436,7 @@ fn dynamic_token_marker_original_count(markers: &WalkTokenMarkers<'_>, ordinal: 
         (marker as u32).count_ones() as usize
     } else {
         let canonical = ((marker & !DYNAMIC_TOKEN_MARKER_FALLBACK) - 1) as u32;
-        match markers.fallback(ordinal, canonical) {
-            WalkMarkerAliases::Words(words) => words.iter().map(|&(_, bits)| bits.count_ones() as usize).sum(),
-            WalkMarkerAliases::Tokens(tokens) => tokens.len(),
-        }
+        markers.fallback(canonical).iter().map(|&(_, bits)| bits.count_ones() as usize).sum()
     }
 }
 
@@ -4455,18 +4449,9 @@ fn apply_marker_word<const SET: bool>(word: usize, bits: u32, buf: &mut [u32]) {
 }
 
 #[inline(always)]
-fn apply_marker_aliases<const SET: bool>(aliases: WalkMarkerAliases<'_>, buf: &mut [u32]) {
-    match aliases {
-        WalkMarkerAliases::Words(words) => {
-            for &(word, bits) in words {
-                apply_marker_word::<SET>(word as usize, bits, buf);
-            }
-        }
-        WalkMarkerAliases::Tokens(tokens) => {
-            for &token in tokens {
-                apply_marker_word::<SET>((token / 32) as usize, 1u32 << (token % 32), buf);
-            }
-        }
+fn apply_marker_aliases<const SET: bool>(aliases: &[(u32, u32)], buf: &mut [u32]) {
+    for &(word, bits) in aliases {
+        apply_marker_word::<SET>(word as usize, bits, buf);
     }
 }
 
@@ -4478,7 +4463,7 @@ fn apply_dynamic_token_marker<const SET: bool>(markers: &WalkTokenMarkers<'_>, o
         apply_marker_word::<SET>((marker >> 32) as usize, marker as u32, buf);
     } else {
         let canonical = ((marker & !DYNAMIC_TOKEN_MARKER_FALLBACK) - 1) as u32;
-        apply_marker_aliases::<SET>(markers.fallback(ordinal, canonical), buf);
+        apply_marker_aliases::<SET>(markers.fallback(canonical), buf);
     }
 }
 
