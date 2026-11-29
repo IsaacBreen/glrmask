@@ -246,6 +246,21 @@ impl<'a> PossibleMatchesComputer<'a> {
         Rc::new(result)
     }
 
+    /// Continue an already observed nonempty deterministic suffix. The
+    /// caller may forget its prefix observations only for labels proved not
+    /// to finalize within that suffix (e.g. the scanner's latest match).
+    /// The endpoint is still subject to the ordinary token-boundary
+    /// projection; using a fresh root query here would skip that projection.
+    pub fn possible_matches_after_scanned_suffix(
+        &mut self,
+        node: VocabPrefixTreeNode<'_>,
+        endpoint: Option<u32>,
+    ) -> Option<Rc<PossibleMatchMap>> {
+        let states = self.project_boundary(SmallVec::from_buf([endpoint?]));
+        if states.is_empty() { return None; }
+        Some(self.possible_matches_for_node_states(node, states))
+    }
+
     fn possible_matches_for_node_states(
         &mut self,
         node: VocabPrefixTreeNode<'_>,

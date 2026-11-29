@@ -49,6 +49,14 @@ struct ColoredFuture {
     colors: SmallVec<[ColorId; 8]>,
 }
 
+/// A latest-match scan proves no later completion of that same label along
+/// its remaining nonempty suffix. This certificate requires the full raw
+/// deterministic action, not a restricted coordinate or NFA endpoint.
+enum MatchSuffix {
+    Unscanned,
+    Scanned(Option<TokenizerState>),
+}
+
 impl FutureObservation {
     fn terminals_for_color(&self, color: ColorId) -> &[TerminalID] {
         let Some(colored) = &self.colored else { return &[]; };
@@ -893,6 +901,7 @@ impl<'tok, 'pm, 'nwa, S: EventSink> TerminalNwaBuilder<'tok, 'pm, 'nwa, S> {
         terminal_id: TerminalID,
         end_state: Option<u32>,
         remaining_segment: &[u8],
+        suffix: MatchSuffix,
     ) -> Option<S::Coefficient> {
         if end_state.is_none() && !(remaining_segment.is_empty() && child_node.has_token()) {
             return Some(self.cached_reachable_weight(child_node.reachable_token_ids()));
@@ -926,14 +935,15 @@ impl<'tok, 'pm, 'nwa, S: EventSink> TerminalNwaBuilder<'tok, 'pm, 'nwa, S> {
             return (!weight.is_empty()).then_some(weight);
         }
         let original_end=end_state.map(|q|self.original_state(q));
-        let possible_matches = original_end.map(|end_state| {
-            self.possible_matches
-                .possible_matches_for_suffix_and_node(
-                    remaining_segment,
-                    child_node,
-                    end_state,
+        let possible_matches = match suffix {
+            MatchSuffix::Scanned(endpoint) => self.possible_matches
+                .possible_matches_after_scanned_suffix(child_node, endpoint),
+            MatchSuffix::Unscanned => original_end.map(|end_state| {
+                self.possible_matches.possible_matches_for_suffix_and_node(
+                    remaining_segment, child_node, end_state,
                 )
-        });
+            }),
+        };
         let matches_for_terminal = possible_matches
             .as_ref()
             .and_then(|matches| matches.get(&terminal_id));
@@ -1452,12 +1462,23 @@ impl<'tok, 'pm, 'nwa, S: EventSink> TerminalNwaBuilder<'tok, 'pm, 'nwa, S> {
 
                     let continuation_weight_started_at =
                         self.profile_timing.then(std::time::Instant::now);
+                    let suffix = if next_offset < segment_bytes.len()
+                        && !self.has_epsilon_transitions
+                        && self.borrowed_map.is_none()
+                        && !self.tokenizer.has_virtual_residual_runtime()
+                        && !self.dfa_scan_strict_reference
+                    {
+                        MatchSuffix::Scanned(end_states.first().copied())
+                    } else {
+                        MatchSuffix::Unscanned
+                    };
                     let continuation_weight = self.continuation_weight_for_match(
                         child_node,
                         leaf_token_id,
                         matched.id,
                         Some(matched.end_state),
                         &segment_bytes[next_offset..],
+                        suffix,
                     );
                     if let Some(started_at) = continuation_weight_started_at {
                         self.profile.trie_continuation_weight_ms +=
@@ -2585,6 +2606,28 @@ mod tests {
     }
 
     #[test]
+    fn scanned_suffix_keeps_descendant_rematch_exclusion() {
+        use crate::automata::lexer::ast::{bytes, choice};
+        let expressions = vec![choice(vec![bytes(b"a"), bytes(b"abc")])];
+        let tokenizer = build_regex(&expressions).into_tokenizer(1, None);
+        let tree = VocabPrefixTree::build(&[
+            (0, b"ab".to_vec()),
+            (1, b"abc".to_vec()),
+            (2, b"abx".to_vec()),
+        ]);
+        let (segment, child) = tree.root().iter_children().next().unwrap();
+        assert_eq!(segment, b"ab");
+        let matched = tokenizer.step(tokenizer.initial_state_id(), b'a').unwrap();
+        let end = tokenizer.step(matched, b'b');
+        let mut pm = PossibleMatchesComputer::new(&tokenizer);
+        let literal = pm.possible_matches_for_suffix_and_node(b"b", child, matched);
+        let observed = pm.possible_matches_after_scanned_suffix(child, end).unwrap();
+        assert_eq!(literal.get(&0), observed.get(&0));
+        assert_eq!(observed.get(&0).unwrap().iter().collect::<Vec<_>>(), vec![1]);
+        assert!(pm.possible_matches_after_scanned_suffix(child, None).is_none());
+    }
+
+    #[test]
     fn same_terminal_rematch_inside_compressed_segment_prunes_shorter_boundary() {
         let expressions = vec![
             Expr::Repeat {
@@ -3402,6 +3445,7 @@ impl<'tok, 'pm, 'nwa, 'm> TransportNwaBuilder<'tok, 'pm, 'nwa, 'm> {
                         matched.id,
                         end_state,
                         &segment_bytes[next_offset..],
+                        MatchSuffix::Unscanned,
                     ) else {
                         continue;
                     };
