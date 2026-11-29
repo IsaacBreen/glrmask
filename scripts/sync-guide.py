@@ -2,6 +2,7 @@
 """Generate Overview, package READMEs, full Guide and website shared content."""
 import argparse
 import ast
+from decimal import Decimal
 import hashlib
 import json
 from pathlib import Path
@@ -66,8 +67,33 @@ def plot(dataset, measured, label, flavor, guide=False):
     return f'<p><img src="{RAW}{asset(".png")}" alt="{alt}" width="480"></p>'
 
 
+def github_readme_benchmark_tables(body):
+    """Emphasize the minimum displayed value; keep shared benchmark data intact."""
+    header = '| Statistic | GLRMask | GLRMask dynamic | llguidance | XGrammar |'
+    lines = body.splitlines()
+    in_table = False
+    for i, line in enumerate(lines):
+        if line == header:
+            lines[i] = line.replace('Statistic', '', 1)
+            in_table = True
+        elif in_table and line.startswith('|---|'):
+            continue
+        elif in_table and line.startswith('|'):
+            label, *values = (cell.strip() for cell in line.strip('|').split('|'))
+            # Values printed as <0.1 are below any other displayed value.
+            keys = [Decimal('0') if v == '<0.1' else Decimal(v.replace(',', '')) for v in values]
+            best = min(keys)
+            formatted = [f'**{v}**' if key == best else v for v, key in zip(values, keys)]
+            lines[i] = '| ' + ' | '.join([label, *formatted]) + ' |'
+        else:
+            in_table = False
+    return '\n'.join(lines)
+
+
 def benchmark_body(flavor, guide=False):
     body = read('guide-benchmarks' if guide else 'benchmarks')
+    if flavor == 'github' and not guide:
+        body = github_readme_benchmark_tables(body)
     for dataset, measured, label in DATASETS:
         body = body.replace('{{' + dataset + '-plot}}', plot(dataset, measured, label, flavor, guide))
     body = body.replace('{{dynamic}}', read('dynamic'))
