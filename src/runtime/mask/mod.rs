@@ -678,34 +678,11 @@ impl DenseMaskAcc {
     fn for_each_runtime_token_range_word<F>(
         tokens: RuntimeTokenSetRef<'_>,
         word_limit: usize,
-        mut f: F,
+        f: F,
     ) where
         F: FnMut(usize, u64),
     {
-        if word_limit == 0 {
-            return;
-        }
-        let max_token_exclusive = word_limit.saturating_mul(64);
-        if max_token_exclusive == 0 {
-            return;
-        }
-        tokens.for_each_range(|start, end| {
-            let lo = start as usize;
-            if lo >= max_token_exclusive {
-                return;
-            }
-            let hi = (end as usize).min(max_token_exclusive - 1);
-            if lo > hi {
-                return;
-            }
-            let word_lo = lo / 64;
-            let word_hi = hi / 64;
-            for word_idx in word_lo..=word_hi {
-                let lo_bit = if word_idx == word_lo { lo % 64 } else { 0 };
-                let hi_bit = if word_idx == word_hi { hi % 64 } else { 63 };
-                f(word_idx, Self::bit_range_mask(lo_bit, hi_bit));
-            }
-        });
+        tokens.for_each_word(word_limit.saturating_mul(64), f);
     }
 
     fn intersect_dense_with_runtime_token_set(

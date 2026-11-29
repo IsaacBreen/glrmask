@@ -247,6 +247,34 @@ impl<'a> RuntimeTokenSetRef<'a> {
         }
     }
 
+    /// Stream the exact union of ranges in internal-ID word coordinates.
+    /// Ranges are sorted and disjoint; coalesce even fragmented ranges that
+    /// share a word, so membership is tested once per touched word.
+    #[inline]
+    pub(crate) fn for_each_word(self, token_limit: usize, mut f: impl FnMut(usize, u64)) {
+        if token_limit == 0 { return; }
+        let mut pending: Option<(usize, u64)> = None;
+        self.for_each_range(|start, end| {
+            let lo = start as usize;
+            if lo >= token_limit { return; }
+            let hi = (end as usize).min(token_limit - 1);
+            let first = lo / 64;
+            let last = hi / 64;
+            for index in first..=last {
+                let low = if index == first { u64::MAX << (lo % 64) } else { u64::MAX };
+                let high = if index == last { u64::MAX >> (63 - hi % 64) } else { u64::MAX };
+                let bits = low & high;
+                if let Some((previous, mask)) = pending.as_mut() {
+                    if *previous == index { *mask |= bits; continue; }
+                    debug_assert!(*previous < index);
+                    f(*previous, *mask);
+                }
+                pending = Some((index, bits));
+            }
+        });
+        if let Some((index, bits)) = pending { f(index, bits); }
+    }
+
     #[inline]
     pub(crate) fn word_spans(self) -> Option<u32> {
         match self {
@@ -11234,69 +11262,27 @@ impl Constraint {
             return None;
         }
         let n_internal = self.internal_token_count();
+        let limit = n_internal.min(dense.len().saturating_mul(64));
         let mut any = false;
-        let mut stats_entries = 0u64;
-        token_set.for_each_range(|start, end| {
-            let start = start as usize;
-            let end = (end as usize).min(n_internal.saturating_sub(1));
-            if n_internal == 0 || start > end {
-                return;
-            }
-            for token in start..=end {
-                if dense
-                    .get(token / 64)
-                    .is_some_and(|word| word & (1u64 << (token % 64)) != 0)
-                {
-                    self.or_internal_token_to_buf_fast::<false>(token, buf, &mut stats_entries);
-                    any = true;
-                }
+        let mut stats = DenseToBufProfileStats::default();
+        token_set.for_each_word(limit, |word, weight| {
+            let bits = dense[word] & weight;
+            if bits == 0 { return; }
+            any = true;
+            // Output projection visits precompiled class-to-word rows, not
+            // original token IDs. Use the grouped replay for dense words.
+            if bits == u64::MAX && self.word_group_sparse_masks.get(word).is_some() {
+                self.or_full_internal_word_run_to_buf::<false>(word, word + 1, buf, &mut stats);
+            } else if bits.is_power_of_two() {
+                self.or_internal_token_to_buf_fast::<false>(
+                    word * 64 + bits.trailing_zeros() as usize, buf, &mut stats.normal_sparse_entries,
+                );
+            } else {
+                let valid = u64::MAX >> (64 - (n_internal - word * 64).min(64));
+                self.or_internal_bits_to_buf_grouped::<false>(word, bits, valid, buf, &mut stats);
             }
         });
         Some(any)
-    }
-
-
-    #[inline(always)]
-    pub(crate) fn has_weight_token_set_buf_if_contained(
-        &self,
-        dense: &[u64],
-        token_set: &Arc<RangeSetBlaze<u32>>,
-    ) -> bool {
-        let key = Arc::as_ptr(token_set) as usize;
-        if self.direct_sparse_weight_token_sets.contains(&key) {
-            for range in token_set.ranges() {
-                let start = *range.start() as usize;
-                let end = *range.end() as usize;
-                for internal_token in start..=end {
-                    let word = internal_token / 64;
-                    let bit = internal_token % 64;
-                    if dense
-                        .get(word)
-                        .is_none_or(|dense_word| (dense_word & (1u64 << bit)) == 0)
-                    {
-                        return false;
-                    }
-                }
-            }
-            return true;
-        }
-        if !self.weight_token_buf_masks.contains_key(&key)
-            && !self.weight_token_sparse_buf_masks.contains_key(&key)
-        {
-            return false;
-        }
-        let Some(token_dense) = self.weight_token_dense_masks.get(&key) else {
-            return false;
-        };
-
-        for (i, &token_word) in token_dense.iter().enumerate() {
-            let dense_word = dense.get(i).copied().unwrap_or(0);
-            if token_word & !dense_word != 0 {
-                return false;
-            }
-        }
-
-        true
     }
 
     fn weight_token_set_inventory_with_packed(
@@ -14786,6 +14772,68 @@ mod dense_internal_token_mask_tests {
             (32..32 + INITIAL_COMMIT_PRIME_MAX_TOKENS as u32).collect::<Vec<_>>()
         );
         assert!(initial_commit_prime_token_ids(&wide).is_none());
+    }
+
+    #[test]
+    fn range_word_stream_matches_membership_oracle_and_coalesces_holes() {
+        let mut seed = 0x9574f26cu64;
+        for round in 0..64 {
+            let tokens = Arc::new(RangeSetBlaze::from_iter((0..521u32).filter(|_| {
+                seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17;
+                round == 0 || (round != 1 && seed % 3 != 0)
+            })));
+            for limit in [0usize, 1, 31, 63, 64, 65, 127, 128, 519, 521, 800] {
+                let mut expected = vec![0u64; limit.div_ceil(64)];
+                for id in tokens.iter().filter(|&id| (id as usize) < limit) {
+                    expected[id as usize / 64] |= 1u64 << (id % 64);
+                }
+                let mut actual = vec![0u64; expected.len()];
+                let mut visits = 0;
+                RuntimeTokenSetRef::Materialized(&tokens).for_each_word(limit, |word, bits| {
+                    assert_eq!(actual[word], 0, "fragmented ranges must coalesce");
+                    assert_ne!(bits, 0);
+                    actual[word] = bits;
+                    visits += 1;
+                });
+                assert_eq!(actual, expected);
+                assert_eq!(visits, expected.iter().filter(|&&word| word != 0).count());
+            }
+        }
+    }
+
+    #[test]
+    fn sparse_weight_projection_matches_independent_class_oracle() {
+        let c = prepared_fragment_fixture();
+        let loaded = Constraint::load(c.save(), &crate::public_api::constraint_vocab(&c)).unwrap();
+        for c in [&c, &loaded] {
+            let count = c.internal_token_count();
+            assert!(count > 1);
+            for phase in 0..16 {
+                let set = Arc::new(RangeSetBlaze::from_iter((0..count as u32)
+                    .filter(|id| phase % 3 == 0 || (*id as usize + phase) % 3 != 0)));
+                let mut dense = vec![0u64; count.div_ceil(64)];
+                for (i, word) in dense.iter_mut().enumerate() {
+                    *word = if phase % 4 == 0 { u64::MAX } else if phase % 4 == 1 { 0 }
+                        else { 0xfedcba9876543210u64.rotate_left((i + phase) as u32) };
+                }
+                let mut actual = vec![0x55555555; c.body_mask_len()];
+                let mut expected = actual.clone();
+                let mut any = false;
+                for token in set.iter() {
+                    let i = token as usize;
+                    if dense[i / 64] & (1u64 << (i % 64)) == 0 { continue; }
+                    any = true;
+                    c.for_each_internal_token_buf_mask_entry(i, |word, bits| expected[word as usize] |= bits);
+                }
+                assert_eq!(c.or_dense_token_set_to_buf_sparse(&dense, &set, 2048, &mut actual), Some(any));
+                assert_eq!(actual, expected);
+                if !set.is_empty() {
+                    let before = actual.clone();
+                    assert_eq!(c.or_dense_token_set_to_buf_sparse(&dense, &set, 0, &mut actual), None);
+                    assert_eq!(actual, before);
+                }
+            }
+        }
     }
 
     #[test]

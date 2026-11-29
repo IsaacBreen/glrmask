@@ -17,7 +17,10 @@ const REJECTION:&str="commit rejected: no valid parser states remain";
 const MAX_FORCED:usize=10_000;
 
 #[cfg(test)]
-thread_local! { static BYTE_PROOFS: std::cell::Cell<usize> = const {std::cell::Cell::new(0)}; }
+thread_local! {
+    static BYTE_PROOFS: std::cell::Cell<usize> = const {std::cell::Cell::new(0)};
+    static FULL_ENDPOINT_PROOFS: std::cell::Cell<usize> = const {std::cell::Cell::new(0)};
+}
 
 #[derive(Debug,PartialEq,Eq)]
 pub(crate) enum AtMostOne { Zero, One(u32), MoreThanOne }
@@ -112,7 +115,10 @@ fn empty_bytes_are_events(c:&Constraint)->bool {
 fn bytes_successor(c:&Constraint,source:&ParserStateMap,buffers:&mut CommitBuffers,bytes:&[u8],endpoint:bool)
     ->crate::Result<Option<ParserStateMap>> {
     #[cfg(test)]
-    BYTE_PROOFS.with(|count|count.set(count.get()+1));
+    {
+        BYTE_PROOFS.with(|count|count.set(count.get()+1));
+        if endpoint { FULL_ENDPOINT_PROOFS.with(|count|count.set(count.get()+1)); }
+    }
     if bytes.is_empty() && endpoint && empty_bytes_are_events(c){return Ok(None);}
     buffers.reset_all();let mut next=source.clone();
     match commit_bytes_impl(c,&mut next,bytes,buffers) {
@@ -123,6 +129,18 @@ fn bytes_successor(c:&Constraint,source:&ParserStateMap,buffers:&mut CommitBuffe
         coalesce_uniform_runtime_source_states(c,&mut next);
     }
     Ok((!next.is_empty()).then_some(next))
+}
+/// A nonempty spelling has already been recognized by the shared prefix
+/// walk, using the exact commit engine (including exact residual liveness).
+/// Ordinary token-end normalization and lossless coalescing cannot erase the
+/// existence of a state. Only the empty root needs its separate byte-event
+/// policy; never replay a whole spelling once its prefix frontier is live.
+fn prefix_endpoint_admitted(view:View<'_>,frontier:&ParserStateMap,
+    buffers:&mut CommitBuffers,empty:bool)->crate::Result<bool> {
+    if empty {
+        return Ok(bytes_successor(view.constraint,view.state,buffers,&[],true)?.is_some());
+    }
+    Ok(!frontier.is_empty())
 }
 fn token_successor(c:&Constraint,source:&ParserStateMap,buffers:&mut CommitBuffers,id:u32)
     ->crate::Result<Option<ParserStateMap>> {
@@ -255,8 +273,8 @@ fn probe_ordered(view:View<'_>,ordered:&PreparedOrderedTokens,buffers:&mut Commi
         if first.len()==common {
             let rows=ordered.words(lo);
             let useful=rows.iter().any(|&(word,bits)|first_new_id(view,w,word,bits).is_some());
-            // The endpoint proof applies to every byte-identical alias.
-            if useful && bytes_successor(view.constraint,view.state,buffers,first,true)?.is_some() {
+            // All byte-identical aliases share the already-recognized frontier.
+            if useful && prefix_endpoint_admitted(view,&frontier,buffers,common==0)? {
                 for &(word,bits) in rows {
                     if !w.admit_word(word,body_witness_word(view,word,bits,true,true))? {
                         return Ok(false);
@@ -287,14 +305,12 @@ fn probe_dynamic_trie(view:View<'_>,vocab:&crate::runtime::DynamicMaskVocab,buff
     while let Some((node,mut child_index,endpoint_pending,source))=pending.pop() {
         if endpoint_pending && let Some(canonical)=trie.node(node).token_id {
             let rows=vocab.token_word_masks(canonical);
-            let useful=rows.iter().find_map(|&(word,bits)|first_new_id(view,w,word as usize,bits));
-            if let Some(bytes)=useful.and_then(|id|view.constraint.token_bytes_for_id(id)) {
-                if bytes_successor(view.constraint,view.state,buffers,bytes,true)?.is_some() {
-                    for &(word,bits) in rows {
-                        let word=word as usize;
-                        if !w.admit_word(word,body_witness_word(view,word,bits,true,true))? {
-                            return Ok(false);
-                        }
+            let useful=rows.iter().any(|&(word,bits)|first_new_id(view,w,word as usize,bits).is_some());
+            if useful && prefix_endpoint_admitted(view,&source,buffers,trie.node(node).prefix_byte_len==0)? {
+                for &(word,bits) in rows {
+                    let word=word as usize;
+                    if !w.admit_word(word,body_witness_word(view,word,bits,true,true))? {
+                        return Ok(false);
                     }
                 }
             }
@@ -699,6 +715,58 @@ mod tests {
                 let limited = state.mask_if_at_most(4).unwrap().unwrap();
                 assert_eq!(limited, state.mask());
                 assert_eq!(constraint.prepared_fallback_mask_vocab.get().is_some(), before);
+            }
+        }
+    }
+
+    #[test]
+    fn cold_prefix_endpoints_never_replay_nonempty_spellings() {
+        let v=Vocab::from_entries_unchecked(vec![
+            (0,b"a".to_vec()),(1,b"ab".to_vec()),(2,b"abc".to_vec()),
+            (3,b"abcd".to_vec()),(4,b"abcd".to_vec()),(5,b"abx".to_vec()),
+            (33,b"x".to_vec()),(69,b" ".to_vec()),(128,b"a ".to_vec()),
+            (4096,b"bad".to_vec()),(4099,b"badly".to_vec()),
+        ]);
+        for grammar in [
+            "start r nt r=\"abcd\" | \"abx\"",
+            "start r ignore WS t WS=/ +/ nt r=\"abcd\"",
+            "start r t WORD=/[a-z]+/ - /bad/ nt r=WORD",
+            "grammar C { start r nt r=\"ab\" | \"abc\" } start r nt r=C \"d\"",
+        ] {
+            for mode in MODES {
+                let c=Grammar::from_glrm(grammar).unwrap().compile_with_build_options(&v,mode.build_options()).unwrap();
+                let loaded=Constraint::load(c.save(), &v).unwrap();
+                for c in [&c,&loaded] {
+                    let state=c.start();
+                    let ordered=c.token_mask_domain.bounded_vocab.as_ref().unwrap();
+                    let mut expected=Vec::new();
+                    let mut buffers=CommitBuffers::for_mask_only_shadow();
+                    // Deliberately pointwise independent oracle, test only.
+                    for (id,_) in c.token_bytes_iter() {
+                        if token_admissible_from_state_exact(c,&state.state,&mut buffers,id) {
+                            expected.push(id);
+                        }
+                    }
+                    expected.sort_unstable();
+                    let view=View::of(&state);
+                    let mut w=Witnesses::new(usize::MAX);
+                    FULL_ENDPOINT_PROOFS.with(|count|count.set(0));
+                    assert!(probe_ordered(view,ordered,&mut buffers,&mut w).unwrap());
+                    assert_eq!(FULL_ENDPOINT_PROOFS.with(|count|count.get()),0);
+                    w.ids.sort_unstable();assert_eq!(w.ids.as_slice(),expected,"ordered {mode:?} {grammar}");
+                    let dynamic=if c.dynamic_mask_vocab.is_initialized() && !c.dynamic_mask_vocab.is_grammar_quotiented() {
+                        Some(&c.dynamic_mask_vocab)
+                    } else {
+                        c.prepared_fallback_mask_vocab.get().filter(|v|v.is_initialized()&&!v.is_grammar_quotiented())
+                    };
+                    if let Some(vocab)=dynamic {
+                        let mut w=Witnesses::new(usize::MAX);
+                        FULL_ENDPOINT_PROOFS.with(|count|count.set(0));
+                        assert!(probe_dynamic_trie(view,vocab,&mut buffers,&mut w).unwrap());
+                        assert_eq!(FULL_ENDPOINT_PROOFS.with(|count|count.get()),0);
+                        w.ids.sort_unstable();assert_eq!(w.ids.as_slice(),expected,"trie {mode:?} {grammar}");
+                    }
+                }
             }
         }
     }

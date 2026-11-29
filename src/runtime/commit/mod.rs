@@ -1618,14 +1618,8 @@ fn commit_token_impl_observed<O: CommitObserver>(
     finish_token_commit(state)
 }
 
-/// Exact one-token admission probe over an existing runtime state.
-///
-/// This is intentionally the ordinary authoritative commit implementation,
-/// not a second recognizer. Recursive boundary-B masking uses it to validate
-/// its small composition-owned candidate domain without translating the live
-/// leaf-scoped tokenizer/parser state back into the transitional outer lexer
-/// coordinate. `buffers` is reusable across probes; state-dependent caches are
-/// reset between candidates while their allocated capacity is retained.
+/// Independent test oracle: deliberately commits one token at a time.
+#[cfg(test)]
 pub(crate) fn token_admissible_from_state_exact(
     constraint: &Constraint,
     source: &ParserStateMap,
@@ -1666,6 +1660,7 @@ pub(crate) fn advance_bytes_from_state_exact(
 /// tokens with special-token semantics on `token_admissible_from_state_exact`,
 /// because those tokens additionally fork parser paths that are not represented
 /// by their byte spelling.
+#[cfg(test)]
 pub(crate) fn admissible_byte_token_candidates_from_state_exact(
     constraint: &Constraint,
     source: &ParserStateMap,
