@@ -221,103 +221,63 @@ pub mod artifact_serde {
         }
     }
 
-    #[derive(Serialize)]
-    struct CompactTableRef<'a> {
-        action: &'a [ActionRow],
-        goto: &'a [GotoRow],
+    // One ordered bincode schema for full or deferred source rules, with
+    // borrowed fields on write and owned fields on read. Only the rule slot
+    // differs: a full sequence, or the optional augmented-start rule.
+    #[derive(Serialize, Deserialize)]
+    struct TableMeta<R, N, F, S, W> {
         num_states: u32,
         num_terminals: u32,
         num_rules: u32,
-        rules: &'a [Rule],
-        nonterminal_display_names: &'a [String],
+        rules: R,
+        nonterminal_display_names: N,
         construction: GlrTableConstruction,
         admission_policy: AdmissionPolicy,
-        advance: CompactAdvance,
-        forwarded_shifts: &'a FxHashSet<(u32, TerminalID)>,
-        control_terminals: &'a BTreeSet<TerminalID>,
-        skip_terminals: &'a BTreeSet<TerminalID>,
-        direct_regular_wide_frontiers: &'a [DirectRegularWideFrontierDescriptor],
+        forwarded_shifts: F,
+        control_terminals: S,
+        skip_terminals: S,
+        direct_regular_wide_frontiers: W,
     }
 
-    #[derive(Deserialize)]
-    struct CompactTable {
-        action: Vec<ActionRow>,
-        goto: Vec<GotoRow>,
-        num_states: u32,
-        num_terminals: u32,
-        num_rules: u32,
-        rules: Vec<Rule>,
-        nonterminal_display_names: Vec<String>,
-        construction: GlrTableConstruction,
-        admission_policy: AdmissionPolicy,
-        advance: CompactAdvance,
-        forwarded_shifts: FxHashSet<(u32, TerminalID)>,
-        control_terminals: BTreeSet<TerminalID>,
-        skip_terminals: BTreeSet<TerminalID>,
-        direct_regular_wide_frontiers: Vec<DirectRegularWideFrontierDescriptor>,
+    type CompactTableMeta<R = Vec<Rule>> = TableMeta<R, Vec<String>,
+        FxHashSet<(u32, TerminalID)>, BTreeSet<TerminalID>, Vec<DirectRegularWideFrontierDescriptor>>;
+    type CompactTableMetaRef<'a, R> = TableMeta<R, &'a [String],
+        &'a FxHashSet<(u32, TerminalID)>, &'a BTreeSet<TerminalID>, &'a [DirectRegularWideFrontierDescriptor]>;
+
+    impl<R, N, F, S, W> TableMeta<R, N, F, S, W> {
+        fn map_rules<U>(self, map: impl FnOnce(R) -> U) -> TableMeta<U, N, F, S, W> {
+            TableMeta {
+                num_states: self.num_states,
+                num_terminals: self.num_terminals,
+                num_rules: self.num_rules,
+                rules: map(self.rules),
+                nonterminal_display_names: self.nonterminal_display_names,
+                construction: self.construction,
+                admission_policy: self.admission_policy,
+                forwarded_shifts: self.forwarded_shifts,
+                control_terminals: self.control_terminals,
+                skip_terminals: self.skip_terminals,
+                direct_regular_wide_frontiers: self.direct_regular_wide_frontiers,
+            }
+        }
     }
 
-    #[derive(Serialize)]
-    struct CompactTableMetaRef<'a> {
-        num_states: u32,
-        num_terminals: u32,
-        num_rules: u32,
-        rules: &'a [Rule],
-        nonterminal_display_names: &'a [String],
-        construction: GlrTableConstruction,
-        admission_policy: AdmissionPolicy,
-        forwarded_shifts: &'a FxHashSet<(u32, TerminalID)>,
-        control_terminals: &'a BTreeSet<TerminalID>,
-        skip_terminals: &'a BTreeSet<TerminalID>,
-        direct_regular_wide_frontiers: &'a [DirectRegularWideFrontierDescriptor],
+    fn borrowed_meta<R>(table: &GLRTable, rules: R) -> CompactTableMetaRef<'_, R> {
+        TableMeta {
+            num_states: table.num_states,
+            num_terminals: table.num_terminals,
+            num_rules: table.num_rules,
+            rules,
+            nonterminal_display_names: &table.nonterminal_display_names,
+            construction: table.construction,
+            admission_policy: table.admission_policy,
+            forwarded_shifts: &table.forwarded_shifts,
+            control_terminals: &table.control_terminals,
+            skip_terminals: &table.skip_terminals,
+            direct_regular_wide_frontiers: &table.direct_regular_wide_frontiers,
+        }
     }
 
-    #[derive(Deserialize)]
-    struct CompactTableMeta {
-        num_states: u32,
-        num_terminals: u32,
-        num_rules: u32,
-        rules: Vec<Rule>,
-        nonterminal_display_names: Vec<String>,
-        construction: GlrTableConstruction,
-        admission_policy: AdmissionPolicy,
-        forwarded_shifts: FxHashSet<(u32, TerminalID)>,
-        control_terminals: BTreeSet<TerminalID>,
-        skip_terminals: BTreeSet<TerminalID>,
-        direct_regular_wide_frontiers: Vec<DirectRegularWideFrontierDescriptor>,
-    }
-
-    #[derive(Serialize)]
-    struct CompactTableMetaNoRulesRef<'a> {
-        num_states: u32,
-        num_terminals: u32,
-        num_rules: u32,
-        first_rule: Option<&'a Rule>,
-        nonterminal_display_names: &'a [String],
-        construction: GlrTableConstruction,
-        admission_policy: AdmissionPolicy,
-        forwarded_shifts: &'a FxHashSet<(u32, TerminalID)>,
-        control_terminals: &'a BTreeSet<TerminalID>,
-        skip_terminals: &'a BTreeSet<TerminalID>,
-        direct_regular_wide_frontiers: &'a [DirectRegularWideFrontierDescriptor],
-    }
-
-    #[derive(Deserialize)]
-    struct CompactTableMetaNoRules {
-        num_states: u32,
-        num_terminals: u32,
-        num_rules: u32,
-        first_rule: Option<Rule>,
-        nonterminal_display_names: Vec<String>,
-        construction: GlrTableConstruction,
-        admission_policy: AdmissionPolicy,
-        forwarded_shifts: FxHashSet<(u32, TerminalID)>,
-        control_terminals: BTreeSet<TerminalID>,
-        skip_terminals: BTreeSet<TerminalID>,
-        direct_regular_wide_frontiers: Vec<DirectRegularWideFrontierDescriptor>,
-    }
-
-    const PARALLEL_TABLE_MAGIC_V2: &[u8; 4] = b"GTC2";
     const PARALLEL_TABLE_MAGIC: &[u8; 4] = b"GTC3";
     const PARALLEL_TABLE_HEADER_LEN: usize = 4 + 4 * 8;
     const CHUNKED_ACTION_MAGIC: &[u8; 4] = b"GTA1";
@@ -637,19 +597,7 @@ pub mod artifact_serde {
     fn encode_meta(table: &GLRTable, source_rules: RulePayload<'_>) -> Vec<u8> {
         if let RulePayload::Decoded(source_rules) = source_rules
             && source_rules.len() < CHUNKED_RULES_MIN_ROWS {
-            return bincode::serialize(&CompactTableMetaRef {
-                num_states: table.num_states,
-                num_terminals: table.num_terminals,
-                num_rules: table.num_rules,
-                rules: source_rules,
-                nonterminal_display_names: &table.nonterminal_display_names,
-                construction: table.construction,
-                admission_policy: table.admission_policy,
-                forwarded_shifts: &table.forwarded_shifts,
-                control_terminals: &table.control_terminals,
-                skip_terminals: &table.skip_terminals,
-                direct_regular_wide_frontiers: &table.direct_regular_wide_frontiers,
-            })
+            return bincode::serialize(&borrowed_meta(table, source_rules))
             .expect("GLR metadata serialization should succeed");
         }
         let (rule_count, first_rule) = match source_rules {
@@ -662,19 +610,7 @@ pub mod artifact_serde {
             RulePayload::Deferred(bytes) => std::borrow::Cow::Borrowed(bytes),
         };
         let encode_rest = || {
-            bincode::serialize(&CompactTableMetaNoRulesRef {
-                num_states: table.num_states,
-                num_terminals: table.num_terminals,
-                num_rules: table.num_rules,
-                first_rule,
-                nonterminal_display_names: &table.nonterminal_display_names,
-                construction: table.construction,
-                admission_policy: table.admission_policy,
-                forwarded_shifts: &table.forwarded_shifts,
-                control_terminals: &table.control_terminals,
-                skip_terminals: &table.skip_terminals,
-                direct_regular_wide_frontiers: &table.direct_regular_wide_frontiers,
-            })
+            bincode::serialize(&borrowed_meta(table, first_rule))
             .expect("GLR metadata serialization should succeed")
         };
         // Deferred source rules are a wire-format choice, not a parallelism
@@ -783,30 +719,17 @@ pub mod artifact_serde {
         }
         let rules_bytes = &input[DEFERRED_META_HEADER_LEN..rules_end];
         let rest_bytes = &input[rules_end..end];
-        let rest = bincode::deserialize::<CompactTableMetaNoRules>(rest_bytes)
+        let rest = bincode::deserialize::<CompactTableMeta<Option<Rule>>>(rest_bytes)
             .map_err(|err| err.to_string())?;
         if rule_count != rest.num_rules as usize {
             return Err("deferred GLR metadata rule count mismatch".to_owned());
         }
-        if (rule_count == 0) != rest.first_rule.is_none() {
+        if (rule_count == 0) != rest.rules.is_none() {
             return Err("deferred GLR metadata first-rule mismatch".to_owned());
         }
-        let rules = rest.first_rule.into_iter().collect();
         let deferred = DeferredArtifactBytes::retain(rules_bytes, backing, DEFERRED_META_HEADER_LEN)?;
         Ok((
-            CompactTableMeta {
-                num_states: rest.num_states,
-                num_terminals: rest.num_terminals,
-                num_rules: rest.num_rules,
-                rules,
-                nonterminal_display_names: rest.nonterminal_display_names,
-                construction: rest.construction,
-                admission_policy: rest.admission_policy,
-                forwarded_shifts: rest.forwarded_shifts,
-                control_terminals: rest.control_terminals,
-                skip_terminals: rest.skip_terminals,
-                direct_regular_wide_frontiers: rest.direct_regular_wide_frontiers,
-            },
+            rest.map_rules(|first| first.into_iter().collect()),
             Some(deferred),
         ))
     }
@@ -1004,13 +927,27 @@ pub mod artifact_serde {
         assert_eq!(to_compact_bytes(&full), bytes);
     }
 
+    #[cfg(test)]
+    #[test]
+    fn small_metadata_and_obsolete_table_header() {
+        let mut table = placeholder();
+        table.num_rules = 1;
+        table.rules = vec![Rule { lhs: 0, rhs: Vec::new() }];
+        table.nonterminal_display_names = vec!["start".to_owned()];
+        let mut bytes = to_compact_bytes(&table);
+        let decoded = from_compact_bytes_deferred(&bytes).unwrap();
+        assert!(decoded.deferred_rules.is_none());
+        assert_eq!(decoded.table.rules, table.rules);
+        assert_eq!(decoded.table.nonterminal_display_names, table.nonterminal_display_names);
+        bytes[..4].copy_from_slice(b"GTC2");
+        assert!(from_compact_bytes_deferred(&bytes).is_err());
+    }
+
     fn from_compact_bytes_deferred_impl(
         input: &[u8],
         backing: Option<(std::sync::Arc<Vec<u8>>, usize)>,
     ) -> Result<DecodedCompactTable, String> {
-        if input.starts_with(PARALLEL_TABLE_MAGIC)
-            || input.starts_with(PARALLEL_TABLE_MAGIC_V2)
-        {
+        if input.starts_with(PARALLEL_TABLE_MAGIC) {
             let profile = std::env::var_os("GLRMASK_PROFILE_SERIALIZATION").is_some();
             if input.len() < PARALLEL_TABLE_HEADER_LEN {
                 return Err("truncated parallel GLR table header".to_owned());
@@ -1144,30 +1081,7 @@ pub mod artifact_serde {
             });
         }
 
-        let artifact: CompactTable = bincode::deserialize(input).map_err(|err| err.to_string())?;
-        let table = assemble_table(
-            artifact.action,
-            artifact.goto,
-            artifact.advance,
-            CompactTableMeta {
-                num_states: artifact.num_states,
-                num_terminals: artifact.num_terminals,
-                num_rules: artifact.num_rules,
-                rules: artifact.rules,
-                nonterminal_display_names: artifact.nonterminal_display_names,
-                construction: artifact.construction,
-                admission_policy: artifact.admission_policy,
-                forwarded_shifts: artifact.forwarded_shifts,
-                control_terminals: artifact.control_terminals,
-                skip_terminals: artifact.skip_terminals,
-                direct_regular_wide_frontiers: artifact.direct_regular_wide_frontiers,
-            },
-            false,
-        )?;
-        Ok(DecodedCompactTable {
-            table,
-            deferred_rules: None,
-        })
+        Err("unsupported compact GLR table format".to_owned())
     }
 
     pub fn from_compact_bytes_deferred(input: &[u8]) -> Result<DecodedCompactTable, String> {
