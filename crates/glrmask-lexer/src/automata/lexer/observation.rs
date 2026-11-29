@@ -3,6 +3,103 @@ use std::sync::Arc;
 use super::{Lexer, tokenizer::{Tokenizer, TokenizerStateSet}};
 use smallvec::SmallVec;
 use crate::grammar::flat::TerminalID;
+use rustc_hash::FxHashMap;
+use std::collections::VecDeque;
+
+/// Borrowed regular slice language. Entering an accepting state completes
+/// one atom (e.g. a complete Unicode scalar), while other edges cost zero.
+/// All proof engines use this same interpretation of the slice graph.
+pub struct AtomSlice<'a> {
+    pub start: u32,
+    pub width: usize,
+    pub byte_to_class: &'a [u8; 256],
+    pub transitions: &'a [u32],
+    pub accepting: &'a [bool],
+    pub productive: &'a [bool],
+}
+
+#[derive(Default)]
+pub struct RadiusSearchWork {
+    pub edges: usize,
+    pub states: usize,
+}
+
+impl AtomSlice<'_> {
+    /// Shortest completed slice word with a non-live terminal prefix. The
+    /// product's terminal coordinate can be a raw state, a quotient state,
+    /// or a symbolic residual. `prepare` may build a row-local accelerator;
+    /// `live` distinguishes a dead target from a declined proof.
+    /// Representatives must cover the common exact byte partition. Work is
+    /// charged before coalescing equal consecutive product edges.
+    pub fn repeat_radius<S: Copy + Eq + std::hash::Hash, C, R>(
+        &self,
+        source: S,
+        representatives: &[u8],
+        max_repetitions: u32,
+        work_limit: usize,
+        work: &mut RadiusSearchWork,
+        context: &mut C,
+        mut prepare: impl FnMut(&mut C, S) -> Option<R>,
+        mut step: impl FnMut(&mut C, &R, S, u8) -> Option<S>,
+        mut live: impl FnMut(&mut C, S) -> Option<bool>,
+    ) -> Option<u32> {
+        let mut best = FxHashMap::default();
+        let mut queue = VecDeque::from([(self.start, source, 0u32)]);
+        best.insert((self.start, source), 0);
+        let mut first_bad = max_repetitions.saturating_add(1);
+        while let Some((p, q, completed)) = queue.pop_front() {
+            // Any productive outgoing edge either completes the next atom
+            // immediately or can reach its first accepting state. The
+            // shortest completion therefore always costs exactly one atom.
+            let shortest = completed.saturating_add(1);
+            if best.get(&(p, q)).copied() != Some(completed)
+                || shortest >= first_bad || shortest > max_repetitions
+            {
+                continue;
+            }
+            let row = prepare(context, q)?;
+            work.states += 1;
+            let mut previous_edge = None;
+            for &byte in representatives {
+                let class = self.byte_to_class[byte as usize] as usize;
+                let p_next = *self.transitions.get(p as usize * self.width + class)?;
+                if !self.productive.get(p_next as usize).copied().unwrap_or(false) {
+                    continue;
+                }
+                let Some(&accepting) = self.accepting.get(p_next as usize) else { continue; };
+                let cost = u32::from(accepting);
+                let next = completed.saturating_add(cost);
+                work.edges = work.edges.saturating_add(1);
+                if work.edges > work_limit {
+                    return None;
+                }
+                let target = step(context, &row, q, byte);
+                let edge = (p_next, target);
+                if previous_edge == Some(edge) {
+                    continue;
+                }
+                previous_edge = Some(edge);
+                if let Some(q_next) = target {
+                    if live(context, q_next)? {
+                        let key = (p_next, q_next);
+                        if next < best.get(&key).copied().unwrap_or(u32::MAX) {
+                            best.insert(key, next);
+                            if cost == 0 {
+                                queue.push_front((p_next, q_next, next));
+                            } else {
+                                queue.push_back((p_next, q_next, next));
+                            }
+                        }
+                        continue;
+                    }
+                }
+                first_bad = shortest;
+                break;
+            }
+        }
+        Some(first_bad.saturating_sub(1).min(max_repetitions))
+    }
+}
 
 /// Observe the successive nonempty images of a byte segment. The observer
 /// decides which facts to retain (existential matches, latest finalizer
@@ -865,6 +962,36 @@ impl EpsilonImageScratch {
 #[cfg(test)]
 mod config_action_tests {
     use super::*;
+
+    #[test]
+    fn atom_radius_counts_completions_not_bytes() {
+        // The slice is (ab|c)+. Only entering state 2 completes an atom.
+        let mut classes = [3; 256];
+        classes[b'a' as usize] = 0;
+        classes[b'b' as usize] = 1;
+        classes[b'c' as usize] = 2;
+        let slice = AtomSlice {
+            start: 0,
+            width: 4,
+            byte_to_class: &classes,
+            transitions: &[1, 3, 2, 3, 3, 2, 3, 3, 1, 3, 2, 3, 3, 3, 3, 3],
+            accepting: &[false, false, true, false],
+            productive: &[true, true, true, false],
+        };
+        let prove = |byte_limit: u32, work_limit: usize| {
+            slice.repeat_radius(
+                0u32, b"abcd", 3, work_limit, &mut RadiusSearchWork::default(), &mut (),
+                |_, _| Some(()),
+                |_, _, state, _| (state < byte_limit).then_some(state + 1),
+                |_, _| Some(true),
+            )
+        };
+        // At most two bytes per atom; the longest n-atom word is (ab)^n.
+        for limit in 0..=6 {
+            assert_eq!(prove(limit, 1000), Some((limit / 2).min(3)));
+        }
+        assert_eq!(prove(6, 0), None);
+    }
 
     #[test]
     fn segment_observations_survive_dead_suffix_and_demand_stop() {

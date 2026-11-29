@@ -16,6 +16,7 @@ use rayon::prelude::*;
 use super::ast::Expr;
 use super::compile::{compile_terminal_expr_dfa, expression_contains_large_bounded_repeat, VocabularyRepeatHorizonCache};
 use super::dfa::DFA;
+use super::observation::{AtomSlice, RadiusSearchWork};
 use super::runtime_repeat_product::{VirtualRuntimeStateOwners, VirtualStateAllocator};
 use super::tokenizer::{CompressedTransitionEntries, CompressedTransitionSegment};
 use crate::ds::bitset::BitSet;
@@ -5838,130 +5839,38 @@ impl VirtualResidualRuntime {
             }
         }
 
-        // Minimum additional completed slice atoms needed to reach acceptance
-        // from every slice state. Edge cost is one exactly when the target DFA
-        // state is accepting (a complete safe Unicode scalar for safe+).
-        let mut reverse = vec![Vec::<(u32, u8)>::new(); slice_state_count];
-        for source in 0..slice_state_count as u32 {
-            let row = source as usize * slice_class_count;
-            let mut seen_targets = FxHashSet::<u32>::default();
-            for class in 0..slice_class_count {
-                let target = *slice_transitions.get(row + class)?;
-                if target as usize >= slice_state_count || !seen_targets.insert(target) {
-                    continue;
+        let mut context = (
+            store.language.oracle_mut()?,
+            FxHashMap::<BoundedCodeOracleCoordinate, bool>::default(),
+        );
+        let slice = AtomSlice {
+            start: slice_start,
+            width: slice_class_count,
+            byte_to_class: slice_byte_to_class,
+            transitions: slice_transitions,
+            accepting: slice_accepting,
+            productive: slice_can_reach_accepting,
+        };
+        slice.repeat_radius(
+            coordinate, &representatives, max_repetitions, work_limit,
+            &mut RadiusSearchWork::default(), &mut context,
+            |_, _| Some(()),
+            |(oracle, _), _, coordinate, byte| oracle.step_coordinate(coordinate, byte),
+            |(oracle, future_cache), target| {
+                if oracle.coordinate_accepting(target) {
+                    return Some(true);
                 }
-                reverse[target as usize].push((
-                    source,
-                    u8::from(slice_accepting[target as usize]),
-                ));
-            }
-        }
-        let mut min_to_accept = vec![u32::MAX; slice_state_count];
-        let mut distance_queue = VecDeque::<u32>::new();
-        for (slice_state, &accepting) in slice_accepting.iter().enumerate() {
-            if accepting {
-                min_to_accept[slice_state] = 0;
-                distance_queue.push_back(slice_state as u32);
-            }
-        }
-        while let Some(target) = distance_queue.pop_front() {
-            let target_distance = min_to_accept[target as usize];
-            for &(source, cost) in &reverse[target as usize] {
-                let candidate = target_distance.saturating_add(u32::from(cost));
-                if candidate < min_to_accept[source as usize] {
-                    min_to_accept[source as usize] = candidate;
-                    if cost == 0 {
-                        distance_queue.push_front(source);
-                    } else {
-                        distance_queue.push_back(source);
-                    }
+                if let Some(&future) = future_cache.get(&target) {
+                    return Some(future);
                 }
-            }
-        }
-
-        let oracle = store.language.oracle_mut()?;
-        let mut future_cache = FxHashMap::<BoundedCodeOracleCoordinate, bool>::default();
-        let mut best = FxHashMap::<(u32, BoundedCodeOracleCoordinate), u32>::default();
-        let mut queue = VecDeque::<(u32, BoundedCodeOracleCoordinate, u32)>::new();
-        best.insert((slice_start, coordinate), 0);
-        queue.push_back((slice_start, coordinate, 0));
-        let mut work = 0usize;
-        let mut first_counterexample = max_repetitions.saturating_add(1);
-
-        while let Some((slice_state, coordinate, completed)) = queue.pop_front() {
-            if best.get(&(slice_state, coordinate)).copied() != Some(completed) {
-                continue;
-            }
-            if completed >= first_counterexample || completed > max_repetitions {
-                continue;
-            }
-            let row = (slice_state as usize).checked_mul(slice_class_count)?;
-            for &byte in &representatives {
-                let class = slice_byte_to_class[byte as usize] as usize;
-                let slice_target = *slice_transitions.get(row + class)?;
-                if slice_target as usize >= slice_state_count
-                    || !slice_can_reach_accepting[slice_target as usize]
-                {
-                    continue;
-                }
-                let completed_target = completed
-                    .saturating_add(u32::from(slice_accepting[slice_target as usize]));
-                let completion_cost = min_to_accept[slice_target as usize];
-                if completion_cost == u32::MAX {
-                    continue;
-                }
-                let shortest_complete_word = completed_target.saturating_add(completion_cost);
-                if shortest_complete_word > max_repetitions {
-                    continue;
-                }
-                work = work.saturating_add(1);
-                if work > work_limit {
-                    return None;
-                }
-
-                let target = oracle.step_coordinate(coordinate, byte);
-                let target_live = if let Some(target) = target {
-                    if oracle.coordinate_accepting(target) {
-                        true
-                    } else if let Some(&future) = future_cache.get(&target) {
-                        future
-                    } else {
-                        let future = oracle.has_future_for_slice_proof(
-                            target,
-                            body_boundary_future_by_completed.as_deref().map(Vec::as_slice),
-                        )?;
-                        future_cache.insert(target, future);
-                        future
-                    }
-                } else {
-                    false
-                };
-                if !target_live {
-                    first_counterexample = first_counterexample.min(shortest_complete_word);
-                    continue;
-                }
-                let target = target.expect("live target must exist");
-                if completed_target >= first_counterexample
-                    || completed_target > max_repetitions
-                {
-                    continue;
-                }
-                let key = (slice_target, target);
-                if completed_target < best.get(&key).copied().unwrap_or(u32::MAX) {
-                    best.insert(key, completed_target);
-                    if slice_accepting[slice_target as usize] {
-                        queue.push_back((slice_target, target, completed_target));
-                    } else {
-                        queue.push_front((slice_target, target, completed_target));
-                    }
-                }
-            }
-        }
-
-        let radius = first_counterexample
-            .saturating_sub(1)
-            .min(max_repetitions);
-        Some(radius)
+                let future = oracle.has_future_for_slice_proof(
+                    target,
+                    body_boundary_future_by_completed.as_deref().map(Vec::as_slice),
+                )?;
+                future_cache.insert(target, future);
+                Some(future)
+            },
+        )
     }
 
     pub(super) fn parser_transparent_byte_family(

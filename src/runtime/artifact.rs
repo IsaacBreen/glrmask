@@ -1,6 +1,5 @@
 use glrmask_artifact::CommitTemplateDfas;
-use std::cmp::Reverse;
-use std::collections::{BTreeMap, BinaryHeap, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex, OnceLock};
 use rayon::prelude::*;
@@ -13,7 +12,7 @@ use crate::automata::lexer::{
     DFA as LexerDfa, Lexer,
     tokenizer::{DeterminizationSubsets, TerminalProjectedQuotient, Tokenizer},
 };
-use crate::automata::lexer::observation::{AdaptiveByteMemo, ByteRows, ExactHashIndex};
+use crate::automata::lexer::observation::{AdaptiveByteMemo, ByteRows, ExactHashIndex, RadiusSearchWork};
 use crate::automata::lexer::runtime_repeat_product::VirtualBinaryRepeatIntersectionMaskProjection;
 use crate::automata::lexer::tokenizer::VirtualResidualMaskProjection;
 use crate::automata::lexer::runtime_unit_repeat::VirtualZeroMinUnitRepeatMaskProjection;
@@ -4511,6 +4510,38 @@ impl DynamicMaskVocab {
         Some((transparent, pair_count, edge_count))
     }
 
+    /// All failure seeds cost zero or one atom, and every reverse product
+    /// edge costs zero or one. One multi-source 0-1 BFS solves all roots.
+    fn propagate_repeat_counterexamples(
+        reverse: &[SmallVec<[(u32, u8); 8]>],
+        distance: &mut [u32],
+    ) {
+        let mut queue = VecDeque::<(u32, u32)>::new();
+        for (state, &dist) in distance.iter().enumerate() {
+            match dist {
+                0 => queue.push_front((state as u32, 0)),
+                1 => queue.push_back((state as u32, 1)),
+                _ => {}
+            }
+        }
+        while let Some((target, dist)) = queue.pop_front() {
+            if distance[target as usize] != dist {
+                continue;
+            }
+            for &(pred, cost) in &reverse[target as usize] {
+                let candidate = dist.saturating_add(u32::from(cost));
+                if candidate < distance[pred as usize] {
+                    distance[pred as usize] = candidate;
+                    if cost == 0 {
+                        queue.push_front((pred, candidate));
+                    } else {
+                        queue.push_back((pred, candidate));
+                    }
+                }
+            }
+        }
+    }
+
     /// Exact safe-slice transparency and bounded radius for every residual state
     /// of one retained terminal DFA. Both answers are determined by the same
     /// shortest-counterexample product graph, so compute that graph once instead
@@ -4572,45 +4603,6 @@ impl DynamicMaskVocab {
             })
             .collect::<Vec<_>>();
 
-        // Minimum completed-atom cost from each slice state to an accepting
-        // state. Every byte in one slice class has the same target, so one
-        // representative per class is exact here.
-        let mut slice_reverse = vec![SmallVec::<[(u32, u8); 8]>::new(); p_count];
-        for p in 0..p_count as u32 {
-            let mut seen = SmallVec::<[u32; 16]>::new();
-            for &byte in &class_representatives {
-                let target = slice.step(p, byte);
-                if target as usize >= p_count || seen.contains(&target) {
-                    continue;
-                }
-                seen.push(target);
-                slice_reverse[target as usize]
-                    .push((p, u8::from(slice.is_accepting(target))));
-            }
-        }
-        let mut min_to_accept = vec![u32::MAX; p_count];
-        let mut zero_one = VecDeque::<u32>::new();
-        for p in 0..p_count as u32 {
-            if slice.is_accepting(p) {
-                min_to_accept[p as usize] = 0;
-                zero_one.push_back(p);
-            }
-        }
-        while let Some(target) = zero_one.pop_front() {
-            let base = min_to_accept[target as usize];
-            for &(source, cost) in &slice_reverse[target as usize] {
-                let candidate = base.saturating_add(u32::from(cost));
-                if candidate < min_to_accept[source as usize] {
-                    min_to_accept[source as usize] = candidate;
-                    if cost == 0 {
-                        zero_one.push_front(source);
-                    } else {
-                        zero_one.push_back(source);
-                    }
-                }
-            }
-        }
-
         let mut covered_by_q = Vec::<Vec<usize>>::with_capacity(q_count);
         let mut targets_by_q = Vec::<Vec<SmallVec<[u32; 4]>>>::with_capacity(q_count);
         for q in 0..q_count as u32 {
@@ -4638,7 +4630,6 @@ impl DynamicMaskVocab {
         let index = |p: u32, q: u32| p as usize * q_count + q as usize;
         let mut reverse = vec![SmallVec::<[(u32, u8); 8]>::new(); pair_count];
         let mut distance = vec![u32::MAX; pair_count];
-        let mut max_seed_distance = 0u32;
         let mut edge_count = 0usize;
 
         for p in 0..p_count as u32 {
@@ -4653,14 +4644,9 @@ impl DynamicMaskVocab {
                 }
                 for &(class, p_target, enter_cost) in &relevant_classes[p as usize] {
                     if covered_by_q[q as usize][class] != class_sizes[class] {
-                        let completion = min_to_accept[p_target as usize];
-                        if completion != u32::MAX {
-                            let candidate = u32::from(enter_cost).saturating_add(completion);
-                            if candidate < distance[current] {
-                                distance[current] = candidate;
-                                max_seed_distance = max_seed_distance.max(candidate);
-                            }
-                        }
+                        // A missing edge to a productive slice state always
+                        // has a completion costing exactly one atom in total.
+                        distance[current] = distance[current].min(1);
                     }
                     for &q_target in &targets_by_q[q as usize][class] {
                         let target = index(p_target, q_target);
@@ -4671,53 +4657,7 @@ impl DynamicMaskVocab {
             }
         }
 
-        // Product edges are 0/1-weighted. When the counterexample seeds are too,
-        // 0-1 BFS avoids heap traffic; larger seed distances still use Dijkstra.
-        if max_seed_distance <= 1 {
-            let mut queue = VecDeque::<(u32, u32)>::new();
-            for (state, &dist) in distance.iter().enumerate() {
-                match dist {
-                    0 => queue.push_front((state as u32, 0)),
-                    1 => queue.push_back((state as u32, 1)),
-                    _ => {}
-                }
-            }
-            while let Some((target, dist)) = queue.pop_front() {
-                if distance[target as usize] != dist {
-                    continue;
-                }
-                for &(pred, cost) in &reverse[target as usize] {
-                    let candidate = dist.saturating_add(u32::from(cost));
-                    if candidate < distance[pred as usize] {
-                        distance[pred as usize] = candidate;
-                        if cost == 0 {
-                            queue.push_front((pred, candidate));
-                        } else {
-                            queue.push_back((pred, candidate));
-                        }
-                    }
-                }
-            }
-        } else {
-            let mut heap = BinaryHeap::<(Reverse<u32>, u32)>::new();
-            for (state, &dist) in distance.iter().enumerate() {
-                if dist != u32::MAX {
-                    heap.push((Reverse(dist), state as u32));
-                }
-            }
-            while let Some((Reverse(dist), target)) = heap.pop() {
-                if distance[target as usize] != dist {
-                    continue;
-                }
-                for &(pred, cost) in &reverse[target as usize] {
-                    let candidate = dist.saturating_add(u32::from(cost));
-                    if candidate < distance[pred as usize] {
-                        distance[pred as usize] = candidate;
-                        heap.push((Reverse(candidate), pred));
-                    }
-                }
-            }
-        }
+        Self::propagate_repeat_counterexamples(&reverse, &mut distance);
 
         let start = slice.start_state();
         let start_can_accept = slice.can_reach_accepting(start);
@@ -5201,50 +5141,10 @@ impl DynamicMaskVocab {
             }
         }
 
-        // Minimum completed-atom cost from each slice state to some accepting
-        // state. Edge cost is one exactly when the target state completes an
-        // atom; UTF-8 continuation transitions therefore cost zero.
-        let mut slice_reverse = vec![SmallVec::<[(u32, u8); 8]>::new(); p_count];
-        for p in 0..p_count as u32 {
-            let mut seen = SmallVec::<[u32; 16]>::new();
-            for &(_, _, byte) in &representatives {
-                let target = slice.step(p, byte);
-                if target as usize >= p_count || seen.contains(&target) {
-                    continue;
-                }
-                seen.push(target);
-                slice_reverse[target as usize]
-                    .push((p, u8::from(slice.is_accepting(target))));
-            }
-        }
-        let mut min_to_accept = vec![u32::MAX; p_count];
-        let mut zero_one = VecDeque::<u32>::new();
-        for p in 0..p_count as u32 {
-            if slice.is_accepting(p) {
-                min_to_accept[p as usize] = 0;
-                zero_one.push_back(p);
-            }
-        }
-        while let Some(target) = zero_one.pop_front() {
-            let base = min_to_accept[target as usize];
-            for &(source, cost) in &slice_reverse[target as usize] {
-                let candidate = base.saturating_add(u32::from(cost));
-                if candidate < min_to_accept[source as usize] {
-                    min_to_accept[source as usize] = candidate;
-                    if cost == 0 {
-                        zero_one.push_front(source);
-                    } else {
-                        zero_one.push_back(source);
-                    }
-                }
-            }
-        }
-
         let pair_count = p_count * q_count;
         let index = |p: u32, q: u32| p as usize * q_count + q as usize;
         let mut reverse = vec![SmallVec::<[(u32, u8); 8]>::new(); pair_count];
         let mut distance = vec![u32::MAX; pair_count];
-        let mut heap = BinaryHeap::<(Reverse<u32>, u32)>::new();
 
         for p in 0..p_count as u32 {
             if !slice.can_reach_accepting(p) {
@@ -5256,7 +5156,6 @@ impl DynamicMaskVocab {
                     || quotient.projected_state_has_future(q);
                 if !q_live {
                     distance[current] = 0;
-                    heap.push((Reverse(0), current as u32));
                     continue;
                 }
                 for &(_, q_class, byte) in &representatives {
@@ -5271,14 +5170,7 @@ impl DynamicMaskVocab {
                             || quotient.projected_state_has_future(target)
                     });
                     if !target_live {
-                        let completion = min_to_accept[p_target as usize];
-                        if completion != u32::MAX {
-                            let candidate = enter_cost.saturating_add(completion);
-                            if candidate < distance[current] {
-                                distance[current] = candidate;
-                                heap.push((Reverse(candidate), current as u32));
-                            }
-                        }
+                        distance[current] = distance[current].min(1);
                         continue;
                     }
                     let target = index(p_target, q_target.expect("live target exists"));
@@ -5287,18 +5179,7 @@ impl DynamicMaskVocab {
             }
         }
 
-        while let Some((Reverse(dist), target)) = heap.pop() {
-            if distance[target as usize] != dist {
-                continue;
-            }
-            for &(pred, cost) in &reverse[target as usize] {
-                let candidate = dist.saturating_add(u32::from(cost));
-                if candidate < distance[pred as usize] {
-                    distance[pred as usize] = candidate;
-                    heap.push((Reverse(candidate), pred));
-                }
-            }
-        }
+        Self::propagate_repeat_counterexamples(&reverse, &mut distance);
 
         let start = slice.start_state();
         (0..q_count as u32)
@@ -6216,124 +6097,45 @@ impl DynamicMaskVocab {
         let diagnostic = *PROFILE.get_or_init(|| {
             crate::env::var_os("GLRMASK_PROFILE_RAW_TERMINAL_RADIUS").is_some()
         });
-        static BATCH: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        static VERIFY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        let batch_rows = *BATCH.get_or_init(|| {
-            crate::env::var_os("GLRMASK_DISABLE_RAW_RADIUS_BATCH_ROWS").is_none()
-        });
-        let verify_rows = *VERIFY.get_or_init(|| {
-            crate::env::var_os("GLRMASK_ASSERT_RAW_RADIUS_BATCH_ROWS").is_some()
-        });
         let started = diagnostic.then(std::time::Instant::now);
-        let mut work = 0usize;
-        let mut explored = 0usize;
-        let result = (|| {
-            let slice_count = slice.accepting_map().len();
-            let mut reverse = vec![Vec::<(u32, u8)>::new(); slice_count];
-            for state in 0..slice_count as u32 {
-                let mut seen = FxHashSet::default();
-                for byte in 0u16..=255 {
-                    let target = slice.step(state, byte as u8);
-                    if (target as usize) < slice_count && seen.insert(target) {
-                        reverse[target as usize].push((state, u8::from(slice.accepting_map()[target as usize])));
-                    }
+        let mut work = RadiusSearchWork::default();
+        let representatives = std::array::from_fn::<_, 256, _>(|byte| byte as u8);
+        let result = slice.atom_slice().repeat_radius(
+            source, &representatives, max_repetitions, work_limit, &mut work, &mut (),
+            |_, state| {
+                if state >= tokenizer.num_states()
+                    || tokenizer.state_is_virtual_runtime(state)
+                    || tokenizer.state_has_epsilon_transitions(state)
+                {
+                    return None;
                 }
-            }
-            let mut min_to_accept = vec![u32::MAX; slice_count];
-            let mut distances = VecDeque::new();
-            for (state, &accepting) in slice.accepting_map().iter().enumerate() {
-                if accepting { min_to_accept[state] = 0; distances.push_back(state as u32); }
-            }
-            while let Some(target) = distances.pop_front() {
-                for &(state, cost) in &reverse[target as usize] {
-                    let next = min_to_accept[target as usize].saturating_add(u32::from(cost));
-                    if next < min_to_accept[state as usize] {
-                        min_to_accept[state as usize] = next;
-                        if cost == 0 { distances.push_front(state); } else { distances.push_back(state); }
-                    }
-                }
-            }
-            let mut best = FxHashMap::<(u32, u32), u32>::default();
-            let mut queue = VecDeque::from([(slice.start_state(), source, 0u32)]);
-            best.insert((slice.start_state(), source), 0);
-            let mut first_bad = max_repetitions.saturating_add(1);
-            while let Some((slice_state, lexer_state, completed)) = queue.pop_front() {
-                if best.get(&(slice_state, lexer_state)).copied() != Some(completed)
-                    || completed >= first_bad || completed > max_repetitions
-                { continue; }
-                if lexer_state >= tokenizer.num_states()
-                    || tokenizer.state_is_virtual_runtime(lexer_state)
-                    || tokenizer.state_has_epsilon_transitions(lexer_state)
-                { return None; }
-                explored += 1;
-                // The guarded physical, epsilon-free row is exactly step().
-                // Materialize once per product node; no row survives the proof.
                 let mut row = [None; 256];
-                if batch_rows {
-                    for (byte, target) in tokenizer.transitions_from(lexer_state) {
-                        row[byte as usize] = Some(target);
-                    }
-                    if verify_rows {
-                        for byte in 0u16..=255 {
-                            assert_eq!(row[byte as usize], tokenizer.step(lexer_state, byte as u8));
-                        }
-                    }
+                for (byte, target) in tokenizer.transitions_from(state) {
+                    row[byte as usize] = Some(target);
                 }
-                let mut previous_edge = None;
-                for byte in 0u16..=255 {
-                    let target_slice = slice.step(slice_state, byte as u8);
-                    if target_slice as usize >= slice_count || !slice.can_reach_accepting(target_slice) { continue; }
-                    let next_completed = completed.saturating_add(u32::from(slice.accepting_map()[target_slice as usize]));
-                    let rest = min_to_accept[target_slice as usize];
-                    if rest == u32::MAX { continue; }
-                    let shortest_word = next_completed.saturating_add(rest);
-                    if shortest_word > max_repetitions || shortest_word >= first_bad { continue; }
-                    work += 1;
-                    if work > work_limit { return None; }
-                    let target = if batch_rows {
-                        row[byte as usize]
-                    } else {
-                        tokenizer.step(lexer_state, byte as u8)
-                    };
-                    // Equal product targets have identical atom costs, liveness
-                    // and successors. The original eligible-byte budget has
-                    // ALREADY been charged above, including duplicate edges.
-                    if batch_rows {
-                        let edge = (target_slice, target);
-                        if previous_edge == Some(edge) { continue; }
-                        previous_edge = Some(edge);
-                    }
-                    if target.is_some_and(|t| tokenizer.state_is_virtual_runtime(t)) {
-                        return None;
-                    }
-                    let live = target.is_some_and(|t| t < tokenizer.num_states()
-                        && (tokenizer.possible_future_terminals(t).contains(terminal as usize)
-                            || tokenizer.matched_terminals_slice(t).contains(&terminal)));
-                    if !live {
-                        first_bad = first_bad.min(shortest_word);
-                        continue;
-                    }
-                    let target = target.expect("live target exists");
-                    if tokenizer.state_has_epsilon_transitions(target) { return None; }
-                    if next_completed >= first_bad { continue; }
-                    let state_key = (target_slice, target);
-                    if next_completed < best.get(&state_key).copied().unwrap_or(u32::MAX) {
-                        best.insert(state_key, next_completed);
-                        if slice.accepting_map()[target_slice as usize] {
-                            queue.push_back((target_slice, target, next_completed));
-                        } else { queue.push_front((target_slice, target, next_completed)); }
-                    }
+                Some(row)
+            },
+            |_, row, _, byte| row[byte as usize],
+            |_, target| {
+                if tokenizer.state_is_virtual_runtime(target) {
+                    return None;
                 }
-            }
-            Some(first_bad.saturating_sub(1).min(max_repetitions))
-        })();
+                let live = target < tokenizer.num_states()
+                    && (tokenizer.possible_future_terminals(target).contains(terminal as usize)
+                        || tokenizer.matched_terminals_slice(target).contains(&terminal));
+                if live && tokenizer.state_has_epsilon_transitions(target) {
+                    return None;
+                }
+                Some(live)
+            },
+        );
         // Zero is always a sound lower bound. Remember failures so an expensive
         // source cannot repeatedly spend the same bounded proof budget.
         let radius = result.unwrap_or(0);
         self.raw_terminal_radius_cache.lock().unwrap_or_else(|p| p.into_inner()).insert(key, radius);
         if diagnostic {
             eprintln!("[raw_terminal_radius] source={} terminal={} radius={} complete={} work={} states={} max={} ms={:.3}",
-                source, terminal, radius, result.is_some(), work, explored, max_repetitions,
+                source, terminal, radius, result.is_some(), work.edges, work.states, max_repetitions,
                 started.map_or(0.0, |s| s.elapsed().as_secs_f64()*1000.0));
         }
         Some(radius)
@@ -6395,112 +6197,14 @@ impl DynamicMaskVocab {
             }
         }
 
-        // Minimum additional completed atoms needed to reach slice acceptance
-        // from every slice state. Entering an accepting state completes one
-        // atom; UTF-8 continuation states therefore have zero-cost edges.
-        let mut reverse = vec![Vec::<(u32, u8)>::new(); slice_state_count];
-        for source_state in 0..slice_state_count as u32 {
-            let mut seen_targets = FxHashSet::<u32>::default();
-            for &byte in &representatives {
-                let target = slice.step(source_state, byte);
-                if target as usize >= slice_state_count || !seen_targets.insert(target) {
-                    continue;
-                }
-                reverse[target as usize].push((
-                    source_state,
-                    u8::from(slice.accepting_map()[target as usize]),
-                ));
-            }
-        }
-        let mut min_to_accept = vec![u32::MAX; slice_state_count];
-        let mut distance_queue = VecDeque::<u32>::new();
-        for (state, &accepting) in slice.accepting_map().iter().enumerate() {
-            if accepting {
-                min_to_accept[state] = 0;
-                distance_queue.push_back(state as u32);
-            }
-        }
-        while let Some(target) = distance_queue.pop_front() {
-            let target_distance = min_to_accept[target as usize];
-            for &(source_state, cost) in &reverse[target as usize] {
-                let candidate = target_distance.saturating_add(u32::from(cost));
-                if candidate < min_to_accept[source_state as usize] {
-                    min_to_accept[source_state as usize] = candidate;
-                    if cost == 0 {
-                        distance_queue.push_front(source_state);
-                    } else {
-                        distance_queue.push_back(source_state);
-                    }
-                }
-            }
-        }
-
-        let mut best = FxHashMap::<(u32, u32), u32>::default();
-        let mut queue = VecDeque::<(u32, u32, u32)>::new();
-        let slice_start = slice.start_state();
-        best.insert((slice_start, quotient_start), 0);
-        queue.push_back((slice_start, quotient_start, 0));
-        let mut work = 0usize;
-        let mut first_counterexample = max_repetitions.saturating_add(1);
-
-        while let Some((slice_state, quotient_state, completed)) = queue.pop_front() {
-            if best.get(&(slice_state, quotient_state)).copied() != Some(completed)
-                || completed >= first_counterexample
-                || completed > max_repetitions
-            {
-                continue;
-            }
-            for &byte in &representatives {
-                let slice_target = slice.step(slice_state, byte);
-                if slice_target as usize >= slice_state_count
-                    || !slice.can_reach_accepting(slice_target)
-                {
-                    continue;
-                }
-                let completed_target = completed.saturating_add(u32::from(
-                    slice.accepting_map()[slice_target as usize],
-                ));
-                let completion_cost = min_to_accept[slice_target as usize];
-                if completion_cost == u32::MAX {
-                    continue;
-                }
-                let shortest_complete_word = completed_target.saturating_add(completion_cost);
-                if shortest_complete_word > max_repetitions {
-                    continue;
-                }
-                work = work.saturating_add(1);
-                if work > work_limit {
-                    return None;
-                }
-                let quotient_class = quotient.projected_byte_class(byte);
-                let quotient_target = quotient.projected_step_class(quotient_state, quotient_class);
-                let target_live = quotient_target.is_some_and(|target| {
-                    quotient.projected_state_is_accepting(target)
-                        || quotient.projected_state_has_future(target)
-                });
-                if !target_live {
-                    first_counterexample = first_counterexample.min(shortest_complete_word);
-                    continue;
-                }
-                let quotient_target = quotient_target.expect("live quotient target must exist");
-                if completed_target >= first_counterexample
-                    || completed_target > max_repetitions
-                {
-                    continue;
-                }
-                let state_key = (slice_target, quotient_target);
-                if completed_target < best.get(&state_key).copied().unwrap_or(u32::MAX) {
-                    best.insert(state_key, completed_target);
-                    if slice.accepting_map()[slice_target as usize] {
-                        queue.push_back((slice_target, quotient_target, completed_target));
-                    } else {
-                        queue.push_front((slice_target, quotient_target, completed_target));
-                    }
-                }
-            }
-        }
-
-        let radius = first_counterexample.saturating_sub(1).min(max_repetitions);
+        let radius = slice.atom_slice().repeat_radius(
+            quotient_start, &representatives, max_repetitions, work_limit,
+            &mut RadiusSearchWork::default(), &mut (),
+            |_, _| Some(()),
+            |_, _, state, byte| quotient.projected_step_class(state, quotient.projected_byte_class(byte)),
+            |_, target| Some(quotient.projected_state_is_accepting(target)
+                || quotient.projected_state_has_future(target)),
+        )?;
         self.projected_terminal_radius_cache
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
