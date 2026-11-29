@@ -4497,7 +4497,6 @@ impl DynamicMaskVocab {
 
     fn terminal_dfa_partition_proof(
         dfa: &LexerDfa,
-        group: u32,
         slice: &VocabPartitionDfa,
         max_radius: Option<u32>,
     ) -> Option<(Vec<bool>, Vec<u32>, usize, usize)> {
@@ -4511,8 +4510,8 @@ impl DynamicMaskVocab {
             }
         }
         let live = (0..dfa.num_states() as u32).map(|state| {
-            dfa.finalizers(state).contains(group as usize)
-                || dfa.possible_future_group_ids(state).contains(group as usize)
+            dfa.finalizers(state).contains(0)
+                || dfa.possible_future_group_ids(state).contains(0)
         }).collect::<Vec<_>>();
         Some(Self::terminal_partition_proof_graph(
             slice, &live, &class_sizes,
@@ -4576,7 +4575,7 @@ impl DynamicMaskVocab {
                 tokenizer
                     .terminal_byte_support(terminal)
                     .is_some_and(|support| safe_slice_token_bytes.is_subset(&support))
-                    && coordinates.terminal_dfa_and_group(terminal).is_some()
+                    && coordinates.terminal_dfa(terminal).is_some()
             })
             .collect::<Vec<_>>();
         let build_whitespace = || {
@@ -4589,9 +4588,9 @@ impl DynamicMaskVocab {
                         .is_some_and(|support| whitespace_required.is_subset(&support))
                 })
                 .filter_map(|terminal| {
-                    let (dfa, group) = coordinates.terminal_dfa_and_group(terminal)?;
+                    let dfa = coordinates.terminal_dfa(terminal)?;
                     let (transparent, _, product_pairs, edges) =
-                        Self::terminal_dfa_partition_proof(dfa, group, whitespace, None)?;
+                        Self::terminal_dfa_partition_proof(dfa, whitespace, None)?;
                     Some(DirectPreparedPair {
                         terminal,
                         slice_slot: Self::PREPARED_WHITESPACE_SLOT,
@@ -4607,13 +4606,13 @@ impl DynamicMaskVocab {
                 .par_iter()
                 .copied()
                 .filter_map(|terminal| {
-                    let (dfa, group) = coordinates.terminal_dfa_and_group(terminal)?;
+                    let dfa = coordinates.terminal_dfa(terminal)?;
                     let safe_supported = tokenizer
                         .terminal_byte_support(terminal)
                         .is_some_and(|support| safe_plus_required.is_subset(&support));
                     let radius = (max_safe_chars != 0).then_some(u32::from(max_safe_chars));
                     let (transparent, radii, product_pairs, edges) =
-                        Self::terminal_dfa_partition_proof(dfa, group, safe_plus, radius)?;
+                        Self::terminal_dfa_partition_proof(dfa, safe_plus, radius)?;
                     Some(DirectSafePreparedPair {
                         terminal,
                         transparent: safe_supported.then_some(transparent),

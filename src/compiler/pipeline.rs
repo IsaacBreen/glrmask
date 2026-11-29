@@ -1425,37 +1425,20 @@ fn build_vocab_partition_direct_mask_tokenizer(
         return Ok(None);
     };
     let install_started = profile.then(Instant::now);
-    let share_physical_aliases = unique_components.len() < bounded_code_terminals.len();
-    let install_result = if share_physical_aliases {
-        let mut aliases = vec![Vec::<TerminalID>::new(); unique_components.len()];
-        for (&terminal, &component_index) in bounded_code_terminals
-            .iter()
-            .zip(component_index_by_terminal.iter())
-        {
-            aliases[component_index].push(terminal);
-        }
-        tokenizer.install_direct_mask_component_alias_groups(
-            unique_components
-                .iter()
-                .zip(aliases)
-                .map(|((component, root), terminals)| {
-                    (Arc::clone(component), *root, terminals)
-                })
-                .collect(),
-        )
-    } else {
-        tokenizer.install_direct_mask_components_shared(
-            bounded_code_terminals
-                .iter()
-                .copied()
-                .zip(component_index_by_terminal.iter().copied())
-                .map(|(terminal, component_index)| {
-                    let (component, root) = &unique_components[component_index];
-                    (Arc::clone(component), *root, terminal)
-                })
-                .collect(),
-        )
-    };
+    let mut aliases = vec![Vec::<TerminalID>::new(); unique_components.len()];
+    for (&terminal, &component_index) in bounded_code_terminals
+        .iter()
+        .zip(component_index_by_terminal.iter())
+    {
+        aliases[component_index].push(terminal);
+    }
+    let install_result = tokenizer.install_direct_mask_component_alias_groups(
+        unique_components
+            .into_iter()
+            .zip(aliases)
+            .map(|((component, root), terminals)| (component, root, terminals))
+            .collect(),
+    );
     install_result.ok_or_else(|| {
         crate::Error::Compilation(
             "direct vocabulary-mask tokenizer component installation failed".to_owned(),

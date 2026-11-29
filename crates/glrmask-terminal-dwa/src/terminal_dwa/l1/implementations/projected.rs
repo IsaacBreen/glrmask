@@ -257,7 +257,6 @@ struct DirectLocalResidual {
 
 fn build_direct_local_residual(
     dfa: &DFA,
-    terminal_group: u32,
     bytes: &[u8],
     symbol_for_representative: &[u8; 256],
 ) -> DirectLocalResidual {
@@ -265,10 +264,10 @@ fn build_direct_local_residual(
     let mut original_to_live = vec![DEAD; dfa.num_states()];
     let mut live_count = 0u32;
     for state in 0..dfa.num_states() as u32 {
-        if dfa.finalizers(state).contains(terminal_group as usize)
+        if dfa.finalizers(state).contains(0)
             || dfa
                 .possible_future_group_ids(state)
-                .contains(terminal_group as usize)
+                .contains(0)
         {
             original_to_live[state as usize] = live_count;
             live_count += 1;
@@ -454,16 +453,16 @@ fn build_direct_terminal_residual_machine_with_coordinates<'a>(
         const SEQUENTIAL_DIRECT_LOCAL_MAX_TRANSITIONS: usize = 4_096;
         let direct_local_transition_work = terminals
             .iter()
-            .filter_map(|&terminal| coordinates.terminal_dfa_and_group(terminal))
-            .map(|(dfa, _)| dfa.transition_count())
+            .filter_map(|&terminal| coordinates.terminal_dfa(terminal))
+            .map(|dfa| dfa.transition_count())
             .sum::<usize>();
         let sequential_direct_locals = terminals.len() <= SEQUENTIAL_DIRECT_LOCAL_MAX_TERMINALS
             && direct_local_transition_work <= SEQUENTIAL_DIRECT_LOCAL_MAX_TRANSITIONS;
         let build_local = |terminal: u32| {
             coordinates
-                .terminal_dfa_and_group(terminal)
-                .map(|(dfa, group)| {
-                    build_direct_local_residual(dfa, group, bytes, &symbol_for_representative)
+                .terminal_dfa(terminal)
+                .map(|dfa| {
+                    build_direct_local_residual(dfa, bytes, &symbol_for_representative)
                 })
         };
         let locals = if sequential_direct_locals {
@@ -492,7 +491,7 @@ fn build_direct_terminal_residual_machine_with_coordinates<'a>(
                 .max_by(|(_, left), (_, right)| left.elapsed_ms.total_cmp(&right.elapsed_ms))
         {
             let terminal = terminals[index];
-            if let Some((dfa, _)) = coordinates.terminal_dfa_and_group(terminal) {
+            if let Some(dfa) = coordinates.terminal_dfa(terminal) {
                 eprintln!(
                     "[glrmask/profile][l1_direct_local_max] partition={} terminal={} source_states={} source_edges={} reduced_states={} reduced_edges={} elapsed_ms={:.3}",
                     input.partition_label,
@@ -508,7 +507,7 @@ fn build_direct_terminal_residual_machine_with_coordinates<'a>(
         if std::env::var_os("GLRMASK_PROFILE_L1_DIRECT_LOCALS").is_some() {
             for (index, local) in locals.iter().enumerate() {
                 let terminal = terminals[index];
-                let Some((dfa, _)) = coordinates.terminal_dfa_and_group(terminal) else {
+                let Some(dfa) = coordinates.terminal_dfa(terminal) else {
                     continue;
                 };
                 if dfa.transition_count() < 500 {

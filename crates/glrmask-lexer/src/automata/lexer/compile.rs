@@ -19,7 +19,7 @@ use super::runtime_unit_repeat::virtual_unit_repeat_state_ids_fit;
 use super::tokenizer::{
     CompressedTransitionEntries, CompressedTransitionSegment, Lexer,
     TerminalExclusionCertificate, TerminalExclusionResidualState,
-    TerminalResidualCoordinates, Tokenizer,
+    TerminalResidualCoordinates, TerminalResidualSource, Tokenizer,
 };
 use super::dfa::DFA;
 use super::nfa::Nfa;
@@ -5294,7 +5294,7 @@ pub fn build_partitioned_tokenizer_with_product_trace_terminal_residuals(
         terminal_ids: Vec<usize>,
         dfa: Arc<DFA>,
         rows: Vec<Vec<(u32, u32)>>,
-        sources: Vec<(usize, Arc<DFA>, u32, Option<Arc<TerminalExclusionCertificate>>)>,
+        sources: Vec<(usize, TerminalResidualSource)>,
     }
 
     struct ComplexTerminalSource {
@@ -5388,7 +5388,10 @@ pub fn build_partitioned_tokenizer_with_product_trace_terminal_residuals(
                     terminal_ids,
                     dfa: Arc::clone(&dfa),
                     rows,
-                    sources: vec![(terminal, dfa, 0, None)],
+                    sources: vec![(terminal, TerminalResidualSource {
+                        dfa,
+                        exclusion: None,
+                    })],
                 });
             }
 
@@ -5683,14 +5686,18 @@ pub fn build_partitioned_tokenizer_with_product_trace_terminal_residuals(
             for local_group in 0..visible_groups {
                 let terminal = terminal_ids[local_group];
                 if let Some(source) = simple_sources[local_group].take() {
-                    sources.push((terminal, source, 0, None));
+                    sources.push((terminal, TerminalResidualSource {
+                        dfa: source,
+                        exclusion: None,
+                    }));
                 } else {
                     let complex_source = complex_sources[local_group].take()?;
                     sources.push((
                         terminal,
-                        complex_source.source,
-                        0,
-                        complex_source.exclusion,
+                        TerminalResidualSource {
+                            dfa: complex_source.source,
+                            exclusion: complex_source.exclusion,
+                        },
                     ));
                 }
             }
@@ -5713,18 +5720,15 @@ pub fn build_partitioned_tokenizer_with_product_trace_terminal_residuals(
     let mut root_futures = BitSet::new(exprs.len());
     let mut rows = Vec::<Vec<(u32, u32)>>::with_capacity(total_states);
     rows.push(Vec::new());
-    let mut terminal_dfas = vec![None::<Arc<DFA>>; exprs.len()];
-    let mut terminal_groups = vec![u32::MAX; exprs.len()];
-    let mut exclusion_certificates = vec![None::<Arc<TerminalExclusionCertificate>>; exprs.len()];
+    let mut terminal_sources = vec![None; exprs.len()];
     let mut offset = 1u32;
     for component in components {
-        for (terminal, source, group, exclusion) in component.sources {
-            if terminal >= exprs.len() || terminal_dfas[terminal].is_some() {
+        for (terminal, source) in component.sources {
+            let slot = terminal_sources.get_mut(terminal)?;
+            if slot.is_some() {
                 return None;
             }
-            terminal_dfas[terminal] = Some(source);
-            terminal_groups[terminal] = group;
-            exclusion_certificates[terminal] = exclusion;
+            *slot = Some(source);
         }
         for local_group in component.dfa.possible_future_group_ids(0).iter() {
             root_futures.set(component.terminal_ids[local_group]);
@@ -5741,17 +5745,12 @@ pub fn build_partitioned_tokenizer_with_product_trace_terminal_residuals(
         offset += component.dfa.num_states() as u32;
     }
     combined.set_possible_future_group_ids(0, root_futures);
-    let terminal_dfas = terminal_dfas.into_iter().collect::<Option<Vec<_>>>()?;
-    if terminal_groups.contains(&u32::MAX) || rows.len() != combined.num_states() {
+    let terminal_sources = terminal_sources.into_iter().collect::<Option<Vec<_>>>()?;
+    if rows.len() != combined.num_states() {
         return None;
     }
     let mut tokenizer = Regex { dfa: combined }.into_tokenizer(exprs.len() as u32, Some(retained_exprs));
-    let coordinates = TerminalResidualCoordinates::from_rows_and_dfa_groups(
-        rows,
-        terminal_dfas,
-        terminal_groups,
-    )
-    .with_exclusion_certificates(exclusion_certificates)?;
+    let coordinates = TerminalResidualCoordinates::from_rows_and_sources(rows, terminal_sources);
     tokenizer.set_terminal_residual_coordinates(coordinates);
     if std::env::var_os("GLRMASK_PROFILE_L1_IMPLEMENTATIONS").is_some() {
         eprintln!(

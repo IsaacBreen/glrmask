@@ -542,7 +542,6 @@ impl TerminalExclusionCertificate {
 #[doc(hidden)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TerminalExclusionContinuation {
-    pub terminal_residual_state: u32,
     pub left_state: u32,
     pub right_state: Option<u32>,
     pub right_max_remaining: Option<u32>,
@@ -559,45 +558,45 @@ pub struct TerminalResidualDirectCoordinate {
     residual_state: u32,
 }
 
+/// A standalone DFA uses group zero. Its optional exclusion proof owns
+/// coordinates in that same DFA, so both travel together.
+#[derive(Debug, Clone)]
+pub(super) struct TerminalResidualSource {
+    pub dfa: Arc<DFA>,
+    pub exclusion: Option<Arc<TerminalExclusionCertificate>>,
+}
+
 #[derive(Debug, Clone)]
 pub struct TerminalResidualCoordinates {
     offsets: Arc<[u32]>,
     entries: Arc<[(u32, u32)]>,
-    terminal_dfas: Arc<[Arc<DFA>]>,
-    terminal_groups: Arc<[u32]>,
-    exclusion_certificates: Arc<[Option<Arc<TerminalExclusionCertificate>>]>,
+    sources: Arc<[TerminalResidualSource]>,
 }
 
 impl TerminalResidualCoordinates {
-    pub fn from_rows(rows: Vec<Vec<(u32, u32)>>) -> Self {
-        Self::from_rows_and_dfas(rows, Vec::new())
-    }
-
     pub fn from_rows_and_dfas(rows: Vec<Vec<(u32, u32)>>, terminal_dfas: Vec<Arc<DFA>>) -> Self {
-        let terminal_groups = vec![0u32; terminal_dfas.len()];
-        Self::from_rows_and_dfa_groups(rows, terminal_dfas, terminal_groups)
+        Self::from_rows_and_sources(
+            rows,
+            terminal_dfas.into_iter().map(|dfa| TerminalResidualSource { dfa, exclusion: None }).collect(),
+        )
     }
 
-    pub fn from_rows_and_dfa_groups(
+    pub(super) fn from_rows_and_sources(
         rows: Vec<Vec<(u32, u32)>>,
-        terminal_dfas: Vec<Arc<DFA>>,
-        terminal_groups: Vec<u32>,
+        sources: Vec<TerminalResidualSource>,
     ) -> Self {
-        debug_assert_eq!(terminal_dfas.len(), terminal_groups.len());
         let mut offsets = Vec::with_capacity(rows.len() + 1);
         let mut entries = Vec::with_capacity(rows.iter().map(Vec::len).sum());
         offsets.push(0);
         for row in rows {
+            debug_assert!(row.windows(2).all(|pair| pair[0].0 < pair[1].0));
             entries.extend(row);
-            offsets.push(entries.len() as u32);
+            offsets.push(u32::try_from(entries.len()).expect("terminal residual coordinate rows overflow"));
         }
-        let exclusion_certificates = vec![None; terminal_dfas.len()];
         Self {
-            offsets: Arc::from(offsets.into_boxed_slice()),
-            entries: Arc::from(entries.into_boxed_slice()),
-            terminal_dfas: Arc::from(terminal_dfas.into_boxed_slice()),
-            terminal_groups: Arc::from(terminal_groups.into_boxed_slice()),
-            exclusion_certificates: Arc::from(exclusion_certificates.into_boxed_slice()),
+            offsets: Arc::from(offsets),
+            entries: Arc::from(entries),
+            sources: Arc::from(sources),
         }
     }
 
@@ -615,32 +614,23 @@ impl TerminalResidualCoordinates {
     }
 
     #[inline]
-    pub fn terminal_dfa(&self, terminal: u32) -> Option<&DFA> {
-        self.terminal_dfas.get(terminal as usize).map(Arc::as_ref)
+    pub fn residual_state(&self, raw: u32, terminal: TerminalID) -> Option<u32> {
+        match self.row(raw)? {
+            [] => None,
+            [(candidate, state)] => (*candidate == terminal).then_some(*state),
+            row => row.binary_search_by_key(&terminal, |&(candidate, _)| candidate)
+                .ok().map(|index| row[index].1),
+        }
     }
 
     #[inline]
-    pub fn terminal_dfa_and_group(&self, terminal: u32) -> Option<(&DFA, u32)> {
-        Some((
-            self.terminal_dfas.get(terminal as usize)?.as_ref(),
-            *self.terminal_groups.get(terminal as usize)?,
-        ))
+    pub fn terminal_dfa(&self, terminal: TerminalID) -> Option<&DFA> {
+        self.sources.get(terminal as usize).map(|source| source.dfa.as_ref())
     }
 
     #[inline]
     pub fn terminal_dfa_count(&self) -> usize {
-        self.terminal_dfas.len()
-    }
-
-    pub(crate) fn with_exclusion_certificates(
-        mut self,
-        certificates: Vec<Option<Arc<TerminalExclusionCertificate>>>,
-    ) -> Option<Self> {
-        if certificates.len() != self.terminal_dfas.len() {
-            return None;
-        }
-        self.exclusion_certificates = Arc::from(certificates.into_boxed_slice());
-        Some(self)
+        self.sources.len()
     }
 
     #[inline]
@@ -648,88 +638,7 @@ impl TerminalResidualCoordinates {
         &self,
         terminal: TerminalID,
     ) -> Option<&TerminalExclusionCertificate> {
-        self.exclusion_certificates
-            .get(terminal as usize)?
-            .as_deref()
-    }
-
-    fn replace_terminals_with_appended_dfas(
-        &self,
-        replacements: &[(TerminalID, Arc<DFA>)],
-    ) -> Option<Self> {
-        if replacements.is_empty() {
-            return Some(self.clone());
-        }
-
-        // `install_direct_mask_components` appends every component first and
-        // then updates this sidecar. Build the final coordinate table once,
-        // rather than rebuilding all existing rows after every component.
-        // Keep the exact sequential semantics even if a future caller supplies
-        // the same terminal more than once: rows belonging to an earlier
-        // replacement remain present but have that terminal coordinate removed,
-        // while the final replacement owns the terminal's standalone identity
-        // rows and DFA metadata.
-        let terminal_count = self.terminal_dfas.len();
-        let mut last_replacement = vec![usize::MAX; terminal_count];
-        let mut appended_states = 0usize;
-        for (index, (terminal, dfa)) in replacements.iter().enumerate() {
-            let terminal_index = *terminal as usize;
-            if terminal_index >= terminal_count {
-                return None;
-            }
-            last_replacement[terminal_index] = index;
-            appended_states = appended_states.checked_add(dfa.num_states())?;
-        }
-
-        let mut offsets = Vec::with_capacity(
-            self.len()
-                .checked_add(appended_states)?
-                .checked_add(1)?,
-        );
-        let mut entries = Vec::with_capacity(self.entries.len().saturating_add(appended_states));
-        offsets.push(0u32);
-        for state in 0..self.len() {
-            entries.extend(
-                self.row(state as u32)?
-                    .iter()
-                    .copied()
-                    .filter(|&(terminal, _)| {
-                        last_replacement
-                            .get(terminal as usize)
-                            .is_none_or(|&replacement| replacement == usize::MAX)
-                    }),
-            );
-            offsets.push(u32::try_from(entries.len()).ok()?);
-        }
-
-        for (index, (terminal, dfa)) in replacements.iter().enumerate() {
-            let is_final = last_replacement[*terminal as usize] == index;
-            for state in 0..dfa.num_states() {
-                if is_final {
-                    entries.push((*terminal, u32::try_from(state).ok()?));
-                }
-                offsets.push(u32::try_from(entries.len()).ok()?);
-            }
-        }
-        let mut terminal_dfas = self.terminal_dfas.iter().cloned().collect::<Vec<_>>();
-        let mut terminal_groups = self.terminal_groups.iter().copied().collect::<Vec<_>>();
-        let mut exclusion_certificates = self.exclusion_certificates.iter().cloned().collect::<Vec<_>>();
-        for (terminal, dfa) in replacements {
-            let terminal_index = *terminal as usize;
-            terminal_dfas[terminal_index] = Arc::clone(dfa);
-            terminal_groups[terminal_index] = 0;
-            // The appended standalone DFA has different state numbering from
-            // the compile-time exclusion projection. Fail closed rather than
-            // retaining stale proof metadata.
-            exclusion_certificates[terminal_index] = None;
-        }
-        Some(Self {
-            offsets: Arc::from(offsets.into_boxed_slice()),
-            entries: Arc::from(entries.into_boxed_slice()),
-            terminal_dfas: Arc::from(terminal_dfas.into_boxed_slice()),
-            terminal_groups: Arc::from(terminal_groups.into_boxed_slice()),
-            exclusion_certificates: Arc::from(exclusion_certificates.into_boxed_slice()),
-        })
+        self.sources.get(terminal as usize)?.exclusion.as_deref()
     }
 
     fn replace_terminal_alias_groups_with_appended_dfas(
@@ -740,12 +649,12 @@ impl TerminalResidualCoordinates {
             return Some(self.clone());
         }
 
-        let terminal_count = self.terminal_dfas.len();
+        let terminal_count = self.sources.len();
         let mut replaced = vec![false; terminal_count];
         let mut appended_states = 0usize;
         let mut appended_entries = 0usize;
         for (terminals, dfa) in replacements {
-            if terminals.is_empty() {
+            if terminals.is_empty() || terminals.windows(2).any(|pair| pair[0] >= pair[1]) {
                 return None;
             }
             appended_states = appended_states.checked_add(dfa.num_states())?;
@@ -790,24 +699,20 @@ impl TerminalResidualCoordinates {
             }
         }
 
-        let mut terminal_dfas = self.terminal_dfas.iter().cloned().collect::<Vec<_>>();
-        let mut terminal_groups = self.terminal_groups.iter().copied().collect::<Vec<_>>();
-        let mut exclusion_certificates = self.exclusion_certificates.iter().cloned().collect::<Vec<_>>();
+        let mut sources = self.sources.to_vec();
         for (terminals, dfa) in replacements {
             for &terminal in terminals {
-                let terminal_index = terminal as usize;
-                terminal_dfas[terminal_index] = Arc::clone(dfa);
-                terminal_groups[terminal_index] = 0;
-                exclusion_certificates[terminal_index] = None;
+                sources[terminal as usize] = TerminalResidualSource {
+                    dfa: Arc::clone(dfa),
+                    // The appended DFA has a different residual coordinate.
+                    exclusion: None,
+                };
             }
         }
-
         Some(Self {
             offsets: Arc::from(offsets.into_boxed_slice()),
             entries: Arc::from(entries.into_boxed_slice()),
-            terminal_dfas: Arc::from(terminal_dfas.into_boxed_slice()),
-            terminal_groups: Arc::from(terminal_groups.into_boxed_slice()),
-            exclusion_certificates: Arc::from(exclusion_certificates.into_boxed_slice()),
+            sources: Arc::from(sources),
         })
     }
 }
@@ -7964,16 +7869,12 @@ impl Tokenizer {
             return None;
         }
         let coordinates = self.terminal_residual_coordinates.as_deref()?;
-        let row = coordinates.row(state)?;
-        let index = row
-            .binary_search_by_key(&terminal, |&(candidate, _)| candidate)
-            .ok()?;
-        let residual_state = row[index].1;
-        let (dfa, group) = coordinates.terminal_dfa_and_group(terminal)?;
-        let live = dfa.finalizers(residual_state).contains(group as usize)
+        let residual_state = coordinates.residual_state(state, terminal)?;
+        let dfa = coordinates.terminal_dfa(terminal)?;
+        let live = dfa.finalizers(residual_state).contains(0)
             || dfa
                 .possible_future_group_ids(residual_state)
-                .contains(group as usize);
+                .contains(0);
         live.then_some(TerminalResidualDirectCoordinate {
             raw_state: state,
             terminal,
@@ -7991,12 +7892,12 @@ impl Tokenizer {
         byte: u8,
     ) -> Option<TerminalResidualDirectCoordinate> {
         let coordinates = self.terminal_residual_coordinates.as_deref()?;
-        let (dfa, group) = coordinates.terminal_dfa_and_group(coordinate.terminal)?;
+        let dfa = coordinates.terminal_dfa(coordinate.terminal)?;
         let residual_target = dfa.step(coordinate.residual_state, byte)?;
-        let live = dfa.finalizers(residual_target).contains(group as usize)
+        let live = dfa.finalizers(residual_target).contains(0)
             || dfa
                 .possible_future_group_ids(residual_target)
-                .contains(group as usize);
+                .contains(0);
         if !live {
             return None;
         }
@@ -8004,11 +7905,7 @@ impl Tokenizer {
         if self.state_has_epsilon_transitions(raw_target) {
             return None;
         }
-        let row = coordinates.row(raw_target)?;
-        let index = row
-            .binary_search_by_key(&coordinate.terminal, |&(candidate, _)| candidate)
-            .ok()?;
-        if row[index].1 != residual_target {
+        if coordinates.residual_state(raw_target, coordinate.terminal)? != residual_target {
             return None;
         }
         Some(TerminalResidualDirectCoordinate {
@@ -8024,8 +7921,8 @@ impl Tokenizer {
         coordinate: TerminalResidualDirectCoordinate,
     ) -> Option<bool> {
         let coordinates = self.terminal_residual_coordinates.as_deref()?;
-        let (dfa, group) = coordinates.terminal_dfa_and_group(coordinate.terminal)?;
-        Some(dfa.finalizers(coordinate.residual_state).contains(group as usize))
+        let dfa = coordinates.terminal_dfa(coordinate.terminal)?;
+        Some(dfa.finalizers(coordinate.residual_state).contains(0))
     }
 
     #[doc(hidden)]
@@ -8034,10 +7931,10 @@ impl Tokenizer {
         coordinate: TerminalResidualDirectCoordinate,
     ) -> Option<bool> {
         let coordinates = self.terminal_residual_coordinates.as_deref()?;
-        let (dfa, group) = coordinates.terminal_dfa_and_group(coordinate.terminal)?;
+        let dfa = coordinates.terminal_dfa(coordinate.terminal)?;
         Some(
             dfa.possible_future_group_ids(coordinate.residual_state)
-                .contains(group as usize),
+                .contains(0),
         )
     }
 
@@ -8061,16 +7958,11 @@ impl Tokenizer {
         terminal: TerminalID,
     ) -> Option<TerminalExclusionContinuation> {
         let coordinates = self.terminal_residual_coordinates.as_deref()?;
-        let row = coordinates.row(state)?;
-        let index = row
-            .binary_search_by_key(&terminal, |&(candidate, _)| candidate)
-            .ok()?;
-        let terminal_residual_state = row[index].1;
+        let terminal_residual_state = coordinates.residual_state(state, terminal)?;
         let certificate = coordinates.terminal_exclusion_certificate(terminal)?;
         let residual = *certificate.states.get(terminal_residual_state as usize)?;
         let right_live = residual.right_state != u32::MAX;
         Some(TerminalExclusionContinuation {
-            terminal_residual_state,
             left_state: residual.left_state,
             right_state: right_live.then_some(residual.right_state),
             right_max_remaining: right_live.then_some(residual.right_max_remaining),
@@ -8097,7 +7989,7 @@ impl Tokenizer {
         terminal: TerminalID,
     ) -> Option<(Box<[u32]>, usize, bool)> {
         let coordinates = self.terminal_residual_coordinates.as_deref()?;
-        let (terminal_dfa, group) = coordinates.terminal_dfa_and_group(terminal)?;
+        let terminal_dfa = coordinates.terminal_dfa(terminal)?;
         let state_count = self.num_states() as usize;
         let mut classes = vec![0u32; state_count];
         let mut seen_residuals = vec![false; terminal_dfa.num_states()];
@@ -8106,19 +7998,16 @@ impl Tokenizer {
         let physical_rows = coordinates.len().min(state_count);
 
         for (raw, class) in classes.iter_mut().enumerate().take(physical_rows) {
-            let row = coordinates.row(raw as u32)?;
-            let Ok(index) = row.binary_search_by_key(&terminal, |&(candidate, _)| candidate)
-            else {
+            let Some(residual) = coordinates.residual_state(raw as u32, terminal) else {
                 continue;
             };
-            let residual = row[index].1;
             if residual >= terminal_dfa.num_states() as u32 {
                 return None;
             }
-            let live = terminal_dfa.finalizers(residual).contains(group as usize)
+            let live = terminal_dfa.finalizers(residual).contains(0)
                 || terminal_dfa
                     .possible_future_group_ids(residual)
-                    .contains(group as usize);
+                    .contains(0);
             if live {
                 *class = residual.checked_add(1)?;
                 let seen = seen_residuals.get_mut(residual as usize)?;
@@ -10159,6 +10048,7 @@ impl Tokenizer {
     /// physical tokenizer. This is intentionally projection-free: the caller
     /// has no exact runtime coordinate to map from.
     #[doc(hidden)]
+    #[cfg(test)]
     pub fn install_direct_mask_components(
         &mut self,
         components: Vec<(DFA, u32, TerminalID)>,
@@ -10171,6 +10061,7 @@ impl Tokenizer {
     /// in the physical tokenizer, while the residual sidecar can retain one
     /// immutable component allocation for all aliases.
     #[doc(hidden)]
+    #[cfg(test)]
     pub fn install_direct_mask_components_shared(
         &mut self,
         components: Vec<(Arc<DFA>, u32, TerminalID)>,
@@ -10195,6 +10086,7 @@ impl Tokenizer {
         self.install_direct_mask_component_alias_groups_impl(components, false)
     }
 
+    #[cfg(test)]
     fn install_direct_mask_components_impl(
         &mut self,
         components: Vec<(DFA, u32, TerminalID)>,
@@ -11146,12 +11038,9 @@ impl Tokenizer {
             .enumerate()
             .take(physical_rows)
         {
-            let row = coordinates.row(state as u32)?;
-            let Ok(index) = row.binary_search_by_key(&terminal, |&(candidate, _)| candidate)
-            else {
+            let Some(projected) = coordinates.residual_state(state as u32, terminal) else {
                 continue;
             };
-            let projected = row[index].1;
             if projected >= terminal_dfa.num_states() as u32 {
                 return None;
             }
@@ -13173,9 +13062,9 @@ mod tests {
         let replacement_one = Arc::new(DFA::new(3));
         let replacement_two = Arc::new(DFA::new(2));
         let replaced = coordinates
-            .replace_terminals_with_appended_dfas(&[
-                (1, Arc::clone(&replacement_one)),
-                (2, Arc::clone(&replacement_two)),
+            .replace_terminal_alias_groups_with_appended_dfas(&[
+                (vec![1], Arc::clone(&replacement_one)),
+                (vec![2], Arc::clone(&replacement_two)),
             ])
             .expect("valid batched replacement");
 
@@ -13198,31 +13087,18 @@ mod tests {
     }
 
     #[test]
-    fn batched_terminal_residual_replacement_matches_sequential_duplicate_semantics() {
+    fn grouped_terminal_residual_replacement_rejects_overlapping_terminals() {
         let coordinates = TerminalResidualCoordinates::from_rows_and_dfas(
             vec![vec![(0, 0), (1, 7)]],
             vec![Arc::new(DFA::new(1)), Arc::new(DFA::new(8))],
         );
-        let replaced = coordinates
-            .replace_terminals_with_appended_dfas(&[
-                (1, Arc::new(DFA::new(2))),
-                (1, Arc::new(DFA::new(3))),
-            ])
-            .expect("duplicate replacements remain well defined");
-
-        let expected = [
-            vec![(0, 0)],
-            vec![],
-            vec![],
-            vec![(1, 0)],
-            vec![(1, 1)],
-            vec![(1, 2)],
-        ];
-        assert_eq!(replaced.len(), expected.len());
-        for (state, expected_row) in expected.iter().enumerate() {
-            assert_eq!(replaced.row(state as u32), Some(expected_row.as_slice()));
-        }
-        assert_eq!(replaced.terminal_dfa(1).unwrap().num_states(), 3);
+        assert!(coordinates.replace_terminal_alias_groups_with_appended_dfas(&[
+            (vec![1], Arc::new(DFA::new(2))),
+            (vec![1], Arc::new(DFA::new(3))),
+        ]).is_none());
+        assert!(coordinates.replace_terminal_alias_groups_with_appended_dfas(&[
+            (vec![1, 0], Arc::new(DFA::new(2))),
+        ]).is_none());
     }
 
     #[test]
@@ -13244,8 +13120,8 @@ mod tests {
         assert_eq!(replaced.row(0), Some(&[(0, 0)][..]));
         assert_eq!(replaced.row(1), Some(&[(1, 0), (2, 0)][..]));
         assert_eq!(replaced.row(2), Some(&[(1, 1), (2, 1)][..]));
-        assert!(Arc::ptr_eq(&replaced.terminal_dfas[1], &shared));
-        assert!(Arc::ptr_eq(&replaced.terminal_dfas[2], &shared));
+        assert!(Arc::ptr_eq(&replaced.sources[1].dfa, &shared));
+        assert!(Arc::ptr_eq(&replaced.sources[2].dfa, &shared));
     }
 
     fn direct_mask_future_test_tokenizer(start_has_incoming: bool) -> Tokenizer {
