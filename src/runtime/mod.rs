@@ -30,7 +30,7 @@ pub(crate) use artifact::{
     CompositionGrammarSummary, ConstraintRuntimeBackend, DynamicMaskTrie, DynamicMaskVocab,
     DynamicMaskVocabArtifact, DeferredArtifactBytes,
     FastTokenizerTransitions, LateGrammarSlot,
-    PreparedMasterProofArtifact,
+    PreparedMasterProofs,
     BoundaryTsidCoordinate, SegmentedBoundaryParser, SegmentedBoundaryShard, SegmentedBoundaryShardBackend,
     SegmentedParserComponent, SegmentedParserComponentTables,
     SegmentedParserLink, SpecialTokenTerminal, StaticDynamicOverlayMetadata,

@@ -41,7 +41,7 @@ pub(crate) struct DynamicExecutionMetadata {
     terminal_observation_classes: Vec<(TerminalID, Vec<u32>)>,
     projected_terminal_quotients: Vec<(TerminalID, TerminalProjectedQuotient)>,
     projected_terminal_quotients_prepared: bool,
-    prepared_master_proofs: crate::runtime::PreparedMasterProofArtifact,
+    prepared_master_proofs: Option<Arc<crate::runtime::PreparedMasterProofs>>,
     mask_quotient: Option<(CompactTransferTokenizer, Vec<u32>)>,
     pub(crate) residual_oracles: Vec<(TerminalID, Vec<u8>)>,
     pub(crate) master_slices: Vec<crate::automata::lexer::tokenizer::VirtualResidualMasterSliceArtifact>,
@@ -106,7 +106,7 @@ impl DynamicExecutionMetadata {
 
 const DYNAMIC_TRANSFER_MAGIC: [u8; 8] = *b"GLRDXF\0\0";
 const DYNAMIC_CONSTRAINT_HEADER_LEN: usize = DYNAMIC_TRANSFER_MAGIC.len() + 2 + 8;
-const DYNAMIC_TRANSFER_VERSION: u16 = 18;
+const DYNAMIC_TRANSFER_VERSION: u16 = 19;
 const DYNAMIC_PAYLOAD_HEADER_LEN: usize = 32 + 4;
 
 #[derive(Debug)]
@@ -1913,7 +1913,7 @@ mod tests {
         // Test current V13 save and load.
         let v13_bytes = constraint.save_without_vocab();
         assert_eq!(u16::from_le_bytes([v13_bytes[8], v13_bytes[9]]), DYNAMIC_TRANSFER_VERSION);
-        assert_eq!(DYNAMIC_TRANSFER_VERSION, 18);
+        assert_eq!(DYNAMIC_TRANSFER_VERSION, 19);
 
         let v13_loaded = DynamicConstraint::load_with_vocab(&v13_bytes, &vocab).unwrap();
         // Loaded constraint should carry the mask tokenizer projection directly from the wire

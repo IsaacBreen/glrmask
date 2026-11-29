@@ -3126,50 +3126,7 @@ pub(crate) struct DynamicMaskVocabSource {
     pub(crate) token_aliases: Arc<Vec<Vec<u32>>>,
 }
 
-/// Compact parser-independent master-slice proof sidecar. All arrays are CSR
-/// over `(exact tokenizer source, proof slot)` rows. `positive_*` stores true
-/// proofs; `coverage_*` stores every terminal for which the build solved the
-/// exact residual product, so covered-but-not-positive is an exact false.
-#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
-pub(crate) struct PreparedMasterProofArtifact {
-    pub(crate) positive_row_ids: Vec<u32>,
-    pub(crate) positive_offsets: Vec<u32>,
-    pub(crate) positive_terminals: Vec<TerminalID>,
-    pub(crate) coverage_row_ids: Vec<u32>,
-    pub(crate) coverage_offsets: Vec<u32>,
-    pub(crate) coverage_terminals: Vec<TerminalID>,
-    /// Safe+ terminals for which the direct residual solver is complete over
-    /// every exact source. For these terminals, absence from a source coverage
-    /// row means that terminal has no residual coordinate at that source and is
-    /// therefore an exact negative rather than an unknown requiring a quotient.
-    pub(crate) safe_plus_complete_terminals: Vec<TerminalID>,
-    pub(crate) safe_radius_row_ids: Vec<u32>,
-    pub(crate) safe_radius_offsets: Vec<u32>,
-    pub(crate) safe_radius_entries: Vec<(TerminalID, u16)>,
-}
-
-impl PreparedMasterProofArtifact {
-    #[inline]
-    pub(crate) fn is_empty(&self) -> bool {
-        self.positive_row_ids.is_empty()
-            && self.coverage_row_ids.is_empty()
-            && self.safe_plus_complete_terminals.is_empty()
-            && self.safe_radius_row_ids.is_empty()
-    }
-}
-
-#[inline]
-fn interned_terminal_row<'a>(
-    row_ids: &[u32],
-    offsets: &[u32],
-    entries: &'a [TerminalID],
-    row: usize,
-) -> &'a [TerminalID] {
-    let row_id = row_ids[row] as usize;
-    &entries[offsets[row_id] as usize..offsets[row_id + 1] as usize]
-}
-
-#[derive(Debug, Default)]
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
 struct InternedRows<T> {
     row_ids: Vec<u32>,
     offsets: Vec<u32>,
@@ -3245,25 +3202,20 @@ impl MasterProofRow {
     }
 }
 
-#[derive(Debug)]
-enum MasterProofCoverage {
-    /// Legacy positive-only artifacts need the associated exact quotient.
-    Projected,
-    Explicit(Box<[TerminalID]>),
-}
-
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
 struct MasterProofRows {
     row_ids: Vec<u32>,
     /// Positive-end and row-end offsets in a single terminal arena.
     ends: Vec<(u32, u32)>,
     entries: Vec<TerminalID>,
-    coverage: MasterProofCoverage,
+    /// Safe+ terminals for which the solver is complete over every source.
+    /// Unlisted rows for these terminals are exact negatives, not unknowns.
+    safe_plus_complete: Box<[TerminalID]>,
 }
 
 impl MasterProofRows {
-    fn empty(coverage: MasterProofCoverage) -> Self {
-        Self { row_ids: Vec::new(), ends: Vec::new(), entries: Vec::new(), coverage }
+    fn empty(safe_plus_complete: Box<[TerminalID]>) -> Self {
+        Self { row_ids: Vec::new(), ends: Vec::new(), entries: Vec::new(), safe_plus_complete }
     }
 
     fn append_unique(&mut self, row: &MasterProofRow) -> u32 {
@@ -3275,8 +3227,8 @@ impl MasterProofRows {
         id
     }
 
-    fn intern(rows: Vec<MasterProofRow>, coverage: MasterProofCoverage) -> Self {
-        let mut result = Self::empty(coverage);
+    fn intern(rows: Vec<MasterProofRow>, safe_plus_complete: Box<[TerminalID]>) -> Self {
+        let mut result = Self::empty(safe_plus_complete);
         result.row_ids.reserve(rows.len());
         let mut ids = FxHashMap::<MasterProofRow, u32>::default();
         for mut row in rows {
@@ -3305,99 +3257,90 @@ impl MasterProofRows {
         Some(self.unique_row(*self.row_ids.get(source_slot)? as usize))
     }
 
-    fn from_wire(artifact: &PreparedMasterProofArtifact) -> Self {
-        let explicit = !artifact.coverage_row_ids.is_empty();
-        let mut result = Self::empty(if explicit {
-            MasterProofCoverage::Explicit(artifact.safe_plus_complete_terminals.clone().into_boxed_slice())
-        } else {
-            MasterProofCoverage::Projected
-        });
-        result.row_ids.reserve(artifact.positive_row_ids.len());
-        // The validated wire already interns both tables. Join each pair of
-        // row IDs once, rather than expanding every source row.
-        let mut joined = FxHashMap::<(u32, u32), u32>::default();
-        for (source_slot, &positive_id) in artifact.positive_row_ids.iter().enumerate() {
-            let coverage_id = artifact.coverage_row_ids.get(source_slot).copied().unwrap_or(u32::MAX);
-            let id = *joined.entry((positive_id, coverage_id)).or_insert_with(|| {
-                let positive = interned_terminal_row(
-                    &artifact.positive_row_ids, &artifact.positive_offsets,
-                    &artifact.positive_terminals, source_slot);
-                let mut row = MasterProofRow {
-                    positive: SmallVec::from_slice(positive),
-                    negative: SmallVec::new(),
-                };
-                if explicit {
-                    let coverage = interned_terminal_row(
-                        &artifact.coverage_row_ids, &artifact.coverage_offsets,
-                        &artifact.coverage_terminals, source_slot);
-                    row.negative.extend(coverage.iter().copied()
-                        .filter(|terminal| positive.binary_search(terminal).is_err()));
-                }
-                result.append_unique(&row)
-            });
-            result.row_ids.push(id);
-        }
-        result
-    }
-
-    /// Project the combined dictionary into the legacy wire format only
-    /// when saving. Re-intern unique rows, not every source-state row.
-    fn wire_rows(&self, include_negative: bool) -> InternedRows<TerminalID> {
-        let mut result = if include_negative {
-            intern_sorted_rows((0..self.ends.len()).map(|id| {
-                let (positive, negative) = self.unique_row(id);
-                let mut terminals = positive.iter().chain(negative).copied()
-                    .collect::<SmallVec<[TerminalID; 8]>>();
-                terminals.sort_unstable();
-                terminals
-            }))
-        } else {
-            intern_sorted_rows((0..self.ends.len()).map(|id| self.unique_row(id).0))
-        };
-        result.row_ids = self.row_ids.iter().map(|&id| result.row_ids[id as usize]).collect();
-        result
-    }
 }
 
-#[derive(Debug)]
-struct PreparedMasterProofs {
+/// The persisted dictionary is also the immutable runtime dictionary.
+/// Positive, negative and unknown observations remain distinct.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub(crate) struct PreparedMasterProofs {
     proofs: MasterProofRows,
     radii: InternedRows<(TerminalID, u16)>,
 }
 
 impl PreparedMasterProofs {
-    fn from_wire(artifact: PreparedMasterProofArtifact) -> Self {
-        let proofs = MasterProofRows::from_wire(&artifact);
-        Self {
-            proofs,
-            radii: InternedRows {
-                row_ids: artifact.safe_radius_row_ids,
-                offsets: artifact.safe_radius_offsets,
-                entries: artifact.safe_radius_entries,
-            },
+    fn validate(&self, expected_rows: usize, source_count: usize) -> Result<(), String> {
+        let proofs = &self.proofs;
+        if proofs.row_ids.len() != expected_rows
+            || proofs.row_ids.iter().any(|&id| id as usize >= proofs.ends.len())
+            || proofs.safe_plus_complete.windows(2).any(|p| p[0] >= p[1])
+        {
+            return Err("invalid prepared master proof rows".to_owned());
         }
-    }
-
-    fn to_wire(&self) -> PreparedMasterProofArtifact {
-        let positive = self.proofs.wire_rows(false);
-        let (coverage, complete) = match &self.proofs.coverage {
-            MasterProofCoverage::Projected => (InternedRows::default(), Vec::new()),
-            MasterProofCoverage::Explicit(complete) => (self.proofs.wire_rows(true), complete.to_vec()),
-        };
-        PreparedMasterProofArtifact {
-            positive_row_ids: positive.row_ids,
-            positive_offsets: positive.offsets,
-            positive_terminals: positive.entries,
-            coverage_row_ids: coverage.row_ids,
-            coverage_offsets: coverage.offsets,
-            coverage_terminals: coverage.entries,
-            safe_plus_complete_terminals: complete,
-            safe_radius_row_ids: self.radii.row_ids.clone(),
-            safe_radius_offsets: self.radii.offsets.clone(),
-            safe_radius_entries: self.radii.entries.clone(),
+        let mut start = 0usize;
+        for &(split, end) in &proofs.ends {
+            let (split, end) = (split as usize, end as usize);
+            if start > split || split > end || end > proofs.entries.len() {
+                return Err("invalid prepared master proof row framing".to_owned());
+            }
+            let positive = &proofs.entries[start..split];
+            let negative = &proofs.entries[split..end];
+            if positive.windows(2).any(|p| p[0] >= p[1])
+                || negative.windows(2).any(|p| p[0] >= p[1])
+                || positive.iter().any(|t| negative.binary_search(t).is_ok())
+            {
+                return Err("invalid or conflicting prepared master proof observations".to_owned());
+            }
+            start = end;
         }
+        if start != proofs.entries.len() || (proofs.row_ids.is_empty() && !proofs.ends.is_empty()) {
+            return Err("unreferenced prepared master proof data".to_owned());
+        }
+        let radii = &self.radii;
+        if radii.row_ids.is_empty() {
+            if !radii.offsets.is_empty() || !radii.entries.is_empty() {
+                return Err("prepared safe-radius data without row ids".to_owned());
+            }
+        } else {
+            if radii.row_ids.len() != source_count || radii.offsets.first() != Some(&0)
+                || radii.offsets.last().copied().map(|n| n as usize) != Some(radii.entries.len())
+                || radii.offsets.windows(2).any(|p| p[0] > p[1])
+                || radii.row_ids.iter().any(|&id| id as usize >= radii.offsets.len() - 1)
+            {
+                return Err("invalid prepared safe-radius row framing".to_owned());
+            }
+            for p in radii.offsets.windows(2) {
+                if radii.entries[p[0] as usize..p[1] as usize].windows(2).any(|pair| pair[0].0 >= pair[1].0) {
+                    return Err("prepared safe-radius row is not sorted and unique".to_owned());
+                }
+            }
+        }
+        Ok(())
     }
 }
+
+#[cfg(test)]
+#[test]
+fn prepared_master_dictionary_serializes_exact_observations() {
+    let mut row = MasterProofRow::default();
+    row.push(2, true);
+    row.push(5, false);
+    let proofs = MasterProofRows::intern(vec![row.clone(), row], Box::new([7]));
+    let prepared = PreparedMasterProofs {
+        proofs,
+        radii: intern_radius_rows(vec![SmallVec::from_slice(&[(2, 3)])]),
+    };
+    let mut restored: PreparedMasterProofs = bincode::deserialize(&bincode::serialize(&prepared).unwrap()).unwrap();
+    restored.validate(2, 1).unwrap();
+    assert_eq!(restored.proofs.row(0), Some((&[2][..], &[5][..])));
+    assert_eq!(restored.proofs.row_ids, vec![0, 0]);
+    assert_eq!(restored.proofs.safe_plus_complete.as_ref(), &[7]);
+    assert_eq!(restored.radii.row(0), Some(&[(2, 3)][..]));
+    restored.proofs.entries[1] = 2;
+    assert!(restored.validate(2, 1).is_err());
+    restored.proofs.ends[0].1 = 3;
+    assert!(restored.validate(2, 1).is_err());
+}
+
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct DynamicBoundedObservationSets {
@@ -4839,137 +4782,22 @@ impl DynamicMaskVocab {
             .map_or(&[], |(positive, _)| positive)
     }
 
-    pub(crate) fn prepared_master_proof_artifact(&self) -> PreparedMasterProofArtifact {
-        self.prepared_master_proofs.as_ref().map_or_else(
-            PreparedMasterProofArtifact::default, |prepared| prepared.to_wire())
+    pub(crate) fn prepared_master_proof_artifact(&self) -> Option<Arc<PreparedMasterProofs>> {
+        self.prepared_master_proofs.clone()
     }
 
     pub(crate) fn restore_prepared_master_proof_artifact(
         &mut self,
-        artifact: PreparedMasterProofArtifact,
+        artifact: Option<Arc<PreparedMasterProofs>>,
         source_state_count: usize,
     ) -> Result<(), String> {
-        let expected_rows = source_state_count
-            .checked_mul(Self::PREPARED_PROOF_SLOT_COUNT)
-            .ok_or_else(|| "prepared master proof row count overflow".to_owned())?;
-        let validate_interned =
-            |label: &str, row_ids: &[u32], offsets: &[u32], terminals: &[TerminalID], rows: usize| {
-                if row_ids.is_empty() {
-                    return if offsets.is_empty() && terminals.is_empty() {
-                        Ok(())
-                    } else {
-                        Err(format!("{label} has table data without row ids"))
-                    };
-                }
-                if row_ids.len() != rows
-                    || offsets.is_empty()
-                    || offsets.first().copied() != Some(0)
-                    || offsets.windows(2).any(|pair| pair[0] > pair[1])
-                    || offsets.last().copied().map(|value| value as usize) != Some(terminals.len())
-                {
-                    return Err(format!("{label} has invalid interned row framing"));
-                }
-                let unique_rows = offsets.len() - 1;
-                if row_ids.iter().any(|&row| row as usize >= unique_rows) {
-                    return Err(format!("{label} has an out-of-range row id"));
-                }
-                for row in 0..unique_rows {
-                    let start = offsets[row] as usize;
-                    let end = offsets[row + 1] as usize;
-                    if terminals[start..end].windows(2).any(|pair| pair[0] >= pair[1]) {
-                        return Err(format!("{label} unique row {row} is not sorted and unique"));
-                    }
-                }
-                Ok(())
-            };
-        validate_interned(
-            "prepared master positive rows",
-            &artifact.positive_row_ids,
-            &artifact.positive_offsets,
-            &artifact.positive_terminals,
-            expected_rows,
-        )?;
-        validate_interned(
-            "prepared master coverage rows",
-            &artifact.coverage_row_ids,
-            &artifact.coverage_offsets,
-            &artifact.coverage_terminals,
-            expected_rows,
-        )?;
-        if !artifact.coverage_row_ids.is_empty() {
-            if artifact.positive_row_ids.is_empty() {
-                return Err("prepared master coverage exists without positive row framing".to_owned());
-            }
-            for row in 0..expected_rows {
-                let coverage = interned_terminal_row(
-                    &artifact.coverage_row_ids,
-                    &artifact.coverage_offsets,
-                    &artifact.coverage_terminals,
-                    row,
-                );
-                if interned_terminal_row(
-                    &artifact.positive_row_ids,
-                    &artifact.positive_offsets,
-                    &artifact.positive_terminals,
-                    row,
-                )
-                .iter()
-                .any(|terminal| coverage.binary_search(terminal).is_err())
-                {
-                    return Err(format!(
-                        "prepared master positive row {row} is not a subset of coverage"
-                    ));
-                }
-            }
+        if let Some(prepared) = &artifact {
+            let expected_rows = source_state_count
+                .checked_mul(Self::PREPARED_PROOF_SLOT_COUNT)
+                .ok_or_else(|| "prepared master proof row count overflow".to_owned())?;
+            prepared.validate(expected_rows, source_state_count)?;
         }
-        if artifact
-            .safe_plus_complete_terminals
-            .windows(2)
-            .any(|pair| pair[0] >= pair[1])
-        {
-            return Err(
-                "prepared safe+ complete terminal list is not sorted and unique".to_owned(),
-            );
-        }
-        if !artifact.safe_radius_row_ids.is_empty() {
-            if artifact.safe_radius_row_ids.len() != source_state_count
-                || artifact.safe_radius_offsets.is_empty()
-                || artifact.safe_radius_offsets.first().copied() != Some(0)
-                || artifact.safe_radius_offsets.windows(2).any(|pair| pair[0] > pair[1])
-                || artifact.safe_radius_offsets.last().copied().map(|value| value as usize)
-                    != Some(artifact.safe_radius_entries.len())
-            {
-                return Err("prepared safe-radius rows have invalid interned framing".to_owned());
-            }
-            let unique_rows = artifact.safe_radius_offsets.len() - 1;
-            if artifact
-                .safe_radius_row_ids
-                .iter()
-                .any(|&row| row as usize >= unique_rows)
-            {
-                return Err("prepared safe-radius rows have an out-of-range row id".to_owned());
-            }
-            for row in 0..unique_rows {
-                let start = artifact.safe_radius_offsets[row] as usize;
-                let end = artifact.safe_radius_offsets[row + 1] as usize;
-                if artifact.safe_radius_entries[start..end]
-                    .windows(2)
-                    .any(|pair| pair[0].0 >= pair[1].0)
-                {
-                    return Err(format!(
-                        "prepared safe-radius unique row {row} is not sorted and unique"
-                    ));
-                }
-            }
-        } else if !artifact.safe_radius_offsets.is_empty() || !artifact.safe_radius_entries.is_empty()
-        {
-            return Err("prepared safe-radius table exists without row ids".to_owned());
-        }
-        self.prepared_master_proofs = if artifact.is_empty() {
-            None
-        } else {
-            Some(Arc::new(PreparedMasterProofs::from_wire(artifact)))
-        };
+        self.prepared_master_proofs = artifact;
         Ok(())
     }
 
@@ -4984,8 +4812,7 @@ impl DynamicMaskVocab {
             prepared.proofs.row_ids.get(row + Self::PREPARED_PROOF_SLOT_COUNT - 1).is_some())
     }
 
-    /// Only explicit coverage is self-contained after transfer. A legacy
-    /// projected table still needs its associated exact quotient inventory.
+    /// The full source/slot dictionary is self-contained after transfer.
     #[inline]
     pub(crate) fn has_complete_prepared_master_prover_rows(
         &self,
@@ -4993,8 +4820,7 @@ impl DynamicMaskVocab {
     ) -> bool {
         source_state_count.checked_mul(Self::PREPARED_PROOF_SLOT_COUNT)
             .is_some_and(|rows| rows != 0 && self.prepared_master_proofs.as_ref().is_some_and(|prepared|
-                matches!(&prepared.proofs.coverage, MasterProofCoverage::Explicit(_))
-                    && prepared.proofs.row_ids.len() == rows))
+                prepared.proofs.row_ids.len() == rows))
     }
 
     /// A completed proof is positive or negative; missing coverage remains
@@ -5012,21 +4838,14 @@ impl DynamicMaskVocab {
         let prepared = self.prepared_master_proofs.as_ref()?;
         let row = source as usize * Self::PREPARED_PROOF_SLOT_COUNT + slice_slot;
         let (positive, negative) = prepared.proofs.row(row)?;
-        let proved = positive.binary_search(&terminal).is_ok();
-        match &prepared.proofs.coverage {
-            MasterProofCoverage::Explicit(complete) => {
-                if proved {
-                    Some(true)
-                } else if negative.binary_search(&terminal).is_ok()
-                    || (slice_slot == Self::PREPARED_SAFE_PLUS_SLOT
-                        && complete.binary_search(&terminal).is_ok()) {
-                    Some(false)
-                } else {
-                    None
-                }
-            }
-            MasterProofCoverage::Projected => self.projected_terminal_quotient(terminal, source)
-                .map(|_| proved),
+        if positive.binary_search(&terminal).is_ok() {
+            Some(true)
+        } else if negative.binary_search(&terminal).is_ok()
+            || (slice_slot == Self::PREPARED_SAFE_PLUS_SLOT
+                && prepared.proofs.safe_plus_complete.binary_search(&terminal).is_ok()) {
+            Some(false)
+        } else {
+            None
         }
     }
 
@@ -5626,7 +5445,7 @@ impl DynamicMaskVocab {
             });
 
         let positive_entry_count = proof_rows.iter().map(|row| row.positive.len()).sum::<usize>();
-        let coverage = MasterProofCoverage::Explicit(safe_plus_complete_terminals.into_boxed_slice());
+        let coverage = safe_plus_complete_terminals.into_boxed_slice();
         let (proofs, radii) = if candidates.len() >= 64 && rayon::current_num_threads() > 1 {
             rayon::join(
                 || MasterProofRows::intern(proof_rows, coverage),
@@ -5805,7 +5624,7 @@ impl DynamicMaskVocab {
         }
 
         let entry_count = rows.iter().map(|row| row.positive.len()).sum::<usize>();
-        let proofs = MasterProofRows::intern(rows, MasterProofCoverage::Explicit(Box::new([])));
+        let proofs = MasterProofRows::intern(rows, Box::new([]));
         let radii = if include_safe_radii {
             let max_radius = self.llg_master_max_safe_chars();
             let radius_jobs = quotients
