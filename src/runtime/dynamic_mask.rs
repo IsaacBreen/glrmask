@@ -3,7 +3,7 @@
 //! This implementation intentionally does not consult the parser DWA. It walks
 //! the vocabulary byte trie while advancing the lexer and GLR parser directly.
 
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use std::hash::{Hash, Hasher};
 
@@ -6736,6 +6736,7 @@ where
     })
 }
 
+#[cfg(test)]
 fn fill_pure_byte_mask_with_factory<V, F>(
     state: &ConstraintState, buf: &mut [u32],
     domain: PureMaskByteDomain, factory: F,
@@ -6775,47 +6776,19 @@ where V: std::ops::Deref<Target = DynamicMaskVocab>, F: FnOnce() -> Result<V, St
     }
 }
 
-fn prepared_vocabulary_view_capacity() -> usize {
-    static CAPACITY: OnceLock<usize> = OnceLock::new();
-    *CAPACITY.get_or_init(|| crate::env::var("GLRMASK_PREPARED_VOCAB_VIEW_CAPACITY")
-        .ok().and_then(|value| value.parse::<usize>().ok()).unwrap_or(64).clamp(1, 256))
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PreparedVocabularyPolicy { Eager, LazyOnly, DeadHeadPreflight }
-
 /// A caller-selected vocabulary for the ordinary shared dynamic walk. The
 /// semantic byte/GLR executor is unchanged. This object is runtime-derived and
 /// tied to the immutable constraint whose token IDs and parser states it uses.
 #[derive(Debug)]
 pub(crate) struct PreparedMaskVocabulary {
     vocab: OnceLock<Result<Arc<DynamicMaskVocab>, String>>,
-    policy: PreparedVocabularyPolicy,
     original_ids: Vec<u32>,
     max_original_byte_len: usize,
     domain_words: Vec<(usize, u32)>,
-    // Views omit only tokens already admitted by the caller. They change data,
-    // not semantics or the walker. Bounded, binding-local, no global ID cache.
-    views: Mutex<FxHashMap<Vec<u32>, Arc<DynamicMaskVocab>>>,
 }
 
 impl PreparedMaskVocabulary {
     fn make_vocab(constraint: &Constraint, ids: &[u32]) -> Result<Arc<DynamicMaskVocab>, String> {
-        static PACKED: OnceLock<bool> = OnceLock::new();
-        if *PACKED.get_or_init(|| env_flag("GLRMASK_BOUNDARY_PACKED_VOCAB", true)) {
-            return Self::make_vocab_packed(constraint, ids);
-        }
-        static BORROW_BYTES: OnceLock<bool> = OnceLock::new();
-        if *BORROW_BYTES.get_or_init(|| crate::env::var("GLRMASK_PREPARED_VOCAB_BORROW_BYTES")
-            .is_ok_and(|value| matches!(value.as_str(), "1" | "true")))
-        {
-            Self::make_vocab_borrowed(constraint, ids)
-        } else {
-            Self::make_vocab_owned_reference(constraint, ids)
-        }
-    }
-
-    fn make_vocab_packed(constraint: &Constraint, ids: &[u32]) -> Result<Arc<DynamicMaskVocab>, String> {
         let mut entries = Vec::<(u32, &[u8])>::with_capacity(ids.len());
         for &id in ids {
             if let Some(bytes) = constraint.token_bytes_for_id(id) { entries.push((id, bytes)); }
@@ -6841,32 +6814,7 @@ impl PreparedMaskVocabulary {
         ).with_mask_cache_entry_cap(64)))
     }
 
-    /// Canonicalize immutable byte references. The resulting trie owns its
-    /// edge bytes, and aliases own their original IDs; no borrowed reference
-    /// escapes preparation. Selection and runtime traversal stay unchanged.
-    fn make_vocab_borrowed(constraint: &Constraint, ids: &[u32]) -> Result<Arc<DynamicMaskVocab>, String> {
-        let mut entries = Vec::<(u32, &[u8])>::with_capacity(ids.len());
-        for &token in ids {
-            if let Some(bytes) = constraint.token_bytes_for_id(token) {
-                entries.push((token, bytes));
-            } else if !constraint.has_special_token_id(token) {
-                return Err(format!("candidate token {token} has no byte or special-token semantics"));
-            }
-        }
-        entries.sort_unstable_by(|a,b| a.1.cmp(b.1).then_with(|| a.0.cmp(&b.0)));
-        let mut bytes = Vec::<&[u8]>::with_capacity(entries.len());
-        let mut aliases = Vec::<Vec<u32>>::with_capacity(entries.len());
-        for (id, token) in entries {
-            if bytes.last().is_some_and(|last| *last == token) {
-                aliases.last_mut().expect("alias row exists").push(id);
-            } else { bytes.push(token); aliases.push(vec![id]); }
-        }
-        let refs = bytes.iter().enumerate().map(|(i,b)| (0u16, i, *b)).collect::<Vec<_>>();
-        let trie = Arc::new(DynamicMaskTrie::from_partitioned_token_refs(&refs));
-        Ok(Arc::new(DynamicMaskVocab::from_materialized_ordered(trie, Arc::new(aliases))
-            .with_mask_cache_entry_cap(64)))
-    }
-
+    #[cfg(test)]
     fn make_vocab_owned_reference(constraint: &Constraint, ids: &[u32]) -> Result<Arc<DynamicMaskVocab>, String> {
         let mut entries = Vec::<(u32, Vec<u8>)>::with_capacity(ids.len());
         for &token in ids {
@@ -6893,20 +6841,6 @@ impl PreparedMaskVocabulary {
     }
 
     pub(crate) fn new(constraint: &Constraint, candidates: &[u32]) -> Result<Self, String> {
-        static POLICY: OnceLock<PreparedVocabularyPolicy> = OnceLock::new();
-        let policy = *POLICY.get_or_init(|| {
-            if env_flag("GLRMASK_PREPARED_VOCAB_DEAD_HEAD_PREFLIGHT", true) {
-                PreparedVocabularyPolicy::DeadHeadPreflight
-            } else if env_flag("GLRMASK_PREPARED_VOCAB_DEFER_ONLY", false) {
-                PreparedVocabularyPolicy::LazyOnly
-            } else { PreparedVocabularyPolicy::Eager }
-        });
-        Self::new_with_policy(constraint, candidates, policy)
-    }
-
-    fn new_with_policy(
-        constraint: &Constraint, candidates: &[u32], policy: PreparedVocabularyPolicy,
-    ) -> Result<Self, String> {
         let mut ids = candidates.to_vec(); ids.sort_unstable(); ids.dedup();
         let mut domain_words = Vec::<(usize, u32)>::new();
         let mut max_original_byte_len = 0;
@@ -6918,62 +6852,39 @@ impl PreparedMaskVocabulary {
                 return Err(format!("candidate token {token} exceeds the model vocabulary"));
             }
             // Invalid IDs remain errors even if no byte head can be consumed.
-            if policy != PreparedVocabularyPolicy::Eager
-                && constraint.token_bytes_for_id(token).is_none()
+            if constraint.token_bytes_for_id(token).is_none()
                 && !constraint.has_special_token_id(token)
             { return Err(format!("candidate token {token} has no byte or special-token semantics")); }
             if let Some((last_word, bits)) = domain_words.last_mut() && *last_word == word
             { *bits |= 1 << (token % 32); }
             else { domain_words.push((word, 1 << (token % 32))); }
         }
-        let vocab = OnceLock::new();
-        if policy == PreparedVocabularyPolicy::Eager {
-            let ready = Self::make_vocab(constraint, &ids)?;
-            let _ = vocab.set(Ok(ready));
-        }
-        Ok(Self { vocab, policy, original_ids: ids, max_original_byte_len, domain_words,
-            views: Mutex::new(FxHashMap::default()) })
+        Ok(Self { vocab: OnceLock::new(), original_ids: ids, max_original_byte_len, domain_words })
     }
 
-    fn cached_vocab(&self, key: &[u32]) -> Result<Option<Arc<DynamicMaskVocab>>, String> {
-        if key.len() == self.original_ids.len() {
-            self.vocab.get().cloned().transpose()
-        } else {
-            Ok(self.views.lock().unwrap_or_else(|e| e.into_inner()).get(key).cloned())
-        }
+    fn resolve_vocab(&self, constraint: &Constraint) -> Result<Arc<DynamicMaskVocab>, String> {
+        self.vocab.get_or_init(|| Self::make_vocab(constraint, &self.original_ids)).clone()
     }
 
-    fn resolve_vocab(&self, constraint: &Constraint, key: &[u32]) -> Result<Arc<DynamicMaskVocab>, String> {
-        if key.len() == self.original_ids.len() {
-            return self.vocab.get_or_init(|| Self::make_vocab(constraint, &self.original_ids)).clone();
-        }
-        if let Some(cached) = self.cached_vocab(key)? { return Ok(cached); }
-        let built = Self::make_vocab(constraint, key)?;
-        let mut views = self.views.lock().unwrap_or_else(|e| e.into_inner());
-        if views.len() >= prepared_vocabulary_view_capacity() { views.clear(); }
-        Ok(Arc::clone(views.entry(key.to_vec()).or_insert(built)))
-    }
-
-    fn or_mask_with_pre_admission(&self, state: &ConstraintState, buf: &mut [u32]) -> Result<bool, String> {
+    pub(crate) fn or_mask(&self, state: &ConstraintState, buf: &mut [u32]) -> Result<bool, String> {
         if !state.constraint.uses_compact_segmented_parser_runtime() { return Ok(false); }
         let pending = self.original_ids.iter().copied().filter(|&id| {
             buf.get(id as usize / 32).is_none_or(|&w| w & (1 << (id % 32)) == 0)
         }).collect::<Vec<_>>();
         if pending.is_empty() { return Ok(true); }
         let mut scratch = vec![0u32; state.constraint.mask_bit_len().div_ceil(32)];
-        let filled = if let Some(vocab) = self.cached_vocab(&self.original_ids)? {
+        let filled = if let Some(vocab) = self.vocab.get().cloned().transpose()? {
             fill_recursive_mask_additive_vocab(state, &mut scratch, &vocab, buf)?
-        } else if self.policy == PreparedVocabularyPolicy::DeadHeadPreflight
-            && let Some(mut domain) = PureMaskByteDomain::for_ids(&state.constraint, &pending)
+        } else if let Some(mut domain) = PureMaskByteDomain::for_ids(&state.constraint, &pending)
         {
             // Only pending heads need the preflight, but the shared canonical
             // vocabulary may contain longer already-admitted byte strings.
             domain.max_token_len = self.max_original_byte_len;
             fill_recursive_mask_additive_factory(state, &mut scratch, domain, buf, || {
-                self.resolve_vocab(&state.constraint, &self.original_ids)
+                self.resolve_vocab(&state.constraint)
             })?
         } else {
-            let vocab = self.resolve_vocab(&state.constraint, &self.original_ids)?;
+            let vocab = self.resolve_vocab(&state.constraint)?;
             fill_recursive_mask_additive_vocab(state, &mut scratch, &vocab, buf)?
         };
         if !filled { return Ok(false); }
@@ -6983,15 +6894,8 @@ impl PreparedMaskVocabulary {
         Ok(true)
     }
 
-    pub(crate) fn or_mask(&self, state: &ConstraintState, buf: &mut [u32]) -> Result<bool, String> {
-        static PRUNED: OnceLock<bool> = OnceLock::new();
-        if *PRUNED.get_or_init(|| env_flag("GLRMASK_BOUNDARY_PRUNED_FIXED_VOCABULARY", true)) {
-            self.or_mask_with_pre_admission(state, buf)
-        } else {
-            self.or_mask_filtered(state, buf)
-        }
-    }
-
+    /// Independent filtered-vocabulary reference, with no persistent views.
+    #[cfg(test)]
     fn or_mask_filtered(&self, state: &ConstraintState, buf: &mut [u32]) -> Result<bool, String> {
         if !state.constraint.uses_compact_segmented_parser_runtime() { return Ok(false); }
         let key = self.original_ids.iter().copied().filter(|&id| {
@@ -6999,34 +6903,11 @@ impl PreparedMaskVocabulary {
         }).collect::<Vec<_>>();
         if key.is_empty() { return Ok(true); }
         let mut mask = vec![0u32; state.constraint.mask_bit_len().div_ceil(32)];
-        let profile = crate::env::var_os("GLRMASK_PROFILE_DYNAMIC_BOUNDARY_CANDIDATE_TRIE").is_some();
-        // Includes view selection and actual construction, not only warm walk.
-        let started = profile.then(Instant::now);
-        let nodes = std::cell::Cell::new(0usize);
-        let filled = if let Some(vocab) = self.cached_vocab(&key)? {
-            nodes.set(vocab.trie.node_count());
-            try_fill_recursive_mask_with_vocab(state, &mut mask, &vocab)?
-        } else if self.policy == PreparedVocabularyPolicy::DeadHeadPreflight
-            && let Some(domain) = PureMaskByteDomain::for_ids(&state.constraint, &key)
-        {
-            fill_pure_byte_mask_with_factory(state, &mut mask, domain, || {
-                let vocab = self.resolve_vocab(&state.constraint, &key)?;
-                nodes.set(vocab.trie.node_count());
-                Ok(vocab)
-            })?
-        } else {
-            let vocab = self.resolve_vocab(&state.constraint, &key)?;
-            nodes.set(vocab.trie.node_count());
-            try_fill_recursive_mask_with_vocab(state, &mut mask, &vocab)?
-        };
+        let vocab = Self::make_vocab_owned_reference(&state.constraint, &key)?;
+        let filled = try_fill_recursive_mask_with_vocab(state, &mut mask, &vocab)?;
         if !filled { return Ok(false); }
         for &(word, bits) in &self.domain_words {
             if let Some(dst) = buf.get_mut(word) { *dst |= mask[word] & bits; }
-        }
-        if let Some(started) = started {
-            eprintln!("[glrmask/profile][prepared_mask_vocabulary] tokens={} nodes={} total_ns={}",
-                self.domain_words.iter().map(|(_,bits)| bits.count_ones()).sum::<u32>(),
-                nodes.get(), started.elapsed().as_nanos());
         }
         Ok(true)
     }
@@ -7698,7 +7579,7 @@ mod tests {
             for c in [&bound, &loaded] {
                 for ids in [Vec::new(),vec![8],vec![8,99],vec![99,8,99,8],entries.iter().rev().map(|(id,_)|*id).collect()] {
                     let a = PreparedMaskVocabulary::make_vocab_owned_reference(c,&ids).unwrap();
-                    let b = PreparedMaskVocabulary::make_vocab_packed(c,&ids).unwrap();
+                    let b = PreparedMaskVocabulary::make_vocab(c,&ids).unwrap();
                     assert_eq!(bincode::serialize(a.trie.as_ref()).unwrap(),bincode::serialize(b.trie.as_ref()).unwrap());
                     assert_eq!(a.all_original_token_words(),b.all_original_token_words());
                     for id in 0..=a.canonical_token_count() as u32 {
@@ -7717,7 +7598,7 @@ mod tests {
                         assert_eq!(x,y,"nullable={nullable}, ids={ids:?}, prefix={prefix:?}");
                     }
                 }
-                assert!(PreparedMaskVocabulary::make_vocab_packed(c,&[999999]).is_err());
+                assert!(PreparedMaskVocabulary::make_vocab(c,&[999999]).is_err());
             }
         }
     }
@@ -7823,7 +7704,7 @@ mod tests {
         let mut full = vec![0;bound.mask_bit_len().div_ceil(32)];
         state.fill_recursive_mask_by_exact_full_walk(&mut full);
         let mut seed=0xb3ea1935u32;
-        // More distinct views than the bounded cache can hold. Preserve all
+        // Many distinct baselines reuse one canonical trie. Preserve all
         // caller bits outside our domain, even padding words and invalid IDs.
         for round in 0..96 {
             let mut actual = (0..full.len()+2).map(|_| {
@@ -7832,13 +7713,11 @@ mod tests {
             let mut expected=actual.clone();
             for &id in &ids { expected[id as usize/32] |= full[id as usize/32] & (1<<(id%32)); }
             let mut reference_view = actual.clone();
-            prepared.or_mask_with_pre_admission(&state,&mut actual).unwrap();
+            prepared.or_mask(&state,&mut actual).unwrap();
             filtered.or_mask_filtered(&state,&mut reference_view).unwrap();
             assert_eq!(actual,expected,"canonical partial baseline round {round}");
             assert_eq!(reference_view,expected,"filtered partial baseline round {round}");
         }
-        assert!(!filtered.views.lock().unwrap().is_empty(), "reference must exercise filtered vocabulary storage");
-        assert!(prepared.views.lock().unwrap().is_empty(), "canonical path must not build partial vocabularies");
         assert!(PreparedMaskVocabulary::new(&bound,&[7]).is_err(),"missing in-range ID is not an empty token");
         assert!(PreparedMaskVocabulary::new(&bound,&[u32::MAX]).is_err());
     }
@@ -7861,8 +7740,8 @@ mod tests {
             let bound = parent.bind_grammar_dynamic_boundary("leaf", child).unwrap();
             for prefix in [b"".as_slice(),b"P",b"Pa",b"Pab",b"Pac",b"PabQ"] {
                 let mut state = bound.start(); assert!(state.commit_bytes(prefix));
-                let reference = PreparedMaskVocabulary::new_with_policy(&bound, &ids, PreparedVocabularyPolicy::DeadHeadPreflight).unwrap();
-                let reusable = PreparedMaskVocabulary::new_with_policy(&bound, &ids, PreparedVocabularyPolicy::DeadHeadPreflight).unwrap();
+                let reference = PreparedMaskVocabulary::new(&bound, &ids).unwrap();
+                let reusable = PreparedMaskVocabulary::new(&bound, &ids).unwrap();
                 for seed in 0..7u32 {
                     let initial = (0..bound.mask_bit_len().div_ceil(32)).map(|w| match seed {
                         0=>0,1=>u32::MAX,2=>0x55555555,3=>0xaaaaaaaa,
@@ -7870,14 +7749,13 @@ mod tests {
                     }).collect::<Vec<_>>();
                     let mut a = initial.clone(); let mut b = initial;
                     assert!(reference.or_mask_filtered(&state,&mut a).unwrap());
-                    assert!(reusable.or_mask_with_pre_admission(&state,&mut b).unwrap());
+                    assert!(reusable.or_mask(&state,&mut b).unwrap());
                     assert_eq!(a,b,"nullable={nullable} prefix={prefix:?} seed={seed}");
                     let mut full_a=vec![0;bound.mask_bit_len().div_ceil(32)];let mut full_b=full_a.clone();
                     assert!(reference.or_mask_filtered(&state,&mut full_a).unwrap());
-                    assert!(reusable.or_mask_filtered(&state,&mut full_b).unwrap());
+                    assert!(reusable.or_mask(&state,&mut full_b).unwrap());
                     assert_eq!(full_a,full_b,"partial result must not poison full result cache");
                 }
-                assert!(reusable.views.lock().unwrap().is_empty(),"one canonical trie must suffice");
             }
         }
     }
@@ -7997,7 +7875,7 @@ mod tests {
         for constraint in [&bound,&loaded] {
             for domain in [ids.clone(),vec![],vec![19,2,2,40],vec![0,7,50],vec![9001]] {
                 let owned=PreparedMaskVocabulary::make_vocab_owned_reference(constraint,&domain).unwrap();
-                let borrowed=PreparedMaskVocabulary::make_vocab_packed(constraint,&domain).unwrap();
+                let borrowed=PreparedMaskVocabulary::make_vocab(constraint,&domain).unwrap();
                 assert_eq!(bincode::serialize(owned.trie.as_ref()).unwrap(),
                     bincode::serialize(borrowed.trie.as_ref()).unwrap(),"domain={domain:?}");
                 for &canonical in owned.trie.all_subtree_tokens() {
@@ -8014,46 +7892,7 @@ mod tests {
                     assert_eq!(a,b,"domain={domain:?} prefix={prefix:?}");
                 }
             }
-            assert!(PreparedMaskVocabulary::make_vocab_packed(constraint,&[8]).is_err());
-            assert!(PreparedMaskVocabulary::make_vocab_owned_reference(constraint,&[8]).is_err());
-        }
-    }
-
-    #[test]
-    fn prepared_mask_vocabulary_borrowed_bytes_matches_owned_structure_and_aliases() {
-        let entries=vec![(0,vec![]),(1,b"X".to_vec()),(2,b"a".to_vec()),
-            (3,b"!".to_vec()),(7,vec![]),(19,b"a".to_vec()),(40,b"a!".to_vec()),
-            (50,vec![0,255]),(71,b"Xa!".to_vec()),(83,b"aaa".to_vec())];
-        let ids=entries.iter().map(|(id,_)|*id).chain([9001]).collect::<Vec<_>>();
-        let vocab=Vocab::from_entries_unchecked(entries);
-        let child=crate::ConstraintSpec::builder(Grammar::glrm(
-            r#"glrm 1; start child; extern token MARK; nt child = MARK "a" | "a";"#),&vocab)
-            .unwrap().bind_token("MARK",[7,9001]).unwrap().build().unwrap().compile().unwrap();
-        let parent=Constraint::compile(Grammar::glrm(
-            r#"glrm 1; start root; extern grammar child; nt root = "X" child "!";"#),&vocab).unwrap();
-        let bound=parent.bind_grammar_dynamic_boundary("child",child).unwrap();
-        let loaded=Constraint::load(bound.save(), &vocab).unwrap();
-        for constraint in [&bound,&loaded] {
-            for domain in [ids.clone(),vec![],vec![19,2,2,40],vec![0,7,50],vec![9001]] {
-                let owned=PreparedMaskVocabulary::make_vocab_owned_reference(constraint,&domain).unwrap();
-                let borrowed=PreparedMaskVocabulary::make_vocab_borrowed(constraint,&domain).unwrap();
-                assert_eq!(bincode::serialize(owned.trie.as_ref()).unwrap(),
-                    bincode::serialize(borrowed.trie.as_ref()).unwrap(),"domain={domain:?}");
-                for &canonical in owned.trie.all_subtree_tokens() {
-                    assert_eq!(owned.token_ids(canonical),borrowed.token_ids(canonical));
-                }
-                if let Some(canonical)=owned.trie.node(0).token_id {
-                    assert_eq!(owned.token_ids(canonical),borrowed.token_ids(canonical));
-                }
-                for prefix in ["","X","Xa","Xa!"] {
-                    let mut state=constraint.start();assert!(state.commit_bytes(prefix.as_bytes()));
-                    let mut a=vec![0;constraint.mask_bit_len().div_ceil(32)];let mut b=a.clone();
-                    assert_eq!(try_fill_recursive_mask_with_vocab(&state,&mut a,&owned).unwrap(),
-                        try_fill_recursive_mask_with_vocab(&state,&mut b,&borrowed).unwrap());
-                    assert_eq!(a,b,"domain={domain:?} prefix={prefix:?}");
-                }
-            }
-            assert!(PreparedMaskVocabulary::make_vocab_borrowed(constraint,&[8]).is_err());
+            assert!(PreparedMaskVocabulary::make_vocab(constraint,&[8]).is_err());
             assert!(PreparedMaskVocabulary::make_vocab_owned_reference(constraint,&[8]).is_err());
         }
     }
@@ -8139,7 +7978,6 @@ mod tests {
 
     #[test]
     fn prepared_mask_vocabulary_dead_head_skips_factory_then_builds_on_live_prefix() {
-        use super::PreparedVocabularyPolicy;
         let vocab = Vocab::from_entries_unchecked(vec![
             (0, b"P".to_vec()), (1, b"x".to_vec()), (2, b"a!".to_vec()),
             (3, b"!".to_vec()), (5, b"a".to_vec()), (7, b"a!".to_vec()),
@@ -8153,15 +7991,13 @@ mod tests {
         let loaded = Constraint::load(bound.save(), &vocab).unwrap();
         for constraint in [&bound, &loaded] {
             let domain = [2, 7];
-            let prepared = PreparedMaskVocabulary::new_with_policy(
-                constraint, &domain, PreparedVocabularyPolicy::DeadHeadPreflight).unwrap();
+            let prepared = PreparedMaskVocabulary::new(constraint, &domain).unwrap();
             assert!(prepared.vocab.get().is_none());
             let mut state = constraint.start(); assert!(state.commit_bytes(b"P"));
             let mut mask = vec![0; constraint.mask_bit_len().div_ceil(32)];
             assert!(prepared.or_mask(&state, &mut mask).unwrap());
             assert!(mask.iter().all(|&word| word == 0));
             assert!(prepared.vocab.get().is_none(), "all dead heads must not build the base");
-            assert!(prepared.views.lock().unwrap().is_empty(), "nor a filtered trie");
             let proof = PureMaskByteDomain::for_ids(constraint, &domain).unwrap();
             let called = std::cell::Cell::new(false);
             assert!(fill_pure_byte_mask_with_factory(&state, &mut mask, proof, || {
@@ -8175,17 +8011,13 @@ mod tests {
             let ready = prepared.vocab.get().unwrap().as_ref().unwrap().clone();
             mask.fill(0); assert!(prepared.or_mask(&state, &mut mask).unwrap());
             assert!(Arc::ptr_eq(&ready, prepared.vocab.get().unwrap().as_ref().unwrap()));
-            for policy in [PreparedVocabularyPolicy::Eager, PreparedVocabularyPolicy::LazyOnly,
-                           PreparedVocabularyPolicy::DeadHeadPreflight] {
-                assert!(PreparedMaskVocabulary::new_with_policy(constraint, &[6], policy).is_err(),
-                    "unknown IDs must fail even with deferred construction");
-            }
+            assert!(PreparedMaskVocabulary::new(constraint, &[6]).is_err(),
+                "unknown IDs must fail even with deferred construction");
         }
     }
 
     #[test]
     fn prepared_mask_vocabulary_dead_head_preserves_special_aliases_empty_ids_and_baselines() {
-        use super::PreparedVocabularyPolicy;
         let entries = vec![
             (0, b"P".to_vec()), (1, b"x".to_vec()), (2, b"a!".to_vec()),
             (3, b"!".to_vec()), (5, b"a".to_vec()), (7, b"a!".to_vec()),
@@ -8206,10 +8038,9 @@ mod tests {
             assert!(PureMaskByteDomain::for_ids(constraint, &[8]).is_none());
             assert!(PureMaskByteDomain::for_ids(constraint, &[7]).is_some());
             for domain in [vec![2, 7, 8, 9001], vec![7], vec![2, 9001], vec![], vec![1, 3, 5, 7, 9, 20]] {
-                let reference = PreparedMaskVocabulary::new_with_policy(
-                    constraint, &domain, PreparedVocabularyPolicy::Eager).unwrap();
-                let actual = PreparedMaskVocabulary::new_with_policy(
-                    constraint, &domain, PreparedVocabularyPolicy::DeadHeadPreflight).unwrap();
+                let reference = PreparedMaskVocabulary::new(constraint, &domain).unwrap();
+                reference.resolve_vocab(constraint).unwrap();
+                let actual = PreparedMaskVocabulary::new(constraint, &domain).unwrap();
                 for prefix in [b"".as_slice(), b"P", b"Px", b"Pxa", b"Pxa!"] {
                     let mut state = constraint.start(); assert!(state.commit_bytes(prefix));
                     for seed in 0..16u32 {
@@ -8227,8 +8058,7 @@ mod tests {
                 }
             }
             let mut state = constraint.start(); assert!(state.commit_bytes(b"P"));
-            let prepared = PreparedMaskVocabulary::new_with_policy(constraint, &[2, 7, 9001],
-                PreparedVocabularyPolicy::DeadHeadPreflight).unwrap();
+            let prepared = PreparedMaskVocabulary::new(constraint, &[2, 7, 9001]).unwrap();
             let mut mask = vec![0; constraint.mask_bit_len().div_ceil(32)];
             assert!(prepared.or_mask(&state, &mut mask).unwrap());
             assert!(token_allowed(&mask, 2) && token_allowed(&mask, 9001));

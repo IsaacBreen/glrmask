@@ -150,7 +150,6 @@ setting an individual flag to `0` retains its comparison/fallback implementation
 | Variable | Type | Default and behavior |
 |---|---|---|
 | `GLRMASK_EPSILON_ONLY_RESETS` | truthy bool | on; at most four bounded proofs per mask may represent a completed leaf as an epsilon-only fresh reset. Token-end acceptance is retained. Any uncertainty keeps ordinary reset processing. |
-| `GLRMASK_BOUNDARY_PACKED_VOCAB` | truthy bool | on; prepares boundary vocabularies using borrowed token bytes and flat alias storage. Preparation remains charged to the first use; no hidden prewarming. |
 | `GLRMASK_BOUNDED_HIGH_RAW_MEMO` | truthy bool | on; raw state IDs of at least 1,024 use query-local full-key tagged caches instead of directories sized by the highest raw ID. Small IDs retain dense lookups. Cache collisions recompute exactly. |
 
 The shared walker also initializes owned traversal storage only at depths it

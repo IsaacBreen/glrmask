@@ -481,6 +481,7 @@ pub(super) fn fill_with_vocab(
     })
 }
 
+#[cfg(test)]
 pub(super) fn fill_with_vocab_factory<V, F>(
     state: &ConstraintState, buf: &mut [u32], domain: PureMaskByteDomain, factory: F,
 ) -> Result<bool, String>
