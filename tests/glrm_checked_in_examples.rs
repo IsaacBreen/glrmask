@@ -110,45 +110,42 @@ fn documented_glrm_blocks_import() {
             count += 1;
         }
     }
-    assert_eq!(count, 4);
+    assert_eq!(count, 2);
 }
 
 #[test]
 fn documented_glrm_format_blocks_compile() {
     let doc = include_str!("../docs/glrm-format.md").replace("\r\n", "\n");
-    let grammars: Vec<_> = doc.split("\n\x60\x60\x60glrm\n").skip(1).map(|part| {
-        let (source, _) = part.split_once("\n\x60\x60\x60").expect("closed fence");
-        Grammar::from_glrm(source).expect("exact published GLRM block")
+    let sources: Vec<_> = doc.split("\n\x60\x60\x60glrm\n").skip(1).map(|part| {
+        part.split_once("\n\x60\x60\x60").expect("closed fence").0
     }).collect();
-    assert_eq!(grammars.len(), 4);
+    assert_eq!(sources.len(), 2);
     let vocab = bytes_vocab();
-    let filter = grammars[0].compile(&vocab).expect("compile filter");
-    for yes in ["orchid or fern and moss", "(orchid or fern) and moss"] {
-        let mut state = filter.start();
-        assert!(state.commit_bytes(yes.as_bytes()) && state.is_accepting(), "{yes}");
+    let grammar = Grammar::from_glrm(sources[0]).expect("syntax showcase imports");
+    let mut module = glrmask::Module::new(&grammar);
+    module.bind("GRAMMAR_SLOT", Grammar::from_glrm("start a; nt a = 'X';").unwrap()).unwrap();
+    module.bind("TOKEN_SLOT", glrmask::TokenSet::new([33])).unwrap();
+    module.compile(&vocab).expect("compile entire syntax showcase");
+    for (snippet, yes, no) in [
+        ("start rule_diff; nt branches = ('a' | 'b') 'c' | 'd' | eps; nt rule_diff = branches - 'd';", "ac", "d"),
+        ("start sep_any; nt sep_any = ',' ~ (('p' 'q')*);", "pq,pq", "p,q"),
+        ("start sep_nonempty; nt sep_nonempty = ',' ~+ (('p' | 'q')+);", "p,q,p", ""),
+        ("start sep_twice; nt sep_nonempty = ',' ~+ (('p' | 'q')+); nt sep_twice = sep_nonempty{2};", "pq", ""),
+        ("start automaton; nt automaton = fa { start q0 accept q2 edge q0 -> q1: eps edge q1 -> q2: ('a' | 'b') 'c' };", "ac", "a"),
+    ] {
+        let c = Grammar::from_glrm(snippet).unwrap().compile(&vocab).unwrap();
+        let mut state = c.start();
+        assert!(state.commit_bytes(yes.as_bytes()) && state.is_accepting(), "{snippet}: {yes:?}");
+        let mut state = c.start();
+        assert!(!state.commit_bytes(no.as_bytes()) || !state.is_accepting(), "{snippet}: {no:?}");
     }
-    let mut state = filter.start();
-    assert!(!state.commit_bytes(b"and") || !state.is_accepting());
-    let mut module = glrmask::Module::new(&grammars[1]);
-    module.bind("ARGS", grammars[0].clone()).unwrap();
-    module.bind("END_TURN", glrmask::TokenSet::new([33])).unwrap();
-    let call = module.compile(&vocab).expect("compile composition");
-    let mut state = call.start();
-    assert!(state.commit_bytes(b"<call>orchid or fern</call>"));
-    assert!(!state.is_accepting());
-    assert!(state.commit_token(33) && state.is_accepting());
-    let shortest = grammars[2].compile(&vocab).expect("compile shortest match");
-    let mut state = shortest.start();
-    assert!(state.commit_bytes(b"xEND!") && state.is_accepting());
-    for no in [b"xENDyEND!".as_slice(), b"aENDbEND!".as_slice()] {
-        let mut state = shortest.start();
-        assert!(!state.commit_bytes(no) || !state.is_accepting());
+    let triple = Grammar::from_glrm(sources[1]).expect("triple quote syntax").compile(&vocab).expect("compile triple quote lexer");
+    for yes in [b"\"\"\"a\"\"\"".as_slice(), b"\"\"\"a\\\"\"\"b\"\"\"", b"\"\"\"a\nb\"\"\"", b"\"\"\"a\\\nb\"\"\""] {
+        let mut state = triple.start();
+        assert!(state.commit_bytes(yes) && state.is_accepting(), "{yes:?}");
     }
-    let frame = grammars[3].compile(&vocab).expect("compile finite automaton");
-    let mut state = frame.start();
-    assert!(state.commit_bytes(b"\x02hi\x03") && state.is_accepting());
-    let mut state = frame.start();
-    assert!(!state.commit_bytes(b"\x02\x03\x03") || !state.is_accepting());
+    let mut state = triple.start();
+    assert!(!state.commit_bytes(b"\"\"\"a\"\"\"b\"\"\"") || !state.is_accepting());
 }
 
 #[test]
