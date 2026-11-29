@@ -1,6 +1,6 @@
 //! Exact factorization of the existing necessary crossing-token observer.
 //! This is not an admission oracle and does not build a parser automaton.
-use crate::automata::lexer::observation::{ByteRows, ConfigActionCache, EpsilonImageScratch};
+use crate::automata::lexer::observation::{ByteRows, ConfigActionCache, EpsilonImageScratch, SliceInterner};
 use glrmask_lexer::__private::automata::lexer::tokenizer::SingletonEpsilonClosures;
 use glrmask_lexer::__private::automata::lexer::{Lexer, tokenizer::Tokenizer};
 use glrmask_lexer::__private::ds::bitset::BitSet;
@@ -12,13 +12,13 @@ use rustc_hash::FxHashMap;
 use super::boundary_token_support::{FollowMasks, FollowPolicy};
 use std::{collections::BTreeMap, sync::Arc, time::Instant};
 
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 struct Observation {
-    matched: Vec<u64>,
-    future: Vec<u64>,
+    matched: u32,
+    live: u32,
 }
 impl Observation {
-    fn from_states(tok: &Tokenizer, states: &[u32]) -> Self {
+    fn from_states(tok: &Tokenizer, states: &[u32], labels: &mut SliceInterner<u64>) -> Option<Self> {
         let words = (tok.num_terminals() as usize).div_ceil(64);
         let mut matched = vec![0u64; words];
         let mut future = vec![0u64; words];
@@ -33,16 +33,21 @@ impl Observation {
                 *a |= b;
             }
         }
-        Self { matched, future }
+        for (live,&m) in future.iter_mut().zip(&matched) { *live |= m; }
+        let intern = |labels: &mut SliceInterner<u64>, words: Vec<u64>| {
+            if let Some(id)=labels.find(&words) { return Some(id); }
+            if labels.len().checked_add(1)?.checked_mul(words.len())?>4_000_000 { return None; }
+            Some(labels.intern(words))
+        };
+        Some(Self { matched: intern(labels, matched)?, live: intern(labels, future)? })
     }
-    fn endpoint(&self, eligible: &[u64], foreign: &[u64], crossed: bool) -> bool {
-        self.matched
+    fn endpoint(&self, labels: &SliceInterner<u64>, eligible: &[u64], foreign: &[u64], crossed: bool) -> bool {
+        labels[self.live as usize]
             .iter()
-            .zip(&self.future)
             .zip(eligible)
             .zip(foreign)
-            .any(|(((&m, &f), &e), &outside)| {
-                ((m | f) & e & if crossed { u64::MAX } else { outside }) != 0
+            .any(|((&live, &e), &outside)| {
+                (live & e & if crossed { u64::MAX } else { outside }) != 0
             })
     }
 }
@@ -52,6 +57,7 @@ struct SegmentCache<'a> {
     closures: Arc<SingletonEpsilonClosures>,
     image: EpsilonImageScratch,
     action: ConfigActionCache,
+    labels: SliceInterner<u64>,
     observations: Vec<Observation>,
     edges: usize,
     work: usize,
@@ -67,6 +73,7 @@ impl<'a> SegmentCache<'a> {
             action: ConfigActionCache::new_sparse(0..=u8::MAX, |byte|
                 flat.map_or(byte as usize, |rows| rows.byte_to_column[byte as usize] as usize)),
             observations: Vec::new(),
+            labels: SliceInterner::default(),
             edges: 0,
             work: 0,
             retained_raw: 0,
@@ -83,14 +90,10 @@ impl<'a> SegmentCache<'a> {
             return None;
         }
         self.retained_raw = self.retained_raw.checked_add(states.len())?;
-        if self.retained_raw > 4_000_000
-            || self.action.configs().len().checked_add(2)?
-                .checked_mul((self.tok.num_terminals() as usize).div_ceil(64))?
-                .checked_mul(2)? > 4_000_000
-        {
+        if self.retained_raw > 4_000_000 {
             return None;
         }
-        self.observations.push(Observation::from_states(self.tok, &states));
+        self.observations.push(Observation::from_states(self.tok, &states, &mut self.labels)?);
         Some(self.action.intern_canonical(states).0)
     }
     fn start(&mut self, seeds: &[u32]) -> Option<u32> {
@@ -345,6 +348,7 @@ fn crossing_support_with_flat(
                     if eligible[lane] == 0 { continue; }
                     if endpoint && !accepted {
                         accepted |= obs.endpoint(
+                            &cache.labels,
                             &pool.rows[eligible[lane] as usize],
                             &foreign_bits,
                             lane == 1,
@@ -352,8 +356,8 @@ fn crossing_support_with_flat(
                     }
                     if retain {
                         let t = transfers.get(
-                            state,
-                            &obs.matched,
+                            obs.matched,
+                            &cache.labels[obs.matched as usize],
                             eligible[lane],
                             &follows,
                             &foreign,

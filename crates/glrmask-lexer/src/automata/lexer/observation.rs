@@ -369,51 +369,54 @@ impl ByteRows {
 }
 
 
-/// Exact interning of canonical state configurations. The hash index owns
-/// only candidate IDs; a configuration has one allocation, and collisions
-/// are resolved by equality of its complete state sequence.
+/// Exact interning of sequences. The hash index owns only candidate IDs;
+/// a row has one allocation, and collisions are resolved by full equality.
+/// Dense singleton indexing is optional and is used for raw state IDs.
 #[derive(Default)]
-pub struct ConfigInterner {
+pub struct SliceInterner<T> {
     ids_by_hash: rustc_hash::FxHashMap<u64, smallvec::SmallVec<[u32; 1]>>,
-    configs: Vec<Box<[u32]>>,
+    configs: Vec<Box<[T]>>,
     singleton_ids: Vec<u32>,
 }
 
-impl std::ops::Deref for ConfigInterner {
-    type Target = [Box<[u32]>];
+pub type ConfigInterner = SliceInterner<u32>;
+
+impl<T> std::ops::Deref for SliceInterner<T> {
+    type Target = [Box<[T]>];
     fn deref(&self) -> &Self::Target { &self.configs }
 }
 
-impl ConfigInterner {
+impl<T: Copy + Default + Eq + std::hash::Hash + TryInto<usize>> SliceInterner<T> {
     /// Dense singleton indexing is useful for scanners seeded at every raw
     /// state; sparse powerset consumers keep the ordinary hash-only layout.
     pub fn with_singletons(state_count: usize) -> Self {
         Self { singleton_ids: vec![u32::MAX; state_count], ..Self::default() }
     }
 
-    fn intern_singleton(&mut self, state: u32) -> Option<u32> {
-        let existing = *self.singleton_ids.get(state as usize)?;
+    fn intern_singleton(&mut self, state: T) -> Option<u32> {
+        let index = state.try_into().ok()?;
+        let existing = *self.singleton_ids.get(index)?;
         if existing != u32::MAX { return Some(existing); }
         let id = u32::try_from(self.configs.len()).expect("configuration ID overflow");
         assert_ne!(id, u32::MAX, "configuration ID exhausted");
         self.configs.push(Box::new([state]));
-        self.singleton_ids[state as usize] = id;
+        self.singleton_ids[index] = id;
         Some(id)
     }
 
-    fn hash(states: &[u32]) -> u64 {
-        use std::hash::{Hash, Hasher};
+    fn hash(states: &[T]) -> u64 {
+        use std::hash::Hasher;
         let mut hasher = rustc_hash::FxHasher::default();
-        states.hash(&mut hasher);
+        std::hash::Hash::hash(states, &mut hasher);
         hasher.finish()
     }
 
-    fn lookup(&self, hash: u64, states: &[u32]) -> Option<u32> {
+    fn lookup(&self, hash: u64, states: &[T]) -> Option<u32> {
         self.ids_by_hash.get(&hash)?.iter().copied()
             .find(|&id| self.configs[id as usize].as_ref() == states)
     }
 
-    fn insert(&mut self, hash: u64, states: Box<[u32]>) -> u32 {
+    fn insert(&mut self, hash: u64, states: Box<[T]>) -> u32 {
         let id = u32::try_from(self.configs.len()).expect("configuration ID overflow");
         assert_ne!(id, u32::MAX, "configuration ID exhausted");
         self.configs.push(states);
@@ -424,16 +427,16 @@ impl ConfigInterner {
     /// Query the canonical state-set identity without publishing a row.
     /// Bounded observers can admit a new configuration only after their
     /// independent state and memory budgets have been checked.
-    pub fn find(&self, states: &[u32]) -> Option<u32> {
+    pub fn find(&self, states: &[T]) -> Option<u32> {
         if let [state] = states {
-            if let Some(&id) = self.singleton_ids.get(*state as usize) {
+            if let Some(&id) = (*state).try_into().ok().and_then(|index|self.singleton_ids.get(index)) {
                 return (id != u32::MAX).then_some(id);
             }
         }
         self.lookup(Self::hash(states), states)
     }
 
-    pub fn intern(&mut self, states: Vec<u32>) -> u32 {
+    pub fn intern(&mut self, states: Vec<T>) -> u32 {
         if let [state] = states.as_slice() {
             if let Some(id) = self.intern_singleton(*state) { return id; }
         }
@@ -442,7 +445,7 @@ impl ConfigInterner {
         self.insert(hash, states.into_boxed_slice())
     }
 
-    pub fn intern_slice(&mut self, states: &[u32]) -> u32 {
+    pub fn intern_slice(&mut self, states: &[T]) -> u32 {
         if let [state] = states {
             if let Some(id) = self.intern_singleton(*state) { return id; }
         }
@@ -451,7 +454,7 @@ impl ConfigInterner {
         self.insert(hash, states.into())
     }
 
-    pub fn into_configs(self) -> Vec<Box<[u32]>> { self.configs }
+    pub fn into_configs(self) -> Vec<Box<[T]>> { self.configs }
 }
 
 /// A lazy exact configuration action. The caller supplies the byte domain
@@ -877,6 +880,18 @@ mod config_action_tests {
         }
     }
 
+
+    #[test]
+    fn mask_rows_preserve_full_width_and_order() {
+        let mut rows=SliceInterner::<u64>::default();
+        let a=rows.intern(vec![1u64<<63,0]);
+        let b=rows.intern_slice(&[0,1u64<<63]);
+        let c=rows.intern(vec![1u64<<63]);
+        assert_ne!(a,b);assert_ne!(a,c);assert_ne!(b,c);
+        assert_eq!(rows.find(&[1u64<<63,0]),Some(a));
+        assert_eq!(rows.intern_slice(&[0,1u64<<63]),b);
+        assert_eq!(rows.len(),3);
+    }
 
     #[test]
     fn memo_rows_share_only_proven_observed_columns() {

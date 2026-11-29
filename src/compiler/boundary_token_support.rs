@@ -9,7 +9,7 @@
 //! a proof that the token cannot occur in the boundary terminal language.
 //! This is a support filter, NEVER an admission oracle.
 
-use crate::automata::lexer::observation::ByteRows;
+use crate::automata::lexer::observation::{ByteRows,SliceInterner};
 use crate::automata::lexer::tokenizer::{Lexer, Tokenizer};
 use crate::compiler::stages::id_map_and_terminal_dwa::scope::{
     BoundaryOwnership, ImmediateComponentId,
@@ -123,8 +123,7 @@ pub(crate) fn crossing_token_support(
 /// can be joined by union: tests for the next terminal distribute over that
 /// union, and its subsequent follow set depends only on the emitted terminal.
 pub(super) struct FollowMasks {
-    pub(super) rows: Vec<Vec<u64>>,
-    ids: FxHashMap<Vec<u64>, u32>,
+    pub(super) rows: SliceInterner<u64>,
     joins: FxHashMap<(u32,u32),u32>,
     max_words: usize,
 }
@@ -134,21 +133,22 @@ impl FollowMasks {
         let words=terminals.div_ceil(64);
         let mut all=vec![u64::MAX;words];
         if !terminals.is_multiple_of(64) { *all.last_mut().unwrap()=(1u64<<(terminals%64))-1; }
-        let rows=vec![vec![0;words],all];
-        let ids=rows.iter().cloned().enumerate().map(|(i,row)|(row,i as u32)).collect();
-        Self { rows,ids,joins:FxHashMap::default(),max_words }
+        let mut rows=SliceInterner::default();
+        assert_eq!(rows.intern(vec![0;words]),0);
+        assert_eq!(rows.intern(all),1);
+        Self { rows,joins:FxHashMap::default(),max_words }
     }
     fn intern(&mut self,bits:Vec<u64>)->Option<u32> {
-        if let Some(&id)=self.ids.get(&bits){return Some(id);}
+        if let Some(id)=self.rows.find(&bits){return Some(id);}
         if self.rows.len()>=8192 || self.rows.len().checked_add(1)?.checked_mul(bits.len())? > self.max_words {return None;}
-        let id=self.rows.len() as u32;self.rows.push(bits.clone());self.ids.insert(bits,id);Some(id)
+        Some(self.rows.intern(bits))
     }
     pub(super) fn join(&mut self,a:u32,b:u32)->Option<u32> {
         if a==b || b==0 || a==1{return Some(a);}
         if a==0 || b==1{return Some(b);}
         let key=if a<b{(a,b)}else{(b,a)};
         if let Some(&id)=self.joins.get(&key){return Some(id);}
-        let bits=self.rows[a as usize].iter().zip(&self.rows[b as usize]).map(|(a,b)|a|b).collect();
+        let bits=self.rows[a as usize].iter().zip(self.rows[b as usize].iter()).map(|(a,b)|a|b).collect();
         let id=self.intern(bits)?;
         if self.joins.len()<262_144{self.joins.insert(key,id);}
         Some(id)
@@ -187,7 +187,7 @@ impl FollowPolicy {
         }
         let mut follows = Vec::with_capacity(terminals);
         for t in 0..terminals as u32 {
-            let mut bits = masks.rows[1].clone();
+            let mut bits = masks.rows[1].to_vec();
             if !is_transparent(t) {
                 if let Some(blocked) = disallowed.get(&t) {
                     for (word, blocked) in bits.iter_mut().zip(blocked.words()) { *word &= !*blocked; }
