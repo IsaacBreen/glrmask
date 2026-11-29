@@ -25,11 +25,13 @@ use crate::automata::weighted_u32::minimize_acyclic::minimize_acyclic_owned;
 use crate::automata::weighted_u32::terminal_automaton::TerminalAutomaton;
 use crate::compiler::constraint_compose::{
     CompiledSubgrammarInput, PublishedStaticBoundaryShard, BoundaryShardMetadata,
-    accepted_original_tokens, build_segmented_parser_links, compose_profile_enabled,
+    build_segmented_parser_links, compose_profile_enabled,
     leaf_ignores_are_globally_erasable,
     merged_leaf_ignore_terminals, merged_leaf_terminal_display_names,
     merged_retained_terminal_exprs, merged_terminal_display_names,
 };
+#[cfg(test)]
+use crate::compiler::constraint_compose::accepted_original_tokens;
 use crate::compiler::glr::analysis::AnalyzedGrammar;
 use crate::compiler::glr::parser::{
     DisjointComponentActionProvider, ParserComponentTableSource, ScopedParserSymbol,
@@ -691,15 +693,11 @@ pub(crate) fn boundary_accepted_tokens(dwa: &DWA, id_map: &InternalIdMap) -> BTr
     terminal_accepted_original_tokens(dwa, id_map)
 }
 
-// Terminal-only selection: parser support calculations retain their original
-// implementation. The candidate reads this graph without changing it.
+// Terminal and parser summaries share the same exact graph recurrence.
+// The terminal caller may defer fan-in unions within the memory budget.
 fn terminal_accepted_original_tokens(dwa: &DWA, id_map: &InternalIdMap) -> BTreeSet<u32> {
-    if crate::compiler::boundary_env::enabled("GLRMASK_BOUNDARY_BATCHED_TOKEN_SUPPORT")
-        && let Some(tokens) = super::boundary_terminal_summary::accepted_tokens(dwa, id_map)
-    {
-        return tokens;
-    }
-    accepted_original_tokens(dwa, id_map)
+    super::boundary_terminal_summary::accepted_tokens(dwa, id_map,
+        crate::compiler::boundary_env::enabled("GLRMASK_BOUNDARY_BATCHED_TOKEN_SUPPORT"))
 }
 
 /// Distinct terminal labels emitted by a terminal DWA (template selection).

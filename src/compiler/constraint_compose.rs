@@ -47,10 +47,7 @@ use crate::compiler::glr::table::{
     ControlEliminationReport,
 };
 use crate::ds::bitset::BitSet;
-use crate::ds::weight::{
-    ScopedWeightOpCache,
-    Weight,
-};
+use crate::ds::weight::Weight;
 use crate::runtime::{
     Constraint, SpecialTokenTerminal,
 };
@@ -1669,85 +1666,16 @@ fn compose_constraints_owned_parent_impl(
 /// Exact union of the correlated weights of all accepting paths.
 /// This is the ordinary accepted-token summary before projecting away TSIDs.
 pub(crate) fn accepted_weight_support(dwa: &DWA) -> Weight {
-    assert!(dwa.is_acyclic(), "accepted-token summary expects acyclic DWA");
-    let n = dwa.num_states() as usize;
-    let mut indegree = vec![0usize; n];
-    for state in dwa.states() {
-        for &(target, _) in state.transitions.values() {
-            indegree[target as usize] += 1;
-        }
-    }
-    let mut queue = VecDeque::new();
-    for (state, &degree) in indegree.iter().enumerate() {
-        if degree == 0 {
-            queue.push_back(state as u32);
-        }
-    }
-    let mut topo = Vec::with_capacity(n);
-    while let Some(source) = queue.pop_front() {
-        topo.push(source);
-        for &(target, _) in dwa.states()[source as usize].transitions.values() {
-            indegree[target as usize] -= 1;
-            if indegree[target as usize] == 0 {
-                queue.push_back(target);
-            }
-        }
-    }
-    assert_eq!(topo.len(), n);
-
-    let mut reach = vec![Weight::empty(); n];
-    reach[dwa.start_state() as usize] = Weight::all();
-    let mut accepted = Weight::empty();
-    let mut ops = ScopedWeightOpCache::default();
-    for source in topo {
-        let source_support = reach[source as usize].clone();
-        if source_support.is_empty() {
-            continue;
-        }
-        let state = &dwa.states()[source as usize];
-        if let Some(final_weight) = state.final_weight.as_ref() {
-            let support = ops.intersection(&source_support, final_weight);
-            accepted = ops.union(&accepted, &support);
-        }
-        for &(target, ref edge_weight) in state.transitions.values() {
-            let support = ops.intersection(&source_support, edge_weight);
-            if support.is_empty() {
-                continue;
-            }
-            reach[target as usize] = ops.union(&reach[target as usize], &support);
-        }
-    }
-
-    accepted
+    super::boundary_terminal_summary::accepted_weight(dwa, false)
+        .expect("accepted-token summary expects acyclic DWA")
 }
 
+#[cfg(test)]
 pub(crate) fn accepted_original_tokens(
     dwa: &DWA,
     id_map: &InternalIdMap,
 ) -> BTreeSet<u32> {
-    let profile = crate::env::var_os("GLRMASK_PROFILE_COMPOSE").is_some();
-    let started = profile.then(Instant::now);
-    let accepted = accepted_weight_support(dwa);
-    let support_ms = started.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0);
-    let mut originals = BTreeSet::new();
-    for (_, internal_tokens) in accepted.raw_range_values() {
-        for range in internal_tokens.ranges() {
-            for internal_token in range {
-                if let Some(ids) = id_map
-                    .vocab_tokens
-                    .internal_to_originals
-                    .get(internal_token as usize)
-                {
-                    originals.extend(ids.iter().copied());
-                }
-            }
-        }
-    }
-    if let Some(started) = started {
-        eprintln!("[glrmask/profile][accepted_token_support] states={} edges={} tokens={} support_ms={support_ms:.3} total_ms={:.3}",
-            dwa.num_states(), dwa.num_transitions(), originals.len(), started.elapsed().as_secs_f64() * 1000.0);
-    }
-    originals
+    super::boundary_terminal_summary::accepted_tokens(dwa, id_map, false)
 }
 
 /// Load a `vocab_dump.bin` cache file (test/bench helper).

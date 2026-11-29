@@ -1,4 +1,4 @@
-//! Read-only exact support aggregation for boundary terminal automata.
+//! Read-only exact support aggregation for acyclic weighted automata.
 //!
 //! At each vertex, union incoming path weights only after all predecessors
 //! have been visited. Distributivity of intersection over union gives exactly
@@ -7,72 +7,97 @@
 use crate::automata::weighted_u32::dwa::DWA;
 use crate::compiler::stages::equiv_types::InternalIdMap;
 use crate::ds::weight::{ScopedWeightOpCache, Weight};
+use smallvec::SmallVec;
 use std::{collections::{BTreeSet, VecDeque}, time::Instant};
 
-pub(super) fn accepted_weight(dwa: &DWA) -> Option<Weight> {
+// The accumulator layout is a resource policy, not a second graph
+// algorithm. Keep only one weight per pending vertex on large graphs;
+// bounded graphs can defer fan-in unions until the vertex is visited.
+enum Pending {
+    Batched(Vec<SmallVec<[Weight; 1]>>),
+    Eager(Vec<Weight>),
+}
+impl Pending {
+    fn add(&mut self, q: usize, weight: Weight, ops: &mut ScopedWeightOpCache) {
+        if weight.is_empty() { return; }
+        match self {
+            Self::Batched(rows) => rows[q].push(weight),
+            Self::Eager(rows) => rows[q] = ops.union(&rows[q], &weight),
+        }
+    }
+    fn take(&mut self, q: usize, ops: &mut ScopedWeightOpCache) -> Weight {
+        match self {
+            Self::Batched(rows) => ops.union_all(std::mem::take(&mut rows[q]).iter()),
+            Self::Eager(rows) => std::mem::replace(&mut rows[q], Weight::empty()),
+        }
+    }
+}
+
+pub(super) fn accepted_weight(dwa: &DWA, prefer_batch: bool) -> Option<Weight> {
     const MAX_STATES: usize = 100_000;
     const MAX_EDGES: usize = 1_000_000;
     let n = dwa.states().len();
-    if n == 0 || n > MAX_STATES || dwa.start_state() as usize >= n { return None; }
+    if n == 0 || dwa.start_state() as usize >= n { return None; }
     let mut degree = vec![0usize; n];
     let mut edges = 0usize;
     for state in dwa.states() {
         edges = edges.checked_add(state.transitions.len())?;
-        if edges > MAX_EDGES { return None; }
         for &(target, _) in state.transitions.values() {
             *degree.get_mut(target as usize)? += 1;
         }
     }
     let mut queue: VecDeque<_> = degree.iter().enumerate()
         .filter_map(|(i, &d)| (d == 0).then_some(i)).collect();
-    let mut order = Vec::with_capacity(n);
-    while let Some(q) = queue.pop_front() {
-        order.push(q);
-        for &(target, _) in dwa.states()[q].transitions.values() {
-            degree[target as usize] -= 1;
-            if degree[target as usize] == 0 { queue.push_back(target as usize); }
-        }
-    }
-    // Do not partially summarize a cyclic/malformed input. The original
-    // implementation remains responsible for unsupported cases.
-    if order.len() != n { return None; }
-    let mut incoming = vec![Vec::<Weight>::new(); n];
-    incoming[dwa.start_state() as usize].push(Weight::all());
-    let mut accepting = Vec::<Weight>::new();
+    // Index n is the union of all accepting path coefficients, not a
+    // graph vertex. It uses the same accumulator as a regular fan-in.
+    let mut incoming = if prefer_batch && n <= MAX_STATES && edges <= MAX_EDGES {
+        Pending::Batched(vec![SmallVec::new(); n+1])
+    } else {
+        Pending::Eager(vec![Weight::empty(); n+1])
+    };
     let mut ops = ScopedWeightOpCache::default();
-    for q in order {
-        let current = ops.union_all(incoming[q].iter());
-        incoming[q].clear();
-        if current.is_empty() { continue; }
+    incoming.add(dwa.start_state() as usize, Weight::all(), &mut ops);
+    let mut visited = 0;
+    while let Some(q) = queue.pop_front() {
+        visited += 1;
+        let current = incoming.take(q, &mut ops);
         let state = &dwa.states()[q];
-        if let Some(weight) = &state.final_weight {
+        if !current.is_empty() && let Some(weight) = &state.final_weight {
             let support = ops.intersection(&current, weight);
-            if !support.is_empty() { accepting.push(support); }
+            incoming.add(n, support, &mut ops);
         }
         for &(target, ref weight) in state.transitions.values() {
-            let support = ops.intersection(&current, weight);
-            if !support.is_empty() { incoming[target as usize].push(support); }
+            let target = target as usize;
+            if !current.is_empty() {
+                let support = ops.intersection(&current, weight);
+                incoming.add(target, support, &mut ops);
+            }
+            degree[target] -= 1;
+            if degree[target] == 0 { queue.push_back(target); }
         }
     }
-    Some(ops.union_all(accepting.iter()))
+    // No partial result may escape for a cyclic graph.
+    if visited != n { return None; }
+    Some(incoming.take(n, &mut ops))
 }
 
-pub(super) fn accepted_tokens(dwa: &DWA, id_map: &InternalIdMap) -> Option<BTreeSet<u32>> {
+pub(super) fn accepted_tokens(dwa: &DWA, id_map: &InternalIdMap, prefer_batch: bool) -> BTreeSet<u32> {
     let profile = crate::env::var_os("GLRMASK_PROFILE_COMPOSE").is_some();
     let started = profile.then(Instant::now);
-    let accepted = accepted_weight(dwa)?;
+    let accepted = accepted_weight(dwa, prefer_batch).expect("accepted-token summary expects acyclic DWA");
     let support_ms = started.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0);
-    if crate::env::var_os("GLRMASK_VALIDATE_BOUNDARY_BATCHED_TOKEN_SUPPORT").is_some() {
+    if prefer_batch && crate::env::var_os("GLRMASK_VALIDATE_BOUNDARY_BATCHED_TOKEN_SUPPORT").is_some() {
         let reference = super::constraint_compose::accepted_weight_support(dwa);
         assert_eq!(accepted, reference, "batched terminal summary changed correlated TSID/token support");
         eprintln!("[glrmask/validate][boundary_batched_token_support] exact_full_weight=true states={}", dwa.num_states());
     }
     let originals=project_accepted_tokens(&accepted,id_map);
     if let Some(t) = started {
-        eprintln!("[glrmask/profile][boundary_batched_token_support] states={} edges={} tokens={} support_ms={support_ms:.3} total_ms={:.3}",
+        let stage = if prefer_batch {"boundary_batched_token_support"} else {"accepted_token_support"};
+        eprintln!("[glrmask/profile][{stage}] states={} edges={} tokens={} support_ms={support_ms:.3} total_ms={:.3}",
             dwa.num_states(), dwa.num_transitions(), originals.len(), t.elapsed().as_secs_f64()*1000.0);
     }
-    Some(originals)
+    originals
 }
 
 /// Project only AFTER correlated support has been proved by its producer.
@@ -100,6 +125,19 @@ mod tests {
     fn finite(tsid: u32, token: u32) -> Weight {
         Weight::from_per_tsid_shared([(tsid, shared_rangeset(RangeSetBlaze::from_iter([token])))])
     }
+    // Independent literal path enumeration, with no topological joins.
+    fn reference(dwa: &DWA, q: usize, prefix: &Weight) -> Weight {
+        let state = &dwa.states()[q];
+        let mut out = state.final_weight.as_ref().map_or_else(Weight::empty,
+            |w| prefix.intersection(w));
+        for &(target, ref edge) in state.transitions.values() {
+            let next = prefix.intersection(edge);
+            if !next.is_empty() {
+                out = out.union(&reference(dwa, target as usize, &next));
+            }
+        }
+        out
+    }
     #[test]
     fn correlated_coordinates_must_survive_intersection() {
         let mut rows = vec![DWAState::default(); 3];
@@ -107,8 +145,8 @@ mod tests {
         rows[1].transitions.insert(8, (2, finite(1, 5)));
         rows[2].final_weight = Some(Weight::all());
         let graph = DWA::from_parts(rows, 0);
-        assert_eq!(accepted_weight(&graph), Some(Weight::empty()));
-        assert_eq!(accepted_weight(&graph), Some(super::super::constraint_compose::accepted_weight_support(&graph)));
+        assert_eq!(accepted_weight(&graph, true), Some(Weight::empty()));
+        assert_eq!(accepted_weight(&graph, false), Some(Weight::empty()));
     }
     #[test]
     fn generated_dags_match_full_reference_support_and_do_not_mutate_graph() {
@@ -130,8 +168,9 @@ mod tests {
             let start=random(&mut seed)as usize%n;
             let graph=DWA::from_parts(rows,start as u32);
             let before=bincode::serialize(&graph).unwrap();
-            let reference=super::super::constraint_compose::accepted_weight_support(&graph);
-            assert_eq!(accepted_weight(&graph),Some(reference),"case {case}");
+            let expected=reference(&graph,start,&Weight::all());
+            assert_eq!(accepted_weight(&graph,true),Some(expected.clone()),"case {case}");
+            assert_eq!(accepted_weight(&graph,false),Some(expected),"case {case}");
             assert_eq!(bincode::serialize(&graph).unwrap(),before,"mutated case {case}");
         }
     }
@@ -140,8 +179,8 @@ mod tests {
         let mut rows=vec![DWAState::default();2];
         rows[0].transitions.insert(1,(1,Weight::all()));
         rows[1].transitions.insert(2,(0,Weight::all()));
-        assert!(accepted_weight(&DWA::from_parts(rows,0)).is_none());
-        assert!(accepted_weight(&DWA::from_parts(Vec::new(),0)).is_none());
-        assert!(accepted_weight(&DWA::from_parts(vec![DWAState::default()],1)).is_none());
+        assert!(accepted_weight(&DWA::from_parts(rows,0),true).is_none());
+        assert!(accepted_weight(&DWA::from_parts(Vec::new(),0),true).is_none());
+        assert!(accepted_weight(&DWA::from_parts(vec![DWAState::default()],1),true).is_none());
     }
 }
