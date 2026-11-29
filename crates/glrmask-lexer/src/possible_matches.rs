@@ -75,8 +75,12 @@ impl<'a> PossibleMatchesComputer<'a> {
     /// source tokenizer, never merely a shape-compatible induced coordinate.
     /// PM-only sparse callers retain their allocation-free scalar/state-set
     /// path; a trie builder enables this shared lazy action when needed.
-    pub fn state_action(&mut self, tokenizer: &Tokenizer) -> &mut LexicalStateAction<'a> {
+    pub fn assert_source(&self, tokenizer: &Tokenizer) {
         assert!(std::ptr::eq(self.tokenizer, tokenizer), "lexical action source mismatch");
+    }
+
+    pub fn state_action(&mut self, tokenizer: &Tokenizer) -> &mut LexicalStateAction<'a> {
+        self.assert_source(tokenizer);
         let source = self.tokenizer;
         self.state_action.get_or_insert_with(|| Box::new(LexicalStateAction::new(source)))
     }
@@ -96,7 +100,7 @@ impl<'a> PossibleMatchesComputer<'a> {
     #[inline]
     fn advance(&mut self, states: &[u32], byte: u8) -> TokenizerStateSet {
         if states.len() == 1 && self.scalar_deterministic_scan {
-            match self.fast_step(states[0], byte) {
+            match self.scalar_step(states[0], byte) {
                 Some(next) => SmallVec::from_buf([next]),
                 None => TokenizerStateSet::new(),
             }
@@ -156,7 +160,7 @@ impl<'a> PossibleMatchesComputer<'a> {
     }
 
     #[inline]
-    fn fast_step(&mut self, state: u32, byte: u8) -> Option<u32> {
+    pub fn scalar_step(&mut self, state: u32, byte: u8) -> Option<u32> {
         let state_idx = state as usize;
         if self.flat_transitions[state_idx].is_none() {
             self.flat_transitions[state_idx] = Some(self.tokenizer.transition_row(state));

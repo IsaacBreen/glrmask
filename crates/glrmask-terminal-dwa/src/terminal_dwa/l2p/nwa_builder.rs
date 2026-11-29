@@ -500,7 +500,6 @@ struct TerminalNwaBuilder<'tok, 'pm, 'nwa, S: EventSink = NWA> {
     compact_buffer: Option<native_compact_buffer::CompactBuffer<S::Coefficient>>,
     epsilon_buffer: FxHashMap<(u32, u32), S::Coefficient>,
     pub profile: TerminalDwaBuildProfile,
-    flat_transitions: Vec<Option<Box<[u32; 256]>>>,
     nfa_scan_cache: Option<NfaTrieScanCache<'tok>>,
     shared_flat_transitions: Option<&'tok ByteRows>,
     self_loop_subtree_skip_enabled: bool,
@@ -565,6 +564,7 @@ impl<'tok, 'pm, 'nwa, S: EventSink> TerminalNwaBuilder<'tok, 'pm, 'nwa, S> {
         num_tokenizer_states: usize,
         shared_flat_transitions: Option<&'tok ByteRows>,
     ) -> Self {
+        possible_matches.assert_source(tokenizer);
         let has_epsilon_transitions = tokenizer.has_epsilon_transitions();
         let scalar_deterministic_dispatch = tokenizer.has_scalar_deterministic_dispatch();
         let nfa_scan_cache = has_epsilon_transitions
@@ -599,7 +599,6 @@ impl<'tok, 'pm, 'nwa, S: EventSink> TerminalNwaBuilder<'tok, 'pm, 'nwa, S> {
             compact_buffer:(S::NATIVE && crate::terminal_dwa::env_policy::enabled("GLRMASK_BOUNDARY_NATIVE_COMPACT_EVENT_BUFFER")).then(native_compact_buffer::CompactBuffer::default),
             epsilon_buffer: FxHashMap::default(),
             profile: TerminalDwaBuildProfile::default(),
-            flat_transitions: vec![None; num_tokenizer_states],
             nfa_scan_cache,
             shared_flat_transitions: shared_flat_transitions
                 .filter(|transitions| transitions.num_states() == num_tokenizer_states),
@@ -649,20 +648,9 @@ impl<'tok, 'pm, 'nwa, S: EventSink> TerminalNwaBuilder<'tok, 'pm, 'nwa, S> {
             if next == u32::MAX { return None; }
             return self.borrowed_map.map_or(Some(next), |map| map.logical(next));
         }
-        let state_idx = state as usize;
-        if self.flat_transitions[state_idx].is_none() {
-            let mut row = self.tokenizer.transition_row(self.original_state(state));
-            if let Some(map) = self.borrowed_map {
-                for target in row.iter_mut() {
-                    if *target != u32::MAX {
-                        *target = map.logical(*target).unwrap_or(u32::MAX);
-                    }
-                }
-            }
-            self.flat_transitions[state_idx] = Some(row);
-        }
-        let next = self.flat_transitions[state_idx].as_ref().unwrap()[byte as usize];
-        (next != u32::MAX).then_some(next)
+        let raw = self.original_state(state);
+        let target = self.possible_matches.scalar_step(raw, byte)?;
+        self.borrowed_map.map_or(Some(target), |map| map.logical(target))
     }
 
     /// The deterministic segment observation is independent of the terminal
