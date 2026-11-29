@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize, Serializer};
 use smallvec::SmallVec;
 
 use super::dfa::DFA;
-use super::observation::ExactHashIndex;
+use super::observation::{ByteRows, ExactHashIndex};
 use super::runtime_unit_repeat::{
     VirtualZeroMinUnitRepeatMaskProjection, VirtualZeroMinUnitRepeatRuntime,
 };
@@ -95,180 +95,19 @@ pub struct VirtualTokenizerRuntimeMetadata {
 /// total tokenizer-state count.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TerminalProjectedQuotient {
-    dfa: DFA,
+    /// Bit 0: accepting, bit 1: has a nonempty accepting continuation.
+    observations: Box<[u8]>,
     full_states: Box<[u32]>,
     projected_states: Box<[u32]>,
-    /// Exact global byte-equivalence alphabet for `dfa`. Two bytes share a
-    /// class iff their transition target is identical from every projected
-    /// state (including both transitions being dead).
-    byte_to_class: Box<[u8]>,
-    class_representatives: Box<[u8]>,
-    /// Dense projected-state × byte-class targets. `u32::MAX` is dead.
-    class_targets: Box<[u32]>,
+    transitions: ByteRows,
 }
 
 impl TerminalProjectedQuotient {
-    #[inline]
-    fn projected_state_live(dfa: &DFA, state: u32) -> bool {
-        dfa.finalizers(state).contains(0) || dfa.possible_future_group_ids(state).contains(0)
-    }
+    const ACCEPTING: u8 = 1;
+    const FUTURE: u8 = 2;
 
-    #[inline]
-    fn projected_step(dfa: &DFA, state: u32, byte: u8) -> Option<u32> {
-        dfa.step(state, byte)
-            .filter(|&target| Self::projected_state_live(dfa, target))
-    }
-
-    fn canonicalize_byte_class_map(classes: &[u8; 256]) -> ([u8; 256], Vec<u8>) {
-        let mut remap = [u16::MAX; 256];
-        let mut canonical = [0u8; 256];
-        let mut representatives = Vec::<u8>::new();
-        for byte in 0u16..=255 {
-            let byte = byte as u8;
-            let old = classes[byte as usize] as usize;
-            let new = if remap[old] == u16::MAX {
-                let new = representatives.len() as u16;
-                remap[old] = new;
-                representatives.push(byte);
-                new
-            } else {
-                remap[old]
-            };
-            canonical[byte as usize] = new as u8;
-        }
-        (canonical, representatives)
-    }
-
-    fn class_targets_for(
-        dfa: &DFA,
-        representatives: &[u8],
-    ) -> Box<[u32]> {
-        let mut targets = Vec::with_capacity(dfa.num_states().saturating_mul(representatives.len()));
-        for state in 0..dfa.num_states() as u32 {
-            for &representative in representatives {
-                targets.push(Self::projected_step(dfa, state, representative).unwrap_or(u32::MAX));
-            }
-        }
-        targets.into_boxed_slice()
-    }
-
-    fn exact_byte_classes_from_base(
-        dfa: &DFA,
-        base_byte_to_class: &[u8; 256],
-    ) -> (Box<[u8]>, Box<[u8]>, Box<[u32]>) {
-        let base_count = base_byte_to_class
-            .iter()
-            .copied()
-            .max()
-            .map_or(0usize, |class| class as usize + 1);
-        if base_count == 0 {
-            return Self::exact_byte_classes(dfa);
-        }
-        let mut base_representatives = vec![u8::MAX; base_count];
-        for byte in 0u16..=255 {
-            let byte = byte as u8;
-            let base = base_byte_to_class[byte as usize] as usize;
-            if base_representatives[base] == u8::MAX {
-                base_representatives[base] = byte;
-            }
-        }
-
-        let mut symbol_classes = vec![0u8; base_count];
-        let mut keyed = Vec::<(u64, usize)>::with_capacity(base_count);
-        let mut refined = vec![0u8; base_count];
-        for state in 0..dfa.num_states() as u32 {
-            keyed.clear();
-            for (symbol, &representative) in base_representatives.iter().enumerate() {
-                let target_code =
-                    Self::projected_step(dfa, state, representative).unwrap_or(u32::MAX) as u64
-                        + 1;
-                let key = ((symbol_classes[symbol] as u64) << 33) | target_code;
-                keyed.push((key, symbol));
-            }
-            keyed.sort_unstable_by_key(|&(key, _)| key);
-            let mut previous = None::<u64>;
-            let mut next_class = 0usize;
-            for &(key, symbol) in &keyed {
-                if previous != Some(key) {
-                    previous = Some(key);
-                    next_class += 1;
-                }
-                refined[symbol] = (next_class - 1) as u8;
-            }
-            std::mem::swap(&mut symbol_classes, &mut refined);
-        }
-
-        let mut byte_classes = [0u8; 256];
-        for byte in 0u16..=255 {
-            let byte = byte as u8;
-            byte_classes[byte as usize] =
-                symbol_classes[base_byte_to_class[byte as usize] as usize];
-        }
-        let (byte_classes, representatives) = Self::canonicalize_byte_class_map(&byte_classes);
-        let class_targets = Self::class_targets_for(dfa, &representatives);
-        (
-            byte_classes.to_vec().into_boxed_slice(),
-            representatives.into_boxed_slice(),
-            class_targets,
-        )
-    }
-
-    fn exact_byte_classes(dfa: &DFA) -> (Box<[u8]>, Box<[u8]>, Box<[u32]>) {
-        // Refine the byte partition incrementally by DFA row instead of
-        // constructing one long state-target signature Vec for every byte.
-        // `classes[a] == classes[b]` after row N iff bytes a and b have had the
-        // same target from every state through N, so the final partition is the
-        // exact global byte-equivalence relation.
-        let mut classes = [0u8; 256];
-        let mut class_count = 1usize;
-        let mut targets = [u32::MAX; 256];
-        let state_count = dfa.num_states();
-        let target_stride = state_count + 1;
-        let mut marks = vec![0u32; 256 * target_stride];
-        let mut assigned = vec![0u8; 256 * target_stride];
-        let mut generation = 0u32;
-        let mut refined = [0u8; 256];
-
-        for state in 0..state_count as u32 {
-            if class_count == 256 {
-                break;
-            }
-            generation = generation.wrapping_add(1);
-            targets.fill(u32::MAX);
-            for (byte, target) in dfa.transitions(state) {
-                if Self::projected_state_live(dfa, target) {
-                    targets[byte as usize] = target;
-                }
-            }
-            let mut next_class = 0usize;
-            for byte in 0u16..=255 {
-                let byte = byte as u8;
-                let old_class = classes[byte as usize] as usize;
-                let target = targets[byte as usize];
-                let target_index = if target == u32::MAX {
-                    state_count
-                } else {
-                    target as usize
-                };
-                let key = old_class * target_stride + target_index;
-                if marks[key] != generation {
-                    marks[key] = generation;
-                    assigned[key] = next_class as u8;
-                    next_class += 1;
-                }
-                refined[byte as usize] = assigned[key];
-            }
-            classes = refined;
-            class_count = next_class;
-        }
-
-        let (classes, class_representatives) = Self::canonicalize_byte_class_map(&classes);
-        let class_targets = Self::class_targets_for(dfa, &class_representatives);
-        (
-            classes.to_vec().into_boxed_slice(),
-            class_representatives.into_boxed_slice(),
-            class_targets,
-        )
+    fn observation(accepting: bool, future: bool) -> u8 {
+        u8::from(accepting) * Self::ACCEPTING | u8::from(future) * Self::FUTURE
     }
 
     fn from_source_terminal_subautomaton(
@@ -288,174 +127,68 @@ impl TerminalProjectedQuotient {
         for (projected, &full) in full_states.iter().enumerate() {
             full_to_projected[full as usize] = projected as u32;
         }
-
-        // Exact byte equivalence over the terminal-live subgraph, refined row
-        // by row without materializing a second transition-bearing DFA.
-        let mut classes = [0u8; 256];
-        let mut class_count = 1usize;
-        let mut targets = [u32::MAX; 256];
-        let state_count_for_classes = full_states.len();
-        let target_stride = state_count_for_classes + 1;
-        let mut marks = vec![0u32; 256 * target_stride];
-        let mut assigned = vec![0u8; 256 * target_stride];
-        let mut generation = 0u32;
-        let mut refined = [0u8; 256];
-        for &full_state in &full_states {
-            if class_count == 256 {
-                break;
-            }
-            generation = generation.wrapping_add(1);
-            targets.fill(u32::MAX);
-            for (byte, full_target) in tokenizer.transitions_from(full_state) {
-                let projected = full_to_projected[full_target as usize];
-                if projected != u32::MAX {
-                    targets[byte as usize] = projected;
-                }
-            }
-            let mut next_class = 0usize;
-            for byte in 0u16..=255 {
-                let byte = byte as u8;
-                let old_class = classes[byte as usize] as usize;
-                let target = targets[byte as usize];
-                let target_index = if target == u32::MAX {
-                    state_count_for_classes
-                } else {
-                    target as usize
-                };
-                let key = old_class * target_stride + target_index;
-                if marks[key] != generation {
-                    marks[key] = generation;
-                    assigned[key] = next_class as u8;
-                    next_class += 1;
-                }
-                refined[byte as usize] = assigned[key];
-            }
-            classes = refined;
-            class_count = next_class;
-        }
-        let (classes, representatives) = Self::canonicalize_byte_class_map(&classes);
-
-        let state_count = full_states.len();
-        let mut dfa = DFA::new(state_count);
-        dfa.ensure_group_capacity(1);
-        if let Some(support) = tokenizer.terminal_byte_support(terminal) {
-            dfa.set_group_u8set(0, support);
-        }
-        for (projected, &full_state) in full_states.iter().enumerate() {
-            let mut finalizers = BitSet::new(1);
-            if tokenizer
-                .matched_terminal_bitset(full_state)
-                .contains(terminal as usize)
-            {
-                finalizers.set(0);
-            }
-            let mut future = BitSet::new(1);
-            if tokenizer
-                .possible_future_terminals(full_state)
-                .contains(terminal as usize)
-            {
-                future.set(0);
-            }
-            dfa.overwrite_state_metadata(projected as u32, finalizers, future);
-        }
-
-        let mut class_targets = Vec::with_capacity(state_count * representatives.len());
-        for &full_state in &full_states {
-            for &byte in &representatives {
-                let projected = tokenizer
-                    .step(full_state, byte)
-                    .and_then(|full_target| {
-                        let projected = full_to_projected[full_target as usize];
-                        (projected != u32::MAX).then_some(projected)
-                    })
-                    .unwrap_or(u32::MAX);
-                class_targets.push(projected);
-            }
-        }
-        let projected_states = (0..state_count as u32).collect::<Vec<_>>();
+        let observations = full_states.iter().map(|&state| {
+            Self::observation(
+                tokenizer.matched_terminal_bitset(state).contains(terminal as usize),
+                tokenizer.possible_future_terminals(state).contains(terminal as usize),
+            )
+        }).collect();
+        let mapping = &full_to_projected;
+        let transitions = ByteRows::from_sparse_rows(
+            full_states.len(),
+            |state| tokenizer.transitions_from(full_states[state as usize])
+                .map(move |(byte, target)| (byte, mapping[target as usize])),
+            |state, byte| tokenizer.step(full_states[state as usize], byte)
+                .map_or(u32::MAX, |target| full_to_projected[target as usize]),
+        );
         Some(Self {
-            dfa,
+            observations,
+            projected_states: (0..full_states.len() as u32).collect(),
             full_states: full_states.into_boxed_slice(),
-            projected_states: projected_states.into_boxed_slice(),
-            byte_to_class: classes.to_vec().into_boxed_slice(),
-            class_representatives: representatives.into_boxed_slice(),
-            class_targets: class_targets.into_boxed_slice(),
+            transitions,
         })
     }
 
-    fn from_dense_mapping(
-        dfa: DFA,
-        full_to_projected: Vec<u32>,
-    ) -> Self {
-        let mapped = full_to_projected
-            .iter()
-            .filter(|&&projected_state| projected_state != u32::MAX)
-            .count();
-        let mut full_states = Vec::with_capacity(mapped);
-        let mut projected_states = Vec::with_capacity(mapped);
-        for (full_state, projected_state) in full_to_projected.into_iter().enumerate() {
-            if projected_state == u32::MAX {
-                continue;
-            }
-            full_states.push(full_state as u32);
-            projected_states.push(projected_state);
-        }
-        debug_assert_eq!(full_states.len(), projected_states.len());
-        let (byte_to_class, class_representatives, class_targets) = Self::exact_byte_classes(&dfa);
+    fn from_dense_mapping(dfa: &DFA, full_to_projected: Vec<u32>) -> Self {
+        let (full_states, projected_states) = full_to_projected.into_iter().enumerate()
+            .filter(|&(_, projected)| projected != u32::MAX)
+            .map(|(state, projected)| (state as u32, projected))
+            .unzip::<_, _, Vec<_>, Vec<_>>();
+        let observations: Box<[u8]> = (0..dfa.num_states() as u32).map(|state| {
+            Self::observation(
+                dfa.finalizers(state).contains(0),
+                dfa.possible_future_group_ids(state).contains(0),
+            )
+        }).collect();
+        let live = |target: u32| observations[target as usize] != 0;
+        let transitions = ByteRows::from_sparse_rows(
+            observations.len(),
+            |state| dfa.transitions(state).filter(move |&(_, target)| live(target)),
+            |state, byte| dfa.step(state, byte).filter(|&target| live(target)).unwrap_or(u32::MAX),
+        );
         Self {
-            dfa,
+            observations,
             full_states: full_states.into_boxed_slice(),
             projected_states: projected_states.into_boxed_slice(),
-            byte_to_class,
-            class_representatives,
-            class_targets,
-        }
-    }
-
-    fn from_dense_mapping_with_base_classes(
-        dfa: DFA,
-        full_to_projected: Vec<u32>,
-        base_byte_to_class: &[u8; 256],
-    ) -> Self {
-        let mapped = full_to_projected
-            .iter()
-            .filter(|&&projected_state| projected_state != u32::MAX)
-            .count();
-        let mut full_states = Vec::with_capacity(mapped);
-        let mut projected_states = Vec::with_capacity(mapped);
-        for (full_state, projected_state) in full_to_projected.into_iter().enumerate() {
-            if projected_state == u32::MAX {
-                continue;
-            }
-            full_states.push(full_state as u32);
-            projected_states.push(projected_state);
-        }
-        debug_assert_eq!(full_states.len(), projected_states.len());
-        let (byte_to_class, class_representatives, class_targets) =
-            Self::exact_byte_classes_from_base(&dfa, base_byte_to_class);
-        Self {
-            dfa,
-            full_states: full_states.into_boxed_slice(),
-            projected_states: projected_states.into_boxed_slice(),
-            byte_to_class,
-            class_representatives,
-            class_targets,
+            transitions,
         }
     }
 
     #[inline]
     fn class_target(&self, state: u32, class: u8) -> Option<u32> {
-        let index = (state as usize)
-            .checked_mul(self.class_representatives.len())?
+        if class as usize >= self.transitions.width {
+            return None;
+        }
+        let index = (state as usize).checked_mul(self.transitions.width)?
             .checked_add(class as usize)?;
-        let target = *self.class_targets.get(index)?;
+        let target = *self.transitions.values.get(index)?;
         (target != u32::MAX).then_some(target)
     }
 
     fn classes_for_bytes(&self, bytes: impl Iterator<Item = u8>) -> Vec<u8> {
         let mut present = [false; 256];
         for byte in bytes {
-            present[self.byte_to_class[byte as usize] as usize] = true;
+            present[self.transitions.byte_to_column[byte as usize] as usize] = true;
         }
         present
             .iter()
@@ -492,7 +225,7 @@ impl TerminalProjectedQuotient {
     #[doc(hidden)]
     #[inline]
     pub fn projected_byte_class(&self, byte: u8) -> u8 {
-        self.byte_to_class[byte as usize]
+        self.transitions.byte_to_column[byte as usize]
     }
 
     #[doc(hidden)]
@@ -504,19 +237,19 @@ impl TerminalProjectedQuotient {
     #[doc(hidden)]
     #[inline]
     pub fn projected_state_is_accepting(&self, state: u32) -> bool {
-        self.dfa.finalizers(state).contains(0)
+        self.observations[state as usize] & Self::ACCEPTING != 0
     }
 
     #[doc(hidden)]
     #[inline]
     pub fn projected_state_has_future(&self, state: u32) -> bool {
-        self.dfa.possible_future_group_ids(state).contains(0)
+        self.observations[state as usize] & Self::FUTURE != 0
     }
 
     #[doc(hidden)]
     #[inline]
     pub fn projected_state_count(&self) -> usize {
-        self.dfa.num_states()
+        self.observations.len()
     }
 
     #[doc(hidden)]
@@ -532,11 +265,11 @@ impl TerminalProjectedQuotient {
     }
 
     fn state_counts(&self) -> (usize, usize) {
-        (self.full_states.len(), self.dfa.num_states())
+        (self.full_states.len(), self.observations.len())
     }
 
     fn byte_class_count(&self) -> usize {
-        self.class_representatives.len()
+        self.transitions.width
     }
 
     /// Validate that a deserialized quotient is still an exact homomorphic
@@ -544,7 +277,7 @@ impl TerminalProjectedQuotient {
     ///
     /// Runtime subtree acceptance relies on this relationship, so wire data is
     /// not trusted merely because its internal arrays are in bounds.  The
-    /// check also reconstructs the DFA's exact byte partition instead of
+    /// check compares every physical byte transition instead of
     /// trusting serialized class metadata.
     pub fn validate_exact_projection(
         &self,
@@ -556,9 +289,6 @@ impl TerminalProjectedQuotient {
                 "projected-terminal quotient references terminal {terminal}, but tokenizer has {} terminals",
                 tokenizer.num_terminals(),
             ));
-        }
-        if self.dfa.has_epsilon_transitions() {
-            return Err("projected-terminal quotient DFA has epsilon transitions".to_owned());
         }
         if self.full_states.is_empty() || self.full_states.len() != self.projected_states.len() {
             return Err("projected-terminal quotient has an invalid sparse state map".to_owned());
@@ -572,64 +302,15 @@ impl TerminalProjectedQuotient {
                 "projected-terminal quotient full-state map is not strictly sorted".to_owned(),
             );
         }
-        if self.byte_to_class.len() != 256 {
-            return Err(format!(
-                "projected-terminal quotient has {} byte-class entries, expected 256",
-                self.byte_to_class.len(),
-            ));
-        }
-        let class_count = self.class_representatives.len();
-        if class_count == 0 || class_count > 256 {
-            return Err(format!(
-                "projected-terminal quotient has invalid byte-class count {class_count}"
-            ));
-        }
-        if self
-            .byte_to_class
-            .iter()
-            .any(|&class| class as usize >= class_count)
+        let states = self.observations.len();
+        if !self.transitions.has_valid_shape()
+            || self.transitions.num_states() != states
+            || self.observations.iter().any(|&flags| flags > (Self::ACCEPTING | Self::FUTURE))
+            || self.transitions.values.iter().any(|&target| {
+                target != u32::MAX && (target as usize >= states || self.observations[target as usize] == 0)
+            })
         {
-            return Err("projected-terminal quotient byte-class map is out of bounds".to_owned());
-        }
-        for (class, &representative) in self.class_representatives.iter().enumerate() {
-            if self.byte_to_class[representative as usize] as usize != class {
-                return Err(
-                    "projected-terminal quotient class representative does not map to its class"
-                        .to_owned(),
-                );
-            }
-        }
-        let expected_target_len = self
-            .dfa
-            .num_states()
-            .checked_mul(class_count)
-            .ok_or_else(|| "projected-terminal quotient class-target size overflow".to_owned())?;
-        if self.class_targets.len() != expected_target_len {
-            return Err(format!(
-                "projected-terminal quotient has {} class targets, expected {expected_target_len}",
-                self.class_targets.len(),
-            ));
-        }
-        if self
-            .class_targets
-            .iter()
-            .any(|&target| target != u32::MAX && target >= self.dfa.num_states() as u32)
-        {
-            return Err("projected-terminal quotient class target is out of bounds".to_owned());
-        }
-
-        for state in 0..self.dfa.num_states() as u32 {
-            if self.dfa.finalizers(state).iter().any(|group| group != 0)
-                || self
-                    .dfa
-                    .possible_future_group_ids(state)
-                    .iter()
-                    .any(|group| group != 0)
-            {
-                return Err(
-                    "projected-terminal quotient DFA contains a nonzero terminal group".to_owned(),
-                );
-            }
+            return Err("projected-terminal quotient has invalid observation or transition rows".to_owned());
         }
 
         for (&full_state, &projected_state) in
@@ -641,24 +322,21 @@ impl TerminalProjectedQuotient {
                     tokenizer.num_states(),
                 ));
             }
-            if projected_state >= self.dfa.num_states() as u32 {
+            if projected_state >= self.observations.len() as u32 {
                 return Err(format!(
-                    "projected-terminal quotient references projected state {projected_state}, but DFA has {} states",
-                    self.dfa.num_states(),
+                    "projected-terminal quotient references projected state {projected_state}, but quotient has {} states",
+                    self.observations.len(),
                 ));
             }
 
             let full_accepting = tokenizer
                 .matched_terminal_bitset(full_state)
                 .contains(terminal as usize);
-            let projected_accepting = self.dfa.finalizers(projected_state).contains(0);
+            let projected_accepting = self.projected_state_is_accepting(projected_state);
             let full_future = tokenizer
                 .possible_future_terminals(full_state)
                 .contains(terminal as usize);
-            let projected_future = self
-                .dfa
-                .possible_future_group_ids(projected_state)
-                .contains(0);
+            let projected_future = self.projected_state_has_future(projected_state);
             if full_accepting != projected_accepting || full_future != projected_future {
                 return Err(format!(
                     "projected-terminal quotient observation mismatch at tokenizer state {full_state}"
@@ -674,7 +352,7 @@ impl TerminalProjectedQuotient {
                 let byte = byte as u8;
                 let full_target =
                     tokenizer.terminal_projected_scalar_step(full_state, terminal, byte);
-                let class = self.byte_to_class[byte as usize];
+                let class = self.transitions.byte_to_column[byte as usize];
                 let projected_target = self.class_target(projected_state, class);
                 match (full_target, projected_target) {
                     (None, None) => {}
@@ -707,7 +385,7 @@ impl TerminalProjectedQuotient {
         if state_limit == 0 || transition_work_limit == 0 {
             return Some(false);
         }
-        let safe_state = |state: u32| self.dfa.possible_future_group_ids(state).contains(0);
+        let safe_state = |state: u32| self.projected_state_has_future(state);
         if !safe_state(source) {
             return Some(false);
         }
@@ -11488,15 +11166,6 @@ impl Tokenizer {
         source: u32,
         terminal: TerminalID,
     ) -> Option<TerminalProjectedQuotient> {
-        self.terminal_expr_projected_quotient_with_byte_classes(source, terminal, None)
-    }
-
-    fn terminal_expr_projected_quotient_with_byte_classes(
-        &self,
-        source: u32,
-        terminal: TerminalID,
-        _full_byte_classes: Option<&[u8; 256]>,
-    ) -> Option<TerminalProjectedQuotient> {
         if source >= self.num_states()
             || terminal >= self.num_terminals
             || self.state_has_epsilon_transitions(source)
@@ -11569,47 +11238,10 @@ impl Tokenizer {
             return None;
         }
         let quotient = TerminalProjectedQuotient::from_dense_mapping(
-            projected.dfa,
+            &projected.dfa,
             full_to_projected,
         );
         Some(quotient)
-    }
-
-    fn deterministic_component_byte_classes(&self, states: &[u32]) -> [u8; 256] {
-        let mut classes = [0u8; 256];
-        let mut class_count = 1usize;
-        let mut targets = [u32::MAX; 256];
-        let mut keyed = Vec::<(u64, u8)>::with_capacity(256);
-        let mut refined = [0u8; 256];
-        for &state in states {
-            if class_count == 256 {
-                break;
-            }
-            targets.fill(u32::MAX);
-            for (byte, target) in self.transitions_from(state) {
-                targets[byte as usize] = target;
-            }
-            keyed.clear();
-            for byte in 0u16..=255 {
-                let byte = byte as u8;
-                let target_code = targets[byte as usize] as u64 + 1;
-                let key = ((classes[byte as usize] as u64) << 33) | target_code;
-                keyed.push((key, byte));
-            }
-            keyed.sort_unstable_by_key(|&(key, _)| key);
-            let mut previous = None::<u64>;
-            let mut next_class = 0usize;
-            for &(key, byte) in &keyed {
-                if previous != Some(key) {
-                    previous = Some(key);
-                    next_class += 1;
-                }
-                refined[byte as usize] = (next_class - 1) as u8;
-            }
-            classes = refined;
-            class_count = next_class;
-        }
-        TerminalProjectedQuotient::canonicalize_byte_class_map(&classes).0
     }
 
     /// Extract the exact effective single-terminal residual automaton directly
@@ -11632,7 +11264,6 @@ impl Tokenizer {
     fn terminal_live_subautomaton_quotient(
         &self,
         terminal: TerminalID,
-        _base_byte_classes: Option<&[u8; 256]>,
     ) -> Option<TerminalProjectedQuotient> {
         let (_root, component_states) =
             self.terminal_scalar_dispatch_root_with_states(terminal)?;
@@ -11646,7 +11277,7 @@ impl Tokenizer {
         &self,
         terminal: TerminalID,
     ) -> Option<TerminalProjectedQuotient> {
-        if let Some(quotient) = self.terminal_live_subautomaton_quotient(terminal, None) {
+        if let Some(quotient) = self.terminal_live_subautomaton_quotient(terminal) {
             return Some(quotient);
         }
         if let Some(quotient) = self.terminal_projected_quotient_from_retained_coordinates(terminal)
@@ -11667,7 +11298,7 @@ impl Tokenizer {
         terminal: TerminalID,
     ) -> Option<TerminalProjectedQuotient> {
         let coordinates = self.terminal_residual_coordinates.as_deref()?;
-        let terminal_dfa = coordinates.terminal_dfa(terminal)?.clone();
+        let terminal_dfa = coordinates.terminal_dfa(terminal)?;
         if terminal_dfa.has_epsilon_transitions() {
             return None;
         }
@@ -11724,7 +11355,7 @@ impl Tokenizer {
             return Vec::new();
         }
 
-        let mut candidates = Vec::<(TerminalID, Arc<[u8; 256]>)>::new();
+        let mut candidates = Vec::<TerminalID>::new();
         for (&root, states) in roots.iter().zip(&components) {
             if states.len() < min_component_states {
                 continue;
@@ -11735,27 +11366,18 @@ impl Tokenizer {
             if terminals.len() < 2 {
                 continue;
             }
-            let byte_classes = Arc::new(self.deterministic_component_byte_classes(states));
-            candidates.extend(
-                terminals
-                    .into_iter()
-                    .map(|terminal| (terminal, Arc::clone(&byte_classes))),
-            );
+            candidates.extend(terminals);
         }
-        candidates.sort_unstable_by_key(|(terminal, _)| *terminal);
-        candidates.dedup_by_key(|(terminal, _)| *terminal);
+        candidates.sort_unstable();
+        candidates.dedup();
 
         let profile =
             std::env::var_os("GLRMASK_PROFILE_DYNAMIC_PROJECTED_QUOTIENT_BUILD").is_some();
         let results = candidates
             .into_par_iter()
-            .filter_map(|(terminal, byte_classes)| {
+            .filter_map(|terminal| {
                 let source = self.terminal_scalar_dispatch_root(terminal)?;
-                let quotient = self.terminal_expr_projected_quotient_with_byte_classes(
-                    source,
-                    terminal,
-                    Some(byte_classes.as_ref()),
-                )?;
+                let quotient = self.terminal_expr_projected_quotient(source, terminal)?;
                 let (mapped, projected) = quotient.state_counts();
                 if profile {
                     eprintln!(
@@ -13701,9 +13323,8 @@ mod tests {
         assert_eq!(old.len(), 1);
         assert_eq!(new.full_states, old[0].1.full_states);
         assert_eq!(new.projected_states, old[0].1.projected_states);
-        assert_eq!(new.byte_to_class, old[0].1.byte_to_class);
-        assert_eq!(new.class_representatives, old[0].1.class_representatives);
-        assert_eq!(new.class_targets, old[0].1.class_targets);
+        assert_eq!(new.observations, old[0].1.observations);
+        assert!(new.transitions.same_topology(&old[0].1.transitions));
         assert!(t.build_terminal_projected_quotient_for_containment_bounded(0, 1, 1).is_none());
         assert!(t.build_terminal_projected_quotient_for_containment_bounded(7, 2, 1).is_none());
     }
@@ -14044,9 +13665,12 @@ mod tests {
         quotient
             .validate_exact_projection(&tokenizer, 0)
             .expect("freshly built projected quotient must validate against its tokenizer");
+        let restored: TerminalProjectedQuotient =
+            bincode::deserialize(&bincode::serialize(&quotient).unwrap()).unwrap();
+        restored.validate_exact_projection(&tokenizer, 0).unwrap();
 
         let mut malformed = quotient.clone();
-        malformed.byte_to_class[0] ^= 1;
+        malformed.transitions.byte_to_column[0] ^= 1;
         assert!(
             malformed.validate_exact_projection(&tokenizer, 0).is_err(),
             "wire validation must reject corrupted byte-class metadata"

@@ -202,6 +202,10 @@ pub struct ByteRows<C = u32> {
 }
 
 fn column_count(classes: &[u8; 256]) -> usize {
+    checked_column_count(classes).expect("byte classes must be contiguous")
+}
+
+fn checked_column_count(classes: &[u8; 256]) -> Option<usize> {
     let mut seen = [false; 256];
     let mut width = 0;
     for &class in classes {
@@ -209,8 +213,29 @@ fn column_count(classes: &[u8; 256]) -> usize {
         seen[index] = true;
         width = width.max(index + 1);
     }
-    assert!(seen[..width].iter().all(|&present| present), "byte classes must be contiguous");
-    width
+    seen[..width].iter().all(|&present| present).then_some(width)
+}
+
+// Serialize the class map and cells only. Width is a checked derivative of
+// the map, never a second wire authority.
+impl<C: serde::Serialize> serde::Serialize for ByteRows<C> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serde::Serialize::serialize(&(&self.byte_to_column[..], &self.values), serializer)
+    }
+}
+
+impl<'de, C: serde::Deserialize<'de>> serde::Deserialize<'de> for ByteRows<C> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+        let (classes, values) = <(Vec<u8>, Arc<[C]>) as serde::Deserialize>::deserialize(deserializer)?;
+        let byte_to_column = classes.try_into().map_err(|_| D::Error::custom("invalid byte class map length"))?;
+        let width = checked_column_count(&byte_to_column)
+            .ok_or_else(|| D::Error::custom("noncontiguous byte classes"))?;
+        if values.len() % width != 0 {
+            return Err(D::Error::custom("invalid byte row cell count"));
+        }
+        Ok(Self { values, byte_to_column, width })
+    }
 }
 
 pub fn column_representatives(classes: &[u8; 256]) -> Vec<u8> {
@@ -337,6 +362,30 @@ pub fn compute_tokenizer_byte_classes(tokenizer: &Tokenizer) -> [u8; 256] {
 }
 
 impl ByteRows {
+    /// Build an exact scalar action from sparse live edges and a lookup of
+    /// that same action. Only one representative per resulting class is
+    /// materialized; the refinement scratch is bounded by the byte alphabet.
+    pub fn from_sparse_rows<I: IntoIterator<Item = (u8, u32)>>(
+        states: usize,
+        edges: impl Fn(u32) -> I,
+        step: impl Fn(u32, u8) -> u32,
+    ) -> Self {
+        let mut partition = ColumnPartition::new(&[true; 256], false);
+        for state in 0..states as u32 {
+            if partition.complete() {
+                break;
+            }
+            partition.refine(edges(state));
+        }
+        let classes = partition.classes;
+        let representatives = column_representatives(&classes);
+        let mut values = Vec::with_capacity(states.checked_mul(representatives.len()).expect("byte row domain"));
+        for state in 0..states as u32 {
+            values.extend(representatives.iter().map(|&byte| step(state, byte)));
+        }
+        Self::new(Arc::from(values), classes)
+    }
+
     /// Exact physical action, independent of any finite token alphabet.
     pub fn from_tokenizer(tokenizer: &Tokenizer) -> Self {
         ByteRows::from_tokenizer_mapped(tokenizer, |target| target)
@@ -350,6 +399,11 @@ impl ByteRows {
 }
 
 impl<C: Copy + PartialEq> ByteRows<C> {
+    pub fn has_valid_shape(&self) -> bool {
+        checked_column_count(&self.byte_to_column) == Some(self.width)
+            && self.values.len() % self.width == 0
+    }
+
     /// Encode the exact physical action in a different cell width without
     /// materializing a second u32 slab. The encoding must be a function of
     /// the target (including the dead sentinel), never of the source byte.
@@ -1139,6 +1193,37 @@ mod config_action_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn sparse_byte_rows_roundtrip_and_reject_bad_shape() {
+        let rows = ByteRows::from_sparse_rows(
+            2,
+            |state| [(b'a', state), (b'b', 1)].into_iter(),
+            |state, byte| match byte {
+                b'a' => state,
+                b'b' => 1,
+                _ => u32::MAX,
+            },
+        );
+        assert_eq!(rows.width, 3);
+        let restored: ByteRows = bincode::deserialize(&bincode::serialize(&rows).unwrap()).unwrap();
+        assert!(restored.same_topology(&rows));
+        for state in 0..2 {
+            for byte in 0..256 {
+                assert_eq!(rows.trans(state, byte), match byte as u8 {
+                    b'a' => state as u32,
+                    b'b' => 1,
+                    _ => u32::MAX,
+                });
+            }
+        }
+        let mut malformed = rows.clone();
+        malformed.byte_to_column[0] = 255;
+        assert!(bincode::deserialize::<ByteRows>(&bincode::serialize(&malformed).unwrap()).is_err());
+        let mut malformed = rows;
+        malformed.values = Arc::from([0u32]);
+        assert!(bincode::deserialize::<ByteRows>(&bincode::serialize(&malformed).unwrap()).is_err());
     }
 
     #[test]
