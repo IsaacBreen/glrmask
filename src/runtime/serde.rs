@@ -15,7 +15,7 @@ use crate::test_modes::MaskMode;
 use crate::automata::lexer::Lexer;
 use crate::runtime::Constraint;
 use crate::runtime::artifact::{
-    BackedInternalTokenBufMasks, ConstraintSerde, DenseBufMaskRows, DiscardedSequence,
+    BackedInternalTokenBufMasks, ConstraintSerde, DeferredArtifactBytes, DenseBufMaskRows, DiscardedSequence,
     PackedInternalTokenBufMask,
 };
 use crate::automata::regex::Expr;
@@ -232,7 +232,7 @@ fn decode_current_core(
     backing: Option<(std::sync::Arc<Vec<u8>>, usize)>,
 ) -> Result<(
     ConstraintArtifactCurrentCoreBase,
-    Option<crate::runtime::artifact::DeferredTerminalExprBytes>,
+    Option<DeferredArtifactBytes>,
 ), String> {
     let header_len = CURRENT_CORE_HEADER_LEN;
     if !input.starts_with(&CURRENT_CORE_MAGIC) {
@@ -263,25 +263,8 @@ fn decode_current_core(
     base.constraint.tokenizer_tsids.validate()?;
     let exprs = if expr_len == 0 {
         None
-    } else if let Some((backing, section_start)) = backing {
-        let start = section_start
-            .checked_add(base_end)
-            .ok_or_else(|| "current core expression backing offset overflow".to_owned())?;
-        let end = start
-            .checked_add(expr_len)
-            .ok_or_else(|| "current core expression backing range overflow".to_owned())?;
-        if backing.get(start..end) != Some(&input[base_end..expr_end]) {
-            return Err("current core expression bytes do not match artifact backing".to_owned());
-        }
-        Some(crate::runtime::artifact::DeferredTerminalExprBytes::Backed {
-            backing,
-            start,
-            len: expr_len,
-        })
     } else {
-        Some(crate::runtime::artifact::DeferredTerminalExprBytes::Owned(
-            std::sync::Arc::from(input[base_end..expr_end].to_vec().into_boxed_slice()),
-        ))
+        Some(DeferredArtifactBytes::retain(&input[base_end..expr_end], backing, base_end)?)
     };
     Ok((base, exprs))
 }
@@ -699,7 +682,7 @@ struct DecodedConstraintCore {
     constraint: Box<Constraint>,
     ignore_expr: Option<Expr>,
     terminal_exprs: Option<Vec<Expr>>,
-    terminal_exprs_blob: Option<crate::runtime::artifact::DeferredTerminalExprBytes>,
+    terminal_exprs_blob: Option<DeferredArtifactBytes>,
     parser_state_domain_labels: Vec<i32>,
 }
 
@@ -2563,8 +2546,7 @@ impl Constraint {
                             .copy_from_slice(&(base_len as u64).to_le_bytes());
                         let expr_start = encoded.len();
                         if let Some(blob) = self.deferred_terminal_exprs_blob.as_ref() {
-                            blob.append_raw_serialized(&mut encoded)
-                                .expect("deferred terminal expression serialization should succeed");
+                            encoded.extend_from_slice(blob.as_slice());
                         } else if let Some(exprs) = self.tokenizer.terminal_exprs() {
                             bincode::serialize_into(&mut encoded, exprs)
                                 .expect("terminal expression serialization should succeed");
@@ -3600,34 +3582,15 @@ impl Constraint {
                 .map_err(crate::Error::Serialization)?;
             if section.is_empty() {
                 None
-            } else if let Some(backing) = current_backing.as_ref() {
-                let start = (section.as_ptr() as usize)
-                    .checked_sub(backing.as_ptr() as usize)
-                    .ok_or_else(|| {
-                        crate::Error::Serialization(
-                            "composition metadata section does not belong to artifact backing"
-                                .to_owned(),
-                        )
-                    })?;
-                let end = start.checked_add(section.len()).ok_or_else(|| {
-                    crate::Error::Serialization(
-                        "composition metadata backing range overflow".to_owned(),
-                    )
-                })?;
-                if backing.get(start..end) != Some(section) {
-                    return Err(crate::Error::Serialization(
-                        "composition metadata bytes do not match artifact backing".to_owned(),
-                    ));
-                }
-                Some(crate::runtime::artifact::DeferredCompositionMetadataBytes::Backed {
-                    backing: std::sync::Arc::clone(backing),
-                    start,
-                    len: section.len(),
-                })
             } else {
-                Some(crate::runtime::artifact::DeferredCompositionMetadataBytes::Owned(
-                    std::sync::Arc::from(section.to_vec().into_boxed_slice()),
-                ))
+                let backing = current_backing.as_ref().map(|backing| {
+                    let start = (section.as_ptr() as usize).checked_sub(backing.as_ptr() as usize)
+                        .ok_or_else(|| crate::Error::Serialization(
+                            "composition metadata section does not belong to artifact backing".to_owned()))?;
+                    Ok::<_, crate::Error>((Arc::clone(backing), start))
+                }).transpose()?;
+                Some(DeferredArtifactBytes::retain(section, backing, 0)
+                    .map_err(crate::Error::Serialization)?)
             }
         };
         if let Some(vocab) = external_vocab {

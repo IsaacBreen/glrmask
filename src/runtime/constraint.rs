@@ -1436,7 +1436,7 @@ impl Constraint {
         if let Some(exprs) = self.deferred_terminal_exprs.get() {
             return Some(exprs.as_ref());
         }
-        let decoded = self.deferred_terminal_exprs_blob.as_ref()?.decode_exprs().ok()?;
+        let decoded: Vec<Expr> = bincode::deserialize(self.deferred_terminal_exprs_blob.as_ref()?.as_slice()).ok()?;
         if decoded.len() != self.tokenizer.num_terminals() as usize {
             return None;
         }

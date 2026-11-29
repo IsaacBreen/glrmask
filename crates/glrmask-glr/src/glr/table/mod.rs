@@ -767,7 +767,7 @@ pub mod artifact_serde {
     }
 
     #[derive(Debug, Clone)]
-    pub enum DeferredRuleBytes {
+    pub enum DeferredArtifactBytes {
         Owned(std::sync::Arc<[u8]>),
         Backed {
             backing: std::sync::Arc<Vec<u8>>,
@@ -776,7 +776,28 @@ pub mod artifact_serde {
         },
     }
 
-    impl DeferredRuleBytes {
+    impl DeferredArtifactBytes {
+        /// Retain one current-format section without copying its backing.
+        /// The relative offset is checked before the span is published.
+        /// Borrowed inputs without a backing allocation get one owned copy.
+        pub fn retain(
+            bytes: &[u8],
+            backing: Option<(std::sync::Arc<Vec<u8>>, usize)>,
+            relative_offset: usize,
+        ) -> Result<Self, String> {
+            let Some((backing, base)) = backing else {
+                return Ok(Self::Owned(std::sync::Arc::from(bytes)));
+            };
+            let start = base.checked_add(relative_offset)
+                .ok_or_else(|| "deferred artifact backing offset overflow".to_owned())?;
+            let end = start.checked_add(bytes.len())
+                .ok_or_else(|| "deferred artifact backing range overflow".to_owned())?;
+            if backing.get(start..end) != Some(bytes) {
+                return Err("deferred section bytes do not match artifact backing".to_owned());
+            }
+            Ok(Self::Backed { backing, start, len: bytes.len() })
+        }
+
         pub fn as_slice(&self) -> &[u8] {
             match self {
                 Self::Owned(bytes) => bytes,
@@ -789,10 +810,25 @@ pub mod artifact_serde {
         }
     }
 
+    #[cfg(test)]
+    #[test]
+    fn deferred_section_retains_exact_checked_span() {
+        use std::sync::Arc;
+        let backing = Arc::new(vec![1, 2, 3, 4, 5]);
+        let section = DeferredArtifactBytes::retain(&[3, 4], Some((Arc::clone(&backing), 1)), 1).unwrap();
+        assert_eq!(section.as_slice(), &[3, 4]);
+        assert_eq!(section.as_slice().as_ptr(), backing[2..].as_ptr());
+        assert!(DeferredArtifactBytes::retain(&[3, 5], Some((Arc::clone(&backing), 1)), 1).is_err());
+        assert!(DeferredArtifactBytes::retain(&[3, 4], Some((Arc::clone(&backing), usize::MAX)), 1).is_err());
+        assert!(DeferredArtifactBytes::retain(&[3, 4], Some((backing, 4)), 0).is_err());
+        let owned = DeferredArtifactBytes::retain(&[7, 8], None, 0).unwrap();
+        assert_eq!(owned.as_slice(), &[7, 8]);
+    }
+
     fn decode_meta_deferred(
         input: &[u8],
         backing: Option<(std::sync::Arc<Vec<u8>>, usize)>,
-    ) -> Result<(CompactTableMeta, Option<DeferredRuleBytes>), String> {
+    ) -> Result<(CompactTableMeta, Option<DeferredArtifactBytes>), String> {
         if !input.starts_with(DEFERRED_META_MAGIC) {
             return bincode::deserialize::<CompactTableMeta>(input)
                 .map(|meta| (meta, None))
@@ -826,24 +862,7 @@ pub mod artifact_serde {
             return Err("deferred GLR metadata first-rule mismatch".to_owned());
         }
         let rules = rest.first_rule.into_iter().collect();
-        let deferred = if let Some((backing, meta_start)) = backing {
-            let start = meta_start
-                .checked_add(DEFERRED_META_HEADER_LEN)
-                .ok_or_else(|| "deferred GLR rules backing offset overflow".to_owned())?;
-            let end = start
-                .checked_add(rules_len)
-                .ok_or_else(|| "deferred GLR rules backing range overflow".to_owned())?;
-            if backing.get(start..end) != Some(rules_bytes) {
-                return Err("deferred GLR rules do not match artifact backing".to_owned());
-            }
-            DeferredRuleBytes::Backed {
-                backing,
-                start,
-                len: rules_len,
-            }
-        } else {
-            DeferredRuleBytes::Owned(std::sync::Arc::from(rules_bytes))
-        };
+        let deferred = DeferredArtifactBytes::retain(rules_bytes, backing, DEFERRED_META_HEADER_LEN)?;
         Ok((
             CompactTableMeta {
                 num_states: rest.num_states,
@@ -912,7 +931,7 @@ pub mod artifact_serde {
 
     pub struct DecodedCompactTable {
         pub table: GLRTable,
-        pub deferred_rules: Option<DeferredRuleBytes>,
+        pub deferred_rules: Option<DeferredArtifactBytes>,
     }
 
     fn placeholder() -> GLRTable {
@@ -1107,12 +1126,14 @@ pub mod artifact_serde {
             };
             let decode_meta = || {
                 let started = profile.then(std::time::Instant::now);
-                let meta_backing = backing.as_ref().map(|(backing, table_start)| {
-                    (
+                let meta_backing = match backing.as_ref() {
+                    Some((backing, table_start)) => Some((
                         std::sync::Arc::clone(backing),
-                        table_start + meta_offset,
-                    )
-                });
+                        table_start.checked_add(meta_offset)
+                            .ok_or_else(|| "GLR metadata backing offset overflow".to_owned())?,
+                    )),
+                    None => None,
+                };
                 let result = decode_meta_deferred(meta, meta_backing);
                 let elapsed_ms = started.map(|started| started.elapsed().as_secs_f64() * 1000.0);
                 if profile && let Ok((decoded, deferred)) = &result {

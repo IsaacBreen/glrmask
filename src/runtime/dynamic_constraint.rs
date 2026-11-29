@@ -1955,7 +1955,7 @@ mod tests {
         );
         assert!(matches!(
             loaded.inner.deferred_terminal_exprs_blob,
-            Some(crate::runtime::DeferredTerminalExprBytes::Backed { .. }) | Some(crate::runtime::DeferredTerminalExprBytes::CompressedBacked { .. })
+            Some(crate::runtime::DeferredArtifactBytes::Backed { .. })
         ));
         assert_eq!(
             loaded
