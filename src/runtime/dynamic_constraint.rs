@@ -1002,7 +1002,7 @@ impl DynamicConstraint {
             boundary_trigger: crate::runtime::BoundaryTrigger::None,
             boundary_candidate_summary: std::sync::OnceLock::new(),
             late_grammar_slots: Vec::new(),
-            late_bind_vocab: std::sync::OnceLock::new(),
+            late_bind_vocab: source_vocab.map(|v| std::sync::OnceLock::from(v.clone())).unwrap_or_default(),
             pending_vocab_fingerprint: None,
             pending_special_token_ids: None,
             scoped_ignore_only_tokens: Vec::new(),
@@ -1026,7 +1026,7 @@ impl DynamicConstraint {
             ignore_terminal: payload.ignore_terminal,
             special_token_terminals,
             dynamic_mask_vocab,
-            lazy_dynamic_mask_vocab: std::sync::OnceLock::new(),
+            prepared_fallback_mask_vocab: std::sync::OnceLock::new(),
             empty_byte_token_ids,
             possible_matches: BTreeMap::new(),
             possible_matches_complete: false,
@@ -5189,7 +5189,7 @@ mod tests {
             .expect("build finalization must prepare the finite exact product");
         let start_mask = constraint.start().mask();
         assert!(
-            constraint.inner.lazy_dynamic_mask_vocab.get().is_none(),
+            constraint.inner.prepared_fallback_mask_vocab.get().is_none(),
             "first mask must not hide projection construction in a lazy runtime cache",
         );
         assert!(

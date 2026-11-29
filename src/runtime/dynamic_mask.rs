@@ -12592,7 +12592,7 @@ nt start = A;
             .expect("build finalization must prepare the finite virtual mask projection");
         let billion_mask = billion.inner.start().mask();
         assert!(
-            billion.inner.lazy_dynamic_mask_vocab.get().is_none(),
+            billion.inner.prepared_fallback_mask_vocab.get().is_none(),
             "first mask must not materialize hidden projection state",
         );
         assert_eq!(
@@ -12974,13 +12974,13 @@ nt start = A;
             assert_eq!(constraint.empty_byte_token_ids.as_ref(), &[0, 7, 31]);
             // Domain sanitization must not build a full model-vocabulary trie
             // just to find zero-byte spellings, including after artifact load.
-            let was_lazy = constraint.lazy_dynamic_mask_vocab.get().is_some();
+            let was_lazy = constraint.prepared_fallback_mask_vocab.get().is_some();
             let blank = constraint.start();
             let mut invalid = vec![0; constraint.mask_bit_len().div_ceil(32)];
             for id in [0u32, 7, 31] { set_mask_bit(&mut invalid, id); }
             blank.clear_late_grammar_placeholder_mask(&mut invalid);
             assert!(invalid.iter().all(|&word| word == 0));
-            assert_eq!(constraint.lazy_dynamic_mask_vocab.get().is_some(), was_lazy);
+            assert_eq!(constraint.prepared_fallback_mask_vocab.get().is_some(), was_lazy);
             for prefix in ["", "X", "Xa", "Xa!"] {
                 let mut state = constraint.start();
                 assert!(state.commit_bytes(prefix.as_bytes()));

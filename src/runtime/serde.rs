@@ -7366,8 +7366,8 @@ mod tests {
         // preserving the source-specific proof restore order.
         let mut reference = original.inner.clone();
         reference.dynamic_mask_vocab = Default::default();
-        reference.lazy_dynamic_mask_vocab = Default::default();
-        assert!(reference.lazy_dynamic_mask_vocab.get().is_none());
+        reference.prepared_fallback_mask_vocab = Default::default();
+        assert!(reference.prepared_fallback_mask_vocab.get().is_none());
         crate::dynamic_constraint::TemplateDynamicProofs::from_constraint(&original.inner)
             .restore(&mut reference).unwrap();
         reference.rebuild_dynamic_runtime_caches();

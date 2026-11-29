@@ -2,8 +2,8 @@
 //!
 //! Positive witnesses are final admissions, not provisional lexer candidates.
 //! We may read an existing exact mask, but never construct a vocabulary-wide
-//! mask. Prepared vocabulary ordering is reused only if it already exists;
-//! otherwise exact individual recognition is the allocation-bounded fallback.
+//! mask. The exact vocabulary prefix index is prepared at compile/load;
+//! cold queries traverse it rather than enumerating and committing every token.
 use crate::ErrorExt as _;
 #[cfg(test)]
 use crate::test_modes::MaskMode;
@@ -421,34 +421,14 @@ fn probe_owner(view:View<'_>,w:&mut Witnesses,scratch:Option<&mut CommitBuffers>
     let dynamic=if c.dynamic_mask_vocab.is_initialized() && !c.dynamic_mask_vocab.is_grammar_quotiented() {
         Some(&c.dynamic_mask_vocab)
     } else {
-        c.lazy_dynamic_mask_vocab.get().filter(|v|v.is_initialized()&&!v.is_grammar_quotiented())
+        c.prepared_fallback_mask_vocab.get().filter(|v|v.is_initialized()&&!v.is_grammar_quotiented())
     };
     if let Some(vocab)=dynamic{return probe_dynamic_trie(view,vocab,buffers,w);}
-    if let Some(ordered)=c.late_bind_vocab.get().and_then(crate::compiler::constraint_possible_matches::prepared_ordered_tokens) {
-        return probe_ordered(view,&ordered,buffers,w);
+    if let Some(ordered)=c.token_mask_domain.bounded_vocab.as_ref() {
+        return probe_ordered(view,ordered,buffers,w);
     }
-    // No setup/index work is charged to a cold query. Enumerate real original
-    // IDs, not holes up to max_id, and validate through authoritative commit.
-    let first=first_byte_bound(view);
-    let mut first_proofs=[None;256];
-    let mut previous:Option<(&[u8],bool)>=None;
-    for (id,bytes) in c.token_bytes_iter() {
-        if !ordinary_id(view,id)||w.contains(id){continue;}
-        if let Some(&b)=bytes.first() {
-            if !first[b as usize]{continue;}
-            let viable=match first_proofs[b as usize] {
-                Some(value)=>value,
-                None=>{
-                    let value=bytes_successor(c,view.state,buffers,&[b],false)?.is_some();
-                    first_proofs[b as usize]=Some(value);value
-                },
-            };
-            if !viable{continue;}
-        }
-        let admitted=if let Some((old,result))=previous.filter(|(old,_)|*old==bytes) {let _=old;result}
-            else {bytes_successor(c,view.state,buffers,bytes,true)?.is_some()};
-        previous=Some((bytes,admitted));
-        if admitted && !w.admit(id)? {return Ok(false);}
+    if c.token_bytes_count() != 0 {
+        return Err(state_error("missing precompiled bounded vocabulary".into()));
     }
     Ok(true)
 }
@@ -639,6 +619,31 @@ mod tests {
             assert!(mask_for_states_at_most(&states,0).unwrap().is_none());
         }
     }
+    #[test]
+    fn cold_queries_have_published_prefix_and_fallback_indexes() {
+        let vocab = Vocab::from_entries_unchecked(vec![
+            (0,b"a".to_vec()), (31,b"b".to_vec()), (32,b"ab".to_vec()),
+            (4096,b"ab".to_vec()), (65535,b"z".to_vec()),
+        ]);
+        for mode in MODES {
+            let c = Grammar::from_glrm("start r nt r=\"ab\"").unwrap()
+                .compile_with_build_options(&vocab,mode.build_options()).unwrap();
+            let loaded = Constraint::load(c.save(), &vocab).unwrap();
+            for constraint in [&c, &loaded] {
+                let ordered = constraint.token_mask_domain.bounded_vocab.as_ref()
+                    .expect("ordered prefix index must be published before serving");
+                assert_eq!(ordered.len(), 4);
+                assert!(constraint.dynamic_mask_vocab.is_initialized()
+                    || constraint.prepared_fallback_mask_vocab.get().is_some());
+                let state = constraint.start();
+                let before = constraint.prepared_fallback_mask_vocab.get().is_some();
+                let limited = state.mask_if_at_most(4).unwrap().unwrap();
+                assert_eq!(limited, state.mask());
+                assert_eq!(constraint.prepared_fallback_mask_vocab.get().is_some(), before);
+            }
+        }
+    }
+
     #[test]
     fn ambiguous_query_stops_after_two_final_witnesses_without_filling_cache() {
         let v=Vocab::from_entries_unchecked((0..4096u32).map(|i|(i,format!("a{i:04}").into_bytes())).collect());

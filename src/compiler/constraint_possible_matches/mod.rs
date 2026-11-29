@@ -4248,19 +4248,21 @@ pub(crate) fn compute_constraint_possible_matches_for_vocab_with_raw_byte_classe
 }
 
 pub(crate) fn prepare_vocab_for_possible_matches(vocab: &Vocab) {
-    // Cache the byte-sorted vocabulary and its prefix tree. The packed dynamic
-    // mask trie is substantially larger and is irrelevant to ordinary static
-    // constraints with complete possible-match tables, so leave that second
-    // representation lazy until a dynamic mask is actually requested.
+    // Cache the byte-sorted vocabulary and its prefix tree. Constraint
+    // finalization prepares the packed fallback trie before serving.
     let _ = get_ordered_vocab_trie_artifacts_for_vocab(vocab);
 }
 
 
 /// Read-only byte-ordered vocabulary data that compilation already prepared.
 /// A cold bounded-token query must not build or sort a whole new vocabulary.
+#[derive(Debug, Clone)]
 pub(crate) struct PreparedOrderedTokens { data:Arc<OrderedVocabTrieArtifacts> }
 impl PreparedOrderedTokens {
     pub(crate) fn len(&self)->usize {self.data.ordered_vocab.ordered_token_bytes.len()}
+    pub(crate) fn runtime_dynamic_vocab(&self) -> DynamicMaskVocab {
+        prepared_runtime_dynamic_vocab(&self.data).fresh_runtime_instance()
+    }
     pub(crate) fn bytes(&self,index:usize)->&[u8] {&self.data.ordered_vocab.ordered_token_bytes[index]}
     pub(crate) fn originals(&self,index:usize)->&[u32] {&self.data.ordered_vocab.ordered_to_originals[index]}
     pub(crate) fn child_end(&self,start:usize,end:usize,offset:usize)->usize {
@@ -4268,8 +4270,11 @@ impl PreparedOrderedTokens {
         start+self.data.ordered_vocab.ordered_token_bytes[start..end].partition_point(|b|b[offset]==byte)
     }
 }
-pub(crate) fn prepared_ordered_tokens(vocab:&Vocab)->Option<PreparedOrderedTokens> {
-    vocab.vocab_derived_cache_get::<OrderedVocabTrieArtifacts>().map(|data|PreparedOrderedTokens {data})
+/// Construct or share the immutable ordered prefix index during compile/load.
+pub(crate) fn prepare_ordered_tokens(vocab:&Vocab)->PreparedOrderedTokens {
+    let data = vocab.vocab_derived_cache_get::<OrderedVocabTrieArtifacts>()
+        .unwrap_or_else(|| Arc::new(get_ordered_vocab_trie_artifacts_for_vocab(vocab).0));
+    PreparedOrderedTokens { data }
 }
 
 #[cfg(test)]

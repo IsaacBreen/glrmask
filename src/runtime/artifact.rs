@@ -10540,6 +10540,7 @@ pub(crate) struct TokenMaskDomain {
     pub(crate) special_ids: Box<[u32]>,
     pub(crate) special: Vec<(TerminalID, Box<[(usize, u32)]>)>,
     pub(crate) placeholder: Box<[(usize, u32)]>,
+    pub(crate) bounded_vocab: Option<crate::compiler::constraint_possible_matches::PreparedOrderedTokens>,
 }
 
 /// Inner compiled data shared by handles. Hidden from the documented API;
@@ -10655,7 +10656,7 @@ pub struct ConstraintData {
     /// Lazily materialized static-mode fallback vocabulary. Ordinary static
     /// masking never touches this; it is initialized only if an empty
     /// possible-matches table encounters a token-start exclusion.
-    pub(crate) lazy_dynamic_mask_vocab: OnceLock<DynamicMaskVocab>,
+    pub(crate) prepared_fallback_mask_vocab: OnceLock<DynamicMaskVocab>,
     /// Original IDs with an empty byte spelling. Derived at compile/load,
     /// never by constructing the full vocabulary trie on a mask call. Shared
     /// with clones; special-token admission is checked against the live state.
@@ -11056,7 +11057,7 @@ pub(crate) struct ConstraintSerde {
     /// masking never touches this; it is initialized only if an empty
     /// possible-matches table encounters a token-start exclusion.
     #[serde(skip, default)]
-    pub(crate) lazy_dynamic_mask_vocab: OnceLock<DynamicMaskVocab>,
+    pub(crate) prepared_fallback_mask_vocab: OnceLock<DynamicMaskVocab>,
     #[serde(skip, default)]
     pub(crate) empty_byte_token_ids: Arc<[u32]>,
 

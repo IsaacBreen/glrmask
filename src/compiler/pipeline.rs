@@ -6275,7 +6275,7 @@ fn compile_prepared_with_profile_and_table_construction(
             ignore_terminal: prepared_grammar.ignore_terminal,
             special_token_terminals,
             dynamic_mask_vocab,
-            lazy_dynamic_mask_vocab: std::sync::OnceLock::new(),
+            prepared_fallback_mask_vocab: std::sync::OnceLock::new(),
             empty_byte_token_ids: crate::compiler::compile::vocab_empty_byte_token_ids(vocab),
             possible_matches: possible_matches.into_artifact(),
             possible_matches_complete,
@@ -6662,7 +6662,7 @@ fn compile_dynamic_owned_with_vocab_partition_impl(
     // quotient before finalization instead of rebuilding or discarding them.
     quotient.inherit_dynamic_lexer_metadata_from(&constraint.inner.dynamic_mask_vocab);
     constraint.inner.dynamic_mask_vocab = quotient;
-    constraint.inner.lazy_dynamic_mask_vocab = std::sync::OnceLock::new();
+    constraint.inner.prepared_fallback_mask_vocab = std::sync::OnceLock::new();
     let rebuild_started = profile.then(Instant::now);
     if finalize_runtime {
         {

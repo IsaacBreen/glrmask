@@ -2114,6 +2114,32 @@ mod tests {
     }
 
     #[test]
+    fn boundary_word_rows_match_independent_original_id_oracle() {
+        use crate::runtime::BoundaryOriginalWordRows;
+        // Empty/unsorted/duplicate rows, aliases crossing word boundaries,
+        // overlapping classes and a sparse large original ID.
+        let rows = vec![vec![65535, 32, 0, 32, 1], vec![], vec![31, 32, 127], vec![65535, 4096]];
+        let projection = BoundaryOriginalWordRows::new(&rows);
+        for selected in 0..(1u64 << rows.len()) {
+            for seed in [0u32, 0x5555_5555, u32::MAX] {
+                let allowed: Vec<u32> = (0..2048).map(|word| seed.rotate_left(word as u32 % 32)).collect();
+                let mut actual = vec![0x1234_5678; allowed.len()];
+                let mut expected = actual.clone();
+                for (class, row) in rows.iter().enumerate() {
+                    if selected & (1 << class) == 0 { continue; }
+                    for &id in row {
+                        let word = id as usize / 32;
+                        let bit = 1 << (id % 32);
+                        expected[word] |= allowed[word] & bit;
+                    }
+                }
+                assert!(projection.or_dense(&[selected], &allowed, &mut actual));
+                assert_eq!(actual, expected, "class bits={selected}, seed={seed}");
+            }
+        }
+    }
+
+    #[test]
     fn exact_domain_word_bound_is_independent_of_id_holes() {
         use crate::{CompileOptions, MaskStrategy, Module, TokenSet};
         let patterns = [
@@ -4123,6 +4149,7 @@ impl Constraint {
     pub(crate) fn prepare_boundary_mask_vocabularies(&self) -> Result<(), String> {
         let mut pending = vec![self];
         while let Some(c) = pending.pop() {
+            c.prepare_runtime_mask_vocabulary();
             let Some(overlay) = c.static_dynamic_overlay.as_ref() else { continue; };
             let shards = overlay.segmented_boundary_shards.iter().chain(
                 overlay.segmented_parser_components.iter().filter_map(|part| part.boundary.as_ref()));
@@ -4185,12 +4212,24 @@ impl Constraint {
             }
             (terminal, words.into_iter().collect::<Vec<_>>().into_boxed_slice())
         }).collect();
+        // The bounded-witness APIs share this immutable ordered prefix index.
+        // Never create or sort a vocabulary during a query.
+        let bounded_vocab = if self.token_bytes_count() == 0 {
+            None
+        } else if let Some(vocab) = self.late_bind_vocab.get().filter(|v| self.token_bytes_match_vocab(v)) {
+            Some(crate::compiler::constraint_possible_matches::prepare_ordered_tokens(vocab))
+        } else {
+            use glrmask_vocab::__private::VocabExt as _;
+            let vocab = crate::Vocab::from_entries_unchecked(self.token_bytes_iter()
+                .map(|(id, bytes)| (id, bytes.to_vec())).collect());
+            Some(crate::compiler::constraint_possible_matches::prepare_ordered_tokens(&vocab))
+        };
         let data = Arc::make_mut(&mut self.data);
         data.cached_mask_bit_len.take();
         data.token_mask_domain = Arc::new(TokenMaskDomain {
             max_id, known: known.into_boxed_slice(), empty: empty.into_boxed_slice(),
             special_ids: special_ids.into_boxed_slice(), special,
-            placeholder: placeholder.into_iter().collect(),
+            placeholder: placeholder.into_iter().collect(), bounded_vocab,
         });
     }
 }

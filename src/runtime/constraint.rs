@@ -4095,31 +4095,28 @@ impl Constraint {
         // proof survives the cheap runtime eligibility gates.
     }
 
-    /// Return the direct-dynamic vocabulary, materializing it only when a
-    /// dynamic mask is actually requested. Static constraints with complete
-    /// possible-matches tables never pay this cost; deferred-PM constraints
-    /// pay it on their first exact fallback instead of during compile/load.
-    /// Symbolic lexer finite projections are likewise deferred to first mask:
-    /// they are execution accelerators and must not inflate dynamic compile
-    /// latency for constraints that are never sampled.
-    pub(crate) fn dynamic_mask_vocab_for_runtime(&self) -> &DynamicMaskVocab {
+    /// Eagerly prepare the exact fallback walker at compile/link/load time.
+    /// The source-only and virtual-lexer cases must not build a vocabulary
+    /// or projection when the first mask is requested.
+    pub(crate) fn prepare_runtime_mask_vocabulary(&self) {
         let needs_runtime_projection = self.tokenizer.has_any_virtual_runtime()
             && self.dynamic_mask_vocab.mask_projection_tokenizer().is_none();
         if self.dynamic_mask_vocab.is_initialized() && !needs_runtime_projection {
-            return &self.dynamic_mask_vocab;
+            return;
         }
-        self.lazy_dynamic_mask_vocab.get_or_init(|| {
+        self.prepared_fallback_mask_vocab.get_or_init(|| {
             let profile_runtime_mask = crate::env::var_os("GLRMASK_PROFILE_DYNAMIC_MASK").is_some();
             let total_started = profile_runtime_mask.then(glrmask_invariant::Instant::now);
             let mut vocab = self.dynamic_mask_vocab.clone();
             let materialize_started = profile_runtime_mask.then(glrmask_invariant::Instant::now);
             let _ = vocab.materialize_pending_source();
             if !vocab.is_initialized() {
-                vocab = self.build_dynamic_mask_vocab();
+                vocab = self.token_mask_domain.bounded_vocab.as_ref()
+                    .map_or_else(|| self.build_dynamic_mask_vocab(), |ordered| ordered.runtime_dynamic_vocab());
             }
             if let Some(started) = materialize_started {
                 eprintln!(
-                    "[glrmask/profile][dynamic_mask_first_use] vocab_materialize_ms={:.3}",
+                    "[glrmask/profile][dynamic_mask_compile_prepare] vocab_materialize_ms={:.3}",
                     started.elapsed().as_secs_f64() * 1e3,
                 );
             }
@@ -4129,14 +4126,14 @@ impl Constraint {
             let slice_started = profile_runtime_mask.then(glrmask_invariant::Instant::now);
             // Recursive masking uses scoped leaf lexers, not this transitional
             // outer tokenizer. Its source-only projection/slice proofs cannot
-            // be used by the provider and must not be built on its first mask.
+            // be used by the provider and must not be constructed for the provider.
             let recursive_provider = self.uses_compact_segmented_parser_runtime();
             if !recursive_provider {
                 self.prepare_llg_slice_leftovers(&mut vocab);
             }
             if let Some(started) = slice_started {
                 eprintln!(
-                    "[glrmask/profile][dynamic_mask_first_use] slice_prepare_ms={:.3}",
+                    "[glrmask/profile][dynamic_mask_compile_prepare] slice_prepare_ms={:.3}",
                     started.elapsed().as_secs_f64() * 1e3,
                 );
             }
@@ -4146,18 +4143,25 @@ impl Constraint {
             }
             if let Some(started) = runtime_started {
                 eprintln!(
-                    "[glrmask/profile][dynamic_mask_first_use] lexer_runtime_prepare_ms={:.3}",
+                    "[glrmask/profile][dynamic_mask_compile_prepare] lexer_runtime_prepare_ms={:.3}",
                     started.elapsed().as_secs_f64() * 1e3,
                 );
             }
             if let Some(started) = total_started {
                 eprintln!(
-                    "[glrmask/profile][dynamic_mask_first_use] total_ms={:.3}",
+                    "[glrmask/profile][dynamic_mask_compile_prepare] total_ms={:.3}",
                     started.elapsed().as_secs_f64() * 1e3,
                 );
             }
             vocab
-        })
+        });
+    }
+
+    /// Serving is read-only: a missing index is an invariant failure, never
+    /// an invitation to reconstruct a vocabulary in the mask hot path.
+    pub(crate) fn dynamic_mask_vocab_for_runtime(&self) -> &DynamicMaskVocab {
+        self.initialized_dynamic_mask_vocab_for_runtime()
+            .expect("dynamic mask vocabulary must be prepared before serving")
     }
 
     /// Return an already-materialized dynamic-mask vocabulary without causing
@@ -4165,7 +4169,7 @@ impl Constraint {
     /// memoization cache must use this instead of `dynamic_mask_vocab_for_runtime`.
     #[inline]
     fn initialized_dynamic_mask_vocab_for_runtime(&self) -> Option<&DynamicMaskVocab> {
-        if let Some(vocab) = self.lazy_dynamic_mask_vocab.get() {
+        if let Some(vocab) = self.prepared_fallback_mask_vocab.get() {
             return Some(vocab);
         }
         self.dynamic_mask_vocab.is_initialized().then_some(&self.dynamic_mask_vocab)
@@ -7916,6 +7920,7 @@ impl Constraint {
     }
 
     pub(crate) fn rebuild_dynamic_runtime_caches(&mut self) {
+        self.prepared_fallback_mask_vocab = Default::default();
         self.rebuild_token_mask_domain();
         self.tokenizer_has_epsilon_transitions = self.tokenizer.has_epsilon_transitions();
         if !self.has_template_parser() && (self.table.unconditional_advance.len() != self.parser_symbol_count() as usize
@@ -8130,6 +8135,7 @@ impl Constraint {
             .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
         let hot_frontier_count = self.direct_regular_dynamic_hot_frontiers.len();
         self.dynamic_mask_vocab = dynamic_mask_vocab;
+        self.prepare_runtime_mask_vocabulary();
         self.tokenizer_fast_transitions = tokenizer_fast_transitions;
         self.prepare_commit_reset_frontier();
         if let Some(total_started_at) = total_started_at {
@@ -9887,6 +9893,7 @@ impl Constraint {
         preserve_packed_dwa_dense_masks: bool,
         prepared_template_indices: Option<FastTemplateDfasByTerminal>,
     ) {
+        self.prepared_fallback_mask_vocab = Default::default();
         self.rebuild_token_mask_domain();
         let mut packed_weight_token_sets =
             crate::automata::weighted::dwa::take_packed_decode_token_set_inventory();
@@ -10455,6 +10462,7 @@ impl Constraint {
         self.prepare_commit_reset_frontier();
         let tokenizer_closures_ms = tokenizer_closures_started_at
             .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
+        self.prepare_runtime_mask_vocabulary();
         let initial_commit_prime_started_at = profile.then(glrmask_invariant::Instant::now);
         // Freshly compiled constraints may still choose to pay this one-time
         // warm-up before decoding starts. A current-format disk load already
@@ -14613,7 +14621,7 @@ mod dense_internal_token_mask_tests {
     use crate::Vocab;
 
     #[test]
-    fn empty_wide_frontier_lookup_does_not_materialize_deferred_dynamic_vocab() {
+    fn empty_wide_frontier_lookup_preserves_prepared_dynamic_vocab() {
         let vocab = Vocab::from_entries_unchecked(vec![
             (0, b"a".to_vec()),
             (1, b"b".to_vec()),
@@ -14631,10 +14639,9 @@ mod dense_internal_token_mask_tests {
         .unwrap();
         let loaded = Constraint::load(constraint.save(), &vocab).unwrap();
         assert!(loaded.direct_regular_wide_frontier_acceptance.is_empty());
-        assert!(
-            loaded.lazy_dynamic_mask_vocab.get().is_none(),
-            "load should preserve deferred dynamic-vocab materialization",
-        );
+        assert!(loaded.initialized_dynamic_mask_vocab_for_runtime().is_some(),
+            "load must prepare exact fallback vocabulary");
+        let prepared_before = loaded.prepared_fallback_mask_vocab.get().is_some();
 
         let initial = loaded.initial_state_map();
         for gss in initial.values() {
@@ -14642,8 +14649,8 @@ mod dense_internal_token_mask_tests {
         }
 
         assert!(
-            loaded.lazy_dynamic_mask_vocab.get().is_none(),
-            "empty wide-frontier lookup must not trigger deferred dynamic-vocab materialization",
+            loaded.prepared_fallback_mask_vocab.get().is_some() == prepared_before,
+            "empty wide-frontier lookup must not build vocabulary data",
         );
     }
 
@@ -14665,7 +14672,8 @@ mod dense_internal_token_mask_tests {
         )
         .unwrap();
         let mut loaded = Constraint::load(constraint.save(), &vocab).unwrap();
-        assert!(loaded.lazy_dynamic_mask_vocab.get().is_none());
+        assert!(loaded.initialized_dynamic_mask_vocab_for_runtime().is_some());
+        let prepared_before = loaded.prepared_fallback_mask_vocab.get().is_some();
 
         let initial = loaded.initial_state_map();
         let gss = initial.values().next().unwrap().clone();
@@ -14692,7 +14700,7 @@ mod dense_internal_token_mask_tests {
         assert!(loaded.direct_regular_wide_frontier_for_gss(&gss).is_none(),
             "native relations decline LR frontier memoization without materializing vocabulary");
         assert!(
-            loaded.lazy_dynamic_mask_vocab.get().is_none(),
+            loaded.prepared_fallback_mask_vocab.get().is_some() == prepared_before,
             "wide-frontier memoization must not materialize the dynamic vocab",
         );
     }
