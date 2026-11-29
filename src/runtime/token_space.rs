@@ -44,30 +44,48 @@ impl Constraint {
 
 	#[inline]
 	pub(crate) fn internal_token_count(&self) -> usize {
+		self.resident_internal_token_count()
+			.or(self.token_mask_domain.mapped_internal_count)
+			.unwrap_or_else(|| self.max_original_token_id().map_or(0, |id| id as usize + 1))
+	}
+
+	/// Already published quotient dimensions are constant-time, even when the
+	/// corresponding original-ID map remains packed.
+	fn resident_internal_token_count(&self) -> Option<usize> {
 		if !self.internal_token_to_tokens.is_empty() {
-			return self.internal_token_to_tokens.len();
+			return Some(self.internal_token_to_tokens.len());
 		}
 		if let Some(groups) = self.deferred_internal_token_to_tokens.get() {
-			return groups.len();
+			return Some(groups.len());
 		}
 		if self.internal_token_buf_offsets.len() > 1
 			&& self.internal_token_buf_offsets.last().copied().map(|end| end as usize)
 				== Some(self.internal_token_buf_flat_len())
 		{
-			return self.internal_token_buf_offsets.len() - 1;
+			return Some(self.internal_token_buf_offsets.len() - 1);
 		}
 		if !self.internal_token_buf_masks.is_empty() {
-			return self.internal_token_buf_masks.len();
+			return Some(self.internal_token_buf_masks.len());
 		}
-		self.original_token_map()
-			.iter()
-			.copied()
-			.filter(|&internal| internal != u32::MAX)
-			.max()
-			.map_or_else(
-				|| self.max_original_token_id().map_or(0, |id| id as usize + 1),
-				|internal| internal as usize + 1,
-			)
+		None
+	}
+
+	/// Construction/load only. A legacy artifact lacking resident class rows
+	/// still publishes its dimension once, without materializing a packed map.
+	pub(crate) fn compute_mapped_internal_count(&self) -> Option<usize> {
+		if let Some(count) = self.resident_internal_token_count() {
+			return Some(count);
+		}
+		let max = if !self.original_token_to_internal.is_empty() {
+			self.original_token_to_internal.iter().copied()
+				.filter(|&internal| internal != u32::MAX).max()
+		} else if let Some(packed) = self.packed_original_token_to_internal.as_ref() {
+			(0..packed.len()).filter_map(|index| packed.get(index))
+				.filter(|&internal| internal != u32::MAX).max()
+		} else {
+			None
+		};
+		max.map(|internal| internal as usize + 1)
 	}
 
 	pub(crate) fn internal_token_groups(&self) -> Option<&[Vec<u32>]> {

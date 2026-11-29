@@ -875,6 +875,7 @@ impl DynamicConstraint {
         result.inner.internal_tsid_to_states = id_map.tokenizer_states.internal_to_originals;
         result.inner.original_token_to_internal = id_map.vocab_tokens.original_to_internal;
         result.inner.internal_token_to_tokens = id_map.vocab_tokens.internal_to_originals;
+        result.inner.rebuild_token_mask_domain();
         Ok(result)
     }
 

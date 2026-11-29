@@ -13505,6 +13505,7 @@ impl Constraint {
         self.light_avg_cost_x256 = 0;
         self.parser_runtime_caches_prebuilt = false;
         self.serialized_artifact_cache = None;
+        self.rebuild_token_mask_domain();
         true
     }
 
@@ -14883,6 +14884,26 @@ mod dense_internal_token_mask_tests {
         constraint.internal_token_buf_flat = Default::default();
         constraint.internal_token_buf_offsets = Default::default();
         constraint.backed_internal_token_buf_flat = None;
+    }
+
+    #[test]
+    fn cold_legacy_class_count_does_not_materialize_original_map() {
+        let fresh = prepared_fragment_fixture();
+        let expected = fresh.internal_token_count();
+        let mut loaded = Constraint::load(fresh.save(), &crate::public_api::constraint_vocab(&fresh)).unwrap();
+        assert_eq!(loaded.internal_token_count(), expected);
+        // Exercise the missing-resident-rows path independently of warm
+        // fragment caches. The quotient itself has not changed.
+        clear_resident_fragments(&mut loaded);
+        loaded.internal_token_to_tokens.clear();
+        loaded.deferred_internal_token_to_tokens = Default::default();
+        loaded.deferred_original_token_to_internal = Default::default();
+        loaded.rebuild_token_mask_domain();
+        assert!(loaded.deferred_original_token_to_internal.get().is_none());
+        for _ in 0..8 {
+            assert_eq!(loaded.internal_token_count(), expected);
+        }
+        assert!(loaded.deferred_original_token_to_internal.get().is_none());
     }
 
     #[test]

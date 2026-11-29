@@ -10288,6 +10288,8 @@ pub(crate) struct BoundaryTerminalNwa {
 pub(crate) struct BoundaryOriginalWordRows {
     offsets: Vec<usize>,
     words: Vec<(usize, u32)>,
+    group_offsets: Vec<usize>,
+    group_words: Vec<(usize, u32)>,
 }
 
 impl BoundaryOriginalWordRows {
@@ -10317,7 +10319,21 @@ impl BoundaryOriginalWordRows {
             }
             offsets.push(words.len());
         }
-        Self { offsets, words }
+        // Aggregate full 64-class groups once at publication. Broad accepted
+        // domains need only the union of their output words, even when all
+        // the constituent classes are singletons.
+        let mut group_offsets = vec![0];
+        let mut group_words = Vec::new();
+        for first in (0..rows.len()).step_by(64) {
+            let end = (first + 64).min(rows.len());
+            let mut group = BTreeMap::<usize, u32>::new();
+            for &(word, bits) in &words[offsets[first]..offsets[end]] {
+                *group.entry(word).or_default() |= bits;
+            }
+            group_words.extend(group);
+            group_offsets.push(group_words.len());
+        }
+        Self { offsets, words, group_offsets, group_words }
     }
 
     pub(crate) fn words_for(&self, internal: usize) -> Option<&[(usize, u32)]> {
@@ -10327,17 +10343,35 @@ impl BoundaryOriginalWordRows {
 
     pub(crate) fn or_row(&self, internal: usize, allowed: &[u32], output: &mut [u32]) -> bool {
         let Some(words) = self.words_for(internal) else { return false; };
+        Self::or_words(words, allowed, output);
+        true
+    }
+
+    fn or_words(words: &[(usize, u32)], allowed: &[u32], output: &mut [u32]) {
         for &(word, bits) in words {
             if let (Some(dst), Some(&eligible)) = (output.get_mut(word), allowed.get(word)) {
                 *dst |= bits & eligible;
             }
         }
+    }
+
+    pub(crate) fn or_all(&self, class_count: usize, allowed: &[u32], output: &mut [u32]) -> bool {
+        // A missing projection must not look like a legitimate empty mask.
+        if self.offsets.len().saturating_sub(1) != class_count { return false; }
+        Self::or_words(&self.group_words, allowed, output);
         true
     }
 
-    pub(crate) fn or_dense(&self, accepted: &[u64], allowed: &[u32], output: &mut [u32]) -> bool {
-        for (word, &bits) in accepted.iter().enumerate() {
-            let mut bits = bits;
+    fn or_class_word(&self, word: usize, mut bits: u64, allowed: &[u32], output: &mut [u32]) -> bool {
+        if bits == 0 { return true; }
+        let count = self.offsets.len().saturating_sub(1);
+        let remaining = count.saturating_sub(word * 64).min(64);
+        let valid = if remaining == 0 { 0 } else { u64::MAX >> (64 - remaining) };
+        if bits & !valid != 0 { return false; }
+        if bits == valid {
+            let Some(bounds) = self.group_offsets.get(word..word + 2) else { return false; };
+            Self::or_words(&self.group_words[bounds[0]..bounds[1]], allowed, output);
+        } else {
             while bits != 0 {
                 let internal = word * 64 + bits.trailing_zeros() as usize;
                 bits &= bits - 1;
@@ -10345,6 +10379,21 @@ impl BoundaryOriginalWordRows {
             }
         }
         true
+    }
+
+    pub(crate) fn or_dense(&self, accepted: &[u64], allowed: &[u32], output: &mut [u32]) -> bool {
+        accepted.iter().enumerate().all(|(word, &bits)| self.or_class_word(word, bits, allowed, output))
+    }
+
+    pub(crate) fn or_set(&self, accepted: &Arc<range_set_blaze::RangeSetBlaze<u32>>, allowed: &[u32], output: &mut [u32]) -> bool {
+        let count = self.offsets.len().saturating_sub(1);
+        // Preserve the malformed-class rejection rather than silently clipping.
+        if accepted.ranges().any(|range| *range.end() as usize >= count) { return false; }
+        let mut valid = true;
+        super::constraint::RuntimeTokenSetRef::Materialized(accepted).for_each_word(count, |word, bits| {
+            valid &= self.or_class_word(word, bits, allowed, output);
+        });
+        valid
     }
 }
 
@@ -10609,6 +10658,7 @@ impl FusionWordRow {
 pub(crate) struct TokenMaskDomain {
     pub(crate) max_id: Option<u32>,
     pub(crate) max_byte_len: usize,
+    pub(crate) mapped_internal_count: Option<usize>,
     pub(crate) legacy_exclusion_rows: OnceLock<Vec<Box<[(usize, u64)]>>>,
     pub(crate) known: Box<[u32]>,
     pub(crate) byte_words: Box<[u32]>,

@@ -78,15 +78,17 @@ fn event_possible(
 ) -> Result<bool, ()> {
     for (&constraint, state) in constraints.iter().zip(frontiers) {
         if state.is_empty() { continue; }
-        for special in &constraint.special_token_terminals {
-            if constraint.is_late_grammar_placeholder_terminal(special.terminal_id) { continue; }
-            let count = u64::from(special.token_id_end) - u64::from(special.token_id) + 1;
-            let end_count = constraint.end_tokens.iter()
-                .filter(|&&id| special.contains(id)).count() as u64;
-            // Reserved root end IDs are not ordinary event transitions.
-            if count == end_count { continue; }
+        for (terminal, rows) in &constraint.token_mask_domain.special {
+            // Reserved root end IDs are not ordinary events. Intersect words
+            // once per terminal, independent of ID holes and interval count.
+            if !rows.iter().any(|&(word, bits)| {
+                let ends = &constraint.end_token_words;
+                let reserved = ends.binary_search_by_key(&word, |row| row.0)
+                    .ok().map_or(0, |index| ends[index].1);
+                bits & !reserved != 0
+            }) { continue; }
             budget.probe()?;
-            if advance_special_terminal_paths(constraint, state, special.terminal_id).is_some() {
+            if advance_special_terminal_paths(constraint, state, *terminal).is_some() {
                 return Ok(true);
             }
         }
@@ -371,6 +373,26 @@ mod tests {
             assert_eq!(baseline.start().forced_bytes(),b"ab","{mode:?}");
             let event=guarded.compile_with_build_options(&vocab,options).unwrap();
             assert_eq!(event.start().forced_bytes(),b"a","{mode:?}");
+        }
+    }
+
+    #[test]
+    fn grouped_event_words_exclude_root_control_ids_before_forcing_bytes() {
+        let vocab=Vocab::from_entries_unchecked(vec![(0,b"a".to_vec()),(1,b"ab".to_vec()),(2,b"b".to_vec())]);
+        let events=vec![31u32,32,33,127,128,4096,65535];
+        let guarded=Grammar::from_glrm(
+            "extern token MARK start root nt root=\"ab\" | \"a\" MARK \"b\"").unwrap()
+            .bind_snapshot("MARK",TokenSet::new(events.iter().copied())).unwrap();
+        for mode in MaskMode::ALL {
+            for (ends, expected) in [
+                (events.clone(), b"ab".as_slice()),
+                (events[..events.len()-1].to_vec(), b"a".as_slice()),
+            ] {
+                let c=guarded.compile_with_build_options(&vocab, mode.build_options().end_tokens(ends)).unwrap();
+                assert_eq!(c.start().forced_bytes(),expected,"{mode:?}");
+                let loaded=crate::runtime::Constraint::load(c.save(), &vocab).unwrap();
+                assert_eq!(loaded.start().forced_bytes(),expected,"loaded {mode:?}");
+            }
         }
     }
 

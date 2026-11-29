@@ -2134,6 +2134,48 @@ mod tests {
     }
 
     #[test]
+    fn broad_boundary_class_groups_and_ranges_match_id_oracle() {
+        use crate::runtime::BoundaryOriginalWordRows;
+        let rows: Vec<Vec<u32>> = (0..133u32).map(|i| vec![i, i, i % 13, 65535 - i % 5]).collect();
+        let projection = BoundaryOriginalWordRows::new(&rows);
+        let allowed: Vec<u32> = (0..2048).map(|word| 0x5555_5555u32.rotate_left(word as u32 % 32)).collect();
+        let selections = [
+            [u64::MAX, u64::MAX, 31],
+            [u64::MAX, 0x5555_5555_5555_5555, 31],
+            [0, u64::MAX, 1],
+            [1, 0, 16],
+        ];
+        for selected in selections {
+            let ids: Vec<u32> = (0..rows.len() as u32)
+                .filter(|&i| selected[i as usize / 64] & (1u64 << (i % 64)) != 0).collect();
+            let set = Arc::new(RangeSetBlaze::from_iter(ids.iter().copied()));
+            let mut expected = vec![0x1234_5678; allowed.len()];
+            for &i in &ids {
+                for &id in &rows[i as usize] {
+                    let w = id as usize / 32;
+                    expected[w] |= allowed[w] & (1 << (id % 32));
+                }
+            }
+            let mut dense = vec![0x1234_5678; allowed.len()];
+            assert!(projection.or_dense(&selected, &allowed, &mut dense));
+            assert_eq!(dense, expected);
+            let mut range = vec![0x1234_5678; allowed.len()];
+            assert!(projection.or_set(&set, &allowed, &mut range));
+            assert_eq!(range, expected);
+            if ids.len() == rows.len() {
+                let mut all = vec![0x1234_5678; allowed.len()];
+                assert!(projection.or_all(rows.len(), &allowed, &mut all));
+                assert_eq!(all, expected);
+            }
+        }
+        let mut output = vec![0; allowed.len()];
+        assert!(!projection.or_dense(&[0, 0, 32], &allowed, &mut output));
+        let invalid = Arc::new(RangeSetBlaze::from_iter([133u32]));
+        assert!(!projection.or_set(&invalid, &allowed, &mut output));
+        assert!(!BoundaryOriginalWordRows::default().or_all(rows.len(), &allowed, &mut output));
+    }
+
+    #[test]
     fn exact_domain_word_bound_is_independent_of_id_holes() {
         use crate::{CompileOptions, MaskStrategy, Module, TokenSet};
         let patterns = [
@@ -4167,6 +4209,7 @@ impl Constraint {
     pub(crate) fn rebuild_token_mask_domain(&mut self) {
         use crate::runtime::artifact::TokenMaskDomain;
         let max_id = self.raw_body_max_original_token_id();
+        let mapped_internal_count = self.compute_mapped_internal_count();
         let len = max_id.map_or(0, |id| id as usize / 32 + 1);
         let mut known = vec![0u32; len];
         let mut empty = vec![0u32; len];
@@ -4225,7 +4268,7 @@ impl Constraint {
         let data = Arc::make_mut(&mut self.data);
         data.cached_mask_bit_len.take();
         data.token_mask_domain = Arc::new(TokenMaskDomain {
-            max_id, max_byte_len, legacy_exclusion_rows: std::sync::OnceLock::new(),
+            max_id, max_byte_len, mapped_internal_count, legacy_exclusion_rows: std::sync::OnceLock::new(),
             known: known.into_boxed_slice(), byte_words, empty: empty.into_boxed_slice(),
             special_ids: special_ids.into_boxed_slice(), special,
             placeholder: placeholder.into_iter().collect(), bounded_vocab,
@@ -4485,14 +4528,14 @@ impl ConstraintState {
                     };
                     let eligible = outer.project_boundary_eligibility(allowed, buf.len());
                     let mut projected = vec![0u32; buf.len()];
-                    if source.internal_token_to_tokens.is_empty() {
+                    if !source.has_original_token_map() && source.internal_token_to_tokens.is_empty() {
                         // This legacy representation uses original coordinates.
                         DenseMaskAcc::for_each_token_range_word(&accepted_tokens, buf.len().div_ceil(2), |word, bits| {
                             if let Some(slot) = projected.get_mut(word * 2) { *slot |= bits as u32; }
                             if let Some(slot) = projected.get_mut(word * 2 + 1) { *slot |= (bits >> 32) as u32; }
                         });
                     } else {
-                        let mut dense = vec![0u64; source.internal_token_to_tokens.len().div_ceil(64)];
+                        let mut dense = vec![0u64; source.internal_token_count().div_ceil(64)];
                         DenseMaskAcc::for_each_token_range_word(&accepted_tokens, dense.len(), |word, bits| dense[word] |= bits);
                         source.or_internal_dense_to_buf_fast(&dense, &mut projected, true);
                     }
@@ -4608,6 +4651,12 @@ impl ConstraintState {
     fn try_fill_mask_segmented_deterministic_union(&self, buf: &mut [u32]) -> bool {
         if !self.constraint.uses_compact_segmented_parser_runtime()
             && crate::env::var_os("GLRMASK_EXPERIMENT_SEGMENTED_DIRECT_COMPONENT_DWA_MASK").is_some()
+            && self.constraint.static_dynamic_overlay.as_ref().is_some_and(|overlay| {
+                overlay.segmented_parser_components.iter().all(|component| {
+                    component.constraint.packed_parser_dwa.is_none()
+                        && component.constraint.packed_non_dwa_weights.is_none()
+                })
+            })
         {
             return self.try_fill_mask_segmented_deterministic_union_direct(buf);
         }
@@ -5518,10 +5567,6 @@ impl ConstraintState {
                 };
 
                 let eligible = self.project_boundary_eligibility(&allowed, buf.len());
-                let mut admit_internal_token = |internal_token: u32| -> bool {
-                    boundary.original_word_rows.or_row(internal_token as usize, &eligible, buf)
-                };
-
                 if let Some(nwa) = boundary.symbolic_nwa.as_ref() {
                     let mut buckets = SmallVec::<[ProductBucket; 16]>::new();
                     buckets.resize_with(nwa.nodes.len(), ProductBucket::new);
@@ -5559,23 +5604,17 @@ impl ConstraintState {
                             {
                                 match output_domain {
                                     BoundaryTokenDomain::Full => {
-                                        for internal_token in
-                                            0..boundary.internal_token_to_originals.len() as u32
-                                        {
-                                            if !admit_internal_token(internal_token) {
-                                                complete = false;
-                                                return;
-                                            }
+                                        if !boundary.original_word_rows.or_all(
+                                            boundary.internal_token_to_originals.len(), &eligible, buf,
+                                        ) {
+                                            complete = false;
+                                            return;
                                         }
                                     }
                                     BoundaryTokenDomain::Set(tokens) => {
-                                        for range in tokens.ranges() {
-                                            for internal_token in range {
-                                                if !admit_internal_token(internal_token) {
-                                                    complete = false;
-                                                    return;
-                                                }
-                                            }
+                                        if !boundary.original_word_rows.or_set(&tokens, &eligible, buf) {
+                                            complete = false;
+                                            return;
                                         }
                                     }
                                 }
@@ -5647,7 +5686,7 @@ impl ConstraintState {
                         return;
                     };
                     for &internal_token in &node.outputs {
-                        if !admit_internal_token(internal_token) {
+                        if !boundary.original_word_rows.or_row(internal_token as usize, &eligible, buf) {
                             complete = false;
                             return;
                         }
@@ -5879,9 +5918,7 @@ impl ConstraintState {
         let eligible = self.project_boundary_eligibility(allowed, buf.len());
         for &boundary_tsid in boundary_tsids {
             let Some(tokens) = accepted.token_set_for_tsid_ref(boundary_tsid) else { continue; };
-            for internal in tokens.iter() {
-                if !boundary.original_word_rows.or_row(internal as usize, &eligible, buf) { return false; }
-            }
+            if !boundary.original_word_rows.or_set(tokens, &eligible, buf) { return false; }
         }
         true
     }
