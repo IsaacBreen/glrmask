@@ -3308,24 +3308,30 @@ pub(crate) struct DynamicMaskVocabArtifact {
 /// execution metadata wire paths. A map cannot exist without its lexer.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct DenseMaskProjectionArtifact {
-    #[serde(with = "compact_mask_tokenizer")]
+    #[serde(with = "mask_tokenizer_wire")]
     tokenizer: Arc<Tokenizer>,
     source_to_mask: Arc<[u32]>,
 }
 
-mod compact_mask_tokenizer {
+mod mask_tokenizer_wire {
     use super::*;
+    use crate::automata::lexer::tokenizer::artifact_serde;
+    use serde::Deserialize;
 
     pub(super) fn serialize<S: serde::Serializer>(
         tokenizer: &Arc<Tokenizer>, serializer: S,
     ) -> Result<S::Ok, S::Error> {
-        crate::automata::lexer::tokenizer::compact_artifact_serde::serialize(tokenizer, serializer)
+        let layout = artifact_serde::fast_layout_for_write(tokenizer);
+        serializer.serialize_bytes(&artifact_serde::to_adaptive_bytes(tokenizer, layout))
     }
 
     pub(super) fn deserialize<'de, D: serde::Deserializer<'de>>(
         deserializer: D,
     ) -> Result<Arc<Tokenizer>, D::Error> {
-        crate::automata::lexer::tokenizer::compact_artifact_serde::deserialize(deserializer).map(Arc::new)
+        let backing = Arc::new(Vec::<u8>::deserialize(deserializer)?);
+        artifact_serde::from_fast_bytes_backed(&backing, Arc::clone(&backing), 0)
+            .map(Arc::new)
+            .map_err(serde::de::Error::custom)
     }
 }
 
@@ -8694,6 +8700,17 @@ mod dynamic_mask_vocab_cache_boundary_tests {
         let wire = bincode::serialize(&loaded.to_artifact().unwrap()).unwrap();
         let reloaded = DynamicMaskVocab::from_artifact(bincode::deserialize(&wire).unwrap()).unwrap();
         assert_eq!(reloaded.mask_tokenizer_quotient_for_transfer().unwrap().source_to_mask.as_ref(), full_to_mask_state.as_slice());
+        let expected = loaded.mask_projection_tokenizer().unwrap();
+        let actual = reloaded.mask_projection_tokenizer().unwrap();
+        assert_eq!(actual.num_states(), expected.num_states());
+        assert_eq!(actual.num_terminals(), expected.num_terminals());
+        for state in 0..expected.num_states() {
+            assert_eq!(actual.matched_terminals(state), expected.matched_terminals(state));
+            assert_eq!(actual.possible_future_terminals(state), expected.possible_future_terminals(state));
+            for byte in 0..=255u8 {
+                assert_eq!(actual.step_all(&[state], byte), expected.step_all(&[state], byte));
+            }
+        }
         assert_eq!(
             loaded.mask_projection_tokenizer().map(Tokenizer::num_states),
             Some(expected_states),

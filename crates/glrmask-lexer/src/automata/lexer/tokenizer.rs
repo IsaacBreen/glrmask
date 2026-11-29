@@ -35,18 +35,10 @@ use crate::ds::u8set::U8Set;
 use crate::grammar::flat::TerminalID;
 
 thread_local! {
-    /// Static constraint artifacts before v14 use the historical dense DFA
-    /// serializer. v14+ may opt into the exact sparse/CSR tokenizer wire form
-    /// while still reconstructing the same runtime Tokenizer type.
-    static COMPACT_ARTIFACT_SERDE: Cell<bool> = const { Cell::new(false) };
     /// Current sectioned Constraint artifacts can carry the tokenizer in its
     /// own independently decodable section. In that mode the Constraint core
     /// contains only a one-byte placeholder.
     static EXTERNAL_ARTIFACT_SERDE: Cell<bool> = const { Cell::new(false) };
-}
-
-pub fn set_compact_artifact_serde(enabled: bool) -> bool {
-    COMPACT_ARTIFACT_SERDE.with(|mode| mode.replace(enabled))
 }
 
 pub fn set_external_artifact_serde(enabled: bool) -> bool {
@@ -55,10 +47,6 @@ pub fn set_external_artifact_serde(enabled: bool) -> bool {
 
 fn external_artifact_serde_enabled() -> bool {
     EXTERNAL_ARTIFACT_SERDE.with(Cell::get)
-}
-
-fn compact_artifact_serde_enabled() -> bool {
-    COMPACT_ARTIFACT_SERDE.with(Cell::get)
 }
 
 #[derive(Debug, Clone)]
@@ -2116,9 +2104,6 @@ pub mod artifact_serde {
         if external_artifact_serde_enabled() {
             return 0u8.serialize(serializer);
         }
-        if compact_artifact_serde_enabled() {
-            return packed_artifact_serde::serialize(tokenizer, serializer);
-        }
         let segments = tokenizer.legacy_class_segments();
         let materialized;
         let dfa = if tokenizer.has_packed_runtime_transitions() || tokenizer.has_packed_runtime_metadata()
@@ -2167,9 +2152,6 @@ pub mod artifact_serde {
                 state_first_bytes_cache: OnceLock::new(),
             });
         }
-        if compact_artifact_serde_enabled() {
-            return packed_artifact_serde::deserialize(deserializer);
-        }
         let artifact = TokenizerArtifact::deserialize(deserializer)?;
         validate_class_regions(&artifact.compressed_transition_segments, artifact.dfa.num_states())
             .map_err(serde::de::Error::custom)?;
@@ -2213,6 +2195,11 @@ pub mod artifact_serde {
         #[inline]
         pub fn len(self) -> usize {
             self.len
+        }
+
+        /// Prefer row-interned targets when the expanded wire is very large.
+        pub fn prefer_packed(self) -> bool {
+            self.len > 64 * 1024 * 1024
         }
     }
 
@@ -2596,6 +2583,22 @@ pub mod artifact_serde {
         write_fast_physical_bytes(tokenizer, layout, &mut out, false)
             .expect("exact fast tokenizer layout should always write successfully");
         out
+    }
+
+    /// One size-adaptive physical tokenizer encoding for both the native
+    /// section and embedded mask projections. The supplied layout belongs to
+    /// this tokenizer; None means its compressed regions must be preserved.
+    pub fn to_adaptive_bytes(tokenizer: &Tokenizer, layout: Option<FastLayout>) -> Vec<u8> {
+        match layout {
+            None => build_huge_bytes(tokenizer).unwrap_or_else(|| to_segment_bytes(tokenizer)),
+            Some(layout) if layout.prefer_packed() => to_packed_bytes(tokenizer),
+            Some(layout) => {
+                let mut out = vec![0; layout.len()];
+                write_fast_bytes_with_layout(tokenizer, layout, &mut out)
+                    .expect("exact fast tokenizer layout should always write successfully");
+                out
+            }
+        }
     }
 
     const PACKED_WIRE_MAGIC: &[u8; 4] = b"TKP1";
@@ -4908,285 +4911,8 @@ pub mod artifact_serde {
 }
 
 
-/// Compact tokenizer wire form for dynamic artifacts.
-///
-/// The ordinary historical `Tokenizer` serializer stores one dense terminal
-/// bitset for every lexer state.  That is appropriate for backwards-compatible
-/// static artifacts, but source-specialized grammars can have hundreds of
-/// thousands of states and thousands of terminals while setting only a handful
-/// of metadata bits per state.  This wire form stores exactly the set bits and
-/// the actual graph edges.
-pub mod compact_artifact_serde {
-    use super::*;
-    use serde::{Deserializer, Serializer};
-
-    #[derive(Serialize, Deserialize)]
-    struct CompactTokenizerArtifact {
-        num_terminals: u32,
-        state_count: u32,
-        group_id_to_u8set: Vec<U8Set>,
-        transition_offsets: Vec<u32>,
-        transition_bytes: Vec<u8>,
-        transition_targets: Vec<u32>,
-        epsilon_offsets: Vec<u32>,
-        epsilon_targets: Vec<u32>,
-        finalizer_offsets: Vec<u32>,
-        finalizers: Vec<u32>,
-        future_offsets: Vec<u32>,
-        futures: Vec<u32>,
-        compressed_transition_segments: Vec<CompressedTransitionSegment>,
-    }
-
-    fn offset(value: usize, label: &str) -> Result<u32, String> {
-        u32::try_from(value).map_err(|_| format!("{label} count exceeds u32"))
-    }
-
-    fn validate_offsets(
-        offsets: &[u32],
-        state_count: usize,
-        entry_count: usize,
-        label: &str,
-    ) -> Result<(), String> {
-        if offsets.len() != state_count.saturating_add(1) {
-            return Err(format!(
-                "{label} offsets have length {}, expected {}",
-                offsets.len(),
-                state_count.saturating_add(1),
-            ));
-        }
-        if offsets.first().copied() != Some(0) {
-            return Err(format!("{label} offsets do not start at zero"));
-        }
-        if offsets.windows(2).any(|pair| pair[0] > pair[1]) {
-            return Err(format!("{label} offsets are not monotonic"));
-        }
-        if offsets.last().copied().map(|value| value as usize) != Some(entry_count) {
-            return Err(format!(
-                "{label} offsets end at {:?}, expected {entry_count}",
-                offsets.last(),
-            ));
-        }
-        Ok(())
-    }
-
-    pub fn serialize<S>(tokenizer: &Tokenizer, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        use serde::ser::Error as _;
-
-        let profile = std::env::var_os("GLRMASK_PROFILE_SERIALIZATION").is_some();
-        let total_started = profile.then(std::time::Instant::now);
-
-        let state_count = tokenizer.num_states() as usize;
-        let mut transition_offsets = Vec::with_capacity(state_count + 1);
-        let mut transition_bytes = Vec::new();
-        let mut transition_targets = Vec::new();
-        let mut epsilon_offsets = Vec::with_capacity(state_count + 1);
-        let mut epsilon_targets = Vec::new();
-        let mut finalizer_offsets = Vec::with_capacity(state_count + 1);
-        let mut finalizers = Vec::new();
-        let mut future_offsets = Vec::with_capacity(state_count + 1);
-        let mut futures = Vec::new();
-        transition_offsets.push(0);
-        epsilon_offsets.push(0);
-        finalizer_offsets.push(0);
-        future_offsets.push(0);
-
-        for state in 0..tokenizer.num_states() {
-            if !tokenizer.has_compressed_transition_state(state) {
-                for (byte, target) in tokenizer.physical_transitions_from(state) {
-                    transition_bytes.push(byte);
-                    transition_targets.push(target);
-                }
-            }
-            transition_offsets.push(
-                offset(transition_bytes.len(), "tokenizer transition")
-                    .map_err(S::Error::custom)?,
-            );
-
-            tokenizer.for_each_epsilon_target(state, |target| epsilon_targets.push(target));
-            epsilon_offsets.push(
-                offset(epsilon_targets.len(), "tokenizer epsilon transition")
-                    .map_err(S::Error::custom)?,
-            );
-
-            finalizers.extend(tokenizer.physical_finalizers(state).iter().map(|terminal| terminal as u32));
-            finalizer_offsets.push(
-                offset(finalizers.len(), "tokenizer finalizer")
-                    .map_err(S::Error::custom)?,
-            );
-
-            futures.extend(
-                tokenizer.physical_futures(state).iter()
-                    .map(|terminal| terminal as u32),
-            );
-            future_offsets.push(
-                offset(futures.len(), "tokenizer future")
-                    .map_err(S::Error::custom)?,
-            );
-        }
-
-        let group_id_to_u8set = (0..tokenizer.dfa.num_groups())
-            .map(|group| *tokenizer.dfa.group_id_to_u8set(group as u32))
-            .collect();
-        let compressed_transition_segments = tokenizer.legacy_class_segments();
-        CompactTokenizerArtifact {
-            num_terminals: tokenizer.num_terminals,
-            state_count: u32::try_from(state_count).map_err(S::Error::custom)?,
-            group_id_to_u8set,
-            transition_offsets,
-            transition_bytes,
-            transition_targets,
-            epsilon_offsets,
-            epsilon_targets,
-            finalizer_offsets,
-            finalizers,
-            future_offsets,
-            futures,
-            compressed_transition_segments,
-        }
-        .serialize(serializer)
-    }
-
-    pub fn deserialize<'de, D>(deserializer: D) -> Result<Tokenizer, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        use serde::de::Error as _;
-
-        let artifact = CompactTokenizerArtifact::deserialize(deserializer)?;
-        let state_count = artifact.state_count as usize;
-        let terminal_count = artifact.num_terminals as usize;
-        if artifact.group_id_to_u8set.len() != terminal_count {
-            return Err(D::Error::custom(format!(
-                "compact tokenizer has {} group byte sets for {terminal_count} terminals",
-                artifact.group_id_to_u8set.len(),
-            )));
-        }
-        if artifact.transition_bytes.len() != artifact.transition_targets.len() {
-            return Err(D::Error::custom(
-                "compact tokenizer transition byte/target lengths differ",
-            ));
-        }
-        validate_offsets(
-            &artifact.transition_offsets,
-            state_count,
-            artifact.transition_targets.len(),
-            "transition",
-        )
-        .map_err(D::Error::custom)?;
-        validate_offsets(
-            &artifact.epsilon_offsets,
-            state_count,
-            artifact.epsilon_targets.len(),
-            "epsilon",
-        )
-        .map_err(D::Error::custom)?;
-        validate_offsets(
-            &artifact.finalizer_offsets,
-            state_count,
-            artifact.finalizers.len(),
-            "finalizer",
-        )
-        .map_err(D::Error::custom)?;
-        validate_offsets(
-            &artifact.future_offsets,
-            state_count,
-            artifact.futures.len(),
-            "future",
-        )
-        .map_err(D::Error::custom)?;
-
-        for &target in artifact
-            .transition_targets
-            .iter()
-            .chain(&artifact.epsilon_targets)
-        {
-            if target as usize >= state_count {
-                return Err(D::Error::custom(format!(
-                    "compact tokenizer transition target {target} is out of range for {state_count} states",
-                )));
-            }
-        }
-        for &terminal in artifact.finalizers.iter().chain(&artifact.futures) {
-            if terminal as usize >= terminal_count {
-                return Err(D::Error::custom(format!(
-                    "compact tokenizer terminal {terminal} is out of range for {terminal_count} terminals",
-                )));
-            }
-        }
-        validate_class_regions(&artifact.compressed_transition_segments, state_count)
-            .map_err(D::Error::custom)?;
-
-        let mut dfa = DFA::new(state_count);
-        dfa.ensure_group_capacity(terminal_count);
-        for (group, set) in artifact.group_id_to_u8set.into_iter().enumerate() {
-            dfa.set_group_u8set(group as u32, set);
-        }
-        for state in 0..state_count {
-            let start = artifact.transition_offsets[state] as usize;
-            let end = artifact.transition_offsets[state + 1] as usize;
-            let entries = artifact.transition_bytes[start..end]
-                .iter()
-                .copied()
-                .zip(artifact.transition_targets[start..end].iter().copied())
-                .collect();
-            dfa.set_transitions_from_sorted_entries(state as u32, entries);
-        }
-        {
-            let states = dfa.states_mut();
-            for (state_index, state) in states.iter_mut().enumerate() {
-                let start = artifact.epsilon_offsets[state_index] as usize;
-                let end = artifact.epsilon_offsets[state_index + 1] as usize;
-                state.epsilon_transitions = artifact.epsilon_targets[start..end].to_vec();
-
-                let start = artifact.finalizer_offsets[state_index] as usize;
-                let end = artifact.finalizer_offsets[state_index + 1] as usize;
-                for &terminal in &artifact.finalizers[start..end] {
-                    state.finalizers.set(terminal as usize);
-                }
-
-                let start = artifact.future_offsets[state_index] as usize;
-                let end = artifact.future_offsets[state_index + 1] as usize;
-                for &terminal in &artifact.futures[start..end] {
-                    state.possible_future_group_ids.set(terminal as usize);
-                }
-            }
-        }
-
-        Ok(Tokenizer {
-            dfa,
-            num_terminals: artifact.num_terminals,
-            transition_regions: regions_from_classes(artifact.compressed_transition_segments),
-            packed_runtime_metadata_segments: Arc::from([]),
-            virtual_unit_repeat: None,
-            virtual_repeat_intersections: Vec::new(),
-            virtual_residuals: Vec::new(),
-            exprs: None,
-            terminal_residual_coordinates: None,
-            singleton_epsilon_closures: OnceLock::new(),
-            matched_terminals_cache: OnceLock::new(),
-            initial_byte_frontiers: OnceLock::new(),
-            all_self_loop_bytes_cache: OnceLock::new(),
-            transition_count_cache: OnceLock::new(),
-            forced_minimized_state_count_cache: OnceLock::new(),
-            scalar_deterministic_dispatch_cache: OnceLock::new(),
-            sorted_dispatch_roots_cache: OnceLock::new(),
-            state_first_bytes_cache: OnceLock::new(),
-        })
-    }
-}
-
-/// Packed tokenizer wire form used only by current static-constraint
-/// artifacts. Runtime and compiler representations remain unchanged.
-///
-/// The byte labels of lexer transition rows are highly repetitive (large
-/// schema tokenizers commonly have only ~100 distinct byte patterns across
-/// thousands of states), while target ids are small. Store each byte pattern
-/// once and encode the matching target sequence as varints. The old
-/// `compact_artifact_serde` remains untouched because dynamic-constraint
-/// artifacts use it as a persisted format.
+/// Packed tokenizer wire for exceptionally large physical DFAs. Intern
+/// repetitive byte-label rows and varint-encode their target sequences.
 mod packed_artifact_serde {
     use super::*;
     use rustc_hash::FxHashMap;

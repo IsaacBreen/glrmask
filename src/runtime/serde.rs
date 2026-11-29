@@ -39,11 +39,11 @@ const CONSTRAINT_ARTIFACT_MAGIC: &[u8; 8] = b"GLRCON02";
 const CONSTRAINT_ARTIFACT_HEADER_LEN: usize = CONSTRAINT_ARTIFACT_MAGIC.len() + 32;
 
 const CONSTRAINT_MAGIC: [u8; 8] = *b"GLRCONS\0";
-const EXTERNAL_TEMPLATE_CONSTRAINT_VERSION: u16 = 70;
+const EXTERNAL_TEMPLATE_CONSTRAINT_VERSION: u16 = 73;
 /// External-vocabulary envelope that retains an executable LR table for
 /// ordinary Dynamic's retained LR backend.
-const EXTERNAL_LR_CONSTRAINT_VERSION: u16 = 71;
-const EXTERNAL_LINKED_LR_CONSTRAINT_VERSION: u16 = 72;
+const EXTERNAL_LR_CONSTRAINT_VERSION: u16 = 74;
+const EXTERNAL_LINKED_LR_CONSTRAINT_VERSION: u16 = 75;
 const CONSTRAINT_HEADER_LEN: usize = CONSTRAINT_MAGIC.len() + 2 + 8;
 const COMPRESSED_PAYLOAD_HEADER_LEN: usize = 8;
 const CONSTRAINT_COMPRESSION_LEVEL: i32 = 1;
@@ -117,7 +117,7 @@ impl NativeSectionSource<'_> {
         }
     }
 }
-const CURRENT_RUNTIME_MAGIC: [u8; 4] = *b"R41\0";
+const CURRENT_RUNTIME_MAGIC: [u8; 4] = *b"R42\0";
 const CURRENT_RUNTIME_HEADER_LEN: usize = CURRENT_RUNTIME_MAGIC.len() + 2 * 8;
 const STATIC_RESIDUAL_MASK_MAGIC: [u8; 4] = *b"SRM3";
 const CURRENT_CORE_MAGIC: [u8; 4] = *b"C30\0";
@@ -2284,11 +2284,6 @@ impl Constraint {
             || packed_dwa_wire_len
                 .is_some_and(|len| len <= PARALLEL_ASSEMBLY_MAX_PACKED_DWA_BYTES);
         const DIRECT_TOKENIZER_MIN_BYTES: usize = 400 * 1024;
-        // TKF2 is deliberately load-oriented: one byte label plus a fixed-width
-        // target per transition. That is excellent for normal tokenizers, but
-        // a very large DFA with >u16::MAX states can expand dramatically. Keep
-        // the old packed/varint tokenizer wire as a size-adaptive escape hatch.
-        const FAST_TOKENIZER_MAX_BYTES: usize = 64 * 1024 * 1024;
         let fast_tokenizer_layout =
             crate::automata::lexer::tokenizer::artifact_serde::fast_layout_for_write(
                 &self.tokenizer,
@@ -2300,8 +2295,7 @@ impl Constraint {
         // expanded TKF2 size in that case is dead work and can require several
         // full-state metadata scans for million-state tokenizers.
         let fast_tokenizer_size = fast_tokenizer_len.unwrap_or(0);
-        let compact_tokenizer = fast_tokenizer_len
-            .is_some_and(|len| len > FAST_TOKENIZER_MAX_BYTES);
+        let compact_tokenizer = fast_tokenizer_layout.is_some_and(|layout| layout.prefer_packed());
         if profile {
             eprintln!(
                 "[glrmask/profile][tokenizer_save_select] fast_len={:?} fast_size={} compact={} preserve_compressed={} parallel_assembly_candidate={} packed_dwa_len={:?}",
@@ -2336,24 +2330,11 @@ impl Constraint {
                 || rayon::join(
                     || {
                         let started = profile.then(std::time::Instant::now);
-                        let bytes = if preserve_compressed_tokenizer {
-                            crate::automata::lexer::tokenizer::artifact_serde::build_huge_bytes(
-                                &self.tokenizer,
-                            )
-                                .unwrap_or_else(|| {
-                                    crate::automata::lexer::tokenizer::artifact_serde::to_segment_bytes(
-                                        &self.tokenizer,
-                                    )
-                                })
-                        } else if compact_tokenizer {
-                            crate::automata::lexer::tokenizer::artifact_serde::to_packed_bytes(
-                                &self.tokenizer,
-                            )
-                        } else if direct_tokenizer_len.is_some() {
+                        let bytes = if direct_tokenizer_len.is_some() {
                             Vec::new()
                         } else {
-                            crate::automata::lexer::tokenizer::artifact_serde::to_fast_bytes(
-                                &self.tokenizer,
+                            crate::automata::lexer::tokenizer::artifact_serde::to_adaptive_bytes(
+                                &self.tokenizer, fast_tokenizer_layout,
                             )
                         };
                         if let Some(started) = started {
@@ -2411,8 +2392,6 @@ impl Constraint {
                     || {
                         let previous_external_table =
                             crate::compiler::glr::table::artifact_serde::set_external_serde(true);
-                        let previous_compact_tokenizer =
-                            crate::automata::lexer::tokenizer::set_compact_artifact_serde(true);
                         let previous_external_tokenizer =
                             crate::automata::lexer::tokenizer::set_external_artifact_serde(true);
                         let started = profile.then(std::time::Instant::now);
@@ -2453,9 +2432,6 @@ impl Constraint {
                         let expr_len = encoded.len() - expr_start;
                         encoded[expr_len_offset..expr_len_offset + 8]
                             .copy_from_slice(&(expr_len as u64).to_le_bytes());
-                        crate::automata::lexer::tokenizer::set_compact_artifact_serde(
-                            previous_compact_tokenizer,
-                        );
                         crate::automata::lexer::tokenizer::set_external_artifact_serde(
                             previous_external_tokenizer,
                         );
@@ -3385,8 +3361,6 @@ impl Constraint {
                 let decode_core = || -> Result<_, String> {
                     let previous_external_table =
                         crate::compiler::glr::table::artifact_serde::set_external_serde(true);
-                    let previous_compact_tokenizer =
-                        crate::automata::lexer::tokenizer::set_compact_artifact_serde(true);
                     let previous_external_tokenizer =
                         crate::automata::lexer::tokenizer::set_external_artifact_serde(
                             true,
@@ -3421,9 +3395,6 @@ impl Constraint {
                     if let Some(started) = core_started {
                         eprintln!("[glrmask/profile][constraint_section] name=core_bincode ms={:.3}", started.elapsed().as_secs_f64() * 1000.0);
                     }
-                    crate::automata::lexer::tokenizer::set_compact_artifact_serde(
-                        previous_compact_tokenizer,
-                    );
                     crate::automata::lexer::tokenizer::set_external_artifact_serde(
                         previous_external_tokenizer,
                     );
