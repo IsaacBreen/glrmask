@@ -88,7 +88,7 @@ grammar shortest_match {
   // The lexer takes the longest match.
   internal t TO_END = /.*END/s
   // Drop matches with an earlier END.
-  t FIRST_END = TO_END - (TO_END b/./s+)
+  t FIRST_END = TO_END - (TO_END b/.+/s)
   nt `start` = FIRST_END "!"
 }
 
@@ -102,17 +102,77 @@ nt forms =
 
 Repetition binds tightest. Sequence follows, then `&` and `-`, then `|`. Parenthesize a compound operand of `-`.
 
-Regex quantifiers are greedy and the lexer takes the longest match. Backreferences, lookaround, anchors and lazy quantifiers are unsupported. For a shortest match, subtract the longer matches. A Python triple-quoted string ends at the first unescaped `"""`:
+Regex quantifiers are greedy. Backreferences, lookaround, anchors and lazy quantifiers are unsupported.
+
+### Shortest match
+
+In Python, a triple-quoted string starts and ends with `"""`. In between, it can hold anything, including quotes:
+
+```text
+"""She said "hi" and left."""
+└─────────────┬─────────────┘
+           TRIPLE
+```
+
+How would we write this as a terminal? A first attempt might be `"""`, then anything, then `"""`:
 
 ```glrm
-start string
+t TRIPLE = '"""' /.*/s '"""'
+```
 
-// A backslash escapes the next character.
-internal t BODY = '"""' (/[^\\]/ | /\\./s)* '"""'
-// Stop at the first unescaped """.
-t TRIPLE = BODY - (BODY b/./s+)
+That matches the string above. Now split the sentence into two strings, joined with `+`:
 
-nt string = TRIPLE
+```text
+"""She said""" + """ "hi" and left."""
+```
+
+We *should* get two strings, one on each side of the `+`:
+
+```text
+"""She said""" + """ "hi" and left."""
+└──────┬─────┘   └─────────┬─────────┘
+    TRIPLE              TRIPLE
+```
+
+But with our terminal, we get just *one*:
+
+```text
+"""She said""" + """ "hi" and left."""
+└──────────────────┬─────────────────┘
+                TRIPLE
+```
+
+What went wrong?
+
+With greedy matching, the lexer always takes the longest match it can. Since the whole line starts with `"""` and ends with `"""`, and `/.*/s` happily matches everything in between, the *whole line* is the longest match. And so that's the one the lexer picks.
+
+What we need is a way to stop matching the string at the first closing `"""`. One solution is to make sure the content never contains three quotes in a row:
+
+```glrm
+t TRIPLE = '"""' ('"'? '"'? /[^"]/)* '"""'
+```
+
+It works, but it's hard to read, and harder to get right for longer delimiters.
+
+The [Lark dialect](lark-dialect.md) has a neater option. A `[lazy]` terminal stops at the shortest match:
+
+```lark
+TRIPLE[lazy]: /""".*"""/s
+```
+
+But GLRM has no lazy terminals. It does, however, have subtraction, which can do the same job via this neat trick:
+
+```glrm
+internal t _TRIPLE = '"""' /.*/s '"""'
+t TRIPLE = _TRIPLE - (_TRIPLE b/.+/s)
+```
+
+Now the line lexes as two strings:
+
+```text
+"""She said""" + """ "hi" and left."""
+└──────┬─────┘   └─────────┬─────────┘
+    TRIPLE              TRIPLE
 ```
 
 An `Expr` choice can bind several alternatives to one grammar slot. Here `a` and `b` are `Grammar` objects.

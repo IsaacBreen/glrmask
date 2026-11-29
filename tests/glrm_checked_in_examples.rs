@@ -106,11 +106,12 @@ fn documented_glrm_blocks_import() {
         let doc = doc.replace("\r\n", "\n");
         for part in doc.split("\n\x60\x60\x60glrm\n").skip(1) {
             let (source, _) = part.split_once("\n\x60\x60\x60").expect("closed fence");
-            Grammar::from_glrm(source).unwrap_or_else(|e| panic!("{name}: {e}\n{source}"));
+            let wrapped = if name == "docs/glrm-format.md" && source.lines().next().is_some_and(|l| l.starts_with("t TRIPLE") || l.starts_with("internal t _TRIPLE")) { format!("start root\n{source}\nnt root = TRIPLE") } else { source.to_owned() };
+            Grammar::from_glrm(&wrapped).unwrap_or_else(|e| panic!("{name}: {e}\n{source}"));
             count += 1;
         }
     }
-    assert_eq!(count, 2);
+    assert_eq!(count, 4);
 }
 
 #[test]
@@ -119,7 +120,7 @@ fn documented_glrm_format_blocks_compile() {
     let sources: Vec<_> = doc.split("\n\x60\x60\x60glrm\n").skip(1).map(|part| {
         part.split_once("\n\x60\x60\x60").expect("closed fence").0
     }).collect();
-    assert_eq!(sources.len(), 2);
+    assert_eq!(sources.len(), 4);
     let vocab = bytes_vocab();
     let grammar = Grammar::from_glrm(sources[0]).expect("syntax showcase imports");
     let mut module = glrmask::Module::new(&grammar);
@@ -139,13 +140,43 @@ fn documented_glrm_format_blocks_compile() {
         let mut state = c.start();
         assert!(!state.commit_bytes(no.as_bytes()) || !state.is_accepting(), "{snippet}: {no:?}");
     }
-    let triple = Grammar::from_glrm(sources[1]).expect("triple quote syntax").compile(&vocab).expect("compile triple quote lexer");
-    for yes in [b"\"\"\"a\"\"\"".as_slice(), b"\"\"\"a\\\"\"\"b\"\"\"", b"\"\"\"a\nb\"\"\"", b"\"\"\"a\\\nb\"\"\""] {
-        let mut state = triple.start();
-        assert!(state.commit_bytes(yes) && state.is_accepting(), "{yes:?}");
+    let line = br#""""She said""" + """ "hi" and left.""""#;
+    let accepts = |c: &glrmask::Constraint, bytes: &[u8]| {
+        let mut state = c.start();
+        state.commit_bytes(bytes) && state.is_accepting()
+    };
+    let mut singles = Vec::new();
+    for (i, source) in sources[1..].iter().enumerate() {
+        for (root, expected) in [("TRIPLE", i == 0), ("TRIPLE '+' TRIPLE", i != 0)] {
+            let wrapped = format!("start root\n{source}\nt WS = / +/\nignore WS\nnt root = {root}");
+            let c = Grammar::from_glrm(&wrapped).unwrap().compile(&vocab).unwrap();
+            assert_eq!(accepts(&c, line), expected, "example {i}: {root}");
+        }
+        let c = Grammar::from_glrm(&format!("start root\n{source}\nnt root = TRIPLE")).unwrap().compile(&vocab).unwrap();
+        singles.push(c);
     }
-    let mut state = triple.start();
-    assert!(!state.commit_bytes(b"\"\"\"a\"\"\"b\"\"\"") || !state.is_accepting());
+    let old_suffix = sources[3].replace("b/.+/s", "b/./s+");
+    let old = Grammar::from_glrm(&format!("start root\n{old_suffix}\nnt root = TRIPLE")).unwrap().compile(&vocab).unwrap();
+    let lark = doc.split("\n\x60\x60\x60lark\n").nth(1).unwrap().split_once("\n\x60\x60\x60").unwrap().0;
+    for (root, expected) in [("TRIPLE", false), ("TRIPLE \"+\" TRIPLE", true)] {
+        let c = Grammar::from_lark(&format!("start: {root}\n{lark}\n%ignore / +/")).unwrap().compile(&vocab).unwrap();
+        assert_eq!(accepts(&c, line), expected);
+    }
+    let alphabet = b"\"a +\n";
+    let mut rng = 1987u64;
+    for i in 0..20_000 {
+        let mut word = if i < 10_000 { vec![] } else { b"\"\"\"".to_vec() };
+        rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1);
+        let n = (rng >> 32) as usize % if i < 10_000 { 13 } else { 7 };
+        for _ in 0..n {
+            rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1);
+            word.push(alphabet[(rng >> 32) as usize % alphabet.len()]);
+        }
+        if i >= 10_000 { word.extend_from_slice(b"\"\"\""); }
+        let want = accepts(&singles[1], &word);
+        assert_eq!(accepts(&singles[2], &word), want, "{word:?}");
+        assert_eq!(accepts(&old, &word), want, "old suffix: {word:?}");
+    }
 }
 
 #[test]
