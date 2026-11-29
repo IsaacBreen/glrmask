@@ -446,8 +446,7 @@ impl Constraint {
             constraint.install_template_parser_in_coordinate(true)?;
         }
         self.table = ParserExecutable::Native(Arc::new(parser));
-        self.deferred_table_rules_blob = None;
-        self.deferred_table_rules = Default::default();
+        self.deferred_table_rules = None;
         self.serialized_artifact_cache = None;
         self.validate_template_composition_layout().map_err(crate::Error::Compilation)
     }

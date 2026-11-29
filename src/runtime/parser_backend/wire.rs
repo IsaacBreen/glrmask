@@ -168,8 +168,7 @@ impl ParserSeed {
             parser.link_grammar = Some(grammar);
         }
         constraint.table = ParserExecutable::Native(Arc::new(parser));
-        constraint.deferred_table_rules_blob = None;
-        constraint.deferred_table_rules = Default::default();
+        constraint.deferred_table_rules = None;
         Ok(())
     }
 }

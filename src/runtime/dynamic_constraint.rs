@@ -1954,7 +1954,7 @@ mod tests {
             "ordinary transfer load must not eagerly materialize source expression trees",
         );
         assert!(matches!(
-            loaded.inner.deferred_terminal_exprs_blob,
+            loaded.inner.deferred_terminal_exprs.as_ref().map(|source| source.bytes()),
             Some(crate::runtime::DeferredArtifactBytes::Backed { .. })
         ));
         assert_eq!(

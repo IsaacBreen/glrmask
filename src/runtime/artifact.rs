@@ -8440,6 +8440,49 @@ pub(crate) struct SegmentedBoundaryParser {
     pub(crate) internal_token_to_originals: Vec<Vec<u32>>,
 }
 
+/// One immutable deferred source owns both the canonical serialized bytes
+/// and its lazily decoded sequence. Copy-on-write constraint handles share
+/// this owner; replacing a language source drops its entire cached decode.
+#[derive(Debug, Clone)]
+pub(crate) struct DeferredSource<T>(Arc<DeferredSourceData<T>>);
+
+#[derive(Debug)]
+struct DeferredSourceData<T> {
+    bytes: DeferredArtifactBytes,
+    decoded: OnceLock<Result<Box<[T]>, String>>,
+}
+
+impl<T> DeferredSource<T> {
+    pub(crate) fn new(bytes: DeferredArtifactBytes) -> Self {
+        Self(Arc::new(DeferredSourceData { bytes, decoded: OnceLock::new() }))
+    }
+    pub(crate) fn bytes(&self) -> &DeferredArtifactBytes { &self.0.bytes }
+}
+
+impl<T: serde::de::DeserializeOwned> DeferredSource<T> {
+    pub(crate) fn decode(&self) -> Result<&[T], String> {
+        self.0.decoded.get_or_init(|| {
+            bincode::deserialize::<Vec<T>>(self.bytes().as_slice())
+                .map(Vec::into_boxed_slice).map_err(|err| err.to_string())
+        }).as_ref().map(|values| values.as_ref()).map_err(Clone::clone)
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn deferred_source_clones_share_one_decode() {
+    let bytes = bincode::serialize(&vec![7u32, 9]).unwrap();
+    let source = DeferredSource::<u32>::new(DeferredArtifactBytes::retain(&bytes, None, 0).unwrap());
+    let cloned = source.clone();
+    assert!(source.0.decoded.get().is_none());
+    assert_eq!(source.decode().unwrap(), &[7, 9]);
+    assert_eq!(source.decode().unwrap().as_ptr(), cloned.decode().unwrap().as_ptr());
+    assert_eq!(source.bytes().as_slice(), bytes);
+    let bad = DeferredSource::<u32>::new(DeferredArtifactBytes::retain(&[1], None, 0).unwrap());
+    assert!(bad.decode().is_err());
+    assert!(bad.0.decoded.get().is_some());
+}
+
 /// Compact persisted metadata for an unresolved external-grammar slot.
 ///
 /// The terminal ID is an internal linker coordinate, never a public/model
@@ -8565,11 +8608,9 @@ impl Constraint {
             parser_state_domain_labels: Vec::new(),
             ignore_expr: language.ignore_expr,
             serialized_artifact_cache: None,
-            deferred_terminal_exprs_blob: None,
-            deferred_terminal_exprs: Default::default(),
+            deferred_terminal_exprs: None,
             deferred_composition_metadata_blob: None,
-            deferred_table_rules_blob: None,
-            deferred_table_rules: Default::default(),
+            deferred_table_rules: None,
         })
     }
 }
@@ -8807,9 +8848,7 @@ constraint_data_schema! {
     /// lazily through `retained_terminal_exprs` when it actually needs source
     /// language proofs.
     @serde(skip, default)
-    pub(crate) deferred_terminal_exprs_blob: Option<DeferredArtifactBytes>,
-    @serde(skip, default)
-    pub(crate) deferred_terminal_exprs: OnceLock<Arc<[Expr]>>,
+    pub(crate) deferred_terminal_exprs: Option<DeferredSource<Expr>>,
     /// Cold composition metadata: grammar adjacency, trigger and boundary
     /// candidate proof. Materialized only on an owned link input.
     @serde(skip, default)
@@ -8819,9 +8858,7 @@ constraint_data_schema! {
     /// ordinary load; composition materializes it lazily through
     /// `retained_table_rules`.
     @serde(skip, default)
-    pub(crate) deferred_table_rules_blob: Option<DeferredArtifactBytes>,
-    @serde(skip, default)
-    pub(crate) deferred_table_rules: OnceLock<Arc<[crate::grammar::flat::Rule]>>,
+    pub(crate) deferred_table_rules: Option<DeferredSource<crate::grammar::flat::Rule>>,
 }
 
 

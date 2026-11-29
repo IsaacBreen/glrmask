@@ -15,7 +15,7 @@ use crate::test_modes::MaskMode;
 use crate::automata::lexer::Lexer;
 use crate::runtime::Constraint;
 use crate::runtime::artifact::{
-    BackedInternalTokenBufMasks, ConstraintSerde, DeferredArtifactBytes, DenseBufMaskRows, DiscardedSequence,
+    BackedInternalTokenBufMasks, ConstraintSerde, DeferredArtifactBytes, DeferredSource, DenseBufMaskRows, DiscardedSequence,
     PackedInternalTokenBufMask,
 };
 use crate::automata::regex::Expr;
@@ -2545,8 +2545,8 @@ impl Constraint {
                         encoded[base_len_offset..base_len_offset + 8]
                             .copy_from_slice(&(base_len as u64).to_le_bytes());
                         let expr_start = encoded.len();
-                        if let Some(blob) = self.deferred_terminal_exprs_blob.as_ref() {
-                            encoded.extend_from_slice(blob.as_slice());
+                        if let Some(source) = self.deferred_terminal_exprs.as_ref() {
+                            encoded.extend_from_slice(source.bytes().as_slice());
                         } else if let Some(exprs) = self.tokenizer.terminal_exprs() {
                             bincode::serialize_into(&mut encoded, exprs)
                                 .expect("terminal expression serialization should succeed");
@@ -3570,12 +3570,10 @@ impl Constraint {
         if let Some(seed) = template_parser_seed {
             seed.install(&mut constraint).map_err(crate::Error::Serialization)?;
         }
-        constraint.deferred_table_rules_blob = deferred_table_rules_blob;
-        constraint.deferred_table_rules = Default::default();
+        constraint.deferred_table_rules = deferred_table_rules_blob.map(DeferredSource::new);
         constraint.ignore_expr = artifact.ignore_expr;
         constraint.parser_state_domain_labels = artifact.parser_state_domain_labels;
-        constraint.deferred_terminal_exprs_blob = artifact.terminal_exprs_blob;
-        constraint.deferred_terminal_exprs = Default::default();
+        constraint.deferred_terminal_exprs = artifact.terminal_exprs_blob.map(DeferredSource::new);
         constraint.deferred_composition_metadata_blob = {
             let section = composition_metadata_section;
             validate_composition_metadata_wire(section)

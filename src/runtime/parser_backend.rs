@@ -947,8 +947,7 @@ impl Constraint {
             ));
         }
         self.serialized_artifact_cache = None;
-        self.deferred_table_rules_blob = None;
-        self.deferred_table_rules = Default::default();
+        self.deferred_table_rules = None;
         self.table = ParserExecutable::Native(Arc::new(prepared.parser));
         if let Some(queries) = &self.marker_queries {
             let terminals = queries.terminals.to_vec();

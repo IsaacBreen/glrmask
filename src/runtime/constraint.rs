@@ -1433,16 +1433,11 @@ impl Constraint {
         if let Some(exprs) = self.tokenizer.terminal_exprs() {
             return Some(exprs);
         }
-        if let Some(exprs) = self.deferred_terminal_exprs.get() {
-            return Some(exprs.as_ref());
-        }
-        let decoded: Vec<Expr> = bincode::deserialize(self.deferred_terminal_exprs_blob.as_ref()?.as_slice()).ok()?;
+        let decoded = self.deferred_terminal_exprs.as_ref()?.decode().ok()?;
         if decoded.len() != self.tokenizer.num_terminals() as usize {
             return None;
         }
-        let decoded = Arc::<[Expr]>::from(decoded.into_boxed_slice());
-        let _ = self.deferred_terminal_exprs.set(decoded);
-        self.deferred_terminal_exprs.get().map(Arc::as_ref)
+        Some(decoded)
     }
 
     #[inline]
@@ -1462,30 +1457,17 @@ impl Constraint {
         if self.table.linked_lr().is_some() {
             return Err("linked LR provider has no flattened grammar rules".into());
         }
-        if self.deferred_table_rules_blob.is_none() {
+        let Some(source) = &self.deferred_table_rules else {
             return Ok(&self.table.rules);
-        }
-        if let Some(rules) = self.deferred_table_rules.get() {
-            return Ok(rules.as_ref());
-        }
-        let blob = self
-            .deferred_table_rules_blob
-            .as_ref()
-            .ok_or_else(|| "missing deferred GLR rules payload".to_owned())?;
-        let decoded = bincode::deserialize::<Vec<crate::grammar::flat::Rule>>(blob.as_slice())
-            .map_err(|err| err.to_string())?;
+        };
+        let decoded = source.decode()?;
         if decoded.len() != self.table.num_rules as usize {
             return Err("deferred GLR rule count does not match table num_rules".to_owned());
         }
         if decoded.first() != self.table.rules.first() {
             return Err("deferred GLR augmented-start rule mismatch".to_owned());
         }
-        let decoded = Arc::<[crate::grammar::flat::Rule]>::from(decoded.into_boxed_slice());
-        let _ = self.deferred_table_rules.set(decoded);
-        self.deferred_table_rules
-            .get()
-            .map(Arc::as_ref)
-            .ok_or_else(|| "failed to install deferred GLR rules".to_owned())
+        Ok(decoded)
     }
 
     /// Exact root nullability as seen by a later linker.
