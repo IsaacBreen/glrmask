@@ -4369,153 +4369,87 @@ impl DynamicMaskVocab {
             .map(|_| 0)
     }
 
-    /// Exact all-start-state master-slice proof directly over an independently
-    /// compiled terminal DFA retained by the partitioned lexer builder.
-    ///
-    /// The slice DFA already supplies an exact byte partition. For each
-    /// terminal state we group live outgoing targets by slice class and require
-    /// complete byte coverage for every class that can remain on an accepting
-    /// slice prefix. This avoids materializing a dense global tokenizer-state
-    /// quotient while preserving exact containment semantics.
-    fn terminal_dfa_partition_all_transparent_states(
-        dfa: &LexerDfa,
-        group: u32,
-        partition: &VocabPartitionDfa,
-    ) -> Option<(Vec<bool>, usize, usize)> {
-        if dfa.has_epsilon_transitions() {
-            return None;
-        }
-        let q_count = dfa.num_states();
-        let p_count = partition.state_count();
-        let class_count = partition.class_count();
+    /// Solve the common product of a productive slice prefix and a live
+    /// terminal residual. Each outgoing unit represents a disjoint set of
+    /// bytes with the same target; class_sizes counts all units in a slice
+    /// class, including those with no live terminal transition.
+    fn terminal_partition_proof_graph<I>(
+        slice: &VocabPartitionDfa,
+        live: &[bool],
+        class_sizes: &[usize],
+        outgoing: impl Fn(u32) -> I,
+        max_radius: Option<u32>,
+    ) -> (Vec<bool>, Vec<u32>, usize, usize)
+    where
+        I: IntoIterator<Item = (usize, u32)>,
+    {
+        let q_count = live.len();
+        let p_count = slice.state_count();
+        let class_count = slice.class_count();
         if q_count == 0 || p_count == 0 || class_count == 0 {
-            return Some((vec![false; q_count], 0, 0));
+            let radii = max_radius.map_or_else(Vec::new, |_| vec![0; q_count]);
+            return (vec![false; q_count], radii, 0, 0);
         }
 
-        let mut class_sizes = vec![0usize; class_count];
-        let mut class_representatives = vec![u8::MAX; class_count];
-        for raw in 0u16..=255 {
-            let byte = raw as u8;
-            let class = partition.byte_class(byte) as usize;
-            class_sizes[class] += 1;
-            if class_representatives[class] == u8::MAX {
-                class_representatives[class] = byte;
-            }
-        }
-
-        let relevant_classes = (0..p_count as u32)
-            .map(|p| {
-                if !partition.can_reach_accepting(p) {
-                    return SmallVec::<[(usize, u32); 8]>::new();
-                }
-                class_representatives
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(class, &byte)| {
-                        let target = partition.step(p, byte);
-                        partition
-                            .can_reach_accepting(target)
-                            .then_some((class, target))
-                    })
-                    .collect::<SmallVec<[(usize, u32); 8]>>()
+        let relevant = slice.transition_table().chunks_exact(class_count)
+            .enumerate()
+            .filter(|(p, _)| slice.can_reach_accepting(*p as u32))
+            .map(|(p, row)| {
+                let edges = row.iter().copied().enumerate()
+                    .filter(|&(_, target)| slice.can_reach_accepting(target))
+                    .collect::<SmallVec<[(usize, u32); 8]>>();
+                (p, edges)
             })
             .collect::<Vec<_>>();
 
         let pair_count = p_count.saturating_mul(q_count);
-        let pair_index = |p: u32, q: u32| p as usize * q_count + q as usize;
-        let mut predecessors = vec![SmallVec::<[u32; 8]>::new(); pair_count];
-        let mut bad = vec![false; pair_count];
-        let mut queue = VecDeque::<u32>::new();
+        let mut reverse = vec![SmallVec::<[u32; 8]>::new(); pair_count];
+        let mut distance = vec![u32::MAX; pair_count];
         let mut edge_count = 0usize;
+        let mut covered = vec![0usize; class_count];
+        let mut targets = vec![SmallVec::<[u32; 4]>::new(); class_count];
+        let weighted = max_radius.is_some();
 
-        let state_live = |state: u32| {
-            dfa.finalizers(state).contains(group as usize)
-                || dfa
-                    .possible_future_group_ids(state)
-                    .contains(group as usize)
-        };
-
-        for q in 0..q_count as u32 {
-            if !state_live(q) {
-                for p in 0..p_count as u32 {
-                    if !partition.can_reach_accepting(p) {
-                        continue;
-                    }
-                    let current = pair_index(p, q);
-                    bad[current] = true;
-                    queue.push_back(current as u32);
+        for (q, &is_live) in live.iter().enumerate() {
+            if !is_live {
+                for (p, _) in &relevant {
+                    distance[p * q_count + q] = 0;
                 }
                 continue;
             }
-
-            let mut covered = vec![0usize; class_count];
-            let mut targets = (0..class_count)
-                .map(|_| SmallVec::<[u32; 4]>::new())
-                .collect::<Vec<_>>();
-            for (byte, target) in dfa.transitions(q) {
-                if !state_live(target) {
+            covered.fill(0);
+            targets.iter_mut().for_each(SmallVec::clear);
+            for (class, target) in outgoing(q as u32) {
+                if !live[target as usize] {
                     continue;
                 }
-                let class = partition.byte_class(byte) as usize;
                 covered[class] += 1;
                 if !targets[class].contains(&target) {
                     targets[class].push(target);
                 }
             }
 
-            for p in 0..p_count as u32 {
-                if !partition.can_reach_accepting(p) {
+            for (p, edges) in &relevant {
+                let current = p * q_count + q;
+                if edges.iter().any(|&(class, _)| covered[class] != class_sizes[class]) {
+                    // A missing productive edge can finish the current atom
+                    // at total cost one, the minimum failure cost at a live
+                    // residual. Other outgoing edges cannot improve this seed.
+                    distance[current] = u32::from(weighted);
                     continue;
                 }
-                let current = pair_index(p, q);
-                let relevant = &relevant_classes[p as usize];
-                if relevant
-                    .iter()
-                    .any(|&(class, _)| covered[class] != class_sizes[class])
-                {
-                    bad[current] = true;
-                    queue.push_back(current as u32);
-                    continue;
-                }
-                for &(class, p_target) in relevant {
+                for &(class, p_target) in edges {
                     for &q_target in &targets[class] {
-                        let target = pair_index(p_target, q_target);
-                        predecessors[target].push(current as u32);
+                        let target = p_target as usize * q_count + q_target as usize;
+                        reverse[target].push(current as u32);
                         edge_count = edge_count.saturating_add(1);
                     }
                 }
             }
         }
 
-        while let Some(target) = queue.pop_front() {
-            for &pred in &predecessors[target as usize] {
-                if !bad[pred as usize] {
-                    bad[pred as usize] = true;
-                    queue.push_back(pred);
-                }
-            }
-        }
-
-        let start = partition.start_state();
-        let mut transparent = vec![false; q_count];
-        if partition.can_reach_accepting(start) {
-            for q in 0..q_count as u32 {
-                transparent[q as usize] = !bad[pair_index(start, q)];
-            }
-        } else {
-            for q in 0..q_count as u32 {
-                transparent[q as usize] = state_live(q);
-            }
-        }
-        Some((transparent, pair_count, edge_count))
-    }
-
-    /// All failure seeds cost zero or one atom, and every reverse product
-    /// edge costs zero or one. One multi-source 0-1 BFS solves all roots.
-    fn propagate_repeat_counterexamples(
-        reverse: &[SmallVec<[(u32, u8); 8]>],
-        distance: &mut [u32],
-    ) {
+        // Reverse edges need no weight payload: the destination's slice
+        // state determines whether the forward transition completed an atom.
         let mut queue = VecDeque::<(u32, u32)>::new();
         for (state, &dist) in distance.iter().enumerate() {
             match dist {
@@ -4528,8 +4462,9 @@ impl DynamicMaskVocab {
             if distance[target as usize] != dist {
                 continue;
             }
-            for &(pred, cost) in &reverse[target as usize] {
-                let candidate = dist.saturating_add(u32::from(cost));
+            let cost = u32::from(weighted && slice.is_accepting((target as usize / q_count) as u32));
+            let candidate = dist.saturating_add(cost);
+            for &pred in &reverse[target as usize] {
                 if candidate < distance[pred as usize] {
                     distance[pred as usize] = candidate;
                     if cost == 0 {
@@ -4540,151 +4475,50 @@ impl DynamicMaskVocab {
                 }
             }
         }
+
+        let start = slice.start_state() as usize * q_count;
+        let transparent = live.iter().enumerate()
+            .map(|(q, &is_live)| is_live && distance[start + q] == u32::MAX)
+            .collect();
+        let radii = max_radius.map_or_else(Vec::new, |max| {
+            live.iter().enumerate().map(|(q, &is_live)| {
+                if is_live {
+                    match distance[start + q] {
+                        u32::MAX => max,
+                        first_failure => first_failure.saturating_sub(1).min(max),
+                    }
+                } else {
+                    0
+                }
+            }).collect()
+        });
+        (transparent, radii, pair_count, edge_count)
     }
 
-    /// Exact safe-slice transparency and bounded radius for every residual state
-    /// of one retained terminal DFA. Both answers are determined by the same
-    /// shortest-counterexample product graph, so compute that graph once instead
-    /// of separately solving containment and radius.
-    fn terminal_dfa_partition_all_transparency_and_repeat_radii(
+    fn terminal_dfa_partition_proof(
         dfa: &LexerDfa,
         group: u32,
         slice: &VocabPartitionDfa,
-        max_repetitions: u32,
+        max_radius: Option<u32>,
     ) -> Option<(Vec<bool>, Vec<u32>, usize, usize)> {
         if dfa.has_epsilon_transitions() {
             return None;
         }
-        let q_count = dfa.num_states();
-        let p_count = slice.state_count();
-        let class_count = slice.class_count();
-        if q_count == 0 || p_count == 0 || class_count == 0 {
-            return Some((vec![false; q_count], vec![0; q_count], 0, 0));
-        }
-
-        let live_states = (0..q_count as u32)
-            .map(|state| {
-                dfa.finalizers(state).contains(group as usize)
-                    || dfa
-                        .possible_future_group_ids(state)
-                        .contains(group as usize)
-            })
-            .collect::<Vec<_>>();
-        let state_live = |state: u32| live_states[state as usize];
-
-        let mut class_sizes = vec![0usize; class_count];
-        let mut class_representatives = vec![u8::MAX; class_count];
-        for raw in 0u16..=255 {
-            let byte = raw as u8;
-            let class = slice.byte_class(byte) as usize;
-            class_sizes[class] += 1;
-            if class_representatives[class] == u8::MAX {
-                class_representatives[class] = byte;
+        let mut class_sizes = vec![0usize; slice.class_count()];
+        if !class_sizes.is_empty() {
+            for byte in 0u16..=255 {
+                class_sizes[slice.byte_class(byte as u8) as usize] += 1;
             }
         }
-
-        let relevant_classes = (0..p_count as u32)
-            .map(|p| {
-                if !slice.can_reach_accepting(p) {
-                    return SmallVec::<[(usize, u32, u8); 8]>::new();
-                }
-                class_representatives
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(class, &byte)| {
-                        let target = slice.step(p, byte);
-                        slice.can_reach_accepting(target).then_some((
-                            class,
-                            target,
-                            u8::from(slice.is_accepting(target)),
-                        ))
-                    })
-                    .collect::<SmallVec<[(usize, u32, u8); 8]>>()
-            })
-            .collect::<Vec<_>>();
-
-        let mut covered_by_q = Vec::<Vec<usize>>::with_capacity(q_count);
-        let mut targets_by_q = Vec::<Vec<SmallVec<[u32; 4]>>>::with_capacity(q_count);
-        for q in 0..q_count as u32 {
-            let mut covered = vec![0usize; class_count];
-            let mut targets = (0..class_count)
-                .map(|_| SmallVec::<[u32; 4]>::new())
-                .collect::<Vec<_>>();
-            if state_live(q) {
-                for (byte, target) in dfa.transitions(q) {
-                    if !state_live(target) {
-                        continue;
-                    }
-                    let class = slice.byte_class(byte) as usize;
-                    covered[class] += 1;
-                    if !targets[class].contains(&target) {
-                        targets[class].push(target);
-                    }
-                }
-            }
-            covered_by_q.push(covered);
-            targets_by_q.push(targets);
-        }
-
-        let pair_count = p_count.saturating_mul(q_count);
-        let index = |p: u32, q: u32| p as usize * q_count + q as usize;
-        let mut reverse = vec![SmallVec::<[(u32, u8); 8]>::new(); pair_count];
-        let mut distance = vec![u32::MAX; pair_count];
-        let mut edge_count = 0usize;
-
-        for p in 0..p_count as u32 {
-            if !slice.can_reach_accepting(p) {
-                continue;
-            }
-            for q in 0..q_count as u32 {
-                let current = index(p, q);
-                if !state_live(q) {
-                    distance[current] = 0;
-                    continue;
-                }
-                for &(class, p_target, enter_cost) in &relevant_classes[p as usize] {
-                    if covered_by_q[q as usize][class] != class_sizes[class] {
-                        // A missing edge to a productive slice state always
-                        // has a completion costing exactly one atom in total.
-                        distance[current] = distance[current].min(1);
-                    }
-                    for &q_target in &targets_by_q[q as usize][class] {
-                        let target = index(p_target, q_target);
-                        reverse[target].push((current as u32, enter_cost));
-                        edge_count = edge_count.saturating_add(1);
-                    }
-                }
-            }
-        }
-
-        Self::propagate_repeat_counterexamples(&reverse, &mut distance);
-
-        let start = slice.start_state();
-        let start_can_accept = slice.can_reach_accepting(start);
-        let transparent = (0..q_count as u32)
-            .map(|q| {
-                if start_can_accept {
-                    state_live(q) && distance[index(start, q)] == u32::MAX
-                } else {
-                    state_live(q)
-                }
-            })
-            .collect::<Vec<_>>();
-        let radii = (0..q_count as u32)
-            .map(|q| {
-                if !state_live(q) {
-                    0
-                } else {
-                    match distance[index(start, q)] {
-                        u32::MAX => max_repetitions,
-                        first_counterexample => first_counterexample
-                            .saturating_sub(1)
-                            .min(max_repetitions),
-                    }
-                }
-            })
-            .collect::<Vec<_>>();
-        Some((transparent, radii, pair_count, edge_count))
+        let live = (0..dfa.num_states() as u32).map(|state| {
+            dfa.finalizers(state).contains(group as usize)
+                || dfa.possible_future_group_ids(state).contains(group as usize)
+        }).collect::<Vec<_>>();
+        Some(Self::terminal_partition_proof_graph(
+            slice, &live, &class_sizes,
+            |q| dfa.transitions(q).map(move |(byte, target)| (slice.byte_class(byte) as usize, target)),
+            max_radius,
+        ))
     }
 
     /// Build exact compact master-slice and bounded-radius certificates from
@@ -4745,8 +4579,6 @@ impl DynamicMaskVocab {
                     && coordinates.terminal_dfa_and_group(terminal).is_some()
             })
             .collect::<Vec<_>>();
-        let verify_combined =
-            crate::env::var_os("GLRMASK_VERIFY_DIRECT_RESIDUAL_MASTER_PROVERS").is_some();
         let build_whitespace = || {
             candidates
                 .par_iter()
@@ -4758,8 +4590,8 @@ impl DynamicMaskVocab {
                 })
                 .filter_map(|terminal| {
                     let (dfa, group) = coordinates.terminal_dfa_and_group(terminal)?;
-                    let (transparent, product_pairs, edges) =
-                        Self::terminal_dfa_partition_all_transparent_states(dfa, group, whitespace)?;
+                    let (transparent, _, product_pairs, edges) =
+                        Self::terminal_dfa_partition_proof(dfa, group, whitespace, None)?;
                     Some(DirectPreparedPair {
                         terminal,
                         slice_slot: Self::PREPARED_WHITESPACE_SLOT,
@@ -4779,39 +4611,13 @@ impl DynamicMaskVocab {
                     let safe_supported = tokenizer
                         .terminal_byte_support(terminal)
                         .is_some_and(|support| safe_plus_required.is_subset(&support));
-                    if max_safe_chars == 0 {
-                        let (transparent, product_pairs, edges) =
-                            Self::terminal_dfa_partition_all_transparent_states(
-                                dfa, group, safe_plus,
-                            )?;
-                        return Some(DirectSafePreparedPair {
-                            terminal,
-                            transparent: safe_supported.then_some(transparent),
-                            radii: None,
-                            product_pairs,
-                            edges,
-                        });
-                    }
+                    let radius = (max_safe_chars != 0).then_some(u32::from(max_safe_chars));
                     let (transparent, radii, product_pairs, edges) =
-                        Self::terminal_dfa_partition_all_transparency_and_repeat_radii(
-                            dfa,
-                            group,
-                            safe_plus,
-                            u32::from(max_safe_chars),
-                        )?;
-                    if verify_combined && safe_supported {
-                        let (reference, _, _) = Self::terminal_dfa_partition_all_transparent_states(
-                            dfa, group, safe_plus,
-                        )?;
-                        assert_eq!(
-                            transparent, reference,
-                            "combined direct residual safe+ solver disagrees for terminal {terminal}"
-                        );
-                    }
+                        Self::terminal_dfa_partition_proof(dfa, group, safe_plus, radius)?;
                     Some(DirectSafePreparedPair {
                         terminal,
                         transparent: safe_supported.then_some(transparent),
-                        radii: Some(radii),
+                        radii: radius.map(|_| radii),
                         product_pairs,
                         edges,
                     })
@@ -4964,13 +4770,17 @@ impl DynamicMaskVocab {
             terminal: TerminalID,
             slice_slot: usize,
             quotient: Arc<TerminalProjectedQuotient>,
-            transparent: Vec<bool>,
+            transparent: Option<Vec<bool>>,
+            radii: Vec<u32>,
             product_pairs: usize,
             elapsed_ns: u64,
             verified: usize,
             mismatches: usize,
             unknown: usize,
         }
+        let max_radius = include_safe_radii
+            .then(|| u32::from(self.llg_master_max_safe_chars()))
+            .filter(|&radius| radius != 0);
         let verify = crate::env::var_os("GLRMASK_VERIFY_PREPARED_MASTER_PROVERS").is_some();
         let jobs = quotients
             .par_iter()
@@ -4978,20 +4788,28 @@ impl DynamicMaskVocab {
                 proof_languages
                     .iter()
                     .filter_map(move |(slot, slice, required)| {
-                        tokenizer
+                        let supported = tokenizer
                             .terminal_byte_support(*terminal)
-                            .is_some_and(|support| required.is_subset(&support))
-                            .then_some((*terminal, Arc::clone(quotient), *slot, Arc::clone(slice)))
+                            .is_some_and(|support| required.is_subset(&support));
+                        let radius = if *slot == Self::PREPARED_SAFE_PLUS_SLOT {
+                            max_radius
+                        } else {
+                            None
+                        };
+                        (supported || radius.is_some()).then_some((
+                            *terminal, Arc::clone(quotient), *slot, Arc::clone(slice),
+                            supported, radius,
+                        ))
                     })
             })
-            .map(|(terminal, quotient, slice_slot, slice)| {
+            .map(|(terminal, quotient, slice_slot, slice, supported, radius)| {
                 let started = std::time::Instant::now();
-                let (transparent, product_pairs) =
-                    Self::terminal_partition_all_transparent_states(quotient.as_ref(), slice.as_ref());
+                let (transparent, radii, product_pairs, _) =
+                    Self::terminal_partition_proof(quotient.as_ref(), slice.as_ref(), radius);
                 let mut verified = 0usize;
                 let mut mismatches = 0usize;
                 let mut unknown = 0usize;
-                if verify {
+                if verify && supported {
                     for (&source, &projected) in quotient
                         .projected_source_states()
                         .iter()
@@ -5016,7 +4834,8 @@ impl DynamicMaskVocab {
                     terminal,
                     slice_slot,
                     quotient,
-                    transparent,
+                    transparent: supported.then_some(transparent),
+                    radii,
                     product_pairs,
                     elapsed_ns: started.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64,
                     verified,
@@ -5028,6 +4847,12 @@ impl DynamicMaskVocab {
 
         let mut rows = vec![MasterProofRow::default();
             source_state_count * Self::PREPARED_PROOF_SLOT_COUNT];
+        let mut radius_rows = if include_safe_radii {
+            vec![SmallVec::<[(TerminalID, u16); 4]>::new(); source_state_count]
+        } else {
+            Vec::new()
+        };
+        let job_count = jobs.len();
         let mut product_pairs = 0usize;
         let mut pair_work_ns = 0u64;
         let mut max_pair_ns = 0u64;
@@ -5046,16 +4871,21 @@ impl DynamicMaskVocab {
                 if source as usize >= source_state_count {
                     continue;
                 }
-                if let Some(&proved) = job.transparent.get(projected as usize) {
+                if let Some(&proved) = job.transparent.as_ref()
+                    .and_then(|row| row.get(projected as usize)) {
                     rows[source as usize * Self::PREPARED_PROOF_SLOT_COUNT + job.slice_slot]
                         .push(job.terminal, proved);
+                }
+                if let Some(radius) = job.radii.get(projected as usize).copied()
+                    .filter(|&radius| radius != 0) {
+                    radius_rows[source as usize].push((job.terminal, radius as u16));
                 }
             }
         }
         if crate::env::var_os("GLRMASK_PROFILE_PREPARED_MASTER_PROVERS").is_some() {
             eprintln!(
                 "[glrmask/profile][prepared_master_pair_work] jobs={} work_ms={:.3} max_pair_ms={:.3}",
-                quotients.len() * 2,
+                job_count,
                 pair_work_ns as f64 / 1e6,
                 max_pair_ns as f64 / 1e6,
             );
@@ -5071,39 +4901,6 @@ impl DynamicMaskVocab {
         let entry_count = rows.iter().map(|row| row.positive.len()).sum::<usize>();
         let proofs = MasterProofRows::intern(rows, Box::new([]));
         let radii = if include_safe_radii {
-            let max_radius = self.llg_master_max_safe_chars();
-            let radius_jobs = quotients
-                .par_iter()
-                .map(|(terminal, quotient)| {
-                    let radii = Self::terminal_partition_all_repeat_radii(
-                        quotient.as_ref(),
-                        safe_plus.dfa(),
-                        u32::from(max_radius),
-                    );
-                    (*terminal, Arc::clone(quotient), radii)
-                })
-                .collect::<Vec<_>>();
-            let mut radius_rows =
-                vec![SmallVec::<[(TerminalID, u16); 4]>::new(); source_state_count];
-            for (terminal, quotient, radii) in radius_jobs {
-                for (&source, &projected) in quotient
-                    .projected_source_states()
-                    .iter()
-                    .zip(quotient.projected_states_for_sources())
-                {
-                    if source as usize >= source_state_count {
-                        continue;
-                    }
-                    let radius = radii
-                        .get(projected as usize)
-                        .copied()
-                        .unwrap_or(0)
-                        .min(u32::from(max_radius)) as u16;
-                    if radius != 0 {
-                        radius_rows[source as usize].push((terminal, radius));
-                    }
-                }
-            }
             intern_radius_rows(radius_rows)
         } else {
             InternedRows::default()
@@ -5112,193 +4909,38 @@ impl DynamicMaskVocab {
         (entry_count, product_pairs)
     }
 
-    /// Exact all-start-state analogue of `projected_terminal_slice_repeat_radius`.
-    /// `distance[p,q]` is the minimum number of additional completed slice
-    /// atoms in a completed slice word whose prefix first leaves the live
-    /// terminal residual. Solving this reverse shortest-path problem once gives
-    /// the bounded radius for every quotient residual state simultaneously.
-    fn terminal_partition_all_repeat_radii(
+    fn terminal_partition_proof(
         quotient: &TerminalProjectedQuotient,
         slice: &VocabPartitionDfa,
-        max_repetitions: u32,
-    ) -> Vec<u32> {
-        let q_count = quotient.projected_state_count();
-        let p_count = slice.state_count();
-        if q_count == 0 || p_count == 0 || max_repetitions == 0 {
-            return vec![0; q_count];
-        }
-
-        let mut representatives = SmallVec::<[(u8, u8, u8); 32]>::new();
-        for raw in 0u16..=255 {
-            let byte = raw as u8;
-            let p_class = slice.byte_class(byte);
-            let q_class = quotient.projected_byte_class(byte);
-            if !representatives
-                .iter()
-                .any(|&(p, q, _)| p == p_class && q == q_class)
-            {
-                representatives.push((p_class, q_class, byte));
+        max_radius: Option<u32>,
+    ) -> (Vec<bool>, Vec<u32>, usize, usize) {
+        let mut representatives = SmallVec::<[(usize, u8); 32]>::new();
+        for byte in 0u16..=255 {
+            let pair = (
+                slice.byte_class(byte as u8) as usize,
+                quotient.projected_byte_class(byte as u8),
+            );
+            if !representatives.contains(&pair) {
+                representatives.push(pair);
             }
         }
-
-        let pair_count = p_count * q_count;
-        let index = |p: u32, q: u32| p as usize * q_count + q as usize;
-        let mut reverse = vec![SmallVec::<[(u32, u8); 8]>::new(); pair_count];
-        let mut distance = vec![u32::MAX; pair_count];
-
-        for p in 0..p_count as u32 {
-            if !slice.can_reach_accepting(p) {
-                continue;
-            }
-            for q in 0..q_count as u32 {
-                let current = index(p, q);
-                let q_live = quotient.projected_state_is_accepting(q)
-                    || quotient.projected_state_has_future(q);
-                if !q_live {
-                    distance[current] = 0;
-                    continue;
-                }
-                for &(_, q_class, byte) in &representatives {
-                    let p_target = slice.step(p, byte);
-                    if !slice.can_reach_accepting(p_target) {
-                        continue;
-                    }
-                    let enter_cost = u32::from(slice.is_accepting(p_target));
-                    let q_target = quotient.projected_step_class(q, q_class);
-                    let target_live = q_target.is_some_and(|target| {
-                        quotient.projected_state_is_accepting(target)
-                            || quotient.projected_state_has_future(target)
-                    });
-                    if !target_live {
-                        distance[current] = distance[current].min(1);
-                        continue;
-                    }
-                    let target = index(p_target, q_target.expect("live target exists"));
-                    reverse[target].push((current as u32, enter_cost as u8));
-                }
+        let mut class_sizes = vec![0usize; slice.class_count()];
+        if !class_sizes.is_empty() {
+            for &(class, _) in &representatives {
+                class_sizes[class] += 1;
             }
         }
-
-        Self::propagate_repeat_counterexamples(&reverse, &mut distance);
-
-        let start = slice.start_state();
-        (0..q_count as u32)
-            .map(|q| {
-                if !quotient.projected_state_is_accepting(q)
-                    && !quotient.projected_state_has_future(q)
-                {
-                    0
-                } else {
-                    match distance[index(start, q)] {
-                        u32::MAX => max_repetitions,
-                        first_counterexample => first_counterexample
-                            .saturating_sub(1)
-                            .min(max_repetitions),
-                    }
-                }
-            })
-            .collect()
-    }
-
-    /// Exact all-start-state version of `terminal_partition_product_is_transparent`.
-    /// A product pair `(p,q)` is bad when some byte that keeps `P` on an
-    /// accepting-prefix path either has no live `Q` successor or reaches a bad
-    /// product pair. This computes the least backwards closure of those bad
-    /// pairs once, yielding the answer for every quotient state simultaneously.
-    fn terminal_partition_all_transparent_states(
-        quotient: &TerminalProjectedQuotient,
-        partition: &VocabPartitionDfa,
-    ) -> (Vec<bool>, usize) {
-        let q_count = quotient.projected_state_count();
-        let p_count = partition.state_count();
-        if q_count == 0 || p_count == 0 {
-            return (vec![false; q_count], 0);
-        }
-
-        // Refine the two exact byte partitions once. One representative is
-        // sufficient for each `(P class, Q class)` pair because both automata
-        // transition identically for every byte in that pair.
-        let mut representatives = SmallVec::<[(u8, u8, u8); 32]>::new();
-        for raw in 0u16..=255 {
-            let byte = raw as u8;
-            let p_class = partition.byte_class(byte);
-            let q_class = quotient.projected_byte_class(byte);
-            if !representatives
-                .iter()
-                .any(|&(p, q, _)| p == p_class && q == q_class)
-            {
-                representatives.push((p_class, q_class, byte));
-            }
-        }
-
-        let pair_count = p_count.saturating_mul(q_count);
-        let pair_index = |p: u32, q: u32| p as usize * q_count + q as usize;
-        let mut predecessors = vec![SmallVec::<[u32; 8]>::new(); pair_count];
-        let mut bad = vec![false; pair_count];
-        let mut queue = VecDeque::<u32>::new();
-
-        for p in 0..p_count as u32 {
-            if !partition.can_reach_accepting(p) {
-                continue;
-            }
-            for q in 0..q_count as u32 {
-                let current = pair_index(p, q);
-                if !quotient.projected_state_is_accepting(q)
-                    && !quotient.projected_state_has_future(q)
-                {
-                    bad[current] = true;
-                    queue.push_back(current as u32);
-                    continue;
-                }
-
-                let mut immediate_bad = false;
-                for &(_, q_class, byte) in &representatives {
-                    let p_target = partition.step(p, byte);
-                    if !partition.can_reach_accepting(p_target) {
-                        continue;
-                    }
-                    let Some(q_target) = quotient.projected_step_class(q, q_class) else {
-                        immediate_bad = true;
-                        break;
-                    };
-                    if !quotient.projected_state_is_accepting(q_target)
-                        && !quotient.projected_state_has_future(q_target)
-                    {
-                        immediate_bad = true;
-                        break;
-                    }
-                    let target = pair_index(p_target, q_target);
-                    predecessors[target].push(current as u32);
-                }
-                if immediate_bad {
-                    bad[current] = true;
-                    queue.push_back(current as u32);
-                }
-            }
-        }
-
-        while let Some(target) = queue.pop_front() {
-            for &pred in &predecessors[target as usize] {
-                if !bad[pred as usize] {
-                    bad[pred as usize] = true;
-                    queue.push_back(pred);
-                }
-            }
-        }
-
-        let start = partition.start_state();
-        let mut transparent = vec![false; q_count];
-        if partition.can_reach_accepting(start) {
-            for q in 0..q_count as u32 {
-                transparent[q as usize] = !bad[pair_index(start, q)];
-            }
-        } else {
-            for q in 0..q_count as u32 {
-                transparent[q as usize] = quotient.projected_state_is_accepting(q)
-                    || quotient.projected_state_has_future(q);
-            }
-        }
-        (transparent, pair_count)
+        let live = (0..quotient.projected_state_count() as u32).map(|q| {
+            quotient.projected_state_is_accepting(q)
+                || quotient.projected_state_has_future(q)
+        }).collect::<Vec<_>>();
+        Self::terminal_partition_proof_graph(
+            slice, &live, &class_sizes,
+            |q| representatives.iter().filter_map(move |&(class, q_class)| {
+                quotient.projected_step_class(q, q_class).map(|target| (class, target))
+            }),
+            max_radius,
+        )
     }
 
     fn active_projected_terminal_quotients(&self) -> Vec<(TerminalID, TerminalQuotient)> {
@@ -8085,6 +7727,40 @@ mod immutable_tokenizer_tests {
 mod raw_terminal_radius_tests {
     use super::*;
     use crate::{runtime::Constraint, Grammar, Vocab};
+
+    #[test]
+    fn all_start_product_certifies_variable_width_atoms() {
+        let slice = VocabPartitionDfa::compile_byte_regex("atoms", "(?:ab|c)+").unwrap();
+        let mut class_sizes = vec![0usize; slice.class_count()];
+        for byte in 0..=255u8 {
+            class_sizes[slice.byte_class(byte) as usize] += 1;
+        }
+        // Roots 0,1,2 admit at most two, one, zero more bytes respectively.
+        // Root 3 is dead; root 4 admits arbitrarily many bytes.
+        let live = [true, true, true, false, true];
+        let outgoing = |q| {
+            let slice = &slice;
+            (0..=255u8).filter_map(move |byte| {
+                let target = match q {
+                    0 => 1,
+                    1 => 2,
+                    4 => 4,
+                    _ => return None,
+                };
+                Some((slice.byte_class(byte) as usize, target))
+            })
+        };
+        let (transparent, radii, _, _) = DynamicMaskVocab::terminal_partition_proof_graph(
+            &slice, &live, &class_sizes, outgoing, Some(8),
+        );
+        assert_eq!(transparent, [false, false, false, false, true]);
+        assert_eq!(radii, [1, 0, 0, 0, 8]);
+        let (unbounded, radii, _, _) = DynamicMaskVocab::terminal_partition_proof_graph(
+            &slice, &live, &class_sizes, outgoing, None,
+        );
+        assert_eq!(unbounded, transparent);
+        assert!(radii.is_empty());
+    }
 
     /// Exhaustively enumerate the finite test alphabet, independent of the
     /// product/shortest-distance algorithm being checked. No quotient proofs.
