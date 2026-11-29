@@ -291,7 +291,7 @@ fn build_boundary_terminal_dwa_query_reference(
     tile_size:Option<usize>, terminal_support:bool, query_view:bool, identity:bool,
 ) -> Option<BoundaryWalkOutput> {
     if query_view
-        && let Some(prepared)=super::boundary_query_view::prepare(inputs.merged_tokenizer,inputs.vocab,inputs.scope,inputs.flat_trans)
+        && let Some(prepared)=super::boundary_query_view::prepare(inputs.merged_tokenizer,inputs.vocab,inputs.scope,inputs.flat_trans,terminal_support && tile_size.is_none())
     {
         let view=&prepared.view;
         let mut output=build_boundary_terminal_dwa_query_jobs(&BoundaryWalkInputs{
@@ -299,7 +299,7 @@ fn build_boundary_terminal_dwa_query_reference(
             disallowed_follows:inputs.disallowed_follows,ignore_terminal:inputs.ignore_terminal,
             follow_transparent_ignores:inputs.follow_transparent_ignores,scope:&prepared.scope,
             retain_non_crossing_paths:inputs.retain_non_crossing_paths,flat_trans:None,
-        },None,tile_size,terminal_support,identity)?;
+        },None,tile_size,terminal_support,identity,prepared.terminal_support.map(|labels|(labels,prepared.state_steps)))?;
         if lift_initial_states(inputs, &mut output, &view.original_to_view).is_none() {
             return build_boundary_terminal_dwa_on_view(inputs, shared);
         }
@@ -318,7 +318,7 @@ fn build_boundary_terminal_dwa_query_reference(
         }
         return Some(output);
     }
-    build_boundary_terminal_dwa_query_jobs(inputs,shared,tile_size,terminal_support,identity)
+    build_boundary_terminal_dwa_query_jobs(inputs,shared,tile_size,terminal_support,identity,None)
 }
 
 /// A disjoint partition of original model tokens is a union of independent
@@ -327,15 +327,16 @@ fn build_boundary_terminal_dwa_query_reference(
 fn build_boundary_terminal_dwa_query_jobs(
     inputs:&BoundaryWalkInputs,shared:Option<&tdwa::ScopedBoundarySharedContext<'_>>,
     tile_size:Option<usize>,terminal_support:bool,identity:bool,
+    mut observed_support:Option<(Vec<bool>,usize)>,
 )->Option<BoundaryWalkOutput>{
     use crate::compiler::stages::mapped_artifact::MappedArtifact;
     use rayon::prelude::*;
     let started=Instant::now();
-    let compile_one=|inputs:&BoundaryWalkInputs,shared:Option<&tdwa::ScopedBoundarySharedContext<'_>>| {
+    let mut compile_one=|inputs:&BoundaryWalkInputs,shared:Option<&tdwa::ScopedBoundarySharedContext<'_>>| {
         let began=Instant::now();
-        let support=terminal_support.then(||super::boundary_query_terminals::query_support(
-            inputs.merged_tokenizer,inputs.vocab,inputs.scope.initial_states().keep_raw(),
-        )).flatten().map(|(mut keep,work)|{
+        let support=terminal_support.then(||observed_support.take().or_else(||super::boundary_query_view::query_support(
+            inputs.merged_tokenizer,inputs.vocab,inputs.scope.initial_states().keep_raw(),inputs.flat_trans,
+        ))).flatten().map(|(mut keep,work)|{
             if let Some(t)=inputs.ignore_terminal&& let Some(k)=keep.get_mut(t as usize){*k=true;}
             if let Some(ts)=inputs.scope.follow_transparent(){for t in ts.iter(){if let Some(k)=keep.get_mut(t){*k=true;}}}
             if compose_profile_enabled(){eprintln!("[glrmask/profile][boundary_query_terminals] component={} tokens={} terminals={} kept={} work={} ms={:.3}",

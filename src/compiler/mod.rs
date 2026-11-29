@@ -6,6 +6,7 @@ pub(crate) mod boundary_bit_minimize;
 pub(crate) mod boundary_weight_codec;
 pub(crate) mod boundary_stack_support;
 mod boundary_query_view;
+#[cfg(test)]
 mod boundary_query_terminals;
 pub(crate) mod boundary_token_support;
 mod boundary_cut_support;

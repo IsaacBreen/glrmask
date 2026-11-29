@@ -22,6 +22,7 @@ pub(super) struct QueryView {
     pub first_states:usize,
     pub reset_states:usize,
     pub state_steps:usize,
+    pub terminal_support:Option<Vec<bool>>,
 }
 
 #[cfg(test)]
@@ -67,15 +68,19 @@ fn prepare_reference(tokenizer:&Tokenizer,vocab:&Vocab,scope:&BoundaryAnalysisSc
     let scope=scope.relocate_query_view(&view.original_to_view,view.tokenizer.num_states() as usize,
         view.tokenizer.deterministic_reset_states().into_vec()).ok()?;
     let materialize_ms=started.elapsed().as_secs_f64()*1000.0;
-    Some(QueryView{view,scope,footprint_ms,materialize_ms,first_states,reset_states,state_steps})
+    Some(QueryView{view,scope,footprint_ms,materialize_ms,first_states,reset_states,state_steps,terminal_support:None})
 }
 
 /// One factored footprint recurrence, with a source-pinned table when one
 /// already exists and direct lexer transitions otherwise.
 pub(super) fn prepare(
-    tokenizer:&Tokenizer,vocab:&Vocab,scope:&BoundaryAnalysisScope,flat:Option<&ByteRows>,
+    tokenizer:&Tokenizer,vocab:&Vocab,scope:&BoundaryAnalysisScope,flat:Option<&ByteRows>,terminals:bool,
 )->Option<QueryView>{
-    fast::prepare(tokenizer,vocab,scope,flat)
+    fast::prepare(tokenizer,vocab,scope,flat,terminals)
+}
+
+pub(super) fn query_support(tokenizer:&Tokenizer,vocab:&Vocab,seeds:&[bool],flat:Option<&ByteRows>)->Option<(Vec<bool>,usize)>{
+    fast::query_support(tokenizer,vocab,seeds,flat)
 }
 
 pub(super) struct BorrowedQuery {
@@ -84,7 +89,7 @@ pub(super) struct BorrowedQuery {
     pub first_states:usize,pub reset_states:usize,pub state_steps:usize,
 }
 pub(super) fn prepare_borrowed(tokenizer:&Tokenizer,vocab:&Vocab,scope:&BoundaryAnalysisScope,flat:&ByteRows)->Option<BorrowedQuery>{
-    let footprint=fast::footprint(tokenizer,vocab,scope,Some(flat))?;
+    let footprint=fast::footprint(tokenizer,vocab,scope,Some(flat),false)?;
     let began=Instant::now();let n=tokenizer.num_states()as usize;let mut keep=footprint.keep;
     let closures=tokenizer.all_singleton_epsilon_closures();let start=tokenizer.initial_state_id();
     keep[start as usize]=true;let mut closure_work=0usize;
@@ -121,7 +126,7 @@ mod tests {
             let mut keep=vec![false;tokenizer.num_states() as usize];for &q in &initial{keep[q as usize]=true;}
             let scope=BoundaryAnalysisScope::new(InitialStateDomain::from_mask(keep.len(),keep).unwrap(),
                 resets.clone(),Arc::new(BoundaryOwnership::flat(&[0,1],3).unwrap()),ImmediateComponentId(0),true,None).unwrap();
-            let q=prepare(&tokenizer,&vocab,&scope,None).expect("fixture must select a nontrivial query view");
+            let q=prepare(&tokenizer,&vocab,&scope,None,false).expect("fixture must select a nontrivial query view");
             assert!(q.view.tokenizer.num_states()*10<tokenizer.num_states());
             let compare=|sources:&[u32],word:&[u8]| {
                 let mut original=sources.to_vec();let mut view=sources.iter().map(|&raw|{
@@ -138,7 +143,7 @@ mod tests {
                 compare(&initial,word);
                 for start in 0..word.len(){for end in start+1..=word.len(){compare(&resets,&word[start..end]);}}
             }
-            let empty=Vocab::from_entries_unchecked(vec![(99,vec![])]);assert!(prepare(&tokenizer,&empty,&scope,None).is_none());
+            let empty=Vocab::from_entries_unchecked(vec![(99,vec![])]);assert!(prepare(&tokenizer,&empty,&scope,None,false).is_none());
         }
     }
 }
