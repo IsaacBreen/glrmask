@@ -8,7 +8,7 @@ use crate::ErrorExt as _;
 // performance, or the wire format. Do not add migration machinery unless
 // compatibility becomes an explicit product requirement.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 #[path = "build_remainder_trace.rs"]
@@ -18,9 +18,7 @@ pub(crate) mod remainder_trace;
 mod remainder_tests;
 
 use crate::automata::lexer::Lexer;
-use crate::automata::lexer::tokenizer::{
-    TerminalProjectedQuotient, Tokenizer,
-};
+use crate::automata::lexer::tokenizer::Tokenizer;
 use crate::automata::regex::Expr;
 #[cfg(test)]
 use crate::automata::lexer::tokenizer::VirtualTokenizerRuntimeMetadata;
@@ -33,16 +31,18 @@ use crate::runtime::{
     dynamic_mask_profile_enabled, CommitProfile, Constraint, ConstraintState, DynamicMaskVocab,
     SpecialTokenTerminal,
 };
+use crate::runtime::artifact::{
+    DenseMaskProjectionArtifact, PreparedTerminalQuotients, TerminalObservationClasses,
+};
 
 /// Exact grammar-dependent execution metadata, separate from the shared
 /// vocabulary. Both LR and native programs use the same coordinate proofs.
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct DynamicExecutionMetadata {
-    terminal_observation_classes: Vec<(TerminalID, Vec<u32>)>,
-    projected_terminal_quotients: Vec<(TerminalID, TerminalProjectedQuotient)>,
-    projected_terminal_quotients_prepared: bool,
+    terminal_observation_classes: TerminalObservationClasses,
+    projected_terminal_quotients: Option<PreparedTerminalQuotients>,
     prepared_master_proofs: Option<Arc<crate::runtime::PreparedMasterProofs>>,
-    mask_quotient: Option<(CompactTransferTokenizer, Vec<u32>)>,
+    mask_quotient: Option<DenseMaskProjectionArtifact>,
     pub(crate) residual_oracles: Vec<(TerminalID, Vec<u8>)>,
     pub(crate) master_slices: Vec<crate::automata::lexer::tokenizer::VirtualResidualMasterSliceArtifact>,
 }
@@ -52,14 +52,12 @@ impl DynamicExecutionMetadata {
         Self {
             terminal_observation_classes: constraint.dynamic_mask_vocab.terminal_observation_classes_for_artifact(),
             projected_terminal_quotients: constraint.dynamic_mask_vocab.projected_terminal_quotients_for_artifact(),
-            projected_terminal_quotients_prepared: constraint.dynamic_mask_vocab.projected_terminal_quotients_prepared(),
             prepared_master_proofs: constraint.dynamic_mask_vocab.prepared_master_proof_artifact(),
             mask_quotient: if constraint.dynamic_mask_vocab.is_grammar_quotiented() {
                 // The vocabulary quotient artifact already owns this map.
                 None
             } else {
                 constraint.dynamic_mask_vocab.mask_tokenizer_quotient_for_transfer()
-                    .map(|(tokenizer, map)| (CompactTransferTokenizer(tokenizer), map))
             },
             residual_oracles: if crate::env::var("GLRMASK_DYNAMIC_TRANSFER_RESIDUAL_ORACLE_SIDECAR")
                 .ok().is_some_and(|value| matches!(value.trim(), "1" | "true" | "yes" | "on"))
@@ -73,16 +71,10 @@ impl DynamicExecutionMetadata {
     }
 
     pub(crate) fn restore_mask_quotient(&mut self, constraint: &mut Constraint) -> crate::Result<()> {
-        if let Some((CompactTransferTokenizer(tokenizer), map)) = self.mask_quotient.take() {
-            if map.len() != constraint.tokenizer.num_states() as usize
-                || map.is_empty()
-                || map.iter().any(|&state| state >= tokenizer.num_states())
-            {
-                return Err(crate::Error::Serialization(
-                    "invalid dynamic mask-tokenizer quotient".into(),
-                ));
-            }
-            constraint.dynamic_mask_vocab.set_mask_tokenizer_quotient(tokenizer, map);
+        if let Some(projection) = self.mask_quotient.take() {
+            constraint.dynamic_mask_vocab.restore_dense_mask_projection(
+                projection, Some(constraint.tokenizer.num_states() as usize),
+            ).map_err(crate::Error::Serialization)?;
         }
         Ok(())
     }
@@ -93,10 +85,8 @@ impl DynamicExecutionMetadata {
             std::mem::take(&mut self.master_slices),
         ).map_err(crate::Error::Serialization)?;
         DynamicConstraint::restore_terminal_observation_classes(constraint, self.terminal_observation_classes)?;
-        if self.projected_terminal_quotients_prepared {
-            DynamicConstraint::restore_projected_terminal_quotients(constraint, self.projected_terminal_quotients)?;
-        } else if !self.projected_terminal_quotients.is_empty() {
-            return Err(crate::Error::Serialization("unprepared projected-terminal certificate has quotient rows".to_owned()));
+        if let Some(quotients) = self.projected_terminal_quotients {
+            DynamicConstraint::restore_projected_terminal_quotients(constraint, quotients)?;
         }
         let source_states = constraint.tokenizer.num_states() as usize;
         constraint.dynamic_mask_vocab.restore_prepared_master_proof_artifact(self.prepared_master_proofs, source_states)
@@ -106,30 +96,8 @@ impl DynamicExecutionMetadata {
 
 const DYNAMIC_TRANSFER_MAGIC: [u8; 8] = *b"GLRDXF\0\0";
 const DYNAMIC_CONSTRAINT_HEADER_LEN: usize = DYNAMIC_TRANSFER_MAGIC.len() + 2 + 8;
-const DYNAMIC_TRANSFER_VERSION: u16 = 20;
+const DYNAMIC_TRANSFER_VERSION: u16 = 21;
 const DYNAMIC_PAYLOAD_HEADER_LEN: usize = 32 + 4;
-
-#[derive(Debug)]
-struct CompactTransferTokenizer(Tokenizer);
-
-impl serde::Serialize for CompactTransferTokenizer {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        crate::automata::lexer::tokenizer::compact_artifact_serde::serialize(&self.0, serializer)
-    }
-}
-
-impl<'de> serde::Deserialize<'de> for CompactTransferTokenizer {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        crate::automata::lexer::tokenizer::compact_artifact_serde::deserialize(deserializer)
-            .map(Self)
-    }
-}
 
 /// A constraint optimized for low compilation latency.
 ///
@@ -542,24 +510,21 @@ impl DynamicConstraint {
 
     fn restore_terminal_observation_classes(
         constraint: &mut Constraint,
-        rows: Vec<(TerminalID, Vec<u32>)>,
+        rows: TerminalObservationClasses,
     ) -> crate::Result<()> {
         if rows.is_empty() {
             return Ok(());
         }
-        let mut seen = BTreeSet::<TerminalID>::new();
         let expected_states = constraint.tokenizer.num_states() as usize;
-        let mut restored = Vec::with_capacity(rows.len());
-        for (terminal, classes) in rows {
+        if rows.windows(2).any(|pair| pair[0].0 >= pair[1].0) {
+            return Err(crate::Error::Serialization("terminal-observation certificate rows are not strictly sorted".to_owned()));
+        }
+        for (terminal, classes) in rows.iter() {
+            let terminal = *terminal;
             if terminal >= constraint.tokenizer.num_terminals() {
                 return Err(crate::Error::Serialization(format!(
                     "terminal-observation certificate references terminal {terminal}, but tokenizer has {} terminals",
                     constraint.tokenizer.num_terminals(),
-                )));
-            }
-            if !seen.insert(terminal) {
-                return Err(crate::Error::Serialization(format!(
-                    "terminal-observation certificate repeats terminal {terminal}",
                 )));
             }
             if classes.len() != expected_states {
@@ -568,35 +533,30 @@ impl DynamicConstraint {
                     classes.len(),
                 )));
             }
-            restored.push((terminal, Arc::from(classes)));
         }
         constraint
             .dynamic_mask_vocab
-            .set_terminal_observation_classes(restored);
+            .install_terminal_observation_classes(rows);
         Ok(())
     }
 
     fn restore_projected_terminal_quotients(
         constraint: &mut Constraint,
-        rows: Vec<(TerminalID, TerminalProjectedQuotient)>,
+        rows: PreparedTerminalQuotients,
     ) -> crate::Result<()> {
-        let mut seen = BTreeSet::<TerminalID>::new();
-        for (terminal, quotient) in &rows {
-            if !seen.insert(*terminal) {
-                return Err(crate::Error::Serialization(format!(
-                    "projected-terminal quotient repeats terminal {terminal}"
-                )));
-            }
+        if rows.windows(2).any(|pair| pair[0].0 >= pair[1].0) {
+            return Err(crate::Error::Serialization("projected-terminal quotient rows are not strictly sorted".to_owned()));
+        }
+        for (terminal, quotient) in rows.iter() {
             quotient
                 .validate_exact_projection(&constraint.tokenizer, *terminal)
                 .map_err(crate::Error::Serialization)?;
         }
-        // Calling the setter even for an empty row set is intentional: v20/v9
-        // use empty+prepared to mean compile-time analysis completed and found
-        // no useful quotient, so runtime load must not repeat that work.
+        // Some(empty) means compile-time analysis completed and found no
+        // useful quotient. Runtime load must not repeat that work.
         constraint
             .dynamic_mask_vocab
-            .set_projected_terminal_quotients(rows);
+            .install_prepared_terminal_quotients(rows);
         Ok(())
     }
 
@@ -1913,7 +1873,7 @@ mod tests {
         // Test current V13 save and load.
         let v13_bytes = constraint.save_without_vocab();
         assert_eq!(u16::from_le_bytes([v13_bytes[8], v13_bytes[9]]), DYNAMIC_TRANSFER_VERSION);
-        assert_eq!(DYNAMIC_TRANSFER_VERSION, 20);
+        assert_eq!(DYNAMIC_TRANSFER_VERSION, 21);
 
         let v13_loaded = DynamicConstraint::load_with_vocab(&v13_bytes, &vocab).unwrap();
         // Loaded constraint should carry the mask tokenizer projection directly from the wire
@@ -1974,7 +1934,7 @@ mod tests {
     }
 
     #[test]
-    fn dynamic_v20_terminal_observation_certificate_is_shape_validated() {
+    fn dynamic_terminal_observation_certificate_is_shape_validated() {
         let vocab = Vocab::from_entries_unchecked(vec![(0, b"a".to_vec()), (1, b"b".to_vec())]);
         let constraint = DynamicConstraint::from_glrm_grammar(
             r#"
@@ -1991,7 +1951,10 @@ mod tests {
 
         let decode = |rows: Vec<(TerminalID, Vec<u32>)>| {
             let mut proofs = DynamicExecutionMetadata::from_constraint(&constraint.inner);
-            proofs.terminal_observation_classes = rows;
+            proofs.terminal_observation_classes = Arc::from(
+                rows.into_iter().map(|(terminal, classes)| (terminal, Arc::from(classes)))
+                    .collect::<Vec<_>>(),
+            );
             let bytes = bincode::serialize(&proofs).unwrap();
             let restored: DynamicExecutionMetadata = bincode::deserialize(&bytes).unwrap();
             restored.restore(&mut constraint.inner.clone())
@@ -2013,7 +1976,10 @@ mod tests {
         .unwrap_err();
         assert!(duplicate
             .to_string()
-            .contains("terminal-observation certificate repeats terminal"));
+            .contains("terminal-observation certificate rows are not strictly sorted"));
+
+        let unsorted = decode(vec![(1, vec![1; states]), (0, vec![1; states])]).unwrap_err();
+        assert!(unsorted.to_string().contains("terminal-observation certificate rows are not strictly sorted"));
 
         let bad_len = decode(vec![(
             0,
@@ -4325,7 +4291,7 @@ use crate::automata::lexer::tokenizer::VirtualTokenizerRuntimeMetadata;
             .inner
             .dynamic_mask_vocab
             .projected_terminal_quotients_for_artifact();
-        assert!(!expected.is_empty());
+        assert!(expected.as_ref().is_some_and(|rows| !rows.is_empty()));
 
         // See the Snowplow sidecar test below: this is a test-only mutation of
         // otherwise immutable post-build persistence metadata.

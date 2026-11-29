@@ -3288,13 +3288,37 @@ impl DynamicBoundedObservationSets {
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct DynamicMaskVocabArtifact {
-    trie: DynamicMaskTrie,
+    trie: Arc<DynamicMaskTrie>,
     token_aliases: DynamicMaskAliasStore,
-    llg_slice_leftovers: Vec<Arc<DynamicMaskSliceTrie>>,
-    mask_tokenizer: Option<Tokenizer>,
-    full_to_mask_state: Vec<u32>,
+    llg_slice_leftovers: Arc<Vec<Arc<DynamicMaskSliceTrie>>>,
+    mask_quotient: Option<DenseMaskProjectionArtifact>,
     grammar_quotiented: bool,
     source_vocab_digest: Option<[u8; 32]>,
+}
+
+/// An immutable exact dense coordinate, shared by the vocabulary and
+/// execution metadata wire paths. A map cannot exist without its lexer.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub(crate) struct DenseMaskProjectionArtifact {
+    #[serde(with = "compact_mask_tokenizer")]
+    tokenizer: Arc<Tokenizer>,
+    source_to_mask: Arc<[u32]>,
+}
+
+mod compact_mask_tokenizer {
+    use super::*;
+
+    pub(super) fn serialize<S: serde::Serializer>(
+        tokenizer: &Arc<Tokenizer>, serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        crate::automata::lexer::tokenizer::compact_artifact_serde::serialize(tokenizer, serializer)
+    }
+
+    pub(super) fn deserialize<'de, D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Arc<Tokenizer>, D::Error> {
+        crate::automata::lexer::tokenizer::compact_artifact_serde::deserialize(deserializer).map(Arc::new)
+    }
 }
 
 /// Runtime-only lazily determinized subset-state cache for scalar-dispatch mask execution.
@@ -3619,9 +3643,12 @@ type TerminalQuotient = Arc<TerminalProjectedQuotient>;
 /// runtime preparations share one terminal-keyed inventory.
 #[derive(Debug, Clone)]
 enum ProjectedTerminalInventory {
-    Prepared(Arc<[(TerminalID, TerminalQuotient)]>),
+    Prepared(PreparedTerminalQuotients),
     Runtime(Arc<RuntimeTerminalInventory>),
 }
+
+pub(crate) type PreparedTerminalQuotients = Arc<[(TerminalID, Arc<TerminalProjectedQuotient>)]>;
+pub(crate) type TerminalObservationClasses = Arc<[(TerminalID, Arc<[u32]>)]>;
 
 #[derive(Debug, Default)]
 struct RuntimeTerminalInventory {
@@ -3883,7 +3910,7 @@ pub(crate) struct DynamicMaskVocab {
     projection_alias_vocab: Arc<[u32]>,
     projection_alias_h64: Arc<[u32]>,
     bounded_observation_sets: Arc<DynamicBoundedObservationSets>,
-    terminal_observation_classes: Arc<[(TerminalID, Arc<[u32]>)]>,
+    terminal_observation_classes: TerminalObservationClasses,
     terminal_quotients: ProjectedTerminalInventory,
     /// Parser-independent exact projected-text proof results.  The key is the
     /// terminal residual coordinate plus the vocabulary alphabet being proved.
@@ -4013,7 +4040,7 @@ impl DynamicMaskVocab {
             self.mask_tokenizer_fast_transitions = Some(fast);
         } else {
             self.publish_mask_projection(
-                deterministic,
+                Arc::new(deterministic),
                 MaskCoordinateMap::Dense(Arc::from(source_to_determinized)),
                 Some(fast),
             );
@@ -6055,12 +6082,12 @@ impl DynamicMaskVocab {
 
     fn publish_mask_projection(
         &mut self,
-        tokenizer: Tokenizer,
+        tokenizer: Arc<Tokenizer>,
         map: MaskCoordinateMap,
         fast: Option<FastTokenizerTransitions>,
     ) {
         self.mask_projection = Some(MaskProjection {
-            tokenizer: Arc::new(tokenizer),
+            tokenizer,
             map,
             derivative: None,
             provenance: None,
@@ -6070,7 +6097,7 @@ impl DynamicMaskVocab {
 
     fn set_mask_projection(&mut self, tokenizer: Tokenizer, map: MaskCoordinateMap) {
         let fast = Self::build_full_walk_fast_transitions(&tokenizer);
-        self.publish_mask_projection(tokenizer, map, fast);
+        self.publish_mask_projection(Arc::new(tokenizer), map, fast);
     }
 
     pub(crate) fn set_mask_tokenizer_quotient(
@@ -6207,12 +6234,30 @@ impl DynamicMaskVocab {
         self.prepared_master_proofs = source.prepared_master_proofs.clone();
     }
 
-    pub(crate) fn mask_tokenizer_quotient_for_transfer(&self) -> Option<(Tokenizer, Vec<u32>)> {
+    pub(crate) fn mask_tokenizer_quotient_for_transfer(&self) -> Option<DenseMaskProjectionArtifact> {
         let projection = self.mask_projection.as_ref()?;
         let MaskCoordinateMap::Dense(states) = &projection.map else {
             return None;
         };
-        Some((projection.tokenizer.as_ref().clone(), states.to_vec()))
+        Some(DenseMaskProjectionArtifact {
+            tokenizer: Arc::clone(&projection.tokenizer),
+            source_to_mask: Arc::clone(states),
+        })
+    }
+
+    pub(crate) fn restore_dense_mask_projection(
+        &mut self, artifact: DenseMaskProjectionArtifact, expected_sources: Option<usize>,
+    ) -> Result<(), String> {
+        let DenseMaskProjectionArtifact { tokenizer, source_to_mask } = artifact;
+        if source_to_mask.is_empty()
+            || expected_sources.is_some_and(|count| count != source_to_mask.len())
+            || source_to_mask.iter().any(|&state| state >= tokenizer.num_states())
+        {
+            return Err("invalid dynamic mask-tokenizer quotient".to_owned());
+        }
+        let fast = Self::build_full_walk_fast_transitions(&tokenizer);
+        self.publish_mask_projection(tokenizer, MaskCoordinateMap::Dense(source_to_mask), fast);
+        Ok(())
     }
 
     #[inline]
@@ -6497,11 +6542,12 @@ impl DynamicMaskVocab {
 
     pub(crate) fn terminal_observation_classes_for_artifact(
         &self,
-    ) -> Vec<(TerminalID, Vec<u32>)> {
-        self.terminal_observation_classes
-            .iter()
-            .map(|(terminal, classes)| (*terminal, classes.as_ref().to_vec()))
-            .collect()
+    ) -> TerminalObservationClasses {
+        Arc::clone(&self.terminal_observation_classes)
+    }
+
+    pub(crate) fn install_terminal_observation_classes(&mut self, classes: TerminalObservationClasses) {
+        self.terminal_observation_classes = classes;
     }
 
     pub(crate) fn set_projected_terminal_quotients(
@@ -6510,12 +6556,16 @@ impl DynamicMaskVocab {
     ) {
         quotients.sort_unstable_by_key(|(terminal, _)| *terminal);
         quotients.dedup_by_key(|(terminal, _)| *terminal);
-        self.terminal_quotients = ProjectedTerminalInventory::Prepared(Arc::from(
+        self.install_prepared_terminal_quotients(Arc::from(
             quotients
                 .into_iter()
                 .map(|(terminal, quotient)| (terminal, Arc::new(quotient)))
                 .collect::<Vec<_>>(),
         ));
+    }
+
+    pub(crate) fn install_prepared_terminal_quotients(&mut self, quotients: PreparedTerminalQuotients) {
+        self.terminal_quotients = ProjectedTerminalInventory::Prepared(quotients);
         self.projected_terminal_text_cache
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -6532,12 +6582,10 @@ impl DynamicMaskVocab {
 
     pub(crate) fn projected_terminal_quotients_for_artifact(
         &self,
-    ) -> Vec<(TerminalID, TerminalProjectedQuotient)> {
+    ) -> Option<PreparedTerminalQuotients> {
         match &self.terminal_quotients {
-            ProjectedTerminalInventory::Prepared(quotients) => quotients.iter()
-                .map(|(terminal, quotient)| (*terminal, quotient.as_ref().clone()))
-                .collect(),
-            ProjectedTerminalInventory::Runtime(_) => Vec::new(),
+            ProjectedTerminalInventory::Prepared(quotients) => Some(Arc::clone(quotients)),
+            ProjectedTerminalInventory::Runtime(_) => None,
         }
     }
 
@@ -7499,13 +7547,10 @@ impl DynamicMaskVocab {
             .then(|| self.mask_tokenizer_quotient_for_transfer())
             .flatten();
         Some(DynamicMaskVocabArtifact {
-            trie: self.trie.as_ref().clone(),
+            trie: Arc::clone(&self.trie),
             token_aliases,
-            llg_slice_leftovers: self.llg_slice_leftovers.as_ref().clone(),
-            mask_tokenizer: mask_quotient.as_ref().map(|(tokenizer, _)| tokenizer.clone()),
-            full_to_mask_state: mask_quotient
-                .map(|(_, full_to_mask_state)| full_to_mask_state)
-                .unwrap_or_default(),
+            llg_slice_leftovers: Arc::clone(&self.llg_slice_leftovers),
+            mask_quotient,
             grammar_quotiented: self.grammar_quotiented,
             source_vocab_digest: self.source_vocab_digest,
         })
@@ -7526,7 +7571,7 @@ impl DynamicMaskVocab {
         if !self.grammar_quotiented { return None; }
         let mut artifact = self.to_artifact_impl(true)?;
         if artifact.grammar_quotiented {
-            artifact.llg_slice_leftovers.clear();
+            artifact.llg_slice_leftovers = Arc::new(Vec::new());
         }
         Some(artifact)
     }
@@ -7543,7 +7588,7 @@ impl DynamicMaskVocab {
     pub(crate) fn to_external_vocab_artifact(&self) -> Option<DynamicMaskVocabArtifact> {
         let mut artifact = self.to_artifact_impl(false)?;
         if artifact.grammar_quotiented {
-            artifact.llg_slice_leftovers.clear();
+            artifact.llg_slice_leftovers = Arc::new(Vec::new());
         }
         Some(artifact)
     }
@@ -7588,7 +7633,7 @@ impl DynamicMaskVocab {
             && llg_slice_leftovers.is_empty()
             && full_vocab_template.is_some();
         let mut result = Self::from_alias_store(
-            Arc::new(artifact.trie),
+            artifact.trie,
             DynamicMaskAliasStore::Flat { offsets, originals },
         );
         if external_acceleration {
@@ -7597,36 +7642,16 @@ impl DynamicMaskVocab {
             );
         } else {
             let owner = Arc::clone(&result.indexes().aliases);
-            for slice in &mut llg_slice_leftovers {
+            for slice in Arc::make_mut(&mut llg_slice_leftovers) {
                 Arc::make_mut(slice).try_share_aliases(&owner);
             }
-            result.llg_slice_leftovers = Arc::new(llg_slice_leftovers);
+            result.llg_slice_leftovers = llg_slice_leftovers;
             result.rebuild_llg_master_admitted_words_from_master_trie();
         }
         result.grammar_quotiented = artifact.grammar_quotiented;
         result.source_vocab_digest = artifact.source_vocab_digest;
-        match artifact.mask_tokenizer {
-            Some(tokenizer) => {
-                if artifact.full_to_mask_state.is_empty()
-                    || artifact
-                        .full_to_mask_state
-                        .iter()
-                        .any(|&state| state >= tokenizer.num_states())
-                {
-                    return Err(
-                        "dynamic-mask vocabulary artifact has an invalid mask-tokenizer quotient"
-                            .to_owned(),
-                    );
-                }
-                result.set_mask_tokenizer_quotient(tokenizer, artifact.full_to_mask_state);
-            }
-            None if !artifact.full_to_mask_state.is_empty() => {
-                return Err(
-                    "dynamic-mask vocabulary artifact has a quotient map without a tokenizer"
-                        .to_owned(),
-                );
-            }
-            None => {}
+        if let Some(projection) = artifact.mask_quotient {
+            result.restore_dense_mask_projection(projection, None)?;
         }
         Ok(result)
     }
@@ -8631,9 +8656,9 @@ mod dynamic_mask_vocab_cache_boundary_tests {
         let mut artifact = vocab
             .to_vocab_artifact()
             .expect("initialized vocabulary should serialize");
-        assert!(artifact.mask_tokenizer.is_none());
-        assert!(artifact.full_to_mask_state.is_empty());
-        artifact.trie.nodes.clear();
+        assert!(artifact.mask_quotient.is_none());
+        assert!(Arc::ptr_eq(&artifact.trie, &vocab.trie));
+        Arc::make_mut(&mut artifact.trie).nodes.clear();
         let error = DynamicMaskVocab::from_artifact(artifact).unwrap_err();
         assert!(error.contains("no trie root"));
     }
@@ -8690,14 +8715,22 @@ mod dynamic_mask_vocab_cache_boundary_tests {
         vocab.set_mask_tokenizer_quotient(built.tokenizer, full_to_mask_state.clone());
 
         let artifact = vocab.to_artifact().expect("full runtime artifact should serialize");
-        assert_eq!(artifact.full_to_mask_state, full_to_mask_state);
+        let projection = artifact.mask_quotient.as_ref().unwrap();
+        assert_eq!(projection.source_to_mask.as_ref(), full_to_mask_state.as_slice());
         assert_eq!(
-            artifact.mask_tokenizer.as_ref().map(Tokenizer::num_states),
-            Some(expected_states),
+            projection.tokenizer.num_states(),
+            expected_states,
         );
+        assert!(Arc::ptr_eq(&artifact.trie, &vocab.trie));
+        assert!(Arc::ptr_eq(&projection.tokenizer, &vocab.mask_projection.as_ref().unwrap().tokenizer));
 
         let loaded = DynamicMaskVocab::from_artifact(artifact).unwrap();
-        assert_eq!(loaded.mask_tokenizer_quotient_for_transfer().unwrap().1, full_to_mask_state);
+        let restored = loaded.mask_tokenizer_quotient_for_transfer().unwrap();
+        assert_eq!(restored.source_to_mask.as_ref(), full_to_mask_state.as_slice());
+        assert!(Arc::ptr_eq(&restored.tokenizer, &vocab.mask_projection.as_ref().unwrap().tokenizer));
+        let wire = bincode::serialize(&loaded.to_artifact().unwrap()).unwrap();
+        let reloaded = DynamicMaskVocab::from_artifact(bincode::deserialize(&wire).unwrap()).unwrap();
+        assert_eq!(reloaded.mask_tokenizer_quotient_for_transfer().unwrap().source_to_mask.as_ref(), full_to_mask_state.as_slice());
         assert_eq!(
             loaded.mask_projection_tokenizer().map(Tokenizer::num_states),
             Some(expected_states),
