@@ -467,7 +467,6 @@ pub mod artifact_serde {
             return None;
         }
 
-        let target_chunks = (rayon::current_num_threads() * 2).clamp(2, 16);
         // Small-but-dense tables such as JS (~685 rows, mostly 50-70 actions
         // per row) are dominated by independent hash-row construction. A 512
         // row floor left only two jobs on a 16-thread host. Keep chunks large
@@ -483,34 +482,33 @@ pub mod artifact_serde {
             }
             body
         };
-        let (chunks, chunk_rows) = if rayon::current_num_threads() == 1 {
-            (vec![encode_chunk(rows)], vec![rows.len()])
+        Some(encode_action_chunks(rows, SIMPLE_ACTION_MAGIC, 64, encode_chunk))
+    }
+
+    /// Both current chunk codecs share the same row-count and byte-span
+    /// framing. Only the payload of one independently decoded chunk differs.
+    fn encode_action_chunks(
+        rows: &[ActionRow], magic: &[u8; 4], min_chunk: usize,
+        encode: impl Fn(&[ActionRow]) -> Vec<u8> + Sync,
+    ) -> Vec<u8> {
+        let target_chunks = (rayon::current_num_threads() * 2).clamp(2, 16);
+        let chunks = if rayon::current_num_threads() == 1 {
+            vec![(rows.len(), encode(rows))]
         } else {
-            let chunk_size = rows.len().div_ceil(target_chunks).max(64);
-            (
-                rows.par_chunks(chunk_size)
-                    .map(encode_chunk)
-                    .collect::<Vec<_>>(),
-                rows.chunks(chunk_size)
-                    .map(|chunk| chunk.len())
-                    .collect::<Vec<_>>(),
-            )
+            let chunk_size = rows.len().div_ceil(target_chunks).max(min_chunk);
+            rows.par_chunks(chunk_size).map(|chunk| (chunk.len(), encode(chunk))).collect()
         };
-        let payload_len = chunks.iter().map(Vec::len).sum::<usize>();
-        let mut out = Vec::with_capacity(
-            CHUNKED_ACTION_HEADER_LEN + chunks.len() * (4 + 8) + payload_len,
-        );
-        out.extend_from_slice(SIMPLE_ACTION_MAGIC);
+        let payload_len = chunks.iter().map(|(_, bytes)| bytes.len()).sum::<usize>();
+        let mut out = Vec::with_capacity(CHUNKED_ACTION_HEADER_LEN + chunks.len() * 12 + payload_len);
+        out.extend_from_slice(magic);
         out.extend_from_slice(&(rows.len() as u32).to_le_bytes());
         out.extend_from_slice(&(chunks.len() as u32).to_le_bytes());
-        for (&row_count, bytes) in chunk_rows.iter().zip(&chunks) {
-            out.extend_from_slice(&(row_count as u32).to_le_bytes());
+        for (row_count, bytes) in &chunks {
+            out.extend_from_slice(&(*row_count as u32).to_le_bytes());
             out.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
         }
-        for bytes in chunks {
-            out.extend_from_slice(&bytes);
-        }
-        Some(out)
+        for (_, bytes) in chunks { out.extend_from_slice(&bytes); }
+        out
     }
 
     fn encode_action_rows(rows: &[ActionRow]) -> Vec<u8> {
@@ -526,34 +524,8 @@ pub mod artifact_serde {
         if rows.len() < CHUNKED_ACTION_MIN_ROWS || rayon::current_num_threads() == 1 {
             return bincode::serialize(rows).expect("GLR action serialization should succeed");
         }
-        let target_chunks = (rayon::current_num_threads() * 2).clamp(2, 16);
-        let chunk_size = rows.len().div_ceil(target_chunks).max(512);
-        let chunks = rows
-            .par_chunks(chunk_size)
-            .map(|chunk| {
-                bincode::serialize(chunk).expect("GLR action chunk serialization should succeed")
-            })
-            .collect::<Vec<_>>();
-        let chunk_rows = rows
-            .chunks(chunk_size)
-            .map(|chunk| chunk.len())
-            .collect::<Vec<_>>();
-        debug_assert_eq!(chunks.len(), chunk_rows.len());
-        let payload_len = chunks.iter().map(Vec::len).sum::<usize>();
-        let mut out = Vec::with_capacity(
-            CHUNKED_ACTION_HEADER_LEN + chunks.len() * (4 + 8) + payload_len,
-        );
-        out.extend_from_slice(CHUNKED_ACTION_MAGIC);
-        out.extend_from_slice(&(rows.len() as u32).to_le_bytes());
-        out.extend_from_slice(&(chunks.len() as u32).to_le_bytes());
-        for (&row_count, bytes) in chunk_rows.iter().zip(&chunks) {
-            out.extend_from_slice(&(row_count as u32).to_le_bytes());
-            out.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
-        }
-        for bytes in chunks {
-            out.extend_from_slice(&bytes);
-        }
-        out
+        encode_action_chunks(rows, CHUNKED_ACTION_MAGIC, 512, |chunk|
+            bincode::serialize(chunk).expect("GLR action chunk serialization should succeed"))
     }
 
     fn decode_simple_action_chunk(
@@ -583,67 +555,8 @@ pub mod artifact_serde {
     }
 
     fn decode_action_rows(input: &[u8]) -> Result<Vec<ActionRow>, String> {
-        if input.starts_with(SIMPLE_ACTION_MAGIC) {
-            if input.len() < CHUNKED_ACTION_HEADER_LEN {
-                return Err("truncated simple GLR action header".to_owned());
-            }
-            let row_count = u32::from_le_bytes(input[4..8].try_into().unwrap()) as usize;
-            let chunk_count = u32::from_le_bytes(input[8..12].try_into().unwrap()) as usize;
-            if chunk_count == 0 || chunk_count > row_count.max(1) {
-                return Err("invalid simple GLR action chunk count".to_owned());
-            }
-            let descriptor_bytes = chunk_count
-                .checked_mul(12)
-                .ok_or_else(|| "simple GLR action descriptor overflow".to_owned())?;
-            let mut pos = CHUNKED_ACTION_HEADER_LEN;
-            let payload_start = pos
-                .checked_add(descriptor_bytes)
-                .ok_or_else(|| "simple GLR action header overflow".to_owned())?;
-            if payload_start > input.len() {
-                return Err("truncated simple GLR action descriptors".to_owned());
-            }
-            let mut descriptors = Vec::<(usize, usize, usize)>::with_capacity(chunk_count);
-            let mut payload_pos = payload_start;
-            let mut described_rows = 0usize;
-            for _ in 0..chunk_count {
-                let rows = u32::from_le_bytes(input[pos..pos + 4].try_into().unwrap()) as usize;
-                let bytes = usize::try_from(u64::from_le_bytes(
-                    input[pos + 4..pos + 12].try_into().unwrap(),
-                ))
-                .map_err(|_| "simple GLR action length does not fit platform".to_owned())?;
-                pos += 12;
-                if rows == 0 {
-                    return Err("empty chunk in simple GLR action section".to_owned());
-                }
-                described_rows = described_rows
-                    .checked_add(rows)
-                    .ok_or_else(|| "simple GLR action row count overflow".to_owned())?;
-                let end = payload_pos
-                    .checked_add(bytes)
-                    .ok_or_else(|| "simple GLR action payload overflow".to_owned())?;
-                if end > input.len() {
-                    return Err("truncated simple GLR action payload".to_owned());
-                }
-                descriptors.push((rows, payload_pos, end));
-                payload_pos = end;
-            }
-            if described_rows != row_count || payload_pos != input.len() {
-                return Err("invalid simple GLR action row count or trailing bytes".to_owned());
-            }
-            let decoded = descriptors
-                .par_iter()
-                .map(|&(expected_rows, start, end)| {
-                    decode_simple_action_chunk(&input[start..end], expected_rows)
-                })
-                .collect::<Result<Vec<_>, String>>()?;
-            let mut rows = Vec::with_capacity(row_count);
-            for mut chunk in decoded {
-                rows.append(&mut chunk);
-            }
-            debug_assert_eq!(rows.len(), row_count);
-            return Ok(rows);
-        }
-        if !input.starts_with(CHUNKED_ACTION_MAGIC) {
+        let simple = input.starts_with(SIMPLE_ACTION_MAGIC);
+        if !simple && !input.starts_with(CHUNKED_ACTION_MAGIC) {
             return bincode::deserialize::<Vec<ActionRow>>(input).map_err(|err| err.to_string());
         }
         if input.len() < CHUNKED_ACTION_HEADER_LEN {
@@ -695,8 +608,12 @@ pub mod artifact_serde {
         let decoded = descriptors
             .par_iter()
             .map(|&(expected_rows, start, end)| {
-                let rows = bincode::deserialize::<Vec<ActionRow>>(&input[start..end])
-                    .map_err(|err| err.to_string())?;
+                let payload = &input[start..end];
+                let rows = if simple {
+                    decode_simple_action_chunk(payload, expected_rows)?
+                } else {
+                    bincode::deserialize::<Vec<ActionRow>>(payload).map_err(|err| err.to_string())?
+                };
                 if rows.len() != expected_rows {
                     return Err("chunked GLR action row count mismatch".to_owned());
                 }
@@ -1351,6 +1268,24 @@ pub mod artifact_serde {
                 num_terminals: 4,
             }];
             assert!(encode_simple_action_rows(&rows).is_none());
+        }
+
+        #[test]
+        fn chunked_action_wire_preserves_general_payload_and_checks_framing() {
+            let rows = vec![ActionRow::Default {
+                default: Action::Accept,
+                exceptions: SparseRow::default(),
+                num_terminals: 4,
+            }];
+            let bytes = encode_action_chunks(&rows, CHUNKED_ACTION_MAGIC, 512,
+                |chunk| bincode::serialize(chunk).unwrap());
+            assert_eq!(decode_action_rows(&bytes).unwrap(), rows);
+            let mut invalid = bytes.clone();
+            invalid[12..16].copy_from_slice(&2u32.to_le_bytes());
+            assert!(decode_action_rows(&invalid).is_err());
+            let mut invalid = bytes;
+            invalid.push(0);
+            assert!(decode_action_rows(&invalid).is_err());
         }
 
         #[test]
