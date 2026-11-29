@@ -5854,27 +5854,6 @@ impl InitialPruneGuard {
             return Ok(None);
         };
         let vocab = constraint.dynamic_mask_vocab_for_runtime();
-        if crate::env::var_os("GLRMASK_PROFILE_DYNAMIC_MASK").is_some() {
-            for &(mask_state, source_state, terminal) in memories.iter() {
-                if let Some(projection) = vocab.self_loop_projection(mask_state) {
-                    eprintln!(
-                        "[glrmask/profile][pending_guard_self_loop] mask_state={} source_state={} terminal={} futures={:?} frontier_nonempty={}",
-                        mask_state,
-                        source_state,
-                        terminal,
-                        projection.future_terminals,
-                        projection.pre_match_frontier_words.iter().any(|&word| word != 0),
-                    );
-                } else {
-                    eprintln!(
-                        "[glrmask/profile][pending_guard_self_loop] mask_state={} source_state={} terminal={} projection=none",
-                        mask_state,
-                        source_state,
-                        terminal,
-                    );
-                }
-            }
-        }
         let mut source_memories = memories
             .iter()
             .map(|&(_, source_state, terminal)| (source_state, terminal))

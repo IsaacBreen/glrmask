@@ -2905,116 +2905,6 @@ pub(crate) type DynamicMaskStateKey = Vec<(
 )>;
 
 #[derive(Debug, Clone)]
-pub(crate) struct DynamicConfigSubtreeCertificate {
-    pub(crate) node: u32,
-    /// Lexer NFA configuration in the mask-tokenizer quotient coordinate.
-    pub(crate) projected_config: Arc<[u32]>,
-    /// Every vocabulary token below `node`, when entered in
-    /// `projected_config`, reaches token boundary without another lexer
-    /// finalization while retaining at least one of these terminals as a
-    /// possible future.  Runtime needs only one terminal to be parser-admissible.
-    pub(crate) common_future_terminals: Arc<[TerminalID]>,
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct DynamicSelfLoopProjection {
-    pub(crate) source_state: u32,
-    /// Exact possible-future terminal set at `source_state`. Projection token
-    /// leaves are certified only when they restore this complete set, making
-    /// the projection independent of parser context. Runtime needs only one of
-    /// these terminals to be parser-admissible for the continuing witness.
-    pub(crate) future_terminals: Arc<[TerminalID]>,
-    pub(crate) safe_no_match_mask: Arc<[u32]>,
-    pub(crate) safe_subtrees: Arc<[u8]>,
-    /// Nodes whose complete suffix language is safe when entered with
-    /// `source_state` itself. `safe_subtrees` is relative to the state reached
-    /// by consuming the node's root prefix during projection construction; an
-    /// intermediate runtime walk may only reuse a projection at nodes where
-    /// that reached state has returned to the projection source.
-    pub(crate) source_reentry_safe_subtrees: Arc<[u8]>,
-    /// For a projection rooted at `source_state`, row `node` is a bitmask over
-    /// `future_terminals`: bit i is set iff that terminal remains a live
-    /// no-finalization continuation for every vocabulary token below `node`.
-    /// This is stronger than the historical exact-future-set projection for
-    /// accepting+continuing lexer states: unrelated finalizers/futures may
-    /// churn as long as one common continuing terminal witnesses the subtree.
-    pub(crate) common_future_masks: Arc<[u64]>,
-    /// Sparse trie nodes that are provably useless while following the
-    /// no-finalization path from `source_state`: every token below the node
-    /// dies before any lexer terminal can match and no token can end with a
-    /// live residual lexer state.  This certificate is parser-independent.
-    pub(crate) pre_match_dead_words: Arc<[u64]>,
-    /// Sparse trie nodes whose incoming radix edge reaches the first lexer
-    /// terminal match from `source_state`.  The dead-node certificate above is
-    /// no longer applicable below these nodes because parser-dependent reset
-    /// branches become possible there.
-    pub(crate) pre_match_frontier_words: Arc<[u64]>,
-    /// Sparse post-finalization certificates discovered from repeated reset-NFA
-    /// configurations below this projection's first-match frontier.
-    pub(crate) config_subtree_certificates: Arc<[DynamicConfigSubtreeCertificate]>,
-}
-
-impl DynamicSelfLoopProjection {
-    #[inline]
-    pub(crate) fn subtree_is_safe(&self, node: u32) -> bool {
-        self.safe_subtrees
-            .get(node as usize)
-            .is_some_and(|&safe| safe != 0)
-    }
-
-    #[inline]
-    pub(crate) fn subtree_is_safe_from_source(&self, node: u32) -> bool {
-        self.source_reentry_safe_subtrees
-            .get(node as usize)
-            .is_some_and(|&safe| safe != 0)
-    }
-
-    #[inline]
-    pub(crate) fn subtree_common_future_mask(&self, node: u32) -> u64 {
-        self.common_future_masks
-            .get(node as usize)
-            .copied()
-            .unwrap_or(0)
-    }
-
-    #[inline]
-    pub(crate) fn pre_match_subtree_is_dead(&self, node: u32) -> bool {
-        let word = node as usize >> 6;
-        let bit = node & 63;
-        self.pre_match_dead_words
-            .get(word)
-            .is_some_and(|bits| bits & (1u64 << bit) != 0)
-    }
-
-    #[inline]
-    pub(crate) fn pre_match_subtree_is_frontier(&self, node: u32) -> bool {
-        let word = node as usize >> 6;
-        let bit = node & 63;
-        self.pre_match_frontier_words
-            .get(word)
-            .is_some_and(|bits| bits & (1u64 << bit) != 0)
-    }
-
-    #[inline]
-    pub(crate) fn has_pre_match_dead_subtrees(&self) -> bool {
-        self.pre_match_dead_words.iter().any(|&word| word != 0)
-    }
-
-    #[inline]
-    pub(crate) fn config_subtree_certificates_for_node(
-        &self,
-        node: u32,
-    ) -> &[DynamicConfigSubtreeCertificate] {
-        let certificates = self.config_subtree_certificates.as_ref();
-        let start = certificates.partition_point(|certificate| certificate.node < node);
-        let end = start
-            + certificates[start..]
-                .partition_point(|certificate| certificate.node == node);
-        &certificates[start..end]
-    }
-}
-
-#[derive(Debug, Clone)]
 pub(crate) struct DynamicMaskVocabSource {
     pub(crate) trie: Arc<VocabPrefixTree>,
     pub(crate) token_aliases: Arc<Vec<Vec<u32>>>,
@@ -3241,69 +3131,6 @@ fn prepared_master_dictionary_serializes_exact_observations() {
     assert!(restored.validate(2, 1).is_err());
     restored.proofs.ends[0].1 = 3;
     assert!(restored.validate(2, 1).is_err());
-}
-
-
-#[derive(Debug, Clone, Default)]
-pub(crate) struct DynamicBoundedObservationSets {
-    pool: Arc<[U8Set]>,
-    horizon16: Arc<[u32]>,
-    horizon64: Arc<[u32]>,
-}
-
-impl DynamicBoundedObservationSets {
-    pub(crate) fn from_raw(horizon16: &[U8Set], horizon64: &[U8Set]) -> Self {
-        debug_assert_eq!(horizon16.len(), horizon64.len());
-        let mut ids = FxHashMap::<U8Set, u32>::default();
-        let mut pool = Vec::<U8Set>::new();
-        let mut intern = |set: U8Set| -> u32 {
-            if let Some(&id) = ids.get(&set) {
-                return id;
-            }
-            let id = pool.len() as u32;
-            pool.push(set);
-            ids.insert(set, id);
-            id
-        };
-        let horizon16 = horizon16
-            .iter()
-            .copied()
-            .map(&mut intern)
-            .collect::<Vec<_>>();
-        let horizon64 = horizon64
-            .iter()
-            .copied()
-            .map(&mut intern)
-            .collect::<Vec<_>>();
-        Self {
-            pool: Arc::from(pool),
-            horizon16: Arc::from(horizon16),
-            horizon64: Arc::from(horizon64),
-        }
-    }
-
-    #[inline]
-    pub(crate) fn safe_bytes(&self, state: u32, required_horizon: u32) -> Option<U8Set> {
-        let ids = if required_horizon <= 16 {
-            self.horizon16.as_ref()
-        } else if required_horizon <= 64 {
-            self.horizon64.as_ref()
-        } else {
-            return None;
-        };
-        let id = *ids.get(state as usize)? as usize;
-        self.pool.get(id).copied()
-    }
-
-    #[inline]
-    pub(crate) fn state_count(&self) -> usize {
-        self.horizon16.len()
-    }
-
-    #[inline]
-    pub(crate) fn unique_set_count(&self) -> usize {
-        self.pool.len()
-    }
 }
 
 
@@ -3795,11 +3622,6 @@ pub(crate) struct DynamicMaskVocab {
         Arc<Mutex<FxHashMap<usize, DirectRegularDynamicFrontierCacheEntry>>>,
     direct_regular_wide_frontier_index_cache: Arc<Mutex<FxHashMap<usize, (ParserGSS, usize)>>>,
     direct_regular_terminal_support: Arc<DirectRegularTerminalSupport>,
-    self_loop_projections: Arc<Vec<DynamicSelfLoopProjection>>,
-    projection_by_source: Arc<[u32]>,
-    projection_alias_vocab: Arc<[u32]>,
-    projection_alias_h64: Arc<[u32]>,
-    bounded_observation_sets: Arc<DynamicBoundedObservationSets>,
     terminal_observation_classes: TerminalObservationClasses,
     terminal_quotients: ProjectedTerminalInventory,
     /// Parser-independent exact projected-text proof results.  The key is the
@@ -5809,38 +5631,6 @@ impl DynamicMaskVocab {
         cache.insert(key, (source.clone(), index));
     }
 
-    pub(crate) fn set_self_loop_projections(
-        &mut self,
-        projections: Vec<DynamicSelfLoopProjection>,
-    ) {
-        let state_count = self.mask_projection_tokenizer().map_or_else(
-            || {
-                projections
-                    .iter()
-                    .map(|projection| projection.source_state as usize + 1)
-                    .max()
-                    .unwrap_or(0)
-            },
-            |tokenizer| tokenizer.num_states() as usize,
-        );
-        let mut by_source = vec![u32::MAX; state_count];
-        for (index, projection) in projections.iter().enumerate() {
-            if let Some(slot) = by_source.get_mut(projection.source_state as usize) {
-                *slot = index as u32;
-            }
-        }
-        self.projection_by_source = Arc::from(by_source);
-        self.self_loop_projections = Arc::new(projections);
-    }
-
-    pub(crate) fn set_projection_alias_vocab(&mut self, aliases: Vec<u32>) {
-        self.projection_alias_vocab = Arc::from(aliases);
-    }
-
-    pub(crate) fn set_projection_alias_h64(&mut self, aliases: Vec<u32>) {
-        self.projection_alias_h64 = Arc::from(aliases);
-    }
-
     fn publish_mask_projection(
         &mut self,
         tokenizer: Arc<Tokenizer>,
@@ -6056,90 +5846,6 @@ impl DynamicMaskVocab {
         projection.derivative.as_ref().and_then(|derived| {
             derived.from_projection.get(projected as usize).copied()
         }).unwrap_or(projected)
-    }
-
-    pub(crate) fn mask_projection_state_multiplicities(&self) -> Option<Vec<usize>> {
-        let projection = self.mask_projection.as_ref()?;
-        match &projection.map {
-            MaskCoordinateMap::Dense(states) => {
-                let mut counts = vec![0usize; projection.tokenizer.num_states() as usize];
-                for &state in states.iter() {
-                    if let Some(count) = counts.get_mut(state as usize) { *count += 1; }
-                }
-                Some(counts)
-            }
-            MaskCoordinateMap::UnitRepeat(unit) => Some(unit.multiplicities()),
-            // Lazily populated exact state domains have no global finite
-            // preimage enumeration.
-            _ => None,
-        }
-    }
-
-    /// Lookup by a state in the active mask-tokenizer coordinate. Callers that
-    /// hold an exact committed tokenizer state must project it first.
-    pub(crate) fn self_loop_projection(
-        &self,
-        source_state: u32,
-    ) -> Option<&DynamicSelfLoopProjection> {
-        let index = *self.projection_by_source.get(source_state as usize)?;
-        if index == u32::MAX {
-            return None;
-        }
-        self.self_loop_projections.get(index as usize)
-    }
-
-    /// H64 alias lookup in the active mask-tokenizer coordinate.
-    pub(crate) fn self_loop_projection_alias_h64(
-        &self,
-        source_state: u32,
-    ) -> Option<&DynamicSelfLoopProjection> {
-        let index = *self.projection_alias_h64.get(source_state as usize)?;
-        if index == u32::MAX {
-            return None;
-        }
-        self.self_loop_projections.get(index as usize)
-    }
-
-    /// Vocabulary alias lookup in the active mask-tokenizer coordinate.
-    pub(crate) fn self_loop_projection_alias_vocab(
-        &self,
-        source_state: u32,
-    ) -> Option<&DynamicSelfLoopProjection> {
-        let index = *self.projection_alias_vocab.get(source_state as usize)?;
-        if index == u32::MAX {
-            return None;
-        }
-        self.self_loop_projections.get(index as usize)
-    }
-
-    #[inline]
-    pub(crate) fn has_self_loop_projections(&self) -> bool {
-        !self.self_loop_projections.is_empty()
-    }
-
-    pub(crate) fn set_bounded_observation_sets(
-        &mut self,
-        sets: DynamicBoundedObservationSets,
-    ) {
-        self.bounded_observation_sets = Arc::new(sets);
-    }
-
-    #[inline]
-    pub(crate) fn bounded_observation_safe_bytes(
-        &self,
-        source: u32,
-        required_horizon: u32,
-    ) -> Option<U8Set> {
-        self.bounded_observation_sets
-            .safe_bytes(source, required_horizon)
-    }
-
-    #[inline]
-    pub(crate) fn bounded_observation_set_counts(&self) -> (usize, usize) {
-        (
-            self.bounded_observation_sets.state_count(),
-            self.bounded_observation_sets.unique_set_count(),
-        )
     }
 
     pub(crate) fn set_terminal_observation_classes(
@@ -7527,11 +7233,6 @@ impl Default for DynamicMaskVocab {
             direct_regular_frontier_cache: Arc::new(Mutex::new(FxHashMap::default())),
             direct_regular_wide_frontier_index_cache: Arc::new(Mutex::new(FxHashMap::default())),
             direct_regular_terminal_support: Arc::new(DirectRegularTerminalSupport::default()),
-            self_loop_projections: Arc::new(Vec::new()),
-            projection_by_source: Arc::from(Vec::<u32>::new()),
-            projection_alias_vocab: Arc::from(Vec::<u32>::new()),
-            projection_alias_h64: Arc::from(Vec::<u32>::new()),
-            bounded_observation_sets: Arc::new(DynamicBoundedObservationSets::default()),
             terminal_observation_classes: Arc::from(Vec::<(TerminalID, Arc<[u32]>)>::new()),
             terminal_quotients: ProjectedTerminalInventory::default(),
             projected_terminal_text_cache: Arc::new(Mutex::new(FxHashMap::default())),
