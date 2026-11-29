@@ -7916,16 +7916,6 @@ impl Tokenizer {
     }
 
     #[doc(hidden)]
-    pub fn terminal_residual_direct_coordinate_accepting(
-        &self,
-        coordinate: TerminalResidualDirectCoordinate,
-    ) -> Option<bool> {
-        let coordinates = self.terminal_residual_coordinates.as_deref()?;
-        let dfa = coordinates.terminal_dfa(coordinate.terminal)?;
-        Some(dfa.finalizers(coordinate.residual_state).contains(0))
-    }
-
-    #[doc(hidden)]
     pub fn terminal_residual_direct_coordinate_has_future(
         &self,
         coordinate: TerminalResidualDirectCoordinate,
@@ -7936,15 +7926,6 @@ impl Tokenizer {
             dfa.possible_future_group_ids(coordinate.residual_state)
                 .contains(0),
         )
-    }
-
-    #[doc(hidden)]
-    #[inline]
-    pub fn terminal_residual_direct_coordinate_raw_state(
-        &self,
-        coordinate: TerminalResidualDirectCoordinate,
-    ) -> u32 {
-        coordinate.raw_state
     }
 
     /// Exact compile-time exclusion certificate for a raw tokenizer state and

@@ -14,7 +14,7 @@ use smallvec::SmallVec;
 use crate::automata::lexer::Lexer;
 use crate::automata::lexer::observation::ByteRows;
 use crate::automata::lexer::tokenizer::{
-    TerminalResidualDirectCoordinate, Tokenizer, TokenizerExecResult, TokenizerMatch,
+    Tokenizer, TokenizerExecResult, TokenizerMatch,
     TokenizerStateSet, VirtualResidualDirectCoordinate,
 };
 use crate::compiler::glr::accumulator::TerminalsDisallowed;
@@ -344,7 +344,7 @@ trait FullWalkTransitionTable {
     #[inline(always)]
     fn direct_prune_step(
         &self,
-        _coordinate: ResidualCoordinate,
+        _coordinate: VirtualResidualDirectCoordinate,
         _byte: u8,
     ) -> DirectPruneStep {
         DirectPruneStep::Dead
@@ -356,48 +356,7 @@ trait FullWalkTransitionTable {
 enum DirectPruneStep {
     Dead,
     Matched,
-    Live(ResidualCoordinate),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-enum ResidualCoordinate {
-    Virtual(VirtualResidualDirectCoordinate),
-    Physical(TerminalResidualDirectCoordinate),
-}
-
-impl ResidualCoordinate {
-    #[inline(always)]
-    fn step(self, tokenizer: &Tokenizer, byte: u8) -> Option<Self> {
-        match self {
-            Self::Virtual(c) => tokenizer.virtual_residual_direct_coordinate_step(c, byte).map(Self::Virtual),
-            Self::Physical(c) => tokenizer.terminal_residual_direct_coordinate_step(c, byte).map(Self::Physical),
-        }
-    }
-    #[inline(always)]
-    fn accepting(self, tokenizer: &Tokenizer) -> Option<bool> {
-        match self {
-            Self::Virtual(c) => tokenizer.virtual_residual_direct_coordinate_accepting(c),
-            Self::Physical(c) => tokenizer.terminal_residual_direct_coordinate_accepting(c),
-        }
-    }
-    #[inline(always)]
-    fn has_future(self, tokenizer: &Tokenizer) -> Option<bool> {
-        match self {
-            Self::Virtual(c) => tokenizer.virtual_residual_direct_coordinate_has_future(c),
-            Self::Physical(c) => tokenizer.terminal_residual_direct_coordinate_has_future(c),
-        }
-    }
-    #[inline(always)]
-    fn raw_state(self, tokenizer: &Tokenizer) -> Option<u32> {
-        match self {
-            Self::Virtual(c) => tokenizer.virtual_residual_state_for_direct_coordinate(c),
-            Self::Physical(c) => Some(tokenizer.terminal_residual_direct_coordinate_raw_state(c)),
-        }
-    }
-    #[inline(always)]
-    fn physical(self) -> Option<TerminalResidualDirectCoordinate> {
-        match self { Self::Physical(c) => Some(c), Self::Virtual(_) => None }
-    }
+    Live(VirtualResidualDirectCoordinate),
 }
 
 /// The two packed flat encodings differ only in storage width and flag position.
@@ -1616,16 +1575,16 @@ impl FullWalkTransitionTable for FullWalkConfigTransitions<'_, '_> {
     #[inline(always)]
     fn direct_prune_step(
         &self,
-        coordinate: ResidualCoordinate,
+        coordinate: VirtualResidualDirectCoordinate,
         byte: u8,
     ) -> DirectPruneStep {
         let tokenizer = self.cache.tokenizer();
-        let Some(target) = coordinate.step(tokenizer, byte) else {
+        let Some(target) = tokenizer.virtual_residual_direct_coordinate_step(coordinate, byte) else {
             return DirectPruneStep::Dead;
         };
-        if target.accepting(tokenizer).unwrap_or(false) {
+        if tokenizer.virtual_residual_direct_coordinate_accepting(target).unwrap_or(false) {
             DirectPruneStep::Matched
-        } else if target.has_future(tokenizer).unwrap_or(false) {
+        } else if tokenizer.virtual_residual_direct_coordinate_has_future(target).unwrap_or(false) {
             DirectPruneStep::Live(target)
         } else {
             DirectPruneStep::Dead
@@ -1642,7 +1601,7 @@ enum FullWalkPruneGuard {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 enum FullWalkPruneMemory {
     Exact(u32, TerminalID),
-    Residual(ResidualCoordinate, TerminalID),
+    Residual(VirtualResidualDirectCoordinate, TerminalID),
 }
 
 impl FullWalkPruneGuard {
@@ -1679,7 +1638,7 @@ impl FullWalkPruneGuard {
                     if let Some(coordinates) = transitions.direct_prune_coordinates(state, terminal)
                     {
                         for coordinate in coordinates {
-                            let memory = FullWalkPruneMemory::Residual(ResidualCoordinate::Virtual(coordinate), terminal);
+                            let memory = FullWalkPruneMemory::Residual(coordinate, terminal);
                             if !projected.contains(&memory) {
                                 projected.push(memory);
                             }
@@ -1735,7 +1694,7 @@ impl FullWalkPruneGuard {
                     if let Some(coordinates) = transitions.direct_prune_coordinates(target, terminal)
                     {
                         for coordinate in coordinates {
-                            let memory = FullWalkPruneMemory::Residual(ResidualCoordinate::Virtual(coordinate), terminal);
+                            let memory = FullWalkPruneMemory::Residual(coordinate, terminal);
                             if !next.contains(&memory) {
                                 next.push(memory);
                             }
@@ -1767,7 +1726,7 @@ impl FullWalkPruneGuard {
                 Self::Pending(memories) => memories.clone(),
             };
             for coordinate in coordinates {
-                let memory = FullWalkPruneMemory::Residual(ResidualCoordinate::Virtual(coordinate), terminal);
+                let memory = FullWalkPruneMemory::Residual(coordinate, terminal);
                 if !memories.contains(&memory) {
                     memories.push(memory);
                 }
@@ -2732,9 +2691,8 @@ impl<T: FullWalkTransitionTable> FullWalkKernel<'_, T> {
 
 #[derive(Clone, Copy)]
 struct FullWalkDirect {
-    coordinate: ResidualCoordinate,
+    coordinate: VirtualResidualDirectCoordinate,
     parser: u32,
-    terminal: TerminalID,
 }
 
 #[derive(Clone)]
@@ -2745,8 +2703,7 @@ struct FullWalkFrame {
 
 impl FullWalkFrame {
     /// A certified direct coordinate avoids materialization on transparent
-    /// prefixes. Virtual roots materialize at the first finalizer; physical
-    /// residuals emit resets alongside their exact direct continuation.
+    /// prefixes. Virtual roots materialize at the first finalizer.
     fn step<T: FullWalkTransitionTable>(
         &mut self, byte: u8, cache: &mut FullWalkProductCache,
         kernel: &mut FullWalkKernel<'_, T>,
@@ -2755,10 +2712,10 @@ impl FullWalkFrame {
             self.cursor = cache.step(&self.cursor, byte, kernel);
             return Ok(false);
         };
-        let target = direct.coordinate.step(&kernel.constraint.tokenizer, byte);
-        let accepts = target.is_some_and(|c| c.accepting(&kernel.constraint.tokenizer).unwrap_or(false));
-        if accepts && direct.coordinate.physical().is_none() {
-            let source = direct.coordinate.raw_state(&kernel.constraint.tokenizer)
+        let target = kernel.constraint.tokenizer.virtual_residual_direct_coordinate_step(direct.coordinate, byte);
+        let accepts = target.is_some_and(|c| kernel.constraint.tokenizer.virtual_residual_direct_coordinate_accepting(c).unwrap_or(false));
+        if accepts {
+            let source = kernel.constraint.tokenizer.virtual_residual_state_for_direct_coordinate(direct.coordinate)
                 .ok_or_else(|| "direct first-match coordinate could not materialize its source state".to_owned())?;
             let lexer = kernel.transitions.root_state(source)?;
             let mut product = FullWalkProduct::default();
@@ -2769,20 +2726,7 @@ impl FullWalkFrame {
         }
         self.cursor = cache.step(&self.cursor, byte, kernel);
         self.direct = target.map(|coordinate| FullWalkDirect { coordinate, ..direct });
-        if let Some(coordinate) = target.filter(|_| accepts) {
-            let mut product = cache.view(&self.cursor).clone();
-            let guard = if coordinate.has_future(&kernel.constraint.tokenizer).unwrap_or(false) {
-                FullWalkPruneGuard::Pending(smallvec::smallvec![
-                    FullWalkPruneMemory::Residual(coordinate, direct.terminal),
-                ])
-            } else {
-                FullWalkPruneGuard::Passed
-            };
-            kernel.emit_reset(&mut product, direct.parser, direct.terminal, guard);
-            kernel.normalize(&mut product);
-            self.cursor = cache.hold(product);
-        }
-        Ok(accepts)
+        Ok(false)
     }
 
     fn is_dead(&self, cache: &FullWalkProductCache) -> bool {
@@ -3334,57 +3278,10 @@ fn try_full_walk_mask_with_table_dispatch<T: FullWalkTransitionTable>(
             .constraint
             .tokenizer
             .virtual_residual_direct_coordinate(source)
-            .map(|coordinate| {
-                (
-                    ResidualCoordinate::Virtual(coordinate),
-                    root_parser_nodes[0],
-                    terminal,
-                )
-            })
+            .map(|coordinate| (coordinate, root_parser_nodes[0]))
     } else {
         None
     };
-    // Ordinary product states can share several lexer terminals even when the
-    // parser admits exactly one of them. The retained product-trace sidecar
-    // maps such a physical source to the exact standalone-terminal residual.
-    // Use that coordinate directly until the first terminal match; all parser
-    // interaction before then is provably irrelevant.
-    let first_match_direct_root = first_match_direct_root.or_else(|| {
-        if crate::env::var_os("GLRMASK_EXPERIMENT_PHYSICAL_FIRST_MATCH_DIRECT").is_none()
-            || !single_root
-            || root_branches.len() != 1
-            || !root_branches[0].initial_prune_guard.is_passed()
-            || vocab.mask_runtime_tokenizer().is_some()
-            || state.constraint.ignore_terminal.is_some()
-        {
-            return None;
-        }
-        let source = root_branches[0].exact_tokenizer_state?;
-        if vocab.mask_runtime_state(source) != source
-            || transitions.exact_raw_state(root_branches[0].tokenizer_config) != Some(source)
-            || state.constraint.tokenizer.state_has_epsilon_transitions(source)
-        {
-            return None;
-        }
-        let parser_node = root_parser_nodes[0];
-        let admitted = parser_cache.admitted(&state.constraint, parser_node);
-        let mut terminals = admitted
-            .iter_ones()
-            .filter_map(|terminal| TerminalID::try_from(terminal).ok());
-        let terminal = terminals.next()?;
-        if terminals.next().is_some() {
-            return None;
-        }
-        let coordinate = state
-            .constraint
-            .tokenizer
-            .terminal_residual_direct_coordinate(source, terminal)?;
-        Some((
-            ResidualCoordinate::Physical(coordinate),
-            parser_node,
-            terminal,
-        ))
-    });
     // The config walker is the exact fallback for virtual residual coordinates
     // that were not materialized into a finite mask projection. Use the same
     // language-defined master slicer as the dense walker when one exact source
@@ -3760,10 +3657,7 @@ fn try_full_walk_mask_with_table_dispatch<T: FullWalkTransitionTable>(
     let direct_residual_slice = if *WORD_SLICE_ENABLED.get_or_init(|| {
         crate::env::var_os("GLRMASK_DISABLE_DIRECT_RESIDUAL_WORD_SLICE").is_none()
     }) {
-        first_match_direct_root.and_then(|(coordinate, _, _)| {
-            let ResidualCoordinate::Virtual(coordinate) = coordinate else {
-                return None;
-            };
+        first_match_direct_root.and_then(|(coordinate, _)| {
             let slice = vocab.llg_slice_by_cache_id(OPTIONAL_SPACE_NONSPACE_SLICE)?;
             // A proved word slice is not automatically the cheapest exact
             // route. For a large safe radius, the existing master certificate
@@ -3901,7 +3795,7 @@ impl DeferredWalkOutput {
 struct FullWalkTraversalPlan {
     master_decision: Option<(u16, bool)>,
     safe_envelope_upper: Option<u16>,
-    first_match_direct_root: Option<(ResidualCoordinate, u32, TerminalID)>,
+    first_match_direct_root: Option<(VirtualResidualDirectCoordinate, u32)>,
     positive_rebuild: bool,
     deferred_output: bool,
     allow_sparse_root: bool,
@@ -3946,8 +3840,8 @@ fn execute_full_walk_product<T: FullWalkTransitionTable>(
         4
     };
     let mut roots = FullWalkProduct::default();
-    let direct = first_match_direct_root.map(|(coordinate, parser, terminal)| FullWalkDirect {
-        coordinate, parser, terminal,
+    let direct = first_match_direct_root.map(|(coordinate, parser)| FullWalkDirect {
+        coordinate, parser,
     });
     if direct.is_none() {
         for (root, &parser) in root_branches.iter().zip(root_parser_nodes) {
@@ -3974,7 +3868,7 @@ fn execute_full_walk_product<T: FullWalkTransitionTable>(
     let mut token_marker_index = 0usize;
     let mut partition_root_slot = 0usize;
     let mut output_scope = full_walk_dense::FullWalkOutputScopeCursor::default();
-    let mut first_match_direct_future_cache = FxHashMap::<ResidualCoordinate, bool>::default();
+    let mut first_match_direct_future_cache = FxHashMap::<VirtualResidualDirectCoordinate, bool>::default();
 
 
     // Exact small root-byte scheduler for the generic full-walk backend.
@@ -4228,7 +4122,7 @@ fn execute_full_walk_product<T: FullWalkTransitionTable>(
                 token_marker_index += 1;
                 let direct_allowed = frame.direct.is_some_and(|direct| {
                     *first_match_direct_future_cache.entry(direct.coordinate).or_insert_with(|| {
-                        direct.coordinate.has_future(&kernel.constraint.tokenizer).unwrap_or(false)
+                        kernel.constraint.tokenizer.virtual_residual_direct_coordinate_has_future(direct.coordinate).unwrap_or(false)
                     })
                 });
                 let allowed = direct_allowed || cache.boundary_allowed(&frame.cursor, &mut kernel);
