@@ -19,7 +19,7 @@ use crate::ds::u8set::U8Set;
 use crate::ds::vocab_prefix_tree::VocabPrefixTreeNode;
 use crate::grammar::flat::TerminalID;
 
-use crate::automata::lexer::observation::{ByteRows, ConfigInterner};
+use crate::automata::lexer::observation::{ByteRows, ConfigInterner, scan_segment};
 
 #[derive(Clone, Copy)]
 pub(super) enum ByteTransitions<'a> {
@@ -76,15 +76,25 @@ impl TrieClassBuildResult {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, Eq, Hash, PartialEq)]
-struct SegmentOutcome { terminals_id: u32, end_state: Option<u32> }
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+struct SegmentOutcome {
+    terminals_id: u32,
+    // The same dead sentinel as the underlying byte action.
+    end_state: u32,
+}
 
 type SegmentOutcomeCache = FxHashMap<u32, SegmentOutcome>;
 
-#[derive(Default)]
-struct SerialSegmentVectorCache {
-    active_sets: ConfigInterner,
-    outcomes: FxHashMap<(usize, u32), Arc<[SegmentOutcome]>>,
+/// The two cache granularities are exclusive. A vector lookup avoids a hash
+/// probe per state when the entire active frontier recurs; state rows avoid
+/// retaining overlapping frontier copies when the active sets vary.
+enum SegmentCache {
+    States(FxHashMap<Vec<u8>, SegmentOutcomeCache>),
+    Vectors {
+        active_sets: ConfigInterner,
+        segment_ids: FxHashMap<Vec<u8>, usize>,
+        outcomes: FxHashMap<(usize, u32), Arc<[SegmentOutcome]>>,
+    },
 }
 
 /// IDs from the frozen parent prefix remain valid in each worker. New sets
@@ -395,19 +405,14 @@ fn next_nonzero_generation(generation: &mut u32, stamps: &mut [u32]) -> u32 {
 }
 
 fn segment_outcomes_for_states(
-    table: &mut SegmentOutcomeCache,
+    mut table: Option<&mut SegmentOutcomeCache>,
+    source: &BuildSource<'_>,
     needed_states: &[u32],
     segment: &[u8],
-    matched_terminals: &[Box<[TerminalID]>],
-    matched_terminal_masks: Option<&[u128]>,
-    byte_transitions: ByteTransitions<'_>,
     terminal_sets: &mut TerminalSetInterner<'_>,
-    empty_terminals_id: u32,
     terminal_stamps: &mut [u32],
     stamp_gen: &mut u32,
     timings: &mut BuildTimings,
-    node_terminal_ids: &[u32],
-    use_state_cache: bool,
 ) -> Vec<SegmentOutcome> {
     let started_at = Instant::now();
     timings.segment_calls += 1;
@@ -415,14 +420,15 @@ fn segment_outcomes_for_states(
     let mut outcomes = Vec::with_capacity(needed_states.len());
     if segment.len() == 1 {
         timings.segment_single_byte_calls += 1;
-        let byte = segment[0] as usize;
+        let byte = segment[0];
         for &start_state in needed_states {
-            let next_state = byte_transitions.target(start_state, byte as u8);
-            outcomes.push(if next_state == u32::MAX {
-                SegmentOutcome { terminals_id: empty_terminals_id, end_state: None }
+            let end_state = source.byte_transitions.target(start_state, byte);
+            let terminals_id = if end_state == u32::MAX {
+                source.empty_terminals_id
             } else {
-                SegmentOutcome { terminals_id: node_terminal_ids[next_state as usize], end_state: Some(next_state) }
-            });
+                source.node_terminal_ids[end_state as usize]
+            };
+            outcomes.push(SegmentOutcome { terminals_id, end_state });
         }
         timings.segment_table_ms += elapsed_ms(started_at);
         return outcomes;
@@ -431,7 +437,7 @@ fn segment_outcomes_for_states(
     timings.segment_multi_byte_calls += 1;
 
     for &start_state in needed_states {
-        if use_state_cache {
+        if let Some(table) = table.as_deref() {
             if let Some(&outcome) = table.get(&start_state) {
                 timings.segment_cache_hits += 1;
                 outcomes.push(outcome);
@@ -439,49 +445,48 @@ fn segment_outcomes_for_states(
             }
             timings.segment_cache_misses += 1;
         }
-        let mut current_state = start_state;
-        let mut blocked = false;
-        let terminals_id = if let Some(matched_terminal_masks) = matched_terminal_masks {
+        let step = |_: &mut BuildTimings, state, byte| {
+            let target = source.byte_transitions.target(state, byte);
+            (target != u32::MAX).then_some(target)
+        };
+        let (terminals_id, end, scanned) = if let Some(masks) = source.matched_terminal_masks {
             let mut terminal_mask = 0u128;
-            for &byte in segment {
-                timings.segment_bytes_scanned += 1;
-                let next_state = byte_transitions.target(current_state, byte);
-                if next_state == u32::MAX { blocked = true; break; }
-                current_state = next_state;
-                let state_mask = matched_terminal_masks[current_state as usize];
-                timings.segment_mask_accumulations += 1;
-                timings.segment_terminal_iters += state_mask.count_ones() as usize;
-                let new_bits = state_mask & !terminal_mask;
-                timings.segment_terminal_pushes += new_bits.count_ones() as usize;
-                terminal_mask |= state_mask;
-            }
-            terminal_sets.intern_mask(terminal_mask)
+            let (end, scanned) = scan_segment(
+                timings, start_state, segment, step,
+                |timings, &state, _| {
+                    let state_mask = masks[state as usize];
+                    timings.segment_mask_accumulations += 1;
+                    timings.segment_terminal_iters += state_mask.count_ones() as usize;
+                    timings.segment_terminal_pushes += (state_mask & !terminal_mask).count_ones() as usize;
+                    terminal_mask |= state_mask;
+                    true
+                },
+            );
+            (terminal_sets.intern_mask(terminal_mask), end, scanned)
         } else {
             let current_gen = next_nonzero_generation(stamp_gen, terminal_stamps);
             let mut terminal_list = Vec::new();
-            for &byte in segment {
-                timings.segment_bytes_scanned += 1;
-                let next_state = byte_transitions.target(current_state, byte);
-                if next_state == u32::MAX { blocked = true; break; }
-                current_state = next_state;
-                timings.segment_terminal_iters += matched_terminals[current_state as usize].len();
-                for &terminal in matched_terminals[current_state as usize].iter() {
-                    let terminal_idx = terminal as usize;
-                    if terminal_stamps[terminal_idx] != current_gen {
-                        terminal_stamps[terminal_idx] = current_gen;
-                        terminal_list.push(terminal);
-                        timings.segment_terminal_pushes += 1;
+            let (end, scanned) = scan_segment(
+                timings, start_state, segment, step,
+                |timings, &state, _| {
+                    let terminals = terminal_sets.get(source.node_terminal_ids[state as usize]);
+                    timings.segment_terminal_iters += terminals.len();
+                    for &terminal in terminals {
+                        let stamp = &mut terminal_stamps[terminal as usize];
+                        if *stamp != current_gen {
+                            *stamp = current_gen;
+                            terminal_list.push(terminal);
+                            timings.segment_terminal_pushes += 1;
+                        }
                     }
-                }
-            }
-            if terminal_list.is_empty() {
-                empty_terminals_id
-            } else {
-                terminal_sets.intern_vec(terminal_list)
-            }
+                    true
+                },
+            );
+            (terminal_sets.intern_vec(terminal_list), end, scanned)
         };
-        let outcome = SegmentOutcome { terminals_id, end_state: (!blocked).then_some(current_state) };
-        if use_state_cache {
+        timings.segment_bytes_scanned += scanned;
+        let outcome = SegmentOutcome { terminals_id, end_state: end.unwrap_or(u32::MAX) };
+        if let Some(table) = table.as_deref_mut() {
             table.insert(start_state, outcome);
         }
         outcomes.push(outcome);
@@ -566,7 +571,6 @@ struct ChildPendingData<'a> {
 struct BuildSource<'a> {
     num_states: usize,
     num_terminals: usize,
-    matched_terminals: &'a [Box<[TerminalID]>],
     matched_terminal_masks: Option<&'a [u128]>,
     node_terminal_ids: &'a [u32],
     empty_terminals_id: u32,
@@ -579,28 +583,34 @@ struct BuildSource<'a> {
 
 struct BuildScratch<'a> {
     terminal_sets: TerminalSetInterner<'a>,
-    segment_cache: FxHashMap<Vec<u8>, usize>,
-    segment_outcome_tables: Vec<SegmentOutcomeCache>,
+    segment_cache: SegmentCache,
     stamp_gen: u32,
     terminal_stamps: Vec<u32>,
     active_seen_gen: u32,
     active_seen_stamps: Vec<u32>,
     active_seen_positions: Vec<u32>,
-    vector_cache: Option<SerialSegmentVectorCache>,
 }
 
 impl<'a> BuildScratch<'a> {
     fn new(source: &BuildSource<'_>, terminal_sets: TerminalSetInterner<'a>, vectors: bool) -> Self {
         Self {
             terminal_sets,
-            segment_cache: FxHashMap::default(),
-            segment_outcome_tables: Vec::new(),
+            segment_cache: if vectors {
+                SegmentCache::Vectors {
+                    active_sets: ConfigInterner::default(),
+                    segment_ids: FxHashMap::default(),
+                    outcomes: FxHashMap::default(),
+                }
+            } else {
+                SegmentCache::States(FxHashMap::default())
+            },
             stamp_gen: 0,
-            terminal_stamps: vec![0; source.num_terminals],
+            terminal_stamps: if source.matched_terminal_masks.is_none() {
+                vec![0; source.num_terminals]
+            } else { Vec::new() },
             active_seen_gen: 0,
             active_seen_stamps: vec![0; source.num_states],
             active_seen_positions: vec![0; source.num_states],
-            vector_cache: vectors.then(SerialSegmentVectorCache::default),
         }
     }
 
@@ -608,32 +618,45 @@ impl<'a> BuildScratch<'a> {
         &mut self, source: &BuildSource<'_>, states: &[u32],
         active_id: Option<u32>, segment: &[u8], timings: &mut BuildTimings,
     ) -> Arc<[SegmentOutcome]> {
-        let segment_id = if let Some(&id) = self.segment_cache.get(segment) {
-            id
-        } else {
-            let id = self.segment_outcome_tables.len();
-            self.segment_cache.insert(segment.to_vec(), id);
-            self.segment_outcome_tables.push(SegmentOutcomeCache::default());
-            id
-        };
-        let key = active_id.map(|id| (segment_id, id));
-        if let Some(outcomes) = key.and_then(|key| self.vector_cache.as_ref()?.outcomes.get(&key)) {
-            timings.segment_vector_cache_hits += 1;
-            timings.segment_vector_cached_states += states.len();
-            return Arc::clone(outcomes);
-        }
-        let outcomes: Arc<[SegmentOutcome]> = Arc::from(segment_outcomes_for_states(
-            &mut self.segment_outcome_tables[segment_id],
-            states, segment, source.matched_terminals, source.matched_terminal_masks,
-            source.byte_transitions, &mut self.terminal_sets, source.empty_terminals_id,
-            &mut self.terminal_stamps, &mut self.stamp_gen, timings, source.node_terminal_ids,
-            key.is_none(),
+        let mut compute = |table: Option<&mut SegmentOutcomeCache>, timings: &mut BuildTimings| Arc::<[SegmentOutcome]>::from(segment_outcomes_for_states(
+            table, source, states, segment, &mut self.terminal_sets,
+            &mut self.terminal_stamps, &mut self.stamp_gen, timings,
         ));
-        if let Some(key) = key {
-            timings.segment_vector_cache_misses += 1;
-            self.vector_cache.as_mut().expect("active vector ID").outcomes.insert(key, Arc::clone(&outcomes));
+        match &mut self.segment_cache {
+            SegmentCache::States(segments) => {
+                if segment.len() == 1 {
+                    return compute(None, timings);
+                }
+                if let Some(rows) = segments.get_mut(segment) {
+                    compute(Some(rows), timings)
+                } else {
+                    let mut rows = SegmentOutcomeCache::default();
+                    let outcomes = compute(Some(&mut rows), timings);
+                    segments.insert(segment.to_vec(), rows);
+                    outcomes
+                }
+            }
+            SegmentCache::Vectors { segment_ids, outcomes, .. } => {
+                let id = active_id.expect("active vector ID");
+                let segment_id = if let Some(&id) = segment_ids.get(segment) {
+                    id
+                } else {
+                    let id = segment_ids.len();
+                    segment_ids.insert(segment.to_vec(), id);
+                    id
+                };
+                let key = (segment_id, id);
+                if let Some(cached) = outcomes.get(&key) {
+                    timings.segment_vector_cache_hits += 1;
+                    timings.segment_vector_cached_states += states.len();
+                    return Arc::clone(cached);
+                }
+                let computed = compute(None, timings);
+                timings.segment_vector_cache_misses += 1;
+                outcomes.insert(key, Arc::clone(&computed));
+                computed
+            }
         }
-        outcomes
     }
 }
 
@@ -668,7 +691,10 @@ fn build_node(
 ) -> NodeClasses {
     let BuildSource { node_terminal_ids, empty_terminals_id, is_end, self_loop_bytes,
         canonical_state, parallel_min_active, .. } = *source;
-    let active_id = scratch.vector_cache.as_mut().map(|cache| cache.active_sets.intern_slice(active_states));
+    let active_id = match &mut scratch.segment_cache {
+        SegmentCache::Vectors { active_sets, .. } => Some(active_sets.intern_slice(active_states)),
+        SegmentCache::States(_) => None,
+    };
     timings.nodes_built += 1;
     timings.active_state_rows += active_states.len();
     timings.max_active_states = timings.max_active_states.max(active_states.len());
@@ -687,7 +713,8 @@ fn build_node(
                 let mut child_active_states = Vec::new();
                 let seen_gen = next_nonzero_generation(&mut scratch.active_seen_gen, &mut scratch.active_seen_stamps);
                 for outcome in outcomes.iter() {
-                    let descend = if let Some(end_state) = outcome.end_state {
+                    let end_state = outcome.end_state;
+                    let descend = if end_state != u32::MAX {
                         let end_idx = end_state as usize;
                         if !is_end[end_idx]
                             && !subtree_bytes.is_subset(&self_loop_bytes[end_idx])
@@ -1117,7 +1144,7 @@ pub(crate) fn collect_possible_matches_interval_trie_class_build_precomputed(
     let serial_segment_cache_enabled = (rayon::current_num_threads() == 1 || parallel_depth == 0)
         && crate::env::var_os("GLRMASK_DISABLE_PM_SEGMENT_VECTOR_CACHE").is_none();
     let source = BuildSource {
-        num_states, num_terminals, matched_terminals, matched_terminal_masks: matched_terminal_masks.as_deref(),
+        num_states, num_terminals, matched_terminal_masks: matched_terminal_masks.as_deref(),
         node_terminal_ids: &node_terminal_ids, empty_terminals_id, is_end, byte_transitions,
         self_loop_bytes, canonical_state, parallel_min_active,
     };

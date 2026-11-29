@@ -9,7 +9,7 @@ use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
 use crate::automata::lexer::tokenizer::Tokenizer;
-use crate::automata::lexer::observation::{ByteRows, ConfigInterner, EpsilonImageScratch};
+use crate::automata::lexer::observation::{ByteRows, ConfigInterner, EpsilonImageScratch, scan_segment};
 use crate::automata::weighted::terminal_automaton::TerminalAutomaton;
 use crate::compiler::constraint_possible_matches::collector::{
     ByteTransitions, IntervalPossibleMatchMap, TerminalRangeGroup, TrieClassBuildResult,
@@ -1390,31 +1390,28 @@ fn collect_batched_demand_node(
                 profile.future_pruned_origins += group.origins.len();
                 continue;
             }
-            let mut state_index = group.state_index;
             let mut remaining = group.remaining;
             let mut matched = 0u128;
-            let mut live = true;
-            for &byte in segment {
-                profile.transition_steps += 1;
-                let target_index = view.byte_transitions.target(state_index, byte);
-                if target_index == u32::MAX {
-                    live = false;
-                    break;
-                }
-                state_index = target_index;
-                let newly_matched = view.matched_masks[target_index as usize] & remaining;
-                matched |= newly_matched;
-                remaining &= !newly_matched;
-                if remaining == 0 {
-                    break;
-                }
-                if !batched_group_has_future_demand(view, state_index, remaining) {
-                    profile.future_prunes += 1;
-                    profile.future_pruned_origins += group.origins.len();
-                    live = false;
-                    break;
-                }
-            }
+            let (end, scanned) = scan_segment(
+                profile, group.state_index, segment,
+                |_, state, byte| {
+                    let target = view.byte_transitions.target(state, byte);
+                    (target != u32::MAX).then_some(target)
+                },
+                |profile, &state, _| {
+                    let newly_matched = view.matched_masks[state as usize] & remaining;
+                    matched |= newly_matched;
+                    remaining &= !newly_matched;
+                    if remaining == 0 { return false; }
+                    if !batched_group_has_future_demand(view, state, remaining) {
+                        profile.future_prunes += 1;
+                        profile.future_pruned_origins += group.origins.len();
+                        return false;
+                    }
+                    true
+                },
+            );
+            profile.transition_steps += scanned;
 
             append_batched_demand_matches(
                 outputs,
@@ -1424,9 +1421,8 @@ fn collect_batched_demand_node(
                 child,
                 profile,
             );
-            if !live || remaining == 0 {
-                continue;
-            }
+            let Some(mut state_index) = end else { continue; };
+            if remaining == 0 { continue; }
             if view.is_end[state_index as usize]
                 || U8Set::from_words(*child.subtree_bytes())
                     .is_subset(&view.self_loop_bytes[state_index as usize])

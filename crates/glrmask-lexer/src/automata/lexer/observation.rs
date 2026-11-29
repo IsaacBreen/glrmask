@@ -3,6 +3,33 @@ use std::sync::Arc;
 use super::{Lexer, tokenizer::{Tokenizer, TokenizerStateSet}};
 use smallvec::SmallVec;
 use crate::grammar::flat::TerminalID;
+
+/// Observe the successive nonempty images of a byte segment. The observer
+/// decides which facts to retain (existential matches, latest finalizer
+/// positions, or residual demand). Its rejection, like a dead transition,
+/// means the caller has no continuation to publish. Observations already
+/// emitted remain valid even when the final image is dead.
+#[inline]
+pub fn scan_segment<C, S>(
+    context: &mut C,
+    mut state: S,
+    bytes: &[u8],
+    mut step: impl FnMut(&mut C, S, u8) -> Option<S>,
+    mut observe: impl FnMut(&mut C, &S, usize) -> bool,
+) -> (Option<S>, usize) {
+    for (index, &byte) in bytes.iter().enumerate() {
+        let width = index + 1;
+        let Some(next) = step(context, state, byte) else {
+            return (None, width);
+        };
+        if !observe(context, &next, width) {
+            return (None, width);
+        }
+        state = next;
+    }
+    (Some(state), bytes.len())
+}
+
 /// An exact byte action on the represented alphabet. Dense physical rows and
 /// finite-vocabulary quotient rows differ only in their column map. The rows
 /// always exist; derived transposes must never stand in for missing topology.
@@ -742,6 +769,33 @@ impl EpsilonImageScratch {
 #[cfg(test)]
 mod config_action_tests {
     use super::*;
+
+    #[test]
+    fn segment_observations_survive_dead_suffix_and_demand_stop() {
+        let mut events = Vec::new();
+        let step = |_: &mut Vec<(u32, usize)>, state, byte| match (state, byte) {
+            (0, b'a') => Some(1),
+            (1, b'b') => Some(2),
+            _ => None,
+        };
+        let (end, scanned) = scan_segment(&mut events, 0, b"abx", step,
+            |events, &state, width| {
+                events.push((state, width));
+                true
+            });
+        assert_eq!((end, scanned), (None, 3));
+        assert_eq!(events, [(1, 1), (2, 2)]);
+        events.clear();
+        let (end, scanned) = scan_segment(&mut events, 0, b"abx", step,
+            |events, &state, width| {
+                events.push((state, width));
+                false
+            });
+        assert_eq!((end, scanned), (None, 1));
+        assert_eq!(events, [(1, 1)]);
+        let (end, scanned) = scan_segment(&mut events, 0, b"ab", step, |_, _, _| true);
+        assert_eq!((end, scanned), (Some(2), 2));
+    }
 
     #[test]
     fn exact_byte_rows_match_physical_fill_for_nested_lexers() {

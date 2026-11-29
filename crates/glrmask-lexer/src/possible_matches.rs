@@ -1,7 +1,7 @@
 //! Possible-match tables for tokenizer states and vocab-prefix subtrees.
 
 use crate::automata::lexer::Lexer;
-use crate::automata::lexer::observation::LexicalStateAction;
+use crate::automata::lexer::observation::{LexicalStateAction, scan_segment};
 use std::rc::Rc;
 
 use range_set_blaze::RangeSetBlaze;
@@ -116,7 +116,7 @@ impl<'a> PossibleMatchesComputer<'a> {
     /// Observe all completed terminals along a segment, independently of its
     /// final survival. The node's descendants share every byte in this edge.
     fn observe_segment(
-        &mut self, mut states: TokenizerStateSet, bytes: &[u8],
+        &mut self, states: TokenizerStateSet, bytes: &[u8],
         reachable: &RangeSetBlaze<u32>, result: &mut PossibleMatchMap,
     ) -> TokenizerStateSet {
         // Retain the shared configuration coordinate across an entire edge.
@@ -124,27 +124,40 @@ impl<'a> PossibleMatchesComputer<'a> {
         // keep the ordinary state-set representation without forcing a memo.
         if !self.scalar_deterministic_scan {
             if let Some(action) = &mut self.state_action {
-                let mut config = action.intern_boundary(&states);
-                for &byte in bytes {
-                    config = action.step(config, byte);
-                    if action.states(config).is_empty() { break; }
-                    for &(terminal, _) in action.finalizers(config) {
+                let start = action.intern_boundary(&states);
+                let (end, _) = scan_segment(
+                    action, start, bytes,
+                    |action, config, byte| {
+                        let target = action.step(config, byte);
+                        (!action.states(target).is_empty()).then_some(target)
+                    },
+                    |action, &config, _| {
+                        for &(terminal, _) in action.finalizers(config) {
+                            merge_token_ids(result.entry(terminal).or_default(), reachable);
+                        }
+                        true
+                    },
+                );
+                return end.map_or_else(TokenizerStateSet::new, |config|
+                    TokenizerStateSet::from_slice(action.states(config)));
+            }
+        }
+        let (end, _) = scan_segment(
+            self, states, bytes,
+            |computer, states, byte| {
+                let target = computer.advance(&states, byte);
+                (!target.is_empty()).then_some(target)
+            },
+            |computer, states, _| {
+                for &state in states {
+                    for terminal in computer.tokenizer.matched_terminals_iter(state) {
                         merge_token_ids(result.entry(terminal).or_default(), reachable);
                     }
                 }
-                return TokenizerStateSet::from_slice(action.states(config));
-            }
-        }
-        for &byte in bytes {
-            states = self.advance(&states, byte);
-            if states.is_empty() { break; }
-            for &state in &states {
-                for terminal in self.tokenizer.matched_terminals_iter(state) {
-                    merge_token_ids(result.entry(terminal).or_default(), reachable);
-                }
-            }
-        }
-        states
+                true
+            },
+        );
+        end.unwrap_or_default()
     }
 
     fn project_boundary(&self, mut states: TokenizerStateSet) -> TokenizerStateSet {

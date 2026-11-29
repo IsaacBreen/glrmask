@@ -4,7 +4,7 @@
 //! and constructs NWA transitions for each (byte, tokenizer-state) pair.
 
 use crate::automata::lexer::Lexer;
-use crate::automata::lexer::observation::{ByteRows, ConfigActionCache, LexicalStateAction};
+use crate::automata::lexer::observation::{ByteRows, ConfigActionCache, LexicalStateAction, scan_segment};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Instant;
@@ -664,28 +664,23 @@ impl<'tok, 'pm, 'nwa, S: EventSink> TerminalNwaBuilder<'tok, 'pm, 'nwa, S> {
         mut include: impl FnMut(&Self, TerminalID) -> bool,
     ) -> (Option<u32>, u64) {
         longest.clear();
-        let mut state = start;
-        let mut end = Some(start);
-        let mut scanned = 0;
-        for (index, &byte) in input.iter().enumerate() {
-            scanned += 1;
-            let Some(next) = self.fast_step(state, byte) else {
-                end = None;
-                break;
-            };
-            state = next;
-            end = Some(state);
-            for terminal in self.tokenizer.matched_terminals_iter(self.original_state(state)) {
-                if include(self, terminal) {
-                    longest.insert(terminal, (index + 1, state));
+        let (end, scanned) = scan_segment(
+            self, start, input,
+            |builder, state, byte| builder.fast_step(state, byte),
+            |builder, &state, width| {
+                for terminal in builder.tokenizer.matched_terminals_iter(builder.original_state(state)) {
+                    if include(builder, terminal) {
+                        longest.insert(terminal, (width, state));
+                    }
                 }
-            }
-        }
+                true
+            },
+        );
         matches.clear();
         matches.extend(longest.iter().map(|(&id, &(width, end_state))|
             TokenizerMatch { id, width, end_state }
         ));
-        (end, scanned)
+        (end, scanned as u64)
     }
 
     fn leaf_token_ids_for(&mut self,source:u32,label:TerminalID)->&mut LeafTokenIds {
