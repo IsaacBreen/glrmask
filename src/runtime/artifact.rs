@@ -2916,39 +2916,6 @@ pub(crate) struct DynamicConfigSubtreeCertificate {
     pub(crate) common_future_terminals: Arc<[TerminalID]>,
 }
 
-/// Exact vocabulary-relative continuation row after one lexer terminal has
-/// finalized inside a model token and the lexer has reset.  Every token in
-/// `tokens` reaches token boundary without a second lexer finalization and is
-/// live for at least one terminal in `terminals`.  `terminals` are grouped by
-/// exact equality of their fused-token set, so runtime normally tests only a
-/// handful of rows even when many grammar terminals share the same lexical
-/// continuation language.
-#[derive(Debug, Clone)]
-pub(crate) struct DynamicFirstMatchPostRow {
-    pub(crate) terminals: Arc<[TerminalID]>,
-    pub(crate) tokens: Arc<[u32]>,
-    /// Prepacked token mask for broad rows.  Sparse rows leave this empty and
-    /// are cheaper to apply by setting their handful of token IDs directly.
-    pub(crate) dense_mask: Arc<[u32]>,
-}
-
-/// Second-finalization continuation from a first-match one-step projection.
-/// `terminal` is consumed on the post-first parser stack.  Exact-end tokens
-/// become immediately valid after that parser advance; `post_rows` describe
-/// residual lexer futures after the second reset for branches that reach token
-/// boundary without a third finalization.
-#[derive(Debug, Clone)]
-pub(crate) struct DynamicFirstMatchSecondRow {
-    pub(crate) terminal: TerminalID,
-    pub(crate) exact_end_tokens: Arc<[u32]>,
-    pub(crate) post_rows: Arc<[DynamicFirstMatchPostRow]>,
-    /// Additional terminal finalizations after this terminal resets the lexer.
-    /// The row type is recursive so a short vocabulary-relative lexical-effect
-    /// program can represent arbitrarily many in-token finalizations without
-    /// returning to byte-wise trie traversal.
-    pub(crate) next_rows: Arc<[DynamicFirstMatchSecondRow]>,
-}
-
 #[derive(Debug, Clone)]
 pub(crate) struct DynamicSelfLoopProjection {
     pub(crate) source_state: u32,
@@ -2982,48 +2949,6 @@ pub(crate) struct DynamicSelfLoopProjection {
     /// no longer applicable below these nodes because parser-dependent reset
     /// branches become possible there.
     pub(crate) pre_match_frontier_words: Arc<[u64]>,
-    /// Experimental exact subset for tokens that first finalize the sole
-    /// future terminal from one concrete full tokenizer state and whose
-    /// post-reset byte suffix is itself an ordinary vocabulary token.
-    ///
-    /// Runtime validates only the suffix-token candidates after advancing the
-    /// parser once on `future_terminals[0]`; an accepted suffix then certifies
-    /// the corresponding fused original token.  This is deliberately a
-    /// one-sided baseline: tokens not represented here still go through the
-    /// ordinary exact dynamic walk.
-    pub(crate) first_match_fusion_source_state: u32,
-    pub(crate) first_match_fusion_match_state: u32,
-    pub(crate) first_match_fusion_candidate_mask: Arc<[u32]>,
-    /// One bit per dynamic vocabulary-trie node: set iff the subtree contains
-    /// at least one suffix token from `first_match_fusion_candidate_mask`.
-    pub(crate) first_match_fusion_candidate_subtrees: Arc<[u64]>,
-    /// `(fused_original_token, suffix_original_token)` pairs.
-    pub(crate) first_match_fusions: Arc<[(u32, u32)]>,
-    /// Experimental exact one-finalization decomposition for a concrete full
-    /// tokenizer state.  It is deliberately vocabulary-relative: tokens with
-    /// more than one possible first-match width or any second finalization
-    /// after reset are listed in `first_match_step_unknown_tokens` and are
-    /// validated by the ordinary exact dynamic walker.
-    pub(crate) first_match_step_source_state: u32,
-    pub(crate) first_match_step_root_live_tokens: Arc<[u32]>,
-    pub(crate) first_match_step_exact_end_tokens: Arc<[u32]>,
-    pub(crate) first_match_step_post_rows: Arc<[DynamicFirstMatchPostRow]>,
-    pub(crate) first_match_step_second_rows: Arc<[DynamicFirstMatchSecondRow]>,
-    pub(crate) first_match_step_unknown_tokens: Arc<[u32]>,
-    /// One bit per runtime vocabulary-trie node, set iff that subtree contains
-    /// at least one token from `first_match_step_unknown_tokens`.
-    pub(crate) first_match_step_unknown_subtrees: Arc<[u64]>,
-    /// General vocabulary-relative lexical-effect program rooted directly at
-    /// a concrete tokenizer state. Unlike `first_match_step_*`, this does not
-    /// require a sole first terminal: residual no-finalization futures live in
-    /// `root_effect_post_rows`, while `root_effect_rows` encode arbitrary
-    /// terminal-finalization/reset sequences. Runtime executes only the parser
-    /// effects; unresolved depth-limited tokens fall back to the exact walker.
-    pub(crate) root_effect_source_state: u32,
-    pub(crate) root_effect_post_rows: Arc<[DynamicFirstMatchPostRow]>,
-    pub(crate) root_effect_rows: Arc<[DynamicFirstMatchSecondRow]>,
-    pub(crate) root_effect_unknown_tokens: Arc<[u32]>,
-    pub(crate) root_effect_unknown_subtrees: Arc<[u64]>,
     /// Sparse post-finalization certificates discovered from repeated reset-NFA
     /// configurations below this projection's first-match frontier.
     pub(crate) config_subtree_certificates: Arc<[DynamicConfigSubtreeCertificate]>,
@@ -3073,28 +2998,6 @@ impl DynamicSelfLoopProjection {
     #[inline]
     pub(crate) fn has_pre_match_dead_subtrees(&self) -> bool {
         self.pre_match_dead_words.iter().any(|&word| word != 0)
-    }
-
-    #[inline]
-    pub(crate) fn has_first_match_fusions_from(&self, full_source_state: u32) -> bool {
-        self.first_match_fusion_source_state == full_source_state
-            && self.first_match_fusion_match_state != u32::MAX
-            && !self.first_match_fusions.is_empty()
-    }
-
-    #[inline]
-    pub(crate) fn has_root_effect_from(&self, full_source_state: u32) -> bool {
-        self.root_effect_source_state == full_source_state
-    }
-
-    #[inline]
-    pub(crate) fn has_first_match_step_from(&self, full_source_state: u32) -> bool {
-        self.first_match_step_source_state == full_source_state
-            && self.future_terminals.len() == 1
-            && (!self.first_match_step_root_live_tokens.is_empty()
-                || !self.first_match_step_exact_end_tokens.is_empty()
-                || !self.first_match_step_post_rows.is_empty()
-                || !self.first_match_step_unknown_tokens.is_empty())
     }
 
     #[inline]
@@ -6043,14 +5946,6 @@ impl DynamicMaskVocab {
         self.set_mask_projection(tokenizer, MaskCoordinateMap::UnitRepeat(projection));
     }
 
-    pub(crate) fn set_virtual_repeat_intersection_mask_projection(
-        &mut self,
-        tokenizer: Tokenizer,
-        projection: VirtualBinaryRepeatIntersectionMaskProjection,
-    ) {
-        self.set_virtual_repeat_intersections_mask_projection(tokenizer, vec![projection]);
-    }
-
     pub(crate) fn set_virtual_repeat_intersections_mask_projection(
         &mut self,
         tokenizer: Tokenizer,
@@ -6143,10 +6038,6 @@ impl DynamicMaskVocab {
         self.mask_tokenizer_fast_transitions.as_ref()
     }
 
-    pub(crate) fn clear_mask_projection_fast_transitions(&mut self) {
-        self.mask_tokenizer_fast_transitions = None;
-    }
-
     #[cfg(test)]
     pub(crate) fn disable_prepared_mask_execution_for_test(&mut self) {
         self.mask_projection = None;
@@ -6180,32 +6071,6 @@ impl DynamicMaskVocab {
             MaskCoordinateMap::UnitRepeat(unit) => Some(unit.multiplicities()),
             // Lazily populated exact state domains have no global finite
             // preimage enumeration.
-            _ => None,
-        }
-    }
-
-    /// Exact unique full-tokenizer preimages, with MAX denoting non-unique
-    /// or unreachable mask states.
-    pub(crate) fn mask_projection_unique_full_states(&self) -> Option<Vec<u32>> {
-        let projection = self.mask_projection.as_ref()?;
-        match &projection.map {
-            MaskCoordinateMap::Dense(states) => {
-                let count = projection.tokenizer.num_states() as usize;
-                let mut unique = vec![u32::MAX; count];
-                let mut duplicate = vec![false; count];
-                for (full, &state) in states.iter().enumerate() {
-                    let index = state as usize;
-                    if index >= count { continue; }
-                    if unique[index] == u32::MAX && !duplicate[index] {
-                        unique[index] = full as u32;
-                    } else {
-                        duplicate[index] = true;
-                        unique[index] = u32::MAX;
-                    }
-                }
-                Some(unique)
-            }
-            MaskCoordinateMap::UnitRepeat(unit) => Some(unit.unique_full_states()),
             _ => None,
         }
     }
