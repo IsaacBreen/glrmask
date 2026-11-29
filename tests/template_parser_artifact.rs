@@ -58,11 +58,11 @@ fn static_template_artifacts_roundtrip_without_lr_storage() {
     for source in GRAMMARS {
         let reference=Constraint::compile(Grammar::glrm(source),&v).unwrap();
         let native_bytes=reference.save();
-        assert_eq!(u16::from_le_bytes(native_bytes[40+8..40+10].try_into().unwrap()), 64);
+        assert_eq!(u16::from_le_bytes(native_bytes[40+8..40+10].try_into().unwrap()), 67);
         compare_static(&reference,&Constraint::load(native_bytes, &vocab()).unwrap());
         let template=reference.clone();
         let bytes=template.save();
-        assert_eq!(u16::from_le_bytes(bytes[40+8..40+10].try_into().unwrap()), 64);
+        assert_eq!(u16::from_le_bytes(bytes[40+8..40+10].try_into().unwrap()), 67);
         let loaded=Constraint::load(bytes.clone(), &vocab()).unwrap();
         assert_eq!(parser_backend_report(&loaded)["lr_table_present"],false);
         compare_static(&reference,&loaded);
@@ -78,9 +78,9 @@ fn o2_template_artifacts_roundtrip_without_lr_storage() {
         let reference=glrmask::__private::compile_bounded_template_o2_glrm(source,&v).unwrap();
         let template=reference.clone();
         let bytes=template.save();
-        assert_eq!(u16::from_le_bytes(bytes[8..10].try_into().unwrap()), 19);
+        assert_eq!(u16::from_le_bytes(bytes[8..10].try_into().unwrap()), 20);
         let body=&bytes[62..]; // first native alternative after digest, count and length
-        assert_eq!(u16::from_le_bytes(body[40+8..40+10].try_into().unwrap()), 64);
+        assert_eq!(u16::from_le_bytes(body[40+8..40+10].try_into().unwrap()), 67);
         assert_eq!(&body[parser_range(body)][..4],b"TPR7");
         let loaded=DynamicConstraint::load(&bytes, &vocab()).unwrap();
         for report in dynamic_parser_backend_report(&loaded).as_array().unwrap() {
@@ -179,12 +179,12 @@ fn external_template_artifacts_omit_vocab_require_exact_binding_and_roundtrip() 
     let template = reference.clone();
     let external = template.save();
     assert_eq!(&external[..8], b"GLRDXF\0\0");
-    assert_eq!(u16::from_le_bytes(external[8..10].try_into().unwrap()), 19);
+    assert_eq!(u16::from_le_bytes(external[8..10].try_into().unwrap()), 20);
     let no_vocab = DynamicConstraint::load(&external, &vocab()).unwrap();
     compare_dynamic(&reference, &no_vocab);
     // First dynamic alternative: outer18 + digest32 + count4 + length8.
     let body = &external[62..];
-    assert_eq!(u16::from_le_bytes(body[40+8..40+10].try_into().unwrap()), 64);
+    assert_eq!(u16::from_le_bytes(body[40+8..40+10].try_into().unwrap()), 67);
     let token_section_len = u64::from_le_bytes(body[40+22 + 5*8..40+30 + 5*8].try_into().unwrap());
     assert_eq!(token_section_len,0,"model-token bytes must really be absent");
     let range = parser_range(body);
@@ -281,7 +281,7 @@ fn compact_fixture()->Vec<u8> {
     let source=Constraint::compile(Grammar::glrm(GRAMMARS[1]),&vocab()).unwrap();
     let bytes=source.save();
     let loaded=Constraint::load(&bytes, &vocab()).expect("malformed cases must start from a valid current artifact");
-    assert_eq!(u16::from_le_bytes(bytes[40+8..40+10].try_into().unwrap()), 64);
+    assert_eq!(u16::from_le_bytes(bytes[40+8..40+10].try_into().unwrap()), 67);
     assert_eq!(parser_backend_report(&loaded)["lr_table_present"],false);
     compare_static(&source,&loaded);
     assert_eq!(loaded.save(),bytes);

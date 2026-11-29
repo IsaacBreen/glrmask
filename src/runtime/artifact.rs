@@ -1597,7 +1597,7 @@ impl SpecialTokenTerminal {
 /// Compact runtime-only vocabulary trie. It deliberately stores only the
 /// information dynamic mask traversal consumes: compressed byte edges, child
 /// ranges, and canonical token leaves.
-#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct DynamicMaskTrieNode {
     pub(crate) token_id: Option<u32>,
     pub(crate) first_child: u32,
@@ -1628,17 +1628,10 @@ pub(crate) struct DynamicMaskTrieNode {
     pub(crate) subtree_max_byte_len: u32,
 }
 
-#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
-struct DynamicMaskTrieEdge {
-    pub(crate) byte_start: u32,
-    pub(crate) byte_len: u32,
-    pub(crate) child: u32,
-}
-
 /// One radix edge in depth-first preorder. `subtree_end` is the first walk
 /// entry after the child subtree, so a failed edge or accepted whole subtree
 /// can be skipped with one index assignment.
-#[derive(Debug, Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct DynamicMaskTrieWalkEdge {
     pub(crate) byte_start: u32,
     pub(crate) child: u32,
@@ -1651,7 +1644,7 @@ pub(crate) struct DynamicMaskTrieWalkEdge {
 /// radix edge contributes at least one op; non-empty edges contribute one op
 /// per consumed byte. This is purely a flatter view of the vocabulary trie: it
 /// does not omit or summarize any edge.
-#[derive(Debug, Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct DynamicMaskTrieFullWalkOp {
     meta: u32,
 }
@@ -1681,13 +1674,13 @@ impl DynamicMaskTrieFullWalkOp {
 /// Rank index over edge-start positions in the strict byte program.
 /// One bit per operation plus one prefix rank per 64 operations replaces
 /// the previous u32 edge ID stored for every operation.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct FullWalkEdgeBlock {
     starts: u64,
     preceding_edges: u32,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct DynamicMaskTrie {
     pub(crate) nodes: Vec<DynamicMaskTrieNode>,
     edge_bytes: Vec<u8>,
@@ -2267,68 +2260,29 @@ impl DynamicMaskTrie {
     }
 }
 
-// The existing artifact encoding contains both adjacency and preorder walks.
-// Keep the wire schema, but emit the legacy adjacency and token-node arrays
-// from the sole retained topology, and rebuild derived indexes on input.
-struct LegacyTrieNodes<'a>(&'a DynamicMaskTrie);
-struct LegacyTrieEdges<'a>(&'a DynamicMaskTrie);
-struct LegacyTrieTokenNodes<'a>(&'a DynamicMaskTrie);
-struct LegacyTrieOpEdges<'a>(&'a DynamicMaskTrie);
-
-impl serde::Serialize for LegacyTrieOpEdges<'_> {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::SerializeSeq;
-        let mut seq = serializer.serialize_seq(Some(self.0.full_walk_ops.len()))?;
-        for (edge, span) in self.0.full_walk_edge_op_starts.windows(2).enumerate() {
-            for _ in span[0]..span[1] {
-                seq.serialize_element(&(edge as u32))?;
-            }
-        }
-        seq.end()
-    }
+/// Only the canonical topology is persisted. Node IDs are implicit preorder
+/// ordinals; direct child counts determine every subtree boundary. The byte
+/// arena follows finish-node (postorder) order, so incoming lengths determine
+/// its spans without storing offsets, adjacency, or any execution indexes.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct TrieWireNode {
+    token: Option<u32>,
+    children: u32,
+    incoming_len: u16,
 }
 
-impl serde::Serialize for LegacyTrieNodes<'_> {
+struct TrieWireNodes<'a>(&'a DynamicMaskTrie);
+
+impl serde::Serialize for TrieWireNodes<'_> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeSeq;
         let mut seq = serializer.serialize_seq(Some(self.0.nodes.len()))?;
-        let mut next = 0u32;
-        for node in &self.0.nodes {
-            let mut wire = node.clone();
-            wire.first_child = if node.child_len == 0 { 0 } else { next };
-            next += node.child_len;
-            seq.serialize_element(&wire)?;
-        }
-        seq.end()
-    }
-}
-
-impl serde::Serialize for LegacyTrieEdges<'_> {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::SerializeSeq;
-        let mut seq = serializer.serialize_seq(Some(self.0.walk_edges.len()))?;
-        for id in 0..self.0.nodes.len() as u32 {
-            for edge in self.0.children(id) {
-                seq.serialize_element(&DynamicMaskTrieEdge {
-                    byte_start: edge.byte_start,
-                    byte_len: u32::from(edge.byte_len),
-                    child: edge.child,
-                })?;
-            }
-        }
-        seq.end()
-    }
-}
-
-impl serde::Serialize for LegacyTrieTokenNodes<'_> {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::SerializeSeq;
-        let root = usize::from(self.0.nodes[0].token_id.is_some());
-        let mut seq = serializer.serialize_seq(Some(self.0.subtree_tokens.len() - root))?;
-        for edge in &self.0.walk_edges {
-            if self.0.nodes[edge.child as usize].token_id.is_some() {
-                seq.serialize_element(&edge.child)?;
-            }
+        for (id, node) in self.0.nodes.iter().enumerate() {
+            seq.serialize_element(&TrieWireNode {
+                token: node.token_id,
+                children: node.child_len,
+                incoming_len: if id == 0 { 0 } else { self.0.walk_edges[id - 1].byte_len },
+            })?;
         }
         seq.end()
     }
@@ -2336,147 +2290,74 @@ impl serde::Serialize for LegacyTrieTokenNodes<'_> {
 
 impl serde::Serialize for DynamicMaskTrie {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::SerializeStruct;
-        let mut wire = serializer.serialize_struct("DynamicMaskTrie", 13)?;
-        wire.serialize_field("nodes", &LegacyTrieNodes(self))?;
-        wire.serialize_field("edges", &LegacyTrieEdges(self))?;
-        wire.serialize_field("edge_bytes", &self.edge_bytes)?;
-        wire.serialize_field("subtree_tokens", &self.subtree_tokens)?;
-        wire.serialize_field("walk_edges", &self.walk_edges)?;
-        wire.serialize_field("full_walk_ops", &self.full_walk_ops)?;
-        wire.serialize_field("full_walk_op_edges", &LegacyTrieOpEdges(self))?;
-        wire.serialize_field("full_walk_edge_op_starts", &self.full_walk_edge_op_starts)?;
-        wire.serialize_field("full_walk_root_byte_op_starts",
-            &self.full_walk_root_byte_op_starts.as_deref().map(|row| row.as_slice()))?;
-        wire.serialize_field("full_walk_token_nodes", &LegacyTrieTokenNodes(self))?;
-        wire.serialize_field("full_walk_max_parent_depth", &self.full_walk_max_parent_depth)?;
-        wire.serialize_field("root_layout_classes", &self.root_layout_classes)?;
-        wire.serialize_field("root_layout_all_valid_utf8", &self.root_layout_all_valid_utf8)?;
-        wire.end()
+        serde::Serialize::serialize(&(
+            TrieWireNodes(self),
+            &self.edge_bytes,
+            &self.root_layout_classes,
+            &self.root_layout_all_valid_utf8,
+        ), serializer)
     }
-}
-
-/// Consume an old derived array without retaining a second runtime graph.
-pub(super) struct DiscardedSequence<T>(std::marker::PhantomData<T>);
-
-impl<T> Default for DiscardedSequence<T> {
-    fn default() -> Self { Self(std::marker::PhantomData) }
-}
-
-impl<T> serde::Serialize for DiscardedSequence<T> {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serde::ser::SerializeSeq::end(serializer.serialize_seq(Some(0))?)
-    }
-}
-
-impl<'de, T: serde::Deserialize<'de>> serde::Deserialize<'de> for DiscardedSequence<T> {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct Visitor<T>(std::marker::PhantomData<T>);
-        impl<'de, T: serde::Deserialize<'de>> serde::de::Visitor<'de> for Visitor<T> {
-            type Value = DiscardedSequence<T>;
-            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("a legacy derived sequence")
-            }
-            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-                while seq.next_element::<T>()?.is_some() {}
-                Ok(DiscardedSequence(std::marker::PhantomData))
-            }
-        }
-        deserializer.deserialize_seq(Visitor(std::marker::PhantomData))
-    }
-}
-
-#[derive(serde::Deserialize)]
-#[serde(rename = "DynamicMaskTrie")]
-struct LegacyTrieWire {
-    nodes: Vec<DynamicMaskTrieNode>,
-    edges: Vec<DynamicMaskTrieEdge>,
-    edge_bytes: Vec<u8>,
-    #[serde(rename = "subtree_tokens")]
-    _subtree_tokens: DiscardedSequence<u32>,
-    #[serde(rename = "walk_edges")]
-    _walk_edges: DiscardedSequence<DynamicMaskTrieWalkEdge>,
-    #[serde(rename = "full_walk_ops")]
-    _full_walk_ops: DiscardedSequence<DynamicMaskTrieFullWalkOp>,
-    #[serde(rename = "full_walk_op_edges")]
-    _full_walk_op_edges: DiscardedSequence<u32>,
-    #[serde(rename = "full_walk_edge_op_starts")]
-    _full_walk_edge_op_starts: DiscardedSequence<u32>,
-    #[serde(rename = "full_walk_root_byte_op_starts")]
-    _full_walk_root_byte_op_starts: Option<DiscardedSequence<u32>>,
-    #[serde(rename = "full_walk_token_nodes")]
-    _full_walk_token_nodes: DiscardedSequence<u32>,
-    #[serde(rename = "full_walk_max_parent_depth")]
-    _full_walk_max_parent_depth: u16,
-    root_layout_classes: Vec<u16>,
-    root_layout_all_valid_utf8: Vec<bool>,
 }
 
 impl<'de> serde::Deserialize<'de> for DynamicMaskTrie {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let wire = <LegacyTrieWire as serde::Deserialize>::deserialize(deserializer)?;
+        let (nodes, bytes, classes, valid_utf8): (Vec<TrieWireNode>, Vec<u8>, Vec<u16>, Vec<bool>) =
+            serde::Deserialize::deserialize(deserializer)?;
         let invalid = || serde::de::Error::custom("invalid dynamic mask trie topology");
-        if wire.nodes.is_empty() || wire.nodes.len() != wire.edges.len().saturating_add(1)
-            || wire.nodes.len() > u32::MAX as usize || wire.edge_bytes.len() > u32::MAX as usize {
+        let root = nodes.first().ok_or_else(invalid)?;
+        if root.incoming_len != 0 || nodes.len() > u32::MAX as usize || bytes.len() > u32::MAX as usize
+            || (!classes.is_empty() && classes.len() != root.children as usize)
+            || (!valid_utf8.is_empty() && valid_utf8.len() != root.children as usize)
+        {
             return Err(invalid());
         }
-        if (!wire.root_layout_classes.is_empty()
-                && wire.root_layout_classes.len() != wire.nodes[0].child_len as usize)
-            || (!wire.root_layout_all_valid_utf8.is_empty()
-                && wire.root_layout_all_valid_utf8.len() != wire.nodes[0].child_len as usize) {
-            return Err(invalid());
-        }
-        enum Task<'a> { Enter(u32, Option<u32>, &'a [u8]), Finish(u32, &'a [u8]) }
         let mut trie = Self::new();
-        trie.nodes.reserve(wire.nodes.len() - 1);
-        trie.walk_edges.reserve(wire.edges.len());
-        trie.edge_bytes.reserve(wire.edge_bytes.len());
-        let mut work = vec![Task::Enter(0, None, &[])];
-        let mut total_bytes = 0usize;
+        trie.nodes.reserve(nodes.len() - 1);
+        trie.walk_edges.reserve(nodes.len() - 1);
+        trie.edge_bytes.reserve(bytes.len());
+        // (node ID, remaining direct children, incoming byte length).
+        let mut open = Vec::<(u32, u32, u16)>::new();
+        let mut pos = 0usize;
         let mut total_ops = 0usize;
-        while let Some(task) = work.pop() {
-            match task {
-                Task::Finish(id, bytes) => trie.finish_node(id, bytes),
-                Task::Enter(old, parent, incoming) => {
-                    let node = wire.nodes.get(old as usize).ok_or_else(invalid)?;
-                    // All historical builders allocate nodes in preorder.
-                    // Preserve IDs: persisted slice metadata refers to them.
-                    let expected = if parent.is_some() { trie.nodes.len() } else { 0 };
-                    if expected != old as usize || incoming.len() > u16::MAX as usize {
-                        return Err(invalid());
-                    }
-                    if let Some(parent) = parent {
-                        if parent != 0 && trie.walk_edges[parent as usize - 1].parent_depth >= u16::MAX - 1
-                            || trie.nodes[parent as usize].prefix_byte_len
-                                .checked_add(incoming.len() as u32).is_none() {
-                            return Err(invalid());
-                        }
-                        total_bytes = total_bytes.checked_add(incoming.len()).ok_or_else(invalid)?;
-                        total_ops = total_ops.checked_add(incoming.len().max(1)).ok_or_else(invalid)?;
-                        if total_bytes > wire.edge_bytes.len() || total_ops > u32::MAX as usize {
-                            return Err(invalid());
-                        }
-                    }
-                    let id = trie.begin_node(parent, node.token_id, incoming.len());
-                    work.push(Task::Finish(id, incoming));
-                    if node.child_len == 0 { continue; }
-                    let first = node.first_child as usize;
-                    let end = first.checked_add(node.child_len as usize).ok_or_else(invalid)?;
-                    for edge in wire.edges.get(first..end).ok_or_else(invalid)?.iter().rev() {
-                        let start = edge.byte_start as usize;
-                        let end = start.checked_add(edge.byte_len as usize).ok_or_else(invalid)?;
-                        let bytes = wire.edge_bytes.get(start..end).ok_or_else(invalid)?;
-                        work.push(Task::Enter(edge.child, Some(id), bytes));
-                    }
-                }
+        let finish = |trie: &mut Self, pos: &mut usize, id, len: u16| -> Result<(), D::Error> {
+            let end = pos.checked_add(len as usize).ok_or_else(invalid)?;
+            let incoming = bytes.get(*pos..end).ok_or_else(invalid)?;
+            trie.finish_node(id, incoming);
+            *pos = end;
+            Ok(())
+        };
+        for (ordinal, node) in nodes.into_iter().enumerate() {
+            while open.last().is_some_and(|frame| frame.1 == 0) {
+                let (id, _, len) = open.pop().unwrap();
+                finish(&mut trie, &mut pos, id, len)?;
             }
+            let parent = if ordinal == 0 {
+                None
+            } else {
+                if open.len() > u16::MAX as usize {
+                    return Err(invalid());
+                }
+                let (parent, remaining, _) = open.last_mut().ok_or_else(invalid)?;
+                *remaining -= 1;
+                let parent = *parent;
+                if trie.nodes[parent as usize].prefix_byte_len.checked_add(u32::from(node.incoming_len)).is_none() {
+                    return Err(invalid());
+                }
+                total_ops = total_ops.checked_add(usize::from(node.incoming_len.max(1))).ok_or_else(invalid)?;
+                if total_ops > u32::MAX as usize { return Err(invalid()); }
+                Some(parent)
+            };
+            let id = trie.begin_node(parent, node.token, node.incoming_len as usize);
+            open.push((id, node.children, node.incoming_len));
         }
-        if trie.nodes.len() != wire.nodes.len() || total_bytes != wire.edge_bytes.len() {
-            return Err(invalid());
+        while let Some((id, remaining, len)) = open.pop() {
+            if remaining != 0 { return Err(invalid()); }
+            finish(&mut trie, &mut pos, id, len)?;
         }
-        trie.root_layout_classes = wire.root_layout_classes;
-        trie.root_layout_all_valid_utf8 = wire.root_layout_all_valid_utf8;
-        if trie.walk_edges.len() != 0 || trie.nodes[0].token_id.is_some() {
+        if pos != bytes.len() { return Err(invalid()); }
+        trie.root_layout_classes = classes;
+        trie.root_layout_all_valid_utf8 = valid_utf8;
+        if !trie.walk_edges.is_empty() || trie.nodes[0].token_id.is_some() {
             trie.finalize_full_walk();
         }
         Ok(trie)
@@ -3655,9 +3536,9 @@ impl DynamicMaskSliceTrie {
     }
 }
 
-struct LegacySliceOriginals<'a>(&'a DynamicMaskSliceTrie);
+struct SliceWireOriginals<'a>(&'a DynamicMaskSliceTrie);
 
-impl serde::Serialize for LegacySliceOriginals<'_> {
+impl serde::Serialize for SliceWireOriginals<'_> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeSeq;
         let originals = self.0.subtree_original_tokens(0);
@@ -3670,13 +3551,12 @@ impl serde::Serialize for LegacySliceOriginals<'_> {
 impl serde::Serialize for DynamicMaskSliceTrie {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
-        let mut wire = serializer.serialize_struct("DynamicMaskSliceTrie", 9)?;
+        let mut wire = serializer.serialize_struct("DynamicMaskSliceTrie", 8)?;
         wire.serialize_field("cache_id", &self.cache_id)?;
         wire.serialize_field("dfa", &self.dfa)?;
         wire.serialize_field("trie", &self.trie)?;
-        wire.serialize_field("full_walk_token_markers", &self.full_walk_token_markers)?;
         wire.serialize_field("subtree_original_token_offsets", self.aliases.offsets())?;
-        wire.serialize_field("subtree_original_tokens", &LegacySliceOriginals(self))?;
+        wire.serialize_field("subtree_original_tokens", &SliceWireOriginals(self))?;
         wire.serialize_field("slice_original_token_words", &self.slice_original_token_words)?;
         wire.serialize_field("slice_token_bytes", &self.slice_token_bytes)?;
         wire.serialize_field("slice_max_token_byte_len", &self.slice_max_token_byte_len)?;
@@ -3686,12 +3566,10 @@ impl serde::Serialize for DynamicMaskSliceTrie {
 
 #[derive(serde::Deserialize)]
 #[serde(rename = "DynamicMaskSliceTrie")]
-struct LegacySliceWire {
+struct SliceWire {
     cache_id: u32,
     dfa: Arc<VocabPartitionDfa>,
     trie: Arc<DynamicMaskTrie>,
-    #[serde(rename = "full_walk_token_markers")]
-    _full_walk_token_markers: DiscardedSequence<u64>,
     subtree_original_token_offsets: Arc<Vec<u32>>,
     subtree_original_tokens: Arc<Vec<u32>>,
     slice_original_token_words: Arc<Vec<u32>>,
@@ -3702,7 +3580,7 @@ struct LegacySliceWire {
 impl<'de> serde::Deserialize<'de> for DynamicMaskSliceTrie {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         use serde::de::Error;
-        let wire = <LegacySliceWire as serde::Deserialize>::deserialize(deserializer)?;
+        let wire = <SliceWire as serde::Deserialize>::deserialize(deserializer)?;
         let offsets = &wire.subtree_original_token_offsets;
         let count = wire.trie.all_subtree_tokens().len();
         if offsets.len() != count + 1 || offsets.first() != Some(&0)
@@ -9084,8 +8962,11 @@ fn direct_flat_mask_trie_preserves_all_reference_runtime_fields() {
     fn check(entries: &[(u16, usize, &[u8])]) {
         let reference = DynamicMaskTrie::from_partitioned_token_refs_reference(entries);
         let direct = DynamicMaskTrie::from_partitioned_sorted_direct(entries);
-        assert_eq!(bincode::serialize(&reference).unwrap(), bincode::serialize(&direct).unwrap(),
+        assert_eq!(reference, direct,
             "all nodes, edges, byte layout, metadata, walk ops and language classes must agree");
+        let wire = bincode::serialize(&direct).unwrap();
+        let loaded: DynamicMaskTrie = bincode::deserialize(&wire).unwrap();
+        assert_eq!(loaded, direct, "canonical topology must reconstruct every runtime field");
     }
     check(&[]);
     let mut random = 7u64;
@@ -9106,5 +8987,23 @@ fn direct_flat_mask_trie_preserves_all_reference_runtime_fields() {
         let words = (0..depth).map(|n|vec![b'a';n]).collect::<Vec<_>>();
         let entries = words.iter().enumerate().map(|(i,word)|(0u16,i,word.as_slice())).collect::<Vec<_>>();
         check(&entries);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn canonical_mask_trie_rejects_incomplete_topology_and_byte_spans() {
+    let wire = |nodes: Vec<TrieWireNode>, bytes: Vec<u8>| {
+        bincode::serialize(&(nodes, bytes, Vec::<u16>::new(), Vec::<bool>::new())).unwrap()
+    };
+    let node = |children, incoming_len| TrieWireNode { token: None, children, incoming_len };
+    for malformed in [
+        wire(vec![node(1, 0)], vec![]),
+        wire(vec![node(0, 0), node(0, 0)], vec![]),
+        wire(vec![node(1, 0), node(0, 2)], vec![b'a']),
+        wire(vec![node(1, 0), node(0, 0)], vec![b'a']),
+        wire(vec![node(0, 1)], vec![b'a']),
+    ] {
+        assert!(bincode::deserialize::<DynamicMaskTrie>(&malformed).is_err());
     }
 }

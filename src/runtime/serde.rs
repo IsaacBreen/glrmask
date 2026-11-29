@@ -15,7 +15,7 @@ use crate::test_modes::MaskMode;
 use crate::automata::lexer::Lexer;
 use crate::runtime::Constraint;
 use crate::runtime::artifact::{
-    BackedInternalTokenBufMasks, ConstraintSerde, DeferredArtifactBytes, DeferredSource, DenseBufMaskRows, DiscardedSequence,
+    BackedInternalTokenBufMasks, ConstraintSerde, DeferredArtifactBytes, DeferredSource, DenseBufMaskRows,
     PackedInternalTokenBufMask,
 };
 use crate::automata::regex::Expr;
@@ -39,11 +39,11 @@ const CONSTRAINT_ARTIFACT_MAGIC: &[u8; 8] = b"GLRCON02";
 const CONSTRAINT_ARTIFACT_HEADER_LEN: usize = CONSTRAINT_ARTIFACT_MAGIC.len() + 32;
 
 const CONSTRAINT_MAGIC: [u8; 8] = *b"GLRCONS\0";
-const EXTERNAL_TEMPLATE_CONSTRAINT_VERSION: u16 = 64;
+const EXTERNAL_TEMPLATE_CONSTRAINT_VERSION: u16 = 67;
 /// External-vocabulary envelope that retains an executable LR table for
 /// ordinary Dynamic's retained LR backend.
-const EXTERNAL_LR_CONSTRAINT_VERSION: u16 = 65;
-const EXTERNAL_LINKED_LR_CONSTRAINT_VERSION: u16 = 66;
+const EXTERNAL_LR_CONSTRAINT_VERSION: u16 = 68;
+const EXTERNAL_LINKED_LR_CONSTRAINT_VERSION: u16 = 69;
 const CONSTRAINT_HEADER_LEN: usize = CONSTRAINT_MAGIC.len() + 2 + 8;
 const COMPRESSED_PAYLOAD_HEADER_LEN: usize = 8;
 const CONSTRAINT_COMPRESSION_LEVEL: i32 = 1;
@@ -117,7 +117,7 @@ impl NativeSectionSource<'_> {
         }
     }
 }
-const CURRENT_RUNTIME_MAGIC: [u8; 4] = *b"R39\0";
+const CURRENT_RUNTIME_MAGIC: [u8; 4] = *b"R40\0";
 const CURRENT_RUNTIME_HEADER_LEN: usize = CURRENT_RUNTIME_MAGIC.len() + 2 * 8;
 const STATIC_RESIDUAL_MASK_MAGIC: [u8; 4] = *b"SRM3";
 const CURRENT_CORE_MAGIC: [u8; 4] = *b"C30\0";
@@ -269,11 +269,10 @@ fn decode_current_core(
     Ok((base, exprs))
 }
 
-const COMPOSITION_METADATA_SPLIT_MAGIC: [u8; 4] = *b"CMS6";
-const COMPOSITION_METADATA_SPLIT_HEADER_LEN: usize = 40;
+const COMPOSITION_METADATA_SPLIT_MAGIC: [u8; 4] = *b"CMS7";
+const COMPOSITION_METADATA_SPLIT_HEADER_LEN: usize = 24;
 const COMPOSITION_METADATA_COMPRESS_MIN_BYTES: usize = 64 * 1024;
 const COMPOSITION_METADATA_SPLIT_LINK_COMPRESSED: u32 = 1 << 0;
-const COMPOSITION_METADATA_SPLIT_CACHE_COMPRESSED: u32 = 1 << 1;
 
 #[derive(Serialize)]
 enum BoundaryTriggerWireRef<'a> {
@@ -484,7 +483,6 @@ fn restore_boundary_candidate_summary(
 
 #[derive(Serialize)]
 struct ConstraintCompositionLinkMetadataRef<'a> {
-    composition_reset_tokens_by_terminal: &'a [Vec<u32>],
     composition_grammar_summary:
         &'a Option<crate::runtime::artifact::CompositionGrammarSummary>,
     boundary_trigger: BoundaryTriggerWireRef<'a>,
@@ -493,8 +491,6 @@ struct ConstraintCompositionLinkMetadataRef<'a> {
 
 #[derive(Serialize, Deserialize)]
 struct ConstraintCompositionLinkMetadata {
-    #[serde(rename = "composition_reset_tokens_by_terminal")]
-    _obsolete_reset_tokens: DiscardedSequence<DiscardedSequence<u32>>,
     composition_grammar_summary: Option<crate::runtime::artifact::CompositionGrammarSummary>,
     boundary_trigger: BoundaryTriggerWire,
     boundary_candidate_summary: BoundaryCandidateSummaryWire,
@@ -522,21 +518,15 @@ fn assemble_composition_metadata(
     wire: &[u8],
     compressed: bool,
 ) -> Vec<u8> {
-    // Keep the CMS6 framing readable by older decoders. The former cache
-    // section is two empty bincode sequences; no executable data lives there.
-    const EMPTY_CACHE: [u8; 16] = [0; 16];
     let flags = if compressed { COMPOSITION_METADATA_SPLIT_LINK_COMPRESSED } else { 0 };
     let mut out = Vec::with_capacity(
-        COMPOSITION_METADATA_SPLIT_HEADER_LEN + wire.len() + EMPTY_CACHE.len(),
+        COMPOSITION_METADATA_SPLIT_HEADER_LEN + wire.len(),
     );
     out.extend_from_slice(&COMPOSITION_METADATA_SPLIT_MAGIC);
     out.extend_from_slice(&flags.to_le_bytes());
     out.extend_from_slice(&(raw_len as u64).to_le_bytes());
     out.extend_from_slice(&(wire.len() as u64).to_le_bytes());
-    out.extend_from_slice(&(EMPTY_CACHE.len() as u64).to_le_bytes());
-    out.extend_from_slice(&(EMPTY_CACHE.len() as u64).to_le_bytes());
     out.extend_from_slice(wire);
-    out.extend_from_slice(&EMPTY_CACHE);
     out
 }
 fn decode_composition_metadata_part<'a>(
@@ -569,11 +559,7 @@ fn composition_metadata_part(
         return Err("invalid split composition metadata section".to_owned());
     }
     let flags = u32::from_le_bytes(input[4..8].try_into().unwrap());
-    if flags
-        & !(COMPOSITION_METADATA_SPLIT_LINK_COMPRESSED
-            | COMPOSITION_METADATA_SPLIT_CACHE_COMPRESSED)
-        != 0
-    {
+    if flags & !COMPOSITION_METADATA_SPLIT_LINK_COMPRESSED != 0 {
         return Err("invalid split composition metadata flags".to_owned());
     }
     let read_len = |range: std::ops::Range<usize>| -> Result<usize, String> {
@@ -582,33 +568,20 @@ fn composition_metadata_part(
     };
     let link_raw_len = read_len(8..16)?;
     let link_wire_len = read_len(16..24)?;
-    let cache_raw_len = read_len(24..32)?;
-    let cache_wire_len = read_len(32..40)?;
     let link_start = COMPOSITION_METADATA_SPLIT_HEADER_LEN;
     let link_end = link_start
         .checked_add(link_wire_len)
         .ok_or_else(|| "split composition metadata link range overflow".to_owned())?;
-    let cache_end = link_end
-        .checked_add(cache_wire_len)
-        .ok_or_else(|| "split composition metadata cache range overflow".to_owned())?;
-    if cache_end != input.len() {
+    if link_end != input.len() {
         return Err("invalid split composition metadata section length".to_owned());
     }
     let link_compressed = flags & COMPOSITION_METADATA_SPLIT_LINK_COMPRESSED != 0;
-    let cache_compressed = flags & COMPOSITION_METADATA_SPLIT_CACHE_COMPRESSED != 0;
     if !link_compressed && link_wire_len != link_raw_len {
         return Err("invalid raw split composition link length".to_owned());
-    }
-    if !cache_compressed && cache_wire_len != cache_raw_len {
-        return Err("invalid raw split composition cache length".to_owned());
     }
     if link_compressed && (link_raw_len == 0 || link_wire_len == 0) {
         return Err("invalid compressed split composition link section".to_owned());
     }
-    if cache_compressed && (cache_raw_len == 0 || cache_wire_len == 0) {
-        return Err("invalid compressed split composition cache section".to_owned());
-    }
-    // Obsolete compiler-cache bytes are structurally framed but never decoded.
     Ok(CompositionMetadataPart {
         raw_len: link_raw_len,
         wire: &input[link_start..link_end],
@@ -625,7 +598,6 @@ fn encode_composition_metadata(constraint: &Constraint) -> Vec<u8> {
         return Vec::new();
     }
     let link_raw = bincode::serialize(&ConstraintCompositionLinkMetadataRef {
-        composition_reset_tokens_by_terminal: &[],
         composition_grammar_summary: &constraint.composition_grammar_summary,
         boundary_trigger: boundary_trigger_wire_ref(&constraint.boundary_trigger),
         boundary_candidate_summary: boundary_candidate_summary_wire(constraint),
@@ -650,7 +622,6 @@ fn validate_composition_metadata_wire(input: &[u8]) -> Result<(), String> {
 
 fn empty_composition_link_metadata() -> ConstraintCompositionLinkMetadata {
     ConstraintCompositionLinkMetadata {
-        _obsolete_reset_tokens: Default::default(),
         composition_grammar_summary: None,
         boundary_trigger: BoundaryTriggerWire::None,
         boundary_candidate_summary: legacy_boundary_candidate_summary_wire(),
@@ -1275,102 +1246,37 @@ enum SegmentedRuntimeArtifactV27 {
         crate::runtime::static_observation::RecursiveStaticObservation),
 }
 
-#[derive(Serialize)]
-struct StaticVirtualResidualMaskArtifactRef<'a> {
-    mask_tokenizer_bytes: Vec<u8>,
-    projections: Vec<
-        crate::automata::lexer::tokenizer::VirtualResidualMaskProjectionArtifactRef<'a>,
-    >,
-}
-
-#[derive(Debug, Deserialize)]
-pub(crate) struct StaticVirtualResidualMaskArtifact {
-    mask_tokenizer_bytes: Vec<u8>,
-    projections: Vec<
-        crate::automata::lexer::tokenizer::VirtualResidualMaskProjectionArtifact,
-    >,
-}
-
 #[derive(Debug)]
-pub(crate) enum DecodedStaticVirtualResidualMask {
-    Owned(StaticVirtualResidualMaskArtifact),
-    Backed {
-        backing: Arc<Vec<u8>>,
-        tokenizer_start: usize,
-        tokenizer_len: usize,
-        projections: Vec<crate::automata::lexer::tokenizer::VirtualResidualMaskProjectionArtifact>,
-    },
+pub(crate) struct DecodedStaticVirtualResidualMask {
+    backing: Arc<Vec<u8>>,
+    tokenizer_start: usize,
+    tokenizer_len: usize,
+    projections: Vec<crate::automata::lexer::tokenizer::VirtualResidualMaskProjectionArtifact>,
 }
 
 impl DecodedStaticVirtualResidualMask {
     pub(crate) fn projections(&self) -> &[crate::automata::lexer::tokenizer::VirtualResidualMaskProjectionArtifact] {
-        match self {
-            Self::Owned(artifact) => &artifact.projections,
-            Self::Backed { projections, .. } => projections,
-        }
+        &self.projections
     }
 
     pub(crate) fn restore_projections(
         self,
         constraint: &mut super::Constraint,
     ) -> crate::Result<()> {
-        let (mask_tokenizer, projections, compiled_stencil) = match self {
-            Self::Owned(StaticVirtualResidualMaskArtifact {
-                mask_tokenizer_bytes,
-                projections,
-            }) => {
-                let tokenizer = crate::automata::lexer::tokenizer::artifact_serde::from_fast_bytes(
-                    &mask_tokenizer_bytes,
-                )
-                .map_err(crate::Error::Serialization)?;
-                (tokenizer, projections, false)
-            }
-            Self::Backed {
-                backing,
-                tokenizer_start,
-                tokenizer_len,
-                projections,
-            } => {
-                let end = tokenizer_start.checked_add(tokenizer_len).ok_or_else(|| {
-                    crate::Error::Serialization(
-                        "static residual tokenizer range overflow".to_owned(),
-                    )
-                })?;
-                let bytes = backing.get(tokenizer_start..end).ok_or_else(|| {
-                    crate::Error::Serialization(
-                        "static residual tokenizer is outside artifact backing".to_owned(),
-                    )
-                })?;
-                let tokenizer =
-                    crate::automata::lexer::tokenizer::artifact_serde::from_fast_bytes_backed(
-                        bytes,
-                        std::sync::Arc::clone(&backing),
-                        tokenizer_start,
-                    )
-                    .map_err(crate::Error::Serialization)?;
-                (tokenizer, projections, true)
-            }
-        };
-        let restored = if compiled_stencil {
-            constraint
-                .tokenizer
-                .restore_compiled_virtual_residual_mask_projections(
-                    &mask_tokenizer,
-                    projections,
-                )
-        } else {
-            constraint
-                .tokenizer
-                .restore_virtual_residual_mask_projections(
-                    constraint.max_token_byte_len(),
-                    &mask_tokenizer,
-                    projections,
-                )
-        }
-        .map_err(crate::Error::Serialization)?;
-        constraint
-            .dynamic_mask_vocab
-            .set_virtual_residuals_mask_projection(mask_tokenizer, restored);
+        let Self { backing, tokenizer_start, tokenizer_len, projections } = self;
+        let end = tokenizer_start.checked_add(tokenizer_len).ok_or_else(|| {
+            crate::Error::Serialization("static residual tokenizer range overflow".to_owned())
+        })?;
+        let bytes = backing.get(tokenizer_start..end).ok_or_else(|| {
+            crate::Error::Serialization("static residual tokenizer is outside artifact backing".to_owned())
+        })?;
+        let mask_tokenizer = crate::automata::lexer::tokenizer::artifact_serde::from_fast_bytes_backed(
+            bytes, Arc::clone(&backing), tokenizer_start,
+        ).map_err(crate::Error::Serialization)?;
+        let restored = constraint.tokenizer.restore_compiled_virtual_residual_mask_projections(
+            &mask_tokenizer, projections,
+        ).map_err(crate::Error::Serialization)?;
+        constraint.dynamic_mask_vocab.set_virtual_residuals_mask_projection(mask_tokenizer, restored);
         Ok(())
     }
 }
@@ -1566,7 +1472,7 @@ pub(crate) fn decode_static_virtual_residual_mask_wire(
         projections.push(projection);
     }
     if pos != section.len() { return Err("trailing bytes in static residual mask wire".to_owned()); }
-    Ok(DecodedStaticVirtualResidualMask::Backed { backing, tokenizer_start, tokenizer_len, projections })
+    Ok(DecodedStaticVirtualResidualMask { backing, tokenizer_start, tokenizer_len, projections })
 }
 
 fn encode_current_runtime_wire(
@@ -1602,21 +1508,17 @@ fn decode_current_runtime_wire(
     let meta_end = CURRENT_RUNTIME_HEADER_LEN.checked_add(meta_len).ok_or_else(|| "runtime metadata range overflow".to_owned())?;
     let static_end = meta_end.checked_add(static_len).ok_or_else(|| "runtime static range overflow".to_owned())?;
     if static_end != section.len() { return Err("invalid current runtime wire lengths".to_owned()); }
-    let mut runtime: ConstraintArtifactCurrentRuntime = bincode::deserialize(&section[CURRENT_RUNTIME_HEADER_LEN..meta_end]).map_err(|err| err.to_string())?;
-    if runtime.static_virtual_residual_mask.is_some() { return Err("current runtime metadata unexpectedly embeds static residual payload".to_owned()); }
+    let runtime: ConstraintArtifactCurrentRuntime = bincode::deserialize(&section[CURRENT_RUNTIME_HEADER_LEN..meta_end]).map_err(|err| err.to_string())?;
     let static_mask = if static_len == 0 { None } else { Some(decode_static_virtual_residual_mask_wire(&section[meta_end..static_end], backing)?) };
-    runtime.static_virtual_residual_mask = None;
     Ok((runtime, static_mask))
 }
 
 #[derive(Serialize)]
 struct ConstraintArtifactCurrentRuntimeRef<'a> {
     dynamic_execution_metadata: Option<crate::dynamic_constraint::DynamicExecutionMetadata>,
-    terminal_live_states: &'a [Vec<u32>],
     segmented_runtime: Option<SegmentedRuntimeArtifactV27Ref<'a>>,
     dynamic_mask_vocab: Option<crate::runtime::artifact::DynamicMaskVocabArtifact>,
     virtual_runtimes: Vec<crate::automata::lexer::tokenizer::VirtualTokenizerRuntimeMetadata>,
-    static_virtual_residual_mask: Option<StaticVirtualResidualMaskArtifactRef<'a>>,
     packed_dwa_dense_mask_ids: &'a [u32],
     packed_dwa_dense_mask_rows: &'a [u64],
 }
@@ -1624,12 +1526,9 @@ struct ConstraintArtifactCurrentRuntimeRef<'a> {
 #[derive(Deserialize)]
 struct ConstraintArtifactCurrentRuntime {
     dynamic_execution_metadata: Option<crate::dynamic_constraint::DynamicExecutionMetadata>,
-    #[serde(rename = "terminal_live_states")]
-    _obsolete_terminal_live_states: DiscardedSequence<DiscardedSequence<u32>>,
     segmented_runtime: Option<SegmentedRuntimeArtifactV27>,
     dynamic_mask_vocab: Option<crate::runtime::artifact::DynamicMaskVocabArtifact>,
     virtual_runtimes: Vec<crate::automata::lexer::tokenizer::VirtualTokenizerRuntimeMetadata>,
-    static_virtual_residual_mask: Option<StaticVirtualResidualMaskArtifact>,
     packed_dwa_dense_mask_ids: Vec<u32>,
     packed_dwa_dense_mask_rows: Vec<u64>,
 }
@@ -2676,7 +2575,6 @@ impl Constraint {
                             };
                             let metadata = ConstraintArtifactCurrentRuntimeRef {
                                 dynamic_execution_metadata: (self.uses_dynamic_runtime() || self.has_template_parser()).then(|| crate::dynamic_constraint::DynamicExecutionMetadata::from_constraint(self)),
-                                terminal_live_states: &[],
                                 segmented_runtime: segmented_runtime_artifact_ref(self),
                                 dynamic_mask_vocab: self.uses_dynamic_runtime().then(|| {
                                     // The template-only artifact also preserves its proven
@@ -2691,7 +2589,6 @@ impl Constraint {
                                 virtual_runtimes: if self
                                     .tokenizer
                                     .has_any_virtual_runtime() { self.tokenizer.virtual_runtime_metadata() } else { Default::default() },
-                                static_virtual_residual_mask: None,
                                 packed_dwa_dense_mask_ids: packed_dwa_dense_masks.token_set_ids(),
                                 packed_dwa_dense_mask_rows: packed_dwa_dense_masks.flat_rows(),
                             };
@@ -4627,7 +4524,7 @@ mod tests {
 
     #[test]
     fn historical_composition_metadata_formats_are_rejected() {
-        for magic in [b"CMP1", b"CMZ1", b"CMP2", b"CMZ2", b"CMS3", b"CMS4", b"CMS5"] {
+        for magic in [b"CMP1", b"CMZ1", b"CMP2", b"CMZ2", b"CMS3", b"CMS4", b"CMS5", b"CMS6"] {
             let mut wire = vec![0; COMPOSITION_METADATA_SPLIT_HEADER_LEN];
             wire[..4].copy_from_slice(magic);
             assert!(validate_composition_metadata_wire(&wire).is_err());
@@ -4788,11 +4685,9 @@ mod tests {
     }
 
     #[test]
-    fn current_constraint_artifact_discards_obsolete_composition_reset_tokens() {
+    fn current_constraint_artifact_installs_composition_metadata() {
         let constraint = tiny_constraint();
-        let resets = vec![vec![0u32, 1], vec![2]];
         let raw = bincode::serialize(&ConstraintCompositionLinkMetadataRef {
-            composition_reset_tokens_by_terminal: &resets,
             composition_grammar_summary: &constraint.composition_grammar_summary,
             boundary_trigger: boundary_trigger_wire_ref(&constraint.boundary_trigger),
             boundary_candidate_summary: boundary_candidate_summary_wire(&constraint),
@@ -4907,7 +4802,6 @@ mod tests {
     fn constraint_envelope_rejects_invalid_compressed_payloads() {
         let constraint = tiny_constraint();
         let raw = bincode::serialize(&ConstraintCompositionLinkMetadataRef {
-            composition_reset_tokens_by_terminal: &[],
             composition_grammar_summary: &constraint.composition_grammar_summary,
             boundary_trigger: boundary_trigger_wire_ref(&constraint.boundary_trigger),
             boundary_candidate_summary: boundary_candidate_summary_wire(&constraint),

@@ -17,17 +17,14 @@ fn old_runtime_wire(
 
 #[test]
 fn direct_runtime_metadata_writer_preserves_every_byte() {
-    let terminal_live_states = vec![vec![0, 3, 1000], vec![], vec![7]];
     let ids = vec![1u32, 4, 7];
     let rows = vec![0u64, u64::MAX, 0x1234_5678_9abc_def0];
 
     let metadata = ConstraintArtifactCurrentRuntimeRef {
         dynamic_execution_metadata: None,
-        terminal_live_states: &terminal_live_states,
         segmented_runtime: None,
         dynamic_mask_vocab: None,
         virtual_runtimes: Vec::new(),
-        static_virtual_residual_mask: None,
         packed_dwa_dense_mask_ids: &ids,
         packed_dwa_dense_mask_rows: &rows,
     };
@@ -45,11 +42,9 @@ fn direct_runtime_metadata_writer_preserves_every_byte() {
 fn runtime_writer_still_decodes_with_the_existing_reader() {
     let metadata = ConstraintArtifactCurrentRuntimeRef {
         dynamic_execution_metadata: None,
-        terminal_live_states: &[],
         segmented_runtime: None,
         dynamic_mask_vocab: None,
         virtual_runtimes: Vec::new(),
-        static_virtual_residual_mask: None,
         packed_dwa_dense_mask_ids: &[],
         packed_dwa_dense_mask_rows: &[],
     };
@@ -59,7 +54,6 @@ fn runtime_writer_still_decodes_with_the_existing_reader() {
     let (decoded, residual) =
         decode_current_runtime_wire(backing.as_slice(), Arc::clone(&backing)).unwrap();
     assert!(decoded.dynamic_execution_metadata.is_none());
-    // The legacy inverse live-state rows are consumed, not retained.
     assert!(decoded.virtual_runtimes.is_empty());
     assert!(residual.is_none());
 }
@@ -68,11 +62,9 @@ fn runtime_writer_still_decodes_with_the_existing_reader() {
 fn runtime_section_length_corruption_remains_an_error() {
     let metadata = ConstraintArtifactCurrentRuntimeRef {
         dynamic_execution_metadata: None,
-        terminal_live_states: &[],
         segmented_runtime: None,
         dynamic_mask_vocab: None,
         virtual_runtimes: Vec::new(),
-        static_virtual_residual_mask: None,
         packed_dwa_dense_mask_ids: &[],
         packed_dwa_dense_mask_rows: &[],
     };
@@ -87,4 +79,3 @@ fn runtime_section_length_corruption_remains_an_error() {
         );
     }
 }
-
