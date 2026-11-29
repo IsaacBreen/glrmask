@@ -134,7 +134,7 @@ pub(crate) struct Profile {
     pub states: usize,
     pub edges: usize,
     pub raw_step_work: usize,
-    pub cut_pairs: usize,
+    pub cohort_steps: usize,
     pub match_events: usize,
     pub transfer_cache_entries: usize,
     pub mask_classes: usize,
@@ -200,6 +200,15 @@ fn propagate(
     } else {
         target[0] = pool.join(target[0], transfer[0])?;
         target[1] = pool.join(target[1], transfer[1])?;
+    }
+    Some(())
+}
+
+type Cohort = (u32, [u32; 2]);
+
+fn join_lanes(target: &mut [u32; 2], source: [u32; 2], pool: &mut FollowMasks) -> Option<()> {
+    for lane in 0..2 {
+        target[lane] = pool.join(target[lane], source[lane])?;
     }
     Some(())
 }
@@ -289,62 +298,58 @@ fn crossing_support_with_flat(
     };
     let solve = Instant::now();
     let mut tokens = Vec::new();
-    for (&id, word) in vocab.entries_map().iter() {
+    let lexical = vocab.lexical_vocabulary();
+    // A cohort is the byte image of one or more possible cuts, annotated
+    // with their local/crossed eligibility sets. Equal configurations can
+    // join eligibility: both byte images and existential label transfer
+    // distribute over this union. Thus no cut positions need be replayed.
+    let mut frames: Vec<Vec<Cohort>> = vec![if first == 0 { Vec::new() } else { vec![(first, [1, 0])] }];
+    let mut previous: &[u8] = &[];
+    let mut joined = Vec::<[u32; 2]>::new();
+    let mut touched = Vec::<u32>::new();
+    for ordinal in 0..lexical.len() {
+        let word = lexical.bytes(ordinal);
         if word.is_empty() {
-            tokens.push(id);
+            tokens.extend_from_slice(lexical.originals(ordinal));
             continue;
         }
         if word.len() > 4096 || word.len().checked_mul(word.len())? > 1_000_000 {
             return None;
         }
-        let mut cuts = vec![[0u32; 2]; word.len()];
+        let common = previous.iter().zip(word).take_while(|(a,b)|a==b).count();
+        frames.truncate(common+1);
+        let has_descendant = ordinal+1<lexical.len() && lexical.bytes(ordinal+1).starts_with(word);
         let mut accepted = false;
-        let mut state = first;
-        for end in 1..=word.len() {
-            state = cache.step(state, word[end - 1])?;
-            let obs = &cache.observations[state as usize];
-            if end == word.len() {
-                accepted |= obs.endpoint(&pool.rows[1], &foreign_bits, false);
-            } else {
-                let t = transfers.get(
-                    state,
-                    &obs.matched,
-                    1,
-                    &follows,
-                    &foreign,
-                    &mut pool,
-                    &mut profile.match_events,
-                )?;
-                propagate(t, false, &mut cuts[end], &mut pool)?;
-            }
-            if state == 0 {
-                break;
-            }
-        }
-        for begin in 1..word.len() {
-            if accepted {
-                break;
-            }
-            let eligible = cuts[begin];
-            if eligible == [0, 0] {
-                continue;
-            }
-            let mut state = reset;
-            for end in begin + 1..=word.len() {
-                profile.cut_pairs += 1;
-                if profile.cut_pairs > 4_000_000 {
+        for (offset, &byte) in word.iter().enumerate().skip(common) {
+            let endpoint = offset+1 == word.len();
+            let retain = !endpoint || has_descendant;
+            for &(source, eligible) in frames.last()? {
+                profile.cohort_steps += 1;
+                if profile.cohort_steps > 4_000_000 {
                     return None;
                 }
-                state = cache.step(state, word[end - 1])?;
+                let state = cache.step(source, byte)?;
+                if state == 0 { continue; }
+                let index = state as usize;
+                if joined.len() <= index { joined.resize(index+1, [0,0]); }
+                if joined[index] == [0,0] { touched.push(state); }
+                join_lanes(&mut joined[index], eligible, &mut pool)?;
+            }
+            let mut next = Vec::new();
+            let mut reset_masks = [0,0];
+            for state in touched.drain(..) {
+                let eligible = std::mem::take(&mut joined[state as usize]);
                 let obs = &cache.observations[state as usize];
                 for lane in 0..2 {
-                    if end == word.len() {
+                    if eligible[lane] == 0 { continue; }
+                    if endpoint && !accepted {
                         accepted |= obs.endpoint(
                             &pool.rows[eligible[lane] as usize],
                             &foreign_bits,
                             lane == 1,
                         );
-                    } else {
+                    }
+                    if retain {
                         let t = transfers.get(
                             state,
                             &obs.matched,
@@ -354,17 +359,26 @@ fn crossing_support_with_flat(
                             &mut pool,
                             &mut profile.match_events,
                         )?;
-                        propagate(t, lane == 1, &mut cuts[end], &mut pool)?;
+                        propagate(t, lane == 1, &mut reset_masks, &mut pool)?;
                     }
                 }
-                if state == 0 {
-                    break;
+                if retain { next.push((state, eligible)); }
+            }
+            // Reset after endpoint observation, not before: the fresh
+            // terminal must consume a byte before it can witness a crossing.
+            if retain && reset != 0 && reset_masks != [0,0] {
+                if let Some((_, eligible)) = next.iter_mut().find(|(q,_)|*q==reset) {
+                    join_lanes(eligible, reset_masks, &mut pool)?;
+                } else {
+                    next.push((reset, reset_masks));
                 }
             }
+            frames.push(next);
         }
         if accepted {
-            tokens.push(id);
+            tokens.extend_from_slice(lexical.originals(ordinal));
         }
+        previous=word;
     }
     tokens.sort_unstable();
     profile.solve_ms = solve.elapsed().as_secs_f64() * 1000.0;
@@ -455,6 +469,12 @@ mod tests {
                     b"ba!".to_vec(),
                     b"a !".to_vec(),
                     b"abc".to_vec(),
+                    // Repeated reset cuts converge on identical loop
+                    // configurations; retain aliases and proper prefixes.
+                    b"aaaaaaaa".to_vec(),
+                    b"aaaaaaaa!".to_vec(),
+                    b"aaaaaaaa!".to_vec(),
+                    b"aaaaaaaab".to_vec(),
                 ];
                 for _ in 0..40 {
                     let len = 1 + next() % 7;
