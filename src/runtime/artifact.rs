@@ -11,7 +11,7 @@ use smallvec::SmallVec;
 
 use crate::automata::lexer::{
     DFA as LexerDfa, Lexer,
-    tokenizer::{TerminalProjectedQuotient, Tokenizer},
+    tokenizer::{DeterminizationSubsets, TerminalProjectedQuotient, Tokenizer},
 };
 use crate::automata::lexer::observation::{AdaptiveByteMemo, ByteRows, ExactHashIndex};
 use crate::automata::lexer::runtime_repeat_product::VirtualBinaryRepeatIntersectionMaskProjection;
@@ -3437,12 +3437,6 @@ struct MaskExecutionDerivative {
     from_projection: Arc<[u32]>,
 }
 
-#[derive(Debug)]
-struct MaskSubsetProvenance {
-    by_state: Vec<Arc<[u32]>>,
-    by_subset: FxHashMap<Arc<[u32]>, u32>,
-}
-
 #[derive(Debug, Clone)]
 struct MaskProjection {
     tokenizer: Arc<Tokenizer>,
@@ -3450,7 +3444,7 @@ struct MaskProjection {
     derivative: Option<MaskExecutionDerivative>,
     /// Subsets in exact-source coordinates for direct determinization, or
     /// in base-projection coordinates when a derivative is present.
-    provenance: Option<Arc<MaskSubsetProvenance>>,
+    provenance: Option<Arc<DeterminizationSubsets>>,
 }
 
 impl MaskProjection {
@@ -5661,7 +5655,7 @@ impl DynamicMaskVocab {
         self.set_mask_projection(tokenizer, MaskCoordinateMap::Dense(Arc::from(full_to_mask_state)));
     }
 
-    fn set_mask_tokenizer_source_subsets(&mut self, source_subsets: Vec<Box<[u32]>>) {
+    fn set_mask_tokenizer_source_subsets(&mut self, source_subsets: DeterminizationSubsets) {
         let Some(projection) = self.mask_projection.as_mut() else {
             return;
         };
@@ -5671,15 +5665,7 @@ impl DynamicMaskVocab {
             projection.provenance = None;
             return;
         }
-        let by_state: Vec<Arc<[u32]>> = source_subsets.into_iter().map(Arc::from).collect();
-        let mut by_subset = FxHashMap::default();
-        by_subset.reserve(by_state.len());
-        for (state, subset) in by_state.iter().enumerate() {
-            // Multiple preserved raw IDs may represent the same closure.
-            // Any such complete deterministic coordinate is exact.
-            by_subset.insert(Arc::clone(subset), state as u32);
-        }
-        projection.provenance = Some(Arc::new(MaskSubsetProvenance { by_state, by_subset }));
+        projection.provenance = Some(Arc::new(source_subsets));
     }
 
     #[inline]
@@ -5708,7 +5694,7 @@ impl DynamicMaskVocab {
         }
         subset.sort_unstable();
         subset.dedup();
-        provenance.by_subset.get(subset.as_slice()).copied()
+        provenance.last_state(subset.as_slice())
     }
 
     /// Inverse lookup of an already materialized union of execution states.
@@ -5720,11 +5706,11 @@ impl DynamicMaskVocab {
         if projection_states.is_empty() { return None; }
         let mut subset = SmallVec::<[u32; 32]>::new();
         for &state in projection_states {
-            subset.extend_from_slice(provenance.by_state.get(state as usize)?);
+            subset.extend_from_slice(provenance.get(state as usize)?);
         }
         subset.sort_unstable();
         subset.dedup();
-        provenance.by_subset.get(subset.as_slice()).copied()
+        provenance.last_state(subset.as_slice())
     }
 
     pub(crate) fn set_virtual_unit_repeat_mask_projection(

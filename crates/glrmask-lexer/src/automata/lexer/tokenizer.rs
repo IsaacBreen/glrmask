@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize, Serializer};
 use smallvec::SmallVec;
 
 use super::dfa::DFA;
+use super::observation::ExactHashIndex;
 use super::runtime_unit_repeat::{
     VirtualZeroMinUnitRepeatMaskProjection, VirtualZeroMinUnitRepeatRuntime,
 };
@@ -1931,10 +1932,46 @@ impl PackedRuntimeTransitions {
     }
 }
 
+/// Each deterministic coordinate owns exactly one source subset. Keep its
+/// inverse index with those rows so runtime publication does not rebuild it.
+/// Preserved raw entries may share a closure: construction uses the first
+/// representative, while runtime lookup retains the last-entry convention.
+#[derive(Debug, Clone, Default)]
+pub struct DeterminizationSubsets {
+    rows: Vec<Box<[u32]>>,
+    index: ExactHashIndex,
+}
+
+impl std::ops::Deref for DeterminizationSubsets {
+    type Target = [Box<[u32]>];
+
+    fn deref(&self) -> &Self::Target { &self.rows }
+}
+
+impl DeterminizationSubsets {
+    fn push(&mut self, subset: Box<[u32]>) {
+        let state = self.rows.len() as u32;
+        self.index.insert(ExactHashIndex::<u32>::hash(subset.as_ref()), state);
+        self.rows.push(subset);
+    }
+
+    fn first_state(&self, subset: &[u32]) -> Option<u32> {
+        self.index.find(ExactHashIndex::<u32>::hash(subset), |id| {
+            self.rows[id as usize].as_ref() == subset
+        })
+    }
+
+    pub fn last_state(&self, subset: &[u32]) -> Option<u32> {
+        self.index.find_last(ExactHashIndex::<u32>::hash(subset), |id| {
+            self.rows[id as usize].as_ref() == subset
+        })
+    }
+}
+
 pub struct FullTokenizerDeterminization {
     pub tokenizer: Tokenizer,
     /// Exact epsilon-closed source-state subset represented by each new state.
-    pub source_subsets: Vec<Box<[u32]>>,
+    pub source_subsets: DeterminizationSubsets,
 }
 
 /// Exact deterministic transition rows over a byte-equivalence-class alphabet.
@@ -7026,15 +7063,13 @@ impl Tokenizer {
 
         let (finalizers, futures) = metadata(start);
         dfa.overwrite_state_metadata(0, finalizers, futures);
-        let start = start.to_vec().into_boxed_slice();
-        let mut source_subsets = vec![start.clone()];
-        let mut state_by_subset = FxHashMap::<Box<[u32]>, u32>::default();
-        state_by_subset.insert(start, 0);
+        let mut source_subsets = DeterminizationSubsets::default();
+        source_subsets.push(start.to_vec().into_boxed_slice());
         let mut full_to_determinized = Vec::new();
         if all_starts {
             full_to_determinized.reserve(closures.len());
             for closure in closures.iter() {
-                let state = if let Some(&state) = state_by_subset.get(closure.as_ref()) {
+                let state = if let Some(state) = source_subsets.first_state(closure.as_ref()) {
                     state
                 } else {
                     if source_subsets.len() >= state_limit {
@@ -7044,7 +7079,6 @@ impl Tokenizer {
                     let key = closure.to_vec().into_boxed_slice();
                     let (finalizers, futures) = metadata(&key);
                     dfa.overwrite_state_metadata(state, finalizers, futures);
-                    state_by_subset.insert(key.clone(), state);
                     source_subsets.push(key);
                     state
                 };
@@ -7071,7 +7105,7 @@ impl Tokenizer {
                     if transitions_built > transition_limit {
                         return false;
                     }
-                    let target = if let Some(&existing) = state_by_subset.get(closed) {
+                    let target = if let Some(existing) = source_subsets.first_state(closed) {
                         existing
                     } else {
                         if source_subsets.len() >= state_limit {
@@ -7081,7 +7115,6 @@ impl Tokenizer {
                         let (finalizers, futures) = metadata(closed);
                         dfa.overwrite_state_metadata(state, finalizers, futures);
                         let key = closed.to_vec().into_boxed_slice();
-                        state_by_subset.insert(key.clone(), state);
                         source_subsets.push(key);
                         state
                     };
@@ -7157,24 +7190,22 @@ impl Tokenizer {
             (finalizers, futures)
         };
 
-        let mut source_subsets = Vec::<Box<[u32]>>::with_capacity(raw_state_count);
-        let mut state_by_subset = FxHashMap::<Box<[u32]>, u32>::default();
-        state_by_subset.reserve(raw_state_count.saturating_mul(2).min(state_limit));
+        let mut source_subsets = DeterminizationSubsets {
+            rows: Vec::with_capacity(raw_state_count),
+            index: ExactHashIndex::default(),
+        };
+        source_subsets.index.reserve(raw_state_count.saturating_mul(2).min(state_limit));
         let mut worklist = VecDeque::<u32>::new();
 
         for (raw_state, closure) in closures.iter().enumerate() {
             let raw_state = raw_state as u32;
             let key = closure.to_vec().into_boxed_slice();
-            source_subsets.push(key.clone());
-            // Any representative of an identical closure is exact. Keep the
-            // first so successor lookup remains stable while every raw entry
-            // itself still maps to its preserved state ID below.
-            state_by_subset.entry(key.clone()).or_insert(raw_state);
             if key.len() != 1 || key[0] != raw_state {
                 let (finalizers, futures) = metadata(&key);
                 dfa.overwrite_state_metadata(raw_state, finalizers, futures);
                 worklist.push_back(raw_state);
             }
+            source_subsets.push(key);
         }
 
         // Unchanged scalar rows are part of the published machine too.
@@ -7201,7 +7232,7 @@ impl Tokenizer {
             let mut transitions = Vec::<(u8, u32)>::new();
             let mut pending_states = Vec::new();
             let mut intern_closed = |closed: &[u32]| -> Option<u32> {
-                if let Some(&existing) = state_by_subset.get(closed) {
+                if let Some(existing) = source_subsets.first_state(closed) {
                     return Some(existing);
                 }
                 if source_subsets.len() >= state_limit {
@@ -7210,7 +7241,6 @@ impl Tokenizer {
                 let new_state = source_subsets.len() as u32;
                 let (finalizers, futures) = metadata(closed);
                 let closed = closed.to_vec().into_boxed_slice();
-                state_by_subset.insert(closed.clone(), new_state);
                 source_subsets.push(closed);
                 worklist.push_back(new_state);
                 pending_states.push((new_state, finalizers, futures));
@@ -16912,6 +16942,21 @@ mod tests {
                 "input={input:?}",
             );
         }
+    }
+
+    #[test]
+    fn deterministic_subset_inventory_preserves_duplicate_raw_entries() {
+        let mut subsets = DeterminizationSubsets::default();
+        subsets.push(vec![0, 2].into_boxed_slice());
+        subsets.push(vec![1].into_boxed_slice());
+        subsets.push(vec![0, 2].into_boxed_slice());
+        assert_eq!(subsets.len(), 3);
+        assert_eq!(subsets[2].as_ref(), &[0, 2]);
+        assert_eq!(subsets.first_state(&[0, 2]), Some(0));
+        assert_eq!(subsets.last_state(&[0, 2]), Some(2));
+        assert_eq!(subsets.first_state(&[1]), Some(1));
+        assert_eq!(subsets.last_state(&[1]), Some(1));
+        assert_eq!(subsets.last_state(&[0]), None);
     }
 
     #[test]

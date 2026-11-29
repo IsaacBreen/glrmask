@@ -392,6 +392,15 @@ impl<I: Copy> ExactHashIndex<I> {
     }
 
     #[inline]
+    pub fn find_last(&self, hash: u64, mut equal: impl FnMut(I) -> bool) -> Option<I> {
+        self.buckets.get(&hash)?.iter().rev().copied().find(|&id| equal(id))
+    }
+
+    pub fn reserve(&mut self, additional: usize) {
+        self.buckets.reserve(additional);
+    }
+
+    #[inline]
     pub fn insert(&mut self, hash: u64, id: I) {
         self.buckets.entry(hash).or_default().push(id);
     }
