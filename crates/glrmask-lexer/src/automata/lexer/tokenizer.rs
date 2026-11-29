@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize, Serializer};
 use smallvec::SmallVec;
 
 use super::dfa::DFA;
-use super::observation::{ByteRows, ExactHashIndex};
+use super::observation::{ByteRows, ConfigInterner, ExactHashIndex};
 use super::runtime_unit_repeat::{
     VirtualZeroMinUnitRepeatMaskProjection, VirtualZeroMinUnitRepeatRuntime,
 };
@@ -6038,40 +6038,33 @@ impl Tokenizer {
             return Some((mapped.into_boxed_slice(), raws.len(), 0));
         }
 
-        type Config = Box<[u32]>;
-        let mut config_ids = FxHashMap::<Config, u32>::default();
-        let mut configs = Vec::<Config>::new();
-        let mut raw_config = vec![0u32; self.num_states() as usize];
-
-        let intern = |config: Config,
-                      config_ids: &mut FxHashMap<Config, u32>,
-                      configs: &mut Vec<Config>|
-         -> Option<u32> {
+        // The empty terminal projection is implicit; all other configuration
+        // IDs are zero-based indices into the shared exact sequence interner.
+        let mut configs = ConfigInterner::with_singletons(self.num_states() as usize);
+        let mut raw_config = vec![u32::MAX; self.num_states() as usize];
+        let intern = |config: Box<[u32]>, configs: &mut ConfigInterner| -> Option<u32> {
             if config.is_empty() {
-                return Some(0);
+                return Some(u32::MAX);
             }
-            if let Some(&id) = config_ids.get(config.as_ref()) {
+            if let Some(id) = configs.find(&config) {
                 return Some(id);
             }
             if configs.len() >= config_limit {
                 return None;
             }
-            let id = u32::try_from(configs.len() + 1).ok()?;
-            config_ids.insert(config.clone(), id);
-            configs.push(config);
-            Some(id)
+            Some(configs.intern_boxed(config))
         };
 
         for raw in 0..self.num_states() {
             let config = self.terminal_projected_epsilon_closure(&[raw], terminal);
-            raw_config[raw as usize] = intern(config, &mut config_ids, &mut configs)?;
+            raw_config[raw as usize] = intern(config, &mut configs)?;
         }
         let mut transitions = Vec::<Box<[(u8, u32)]>>::new();
         let mut observations = Vec::<u8>::new();
         let mut work = 0usize;
         let mut index = 0usize;
         while index < configs.len() {
-            let config = configs[index].clone();
+            let config = &configs[index];
             let matched = config
                 .iter()
                 .any(|&state| self.matched_terminal_bitset(state).contains(terminal as usize));
@@ -6090,137 +6083,28 @@ impl Tokenizer {
             let mut row = Vec::<(u8, u32)>::with_capacity(bytes.len());
             for byte in bytes.iter() {
                 let target = self.terminal_projected_step(
-                    config.as_ref(),
+                    configs[index].as_ref(),
                     terminal,
                     byte,
                     &mut work,
                     transition_work_limit,
                 )?;
-                let target = intern(target, &mut config_ids, &mut configs)?;
-                if target != 0 {
+                let target = intern(target, &mut configs)?;
+                if target != u32::MAX {
                     row.push((byte, target));
                 }
             }
             transitions.push(row.into_boxed_slice());
             index += 1;
         }
-        let mut classes = observations.iter().map(|&obs| u32::from(obs)).collect::<Vec<_>>();
-        let mut rounds = 0usize;
-        loop {
-            rounds += 1;
-            let mut ids = FxHashMap::<(u8, Vec<(u8, u32)>), u32>::default();
-            let mut next_id = 1u32;
-            let mut next = vec![0u32; configs.len()];
-            for state in 0..configs.len() {
-                let mut signature = Vec::<(u8, u32)>::new();
-                for &(byte, target) in transitions[state].iter() {
-                    let target_class = classes[(target - 1) as usize];
-                    signature.push((byte, target_class));
-                }
-                let key = (observations[state], signature);
-                next[state] = if let Some(&id) = ids.get(&key) {
-                    id
-                } else {
-                    let id = next_id;
-                    next_id = next_id.saturating_add(1);
-                    ids.insert(key, id);
-                    id
-                };
-            }
-
-            let mut old_to_new = FxHashMap::<u32, u32>::default();
-            let mut new_to_old = FxHashMap::<u32, u32>::default();
-            let stable = classes.iter().zip(next.iter()).all(|(&old, &new)| {
-                let forward = old_to_new.entry(old).or_insert(new);
-                if *forward != new {
-                    return false;
-                }
-                let backward = new_to_old.entry(new).or_insert(old);
-                *backward == old
-            });
-            classes = next;
-            if stable {
-                break;
-            }
-        }
-        let mapped = raw_config
-            .into_iter()
-            .map(|config| {
-                if config == 0 {
-                    0
-                } else {
-                    classes[(config - 1) as usize]
-                }
-            })
-            .collect::<Vec<_>>();
-        Some((mapped.into_boxed_slice(), configs.len(), rounds))
-    }
-
-    /// Exact finite-horizon quotient for the Boolean observation
-    /// `terminal is still a possible future terminal`.
-    ///
-    /// Class zero is the dead class: states from which `terminal` is already
-    /// impossible, epsilon-bearing states, and missing byte transitions all
-    /// behave identically for the no-finalization continuation proof used by
-    /// dynamic trie projections.  For each subsequent round we partition live
-    /// states by the byte -> previous-class map, omitting edges into class zero.
-    /// After H rounds, equal class ids therefore imply equal terminal-liveness
-    /// for every byte string of length at most H.
-    pub fn bounded_terminal_future_partition(
-        &self,
-        terminal: TerminalID,
-        horizon: u8,
-    ) -> Box<[u32]> {
-        use rustc_hash::FxHashMap;
-
-        let state_count = self.num_states() as usize;
-        let mut classes = vec![0u32; state_count];
-        for (state, class) in classes.iter_mut().enumerate() {
-            let state_u32 = state as u32;
-            if !self.state_has_epsilon_transitions(state_u32)
-                && self
-                    .possible_future_terminals(state_u32)
-                    .contains(terminal as usize)
-            {
-                *class = 1;
-            }
-        }
-        if horizon == 0 {
-            return classes.into_boxed_slice();
-        }
-
-        // Most synthesized bounded-repeat rows have roughly 90 live bytes.
-        // Keep those signatures inline; only unusually broad rows allocate.
-        type Signature = SmallVec<[(u8, u32); 128]>;
-        let mut next = vec![0u32; state_count];
-        for _ in 0..horizon {
-            let mut ids = FxHashMap::<Signature, u32>::default();
-            let mut next_id = 1u32;
-            for state in 0..state_count {
-                if classes[state] == 0 {
-                    continue;
-                }
-                let mut signature = Signature::new();
-                for (byte, target) in self.transitions_from(state as u32) {
-                    let target_class = classes.get(target as usize).copied().unwrap_or(0);
-                    if target_class != 0 {
-                        signature.push((byte, target_class));
-                    }
-                }
-                let id = if let Some(&id) = ids.get(&signature) {
-                    id
-                } else {
-                    let id = next_id;
-                    next_id = next_id.saturating_add(1);
-                    ids.insert(signature, id);
-                    id
-                };
-                next[state] = id;
-            }
-            std::mem::swap(&mut classes, &mut next);
-            next.fill(0);
-        }
-        classes.into_boxed_slice()
+        let classes = super::minimize::hopcroft_projected_observation_partition(
+            &transitions,
+            &observations,
+        );
+        let mapped = raw_config.into_iter().map(|config| {
+            if config == u32::MAX { 0 } else { classes[config as usize] }
+        }).collect::<Vec<_>>();
+        Some((mapped.into_boxed_slice(), configs.len(), 0))
     }
 
     fn merged_terminal_exprs(
@@ -10778,6 +10662,7 @@ impl Tokenizer {
         closure.into_vec().into_boxed_slice()
     }
 
+    #[cfg(test)]
     fn terminal_projected_subset_accepting(
         &self,
         states: &[u32],
@@ -11102,56 +10987,6 @@ impl Tokenizer {
     ) -> Option<u32> {
         self.step(state, byte)
             .filter(|&target| self.state_live_for_terminal(target, terminal))
-    }
-
-    fn terminal_scalar_prefix_fingerprint_from_state(
-        &self,
-        state: u32,
-        terminal: TerminalID,
-        depth: u8,
-        memo: &mut FxHashMap<(u32, u8), u64>,
-    ) -> u64 {
-        if let Some(&fingerprint) = memo.get(&(state, depth)) {
-            return fingerprint;
-        }
-        // Fixed deterministic mixer. Hash collisions merely admit an extra
-        // exact equivalence check; this fingerprint is never a proof.
-        #[inline]
-        fn mix(mut hash: u64, value: u64) -> u64 {
-            hash ^= value.wrapping_add(0x9e37_79b9_7f4a_7c15);
-            hash = hash.wrapping_mul(0xbf58_476d_1ce4_e5b9);
-            hash ^ (hash >> 29)
-        }
-
-        let accepting = self.state_finalizers(state).contains(terminal as usize);
-        let mut hash = if accepting {
-            0x6a09_e667_f3bc_c909
-        } else {
-            0xbb67_ae85_84ca_a73b
-        };
-        if depth > 0 {
-            let mut transitions = self
-                .transitions_from(state)
-                .filter_map(|(byte, target)| {
-                    self.state_live_for_terminal(target, terminal)
-                        .then_some((byte, target))
-                })
-                .collect::<Vec<_>>();
-            transitions.sort_unstable_by_key(|&(byte, _)| byte);
-            for (byte, target) in transitions {
-                let child = self.terminal_scalar_prefix_fingerprint_from_state(
-                    target,
-                    terminal,
-                    depth - 1,
-                    memo,
-                );
-                hash = mix(hash, byte as u64 + 1);
-                hash = mix(hash, child);
-            }
-            hash = mix(hash, 0x100 + depth as u64);
-        }
-        memo.insert((state, depth), hash);
-        hash
     }
 
     /// Build the same exact single-terminal residual coordinate directly from
@@ -11520,90 +11355,7 @@ impl Tokenizer {
         results
     }
 
-    /// A bounded language-observation fingerprint for candidate indexing.
-    ///
-    /// For scalar deterministic terminal branches this recursively records the
-    /// accepting bit and every live byte derivative to `depth`. Equal terminal
-    /// languages necessarily produce the same value. Hash collisions or a
-    /// shallow horizon only create extra exact checks; equality of the value is
-    /// never used as an equivalence certificate.
-    pub fn terminal_scalar_prefix_fingerprint(
-        &self,
-        terminal: TerminalID,
-        depth: u8,
-    ) -> Option<u64> {
-        let root = self.terminal_scalar_dispatch_root(terminal)?;
-        let mut memo = FxHashMap::default();
-        Some(self.terminal_scalar_prefix_fingerprint_from_state(
-            root,
-            terminal,
-            depth,
-            &mut memo,
-        ))
-    }
-
-    /// Canonical rooted-graph certificate for one scalar terminal DFA.
-    ///
-    /// States are renumbered by deterministic BFS from the terminal's unique
-    /// dispatch root, following live transitions in byte order. The returned
-    /// sparse serialization records each state's accepting bit and every
-    /// byte-labelled edge to the canonical target ID. Equality of two returned
-    /// vectors is therefore an exact rooted labelled-DFA isomorphism proof and
-    /// implies terminal-language equality. Non-isomorphic but language-
-    /// equivalent DFAs may produce different certificates; this is an
-    /// intentionally sufficient, not complete, proof.
-    pub fn terminal_scalar_structural_certificate(
-        &self,
-        terminal: TerminalID,
-        state_limit: usize,
-        transition_limit: usize,
-    ) -> Option<Vec<u64>> {
-        if state_limit == 0 || transition_limit == 0 {
-            return None;
-        }
-        let root = self.terminal_scalar_dispatch_root(terminal)?;
-        let mut canonical = FxHashMap::<u32, u32>::default();
-        canonical.insert(root, 0);
-        let mut queue = VecDeque::from([root]);
-        let mut encoded = Vec::<u64>::new();
-        let mut transition_count = 0usize;
-
-        while let Some(state) = queue.pop_front() {
-            if canonical.len() > state_limit {
-                return None;
-            }
-            let accepting = self.state_finalizers(state).contains(terminal as usize);
-            let mut transitions = self
-                .transitions_from(state)
-                .filter_map(|(byte, target)| {
-                    self.state_live_for_terminal(target, terminal)
-                        .then_some((byte, target))
-                })
-                .collect::<Vec<_>>();
-            transitions.sort_unstable_by_key(|&(byte, _)| byte);
-            transition_count = transition_count.saturating_add(transitions.len());
-            if transition_count > transition_limit {
-                return None;
-            }
-            encoded.push(
-                ((accepting as u64) << 63)
-                    | u64::try_from(transitions.len()).ok()?.min((1u64 << 63) - 1),
-            );
-            for (byte, target) in transitions {
-                let next_id = if let Some(&existing) = canonical.get(&target) {
-                    existing
-                } else {
-                    let next = canonical.len() as u32;
-                    canonical.insert(target, next);
-                    queue.push_back(target);
-                    next
-                };
-                encoded.push(((byte as u64) << 32) | next_id as u64);
-            }
-        }
-        Some(encoded)
-    }
-
+    #[cfg(test)]
     fn terminal_scalar_language_equivalent_bounded(
         &self,
         terminal: TerminalID,
@@ -11707,6 +11459,7 @@ impl Tokenizer {
     /// selected terminal can neither finalize now nor in the future. By its
     /// tokenizer invariant such states cannot contribute to the selected
     /// terminal's language.
+    #[cfg(test)]
     pub fn terminal_language_equivalent_bounded(
         &self,
         terminal: TerminalID,

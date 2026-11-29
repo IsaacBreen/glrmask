@@ -687,12 +687,20 @@ impl<T: Copy + Default + Eq + std::hash::Hash + TryInto<usize>> SliceInterner<T>
     }
 
     pub fn intern(&mut self, states: Vec<T>) -> u32 {
-        if let [state] = states.as_slice() {
+        self.intern_owned(states)
+    }
+
+    pub fn intern_boxed(&mut self, states: Box<[T]>) -> u32 {
+        self.intern_owned(states)
+    }
+
+    fn intern_owned(&mut self, states: impl AsRef<[T]> + Into<Box<[T]>>) -> u32 {
+        if let [state] = states.as_ref() {
             if let Some(id) = self.intern_singleton(*state) { return id; }
         }
-        let hash = Self::hash(&states);
-        if let Some(id) = self.lookup(hash, &states) { return id; }
-        self.insert(hash, states.into_boxed_slice())
+        let hash = Self::hash(states.as_ref());
+        if let Some(id) = self.lookup(hash, states.as_ref()) { return id; }
+        self.insert(hash, states.into())
     }
 
     pub fn intern_slice(&mut self, states: &[T]) -> u32 {
