@@ -2614,9 +2614,12 @@ impl Constraint {
                                 .expect("linked LR metadata serialization");
                             framed
                         } else {
-                            let rules = self.retained_table_rules()
-                                .expect("validated retained grammar rules must remain readable");
-                            let table = crate::compiler::glr::table::artifact_serde::to_compact_bytes_with_rules(&self.table, rules);
+                            let table = if let Some(source) = &self.deferred_table_rules {
+                                crate::compiler::glr::table::artifact_serde::to_compact_bytes_with_deferred_rules(&self.table, source.bytes())
+                                    .expect("retained source rule header must match the runtime table")
+                            } else {
+                                crate::compiler::glr::table::artifact_serde::to_compact_bytes_with_rules(&self.table, &self.table.rules)
+                            };
                             // The compact LR table wire has no vocabulary field,
                             // so the external LR envelope frames it with the exact
                             // canonical vocabulary content digest. Load validates

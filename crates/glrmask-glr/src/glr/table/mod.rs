@@ -711,8 +711,15 @@ pub mod artifact_serde {
         Ok(rows)
     }
 
-    fn encode_meta(table: &GLRTable, source_rules: &[Rule]) -> Vec<u8> {
-        if source_rules.len() < CHUNKED_RULES_MIN_ROWS {
+    #[derive(Clone, Copy)]
+    enum RulePayload<'a> {
+        Decoded(&'a [Rule]),
+        Deferred(&'a [u8]),
+    }
+
+    fn encode_meta(table: &GLRTable, source_rules: RulePayload<'_>) -> Vec<u8> {
+        if let RulePayload::Decoded(source_rules) = source_rules
+            && source_rules.len() < CHUNKED_RULES_MIN_ROWS {
             return bincode::serialize(&CompactTableMetaRef {
                 num_states: table.num_states,
                 num_terminals: table.num_terminals,
@@ -728,15 +735,21 @@ pub mod artifact_serde {
             })
             .expect("GLR metadata serialization should succeed");
         }
-        let encode_rules = || {
-            bincode::serialize(&source_rules).expect("GLR rules serialization should succeed")
+        let (rule_count, first_rule) = match source_rules {
+            RulePayload::Decoded(rules) => (rules.len() as u32, rules.first()),
+            RulePayload::Deferred(_) => (table.num_rules, table.rules.first()),
+        };
+        let encode_rules = || match source_rules {
+            RulePayload::Decoded(rules) => std::borrow::Cow::Owned(
+                bincode::serialize(&rules).expect("GLR rules serialization should succeed")),
+            RulePayload::Deferred(bytes) => std::borrow::Cow::Borrowed(bytes),
         };
         let encode_rest = || {
             bincode::serialize(&CompactTableMetaNoRulesRef {
                 num_states: table.num_states,
                 num_terminals: table.num_terminals,
                 num_rules: table.num_rules,
-                first_rule: source_rules.first(),
+                first_rule,
                 nonterminal_display_names: &table.nonterminal_display_names,
                 construction: table.construction,
                 admission_policy: table.admission_policy,
@@ -758,7 +771,7 @@ pub mod artifact_serde {
         };
         let mut out = Vec::with_capacity(DEFERRED_META_HEADER_LEN + rules.len() + rest.len());
         out.extend_from_slice(DEFERRED_META_MAGIC);
-        out.extend_from_slice(&(source_rules.len() as u32).to_le_bytes());
+        out.extend_from_slice(&rule_count.to_le_bytes());
         out.extend_from_slice(&(rules.len() as u64).to_le_bytes());
         out.extend_from_slice(&(rest.len() as u64).to_le_bytes());
         out.extend_from_slice(&rules);
@@ -980,7 +993,7 @@ pub mod artifact_serde {
     }
 
     pub fn to_compact_bytes(table: &GLRTable) -> Vec<u8> {
-        to_compact_bytes_impl(table, &table.rules)
+        to_compact_bytes_impl(table, RulePayload::Decoded(&table.rules))
     }
 
     /// Serialize immutable runtime rows with separately retained source rules.
@@ -989,10 +1002,30 @@ pub mod artifact_serde {
     pub fn to_compact_bytes_with_rules(table: &GLRTable, rules: &[Rule]) -> Vec<u8> {
         assert_eq!(rules.len(), table.num_rules as usize, "retained GLR rule count");
         assert_eq!(rules.first(), table.rules.first(), "retained augmented GLR rule");
-        to_compact_bytes_impl(table, rules)
+        to_compact_bytes_impl(table, RulePayload::Decoded(rules))
     }
 
-    fn to_compact_bytes_impl(table: &GLRTable, rules: &[Rule]) -> Vec<u8> {
+    /// Re-emit the opaque source-rule sequence of an unchanged deferred
+    /// table. Verify the source count and augmented rule without decoding the
+    /// remaining trees. Full source validation still happens on materialization.
+    pub fn to_compact_bytes_with_deferred_rules(
+        table: &GLRTable, source: &DeferredArtifactBytes,
+    ) -> Result<Vec<u8>, String> {
+        let mut input = source.as_slice();
+        let count: u64 = bincode::deserialize_from(&mut input).map_err(|err| err.to_string())?;
+        if count != table.num_rules as u64 {
+            return Err("deferred GLR rule count does not match table".to_owned());
+        }
+        let first: Option<Rule> = if count == 0 { None } else {
+            Some(bincode::deserialize_from(&mut input).map_err(|err| err.to_string())?)
+        };
+        if first.as_ref() != table.rules.first() {
+            return Err("deferred GLR augmented-start rule mismatch".to_owned());
+        }
+        Ok(to_compact_bytes_impl(table, RulePayload::Deferred(source.as_slice())))
+    }
+
+    fn to_compact_bytes_impl(table: &GLRTable, rules: RulePayload<'_>) -> Vec<u8> {
         let encode_action = || encode_action_rows(&table.action);
         let encode_goto = || {
             bincode::serialize(&table.goto).expect("GLR goto serialization should succeed")
@@ -1042,6 +1075,13 @@ pub mod artifact_serde {
         assert!(deferred.deferred_rules.is_some());
         assert_eq!(deferred.table.rules.len(), 1);
         assert_eq!(deferred.table.num_rules, 2048);
+        assert_eq!(to_compact_bytes_with_deferred_rules(
+            &deferred.table, deferred.deferred_rules.as_ref().unwrap()).unwrap(), bytes);
+        let wrong_count = DeferredArtifactBytes::retain(&bincode::serialize(&rules[..1]).unwrap(), None, 0).unwrap();
+        assert!(to_compact_bytes_with_deferred_rules(&deferred.table, &wrong_count).is_err());
+        let mut wrong_start = deferred.table.clone();
+        wrong_start.rules[0].lhs += 1;
+        assert!(to_compact_bytes_with_deferred_rules(&wrong_start, deferred.deferred_rules.as_ref().unwrap()).is_err());
         let full = from_compact_bytes(&bytes).unwrap();
         assert_eq!(full.rules, rules);
         assert_eq!(to_compact_bytes(&full), bytes);
