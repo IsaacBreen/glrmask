@@ -30,14 +30,17 @@
 //! ```rust
 //! # use glrmask::{Grammar, Vocab};
 //! # const EOS: u32 = 256;
+//! #
 //! # fn model(output: &[u32]) -> Vec<f32> {
 //! #     // 256 byte tokens + EOS
 //! #     (0..=EOS as usize).map(|t| ((t * 7919 + output.len() * 104_729) % 1000) as f32).collect()
 //! # }
+//! #
 //! # fn sample(logits: &[f32], mask: &[u32], accepting: bool) -> u32 {
 //! #     (0..=EOS).filter(|&id| if id == EOS { accepting } else { mask[id as usize / 32] >> (id % 32) & 1 == 1 })
 //! #         .max_by(|&a, &b| logits[a as usize].total_cmp(&logits[b as usize])).expect("no allowed token and cannot stop")
 //! # }
+//! #
 //! # fn main() -> glrmask::Result<()> {
 //! # // Replace with your tokenizer's token bytes
 //! # let token_bytes = (0..256u32).map(|id| (id, vec![id as u8]));
@@ -85,6 +88,7 @@
 //!
 //! ```rust
 //! # use glrmask::{Grammar, Module, Vocab};
+//! #
 //! # fn main() -> glrmask::Result<()> {
 //! # // Replace with your tokenizer's token bytes
 //! # let token_bytes = (0..256u32).map(|id| (id, vec![id as u8]));
