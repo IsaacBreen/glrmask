@@ -146,8 +146,12 @@ import numpy as np
 token_bytes = {i: bytes([i]) for i in range(256)}
 EOS = 256
 rng = np.random.default_rng(0)
+
+
 def model(output):
     return rng.standard_normal(EOS + 1)  # 256 byte tokens + EOS
+
+
 def sample(logits, mask, accepting):
     allowed = np.zeros(len(logits), dtype=bool)
     bits = np.unpackbits(mask.astype('<u4').view(np.uint8), bitorder='little')
@@ -156,6 +160,8 @@ def sample(logits, mask, accepting):
     if not allowed.any():
         raise RuntimeError('no allowed token and cannot stop')
     return int(np.argmax(np.where(allowed, logits, -np.inf)))
+
+
 grammar = Grammar.from_json_schema(
     {
         "type": "object",
@@ -227,18 +233,21 @@ loop {
 ```rust
 use glrmask::{Grammar, Vocab};
 const EOS: u32 = 256;
+
 fn model(output: &[u32]) -> Vec<f32> {
     // 256 byte tokens + EOS
     (0..=EOS as usize).map(|t| ((t * 7919 + output.len() * 104_729) % 1000) as f32).collect()
 }
+
 fn sample(logits: &[f32], mask: &[u32], accepting: bool) -> u32 {
     (0..=EOS).filter(|&id| if id == EOS { accepting } else { mask[id as usize / 32] >> (id % 32) & 1 == 1 })
         .max_by(|&a, &b| logits[a as usize].total_cmp(&logits[b as usize])).expect("no allowed token and cannot stop")
 }
+
 fn main() -> glrmask::Result<()> {
-// Replace with your tokenizer's token bytes
-let token_bytes = (0..256u32).map(|id| (id, vec![id as u8]));
-let grammar = Grammar::from_json_schema(r#"
+    // Replace with your tokenizer's token bytes
+    let token_bytes = (0..256u32).map(|id| (id, vec![id as u8]));
+    let grammar = Grammar::from_json_schema(r#"
     {
         "type": "object",
         "properties": {
@@ -251,24 +260,24 @@ let grammar = Grammar::from_json_schema(r#"
     }
 "#)?;
 
-// Token ID -> exact bytes from tokenizer
-let vocab = Vocab::new(token_bytes)?;
-let constraint = grammar.compile(&vocab)?;
-let mut state = constraint.start();
+    // Token ID -> exact bytes from tokenizer
+    let vocab = Vocab::new(token_bytes)?;
+    let constraint = grammar.compile(&vocab)?;
+    let mut state = constraint.start();
 
-let mut output = Vec::new();
-loop {
-    let logits = model(&output);
-    let mask = state.mask();
-    let token = sample(&logits, &mask, state.is_accepting());
-    if token == EOS { break; }
-    assert!(state.commit_token(token));
-    output.push(token);
-}
-assert!(state.is_accepting());
-let bytes: Vec<u8> = output.into_iter().map(|t| t as u8).collect();
-println!("{}", String::from_utf8_lossy(&bytes));
-Ok(())
+    let mut output = Vec::new();
+    loop {
+        let logits = model(&output);
+        let mask = state.mask();
+        let token = sample(&logits, &mask, state.is_accepting());
+        if token == EOS { break; }
+        assert!(state.commit_token(token));
+        output.push(token);
+    }
+    assert!(state.is_accepting());
+    let bytes: Vec<u8> = output.into_iter().map(|t| t as u8).collect();
+    println!("{}", String::from_utf8_lossy(&bytes));
+    Ok(())
 }
 ```
 
@@ -394,13 +403,14 @@ let constraint = call.compile(&vocab)?;
 
 ```rust
 use glrmask::{Grammar, Module, Vocab};
-fn main() -> glrmask::Result<()> {
-// Replace with your tokenizer's token bytes
-let token_bytes = (0..256u32).map(|id| (id, vec![id as u8]));
-// Token ID -> exact bytes from tokenizer
-let vocab = Vocab::new(token_bytes)?;
 
-let weather = Grammar::from_json_schema(r#"
+fn main() -> glrmask::Result<()> {
+    // Replace with your tokenizer's token bytes
+    let token_bytes = (0..256u32).map(|id| (id, vec![id as u8]));
+    // Token ID -> exact bytes from tokenizer
+    let vocab = Vocab::new(token_bytes)?;
+
+    let weather = Grammar::from_json_schema(r#"
     {
         "type": "object",
         "properties": {
@@ -411,18 +421,18 @@ let weather = Grammar::from_json_schema(r#"
     }
 "#)?.compile(&vocab)?;
 
-let parent = Grammar::from_glrm(r#"
+    let parent = Grammar::from_glrm(r#"
     extern grammar ARGS
     start call
     nt call = "<weather>" ARGS "</weather>"
 "#)?;
-let mut call = Module::new(&parent);
-call.bind("ARGS", &weather)?;
-let constraint = call.compile(&vocab)?;
-let mut state = constraint.start();
-assert!(state.commit_bytes(b"<weather>{\"city\": \"Perth\"}</weather>"));
-assert!(state.is_accepting());
-Ok(())
+    let mut call = Module::new(&parent);
+    call.bind("ARGS", &weather)?;
+    let constraint = call.compile(&vocab)?;
+    let mut state = constraint.start();
+    assert!(state.commit_bytes(b"<weather>{\"city\": \"Perth\"}</weather>"));
+    assert!(state.is_accepting());
+    Ok(())
 }
 ```
 
