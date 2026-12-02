@@ -4640,7 +4640,7 @@ impl ConstraintState {
                 constraint: component.constraint.as_ref().clone(),
                 state,
                 epoch: self.generation(),
-                mask_cache: StateMaskCache::new(),
+                mask_cache: StateMaskCache::scratch(),
             };
             // Dispatch through the retained component itself. Static source
             // constraints therefore keep their parser DWA and precomputed mask
@@ -4794,7 +4794,7 @@ impl ConstraintState {
                 constraint: component.constraint.as_ref().clone(),
                 state,
                 epoch: self.generation(),
-                mask_cache: StateMaskCache::new(),
+                mask_cache: StateMaskCache::scratch(),
             };
             // Preserve the supplied component's runtime backend. A static
             // component reuses its compiled parser-DWA/mask machinery; a
@@ -5003,7 +5003,7 @@ impl ConstraintState {
                                     constraint: self.constraint.clone(),
                                     state: frontier,
                                     epoch: self.epoch,
-                                    mask_cache: StateMaskCache::new(),
+                                    mask_cache: StateMaskCache::scratch(),
                                 };
                                 vocab.or_mask(&view, buf).expect("exact vocabulary mask failed")
                             })()
