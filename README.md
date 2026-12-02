@@ -10,12 +10,12 @@ GLRMask supports general context-free grammars, including ambiguous ones. It acc
 
 <p align="center">
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/benchmark-map-locked-2026-10-19-dark.svg?v=99c207cbaf55">
-  <img src="docs/assets/benchmark-map-locked-2026-10-19.svg?v=ff47d93c8553" alt="Performance map: faster masks to the right, faster first mask upward; p99 between-mask time and mean first-mask time." width="480">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/benchmark-map-locked-2026-10-19-dark.svg?v=df610ae14406">
+  <img src="docs/assets/benchmark-map-locked-2026-10-19.svg?v=b395680373c2" alt="Performance map: faster masks to the right, faster start-up upward; JSON Schema p99 time between masks and mean time to first mask, log scales." width="480">
 </picture>
 </p>
 
-<sub>Positions from the results below: p99 time between masks, mean time to first mask. Geometric mean of JSON and JavaScript (single JavaScript cold run), log scale.</sub>
+<sub>Positions: JSON Schema, p99 time between masks and mean time to first mask, log scales. GLRMask (non-dynamic) has the fastest masks at every percentile; its lead over the next-fastest library grows from about 3× at the median to 27× at p99, and further into the tail (see tables).</sub>
 
 ## Benchmarks
 
@@ -32,7 +32,7 @@ Time between masks. Lower is better.
 
 **Time between masks (µs)**
 
-|  | GLRMask | GLRMask dynamic<sup>*</sup> | llguidance | XGrammar |
+|  | GLRMask | GLRMask<br><sup>*</sup>dynamic | llguidance | XGrammar |
 |---|---:|---:|---:|---:|
 | mean | **3.2** | 30.9 | 25.3 | 35.9 |
 | p50 | **2.9** | 9.0 | 11.4 | 9.1 |
@@ -44,7 +44,7 @@ Time between masks. Lower is better.
 
 **Time to first mask (ms)**
 
-|  | GLRMask | GLRMask dynamic<sup>*</sup> | llguidance | XGrammar |
+|  | GLRMask | GLRMask<br><sup>*</sup>dynamic | llguidance | XGrammar |
 |---|---:|---:|---:|---:|
 | mean | 37.3 | 5.8 | **1.3** | 84.5 |
 | p50 | 16.8 | 4.1 | **0.9** | 44.3 |
@@ -58,14 +58,14 @@ Time between masks. Lower is better.
 
 <p align="center">
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/benchmark-tbm-javascript-locked-2026-10-19-dark.svg?v=c002061f3156">
-  <img src="docs/assets/benchmark-tbm-javascript-locked-2026-10-19.svg?v=c2bc344e4932" alt="JavaScript time between masks: measured GLRMask, GLRMask dynamic, llguidance 1.9.1 and XGrammar 0.2.8 curves; logarithmic exceedance probability and latency axes. Lower is better." width="480">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/benchmark-tbm-javascript-locked-2026-10-19-dark.svg?v=72a6a2d4f53a">
+  <img src="docs/assets/benchmark-tbm-javascript-locked-2026-10-19.svg?v=6c210c98adc0" alt="JavaScript time between masks: measured GLRMask, GLRMask dynamic, llguidance 1.9.1 and XGrammar 0.2.8 curves; logarithmic exceedance probability and latency axes. Lower is better." width="480">
 </picture>
 </p>
 
 **Time between masks (µs)**
 
-|  | GLRMask | GLRMask dynamic<sup>*</sup> | llguidance | XGrammar |
+|  | GLRMask | GLRMask<br><sup>*</sup>dynamic | llguidance | XGrammar |
 |---|---:|---:|---:|---:|
 | mean | **17.2** | 1,126.5 | 1,152.4 | 116,561.8 |
 | p50 | **18.4** | 26.5 | 938.6 | 47,894.1 |
@@ -77,7 +77,7 @@ Time between masks. Lower is better.
 
 **Time to first mask (ms)**
 
-|  | GLRMask | GLRMask dynamic<sup>*</sup> | llguidance | XGrammar |
+|  | GLRMask | GLRMask<br><sup>*</sup>dynamic | llguidance | XGrammar |
 |---|---:|---:|---:|---:|
 | JavaScript | 5,593.7 | 109.0 | **8.9** | 4,175.5 |
 
