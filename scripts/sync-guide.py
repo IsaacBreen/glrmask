@@ -78,8 +78,7 @@ def performance_map():
     def asset(suffix):
         content = (ROOT / (stem + suffix)).read_bytes().replace(b'\r\n', b'\n')
         return stem + suffix + '?v=' + hashlib.sha256(content).hexdigest()[:12]
-    alt = ('Performance map: faster masks to the right, faster first mask upward; '
-           'p99 between-mask time and mean first-mask time.')
+    alt = 'Performance map: faster masks to the right, faster start-up upward; JSON Schema p99 time between masks and mean time to first mask, log scales.'
     return read('readme-benchmark-map').replace('{{map-plot}}', github_picture(asset('-dark.svg'), asset('.svg'), alt))
 
 
@@ -90,7 +89,7 @@ def github_readme_benchmark_tables(body):
     in_table = False
     for i, line in enumerate(lines):
         if line == header:
-            lines[i] = line.replace('Statistic', '', 1).replace('GLRMask dynamic', 'GLRMask dynamic<sup>*</sup>', 1)
+            lines[i] = line.replace('Statistic', '', 1).replace('GLRMask dynamic', 'GLRMask<br><sup>*</sup>dynamic', 1)
             in_table = True
         elif in_table and line.startswith('|---|'):
             continue
