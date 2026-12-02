@@ -38,8 +38,16 @@ def links(flavor):
     return ' · '.join(items + [f'[Paper]({PAPER})'])
 
 
+def github_picture(dark, light, alt):
+    return (f'<p align="center">\n<picture>\n'
+            f'  <source media="(prefers-color-scheme: dark)" srcset="{dark}">\n'
+            f'  <img src="{light}" alt="{alt}" width="480">\n'
+            '</picture>\n</p>')
+
+
 def plot(dataset, measured, label, flavor, guide=False):
-    suffix = "-guide" if guide else ""
+    # The GitHub README uses locked figures that include GLRMask dynamic.
+    suffix = "-guide" if guide else "-locked" if flavor == 'github' else ""
     path = f'docs/assets/benchmark-tbm-{dataset}{suffix}-{measured}'
     def asset(suffix):
         name = path + suffix
@@ -53,23 +61,45 @@ def plot(dataset, measured, label, flavor, guide=False):
         return name + version
     alt = (f'{label} time between masks: measured GLRMask, llguidance 1.9.1 and XGrammar 0.2.8 curves; '
            'logarithmic exceedance probability and latency axes. Lower is better.')
-    if guide:
+    if guide or flavor == 'github':
         alt = alt.replace('measured GLRMask,', 'measured GLRMask, GLRMask dynamic,')
     if dataset=='json-dynamic':
         alt = ('JSON Schema time between masks: GLRMask faded, GLRMask dynamic prominent, and llguidance; '
                'logarithmic exceedance probability and latency axes. Lower is better.')
     if flavor == 'github':
-        return (f'<p align="center">\n<picture>\n'
-                f'  <source media="(prefers-color-scheme: dark)" srcset="{asset("-dark.svg")}">\n'
-                f'  <img src="{asset(".svg")}" alt="{alt}" width="480">\n'
-                '</picture>\n</p>')
+        return github_picture(asset("-dark.svg"), asset(".svg"), alt)
     return f'<p><img src="{RAW}{asset(".png")}" alt="{alt}" width="480"></p>'
+
+
+def performance_map():
+    """GitHub README map above Benchmarks, locked to the 2026-10-19 results."""
+    stem = 'docs/assets/benchmark-map-locked-2026-10-19'
+    def asset(suffix):
+        content = (ROOT / (stem + suffix)).read_bytes().replace(b'\r\n', b'\n')
+        return stem + suffix + '?v=' + hashlib.sha256(content).hexdigest()[:12]
+    alt = ('Performance map: faster masks to the right, faster first mask upward; '
+           'p99 between-mask time and mean first-mask time.')
+    return read('readme-benchmark-map').replace('{{map-plot}}', github_picture(asset('-dark.svg'), asset('.svg'), alt))
+
+
+def github_readme_benchmark_tables(body):
+    """Footnote the dynamic column; keep shared benchmark data intact."""
+    header = '| Statistic | GLRMask | GLRMask dynamic | llguidance | XGrammar |'
+    return body.replace(header, header.replace('GLRMask dynamic', 'GLRMask dynamic<sup>*</sup>', 1))
 
 
 def benchmark_body(flavor, guide=False):
     body = read('guide-benchmarks' if guide else 'benchmarks')
+    readme = flavor == 'github' and not guide
+    if readme:
+        body = github_readme_benchmark_tables(body)
     for dataset, measured, label in DATASETS:
         body = body.replace('{{' + dataset + '-plot}}', plot(dataset, measured, label, flavor, guide))
+    if readme:
+        # The dynamic note becomes the column footnote; it and the provenance line are small print.
+        body, provenance = body.rsplit('\n\n', 1)
+        assert ' campaign · ' in provenance and body.endswith('{{dynamic}}'), 'Unexpected README benchmark ending'
+        body = body.replace('{{dynamic}}', '<sub>* ' + read('dynamic') + '</sub>') + '\n\n<sub>' + provenance + '</sub>'
     body = body.replace('{{dynamic}}', read('dynamic'))
     if flavor != 'github':
         body = re.sub(r'\]\((docs/[^)]+)\)', lambda m: f']({REPO}/blob/main/{m[1]})', body)
@@ -119,6 +149,7 @@ def document(flavor):
                               install(flavor, '## Installation', MSRV if flavor == 'rust' else ''), '## Usage\n\n' + read('usage'),
                               quickstart(flavor, '## Quickstart'), composition_section(languages=(flavor,)), more, read('native-bindings'), LICENSE]) + '\n')
     return '\n\n'.join(['# GLRMask', NOTICE, read('introduction').replace('with extremely low tail latency', 'with low tail latency') if flavor == 'github' else read('introduction'), links(flavor),
+                          *([performance_map()] if flavor == 'github' else []),
                           '## Benchmarks\n\n' + benchmark_body(flavor), getting_started(flavor), composition_section() + '\n\nSee the [guide](' + REPO + '/blob/v' + tomllib.loads((ROOT / 'Cargo.toml').read_text(encoding='utf-8'))['package']['version'] + '/GUIDE.md#composing-grammars) for the API.',
                           '## How it works\n\n' + read('how-it-works'), LICENSE]) + '\n'
 

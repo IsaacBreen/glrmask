@@ -8,6 +8,15 @@ GLRMask supports general context-free grammars, including ambiguous ones. It acc
 
 [Website](https://glrmask.com) · [Paper](https://doi.org/10.5281/zenodo.23273556)
 
+<p align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/benchmark-map-locked-2026-10-19-dark.svg?v=99c207cbaf55">
+  <img src="docs/assets/benchmark-map-locked-2026-10-19.svg?v=ff47d93c8553" alt="Performance map: faster masks to the right, faster first mask upward; p99 between-mask time and mean first-mask time." width="480">
+</picture>
+</p>
+
+<sub>Positions from the results below: p99 time between masks, mean time to first mask. Geometric mean of JSON and JavaScript (single JavaScript cold run), log scale.</sub>
+
 ## Benchmarks
 
 ### JSON Schema
@@ -16,14 +25,14 @@ Time between masks. Lower is better.
 
 <p align="center">
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/benchmark-tbm-json-2026-10-19-dark.svg?v=f35571b99009">
-  <img src="docs/assets/benchmark-tbm-json-2026-10-19.svg?v=ef49163deb02" alt="JSON Schema time between masks: measured GLRMask, llguidance 1.9.1 and XGrammar 0.2.8 curves; logarithmic exceedance probability and latency axes. Lower is better." width="480">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/benchmark-tbm-json-locked-2026-10-19-dark.svg?v=109878dd4954">
+  <img src="docs/assets/benchmark-tbm-json-locked-2026-10-19.svg?v=f8e5a24452a8" alt="JSON Schema time between masks: measured GLRMask, GLRMask dynamic, llguidance 1.9.1 and XGrammar 0.2.8 curves; logarithmic exceedance probability and latency axes. Lower is better." width="480">
 </picture>
 </p>
 
 **Time between masks (µs)**
 
-| Statistic | GLRMask | GLRMask dynamic | llguidance | XGrammar |
+| Statistic | GLRMask | GLRMask dynamic<sup>*</sup> | llguidance | XGrammar |
 |---|---:|---:|---:|---:|
 | mean | 3.2 | 30.9 | 25.3 | 35.9 |
 | p50 | 2.9 | 9.0 | 11.4 | 9.1 |
@@ -35,7 +44,7 @@ Time between masks. Lower is better.
 
 **Time to first mask (ms)**
 
-| Statistic | GLRMask | GLRMask dynamic | llguidance | XGrammar |
+| Statistic | GLRMask | GLRMask dynamic<sup>*</sup> | llguidance | XGrammar |
 |---|---:|---:|---:|---:|
 | mean | 37.3 | 5.8 | 1.3 | 84.5 |
 | p50 | 16.8 | 4.1 | 0.9 | 44.3 |
@@ -49,14 +58,14 @@ Time between masks. Lower is better.
 
 <p align="center">
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/benchmark-tbm-javascript-2026-10-19-dark.svg?v=b816a8c9ed27">
-  <img src="docs/assets/benchmark-tbm-javascript-2026-10-19.svg?v=34912ef48c0f" alt="JavaScript time between masks: measured GLRMask, llguidance 1.9.1 and XGrammar 0.2.8 curves; logarithmic exceedance probability and latency axes. Lower is better." width="480">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/benchmark-tbm-javascript-locked-2026-10-19-dark.svg?v=c002061f3156">
+  <img src="docs/assets/benchmark-tbm-javascript-locked-2026-10-19.svg?v=c2bc344e4932" alt="JavaScript time between masks: measured GLRMask, GLRMask dynamic, llguidance 1.9.1 and XGrammar 0.2.8 curves; logarithmic exceedance probability and latency axes. Lower is better." width="480">
 </picture>
 </p>
 
 **Time between masks (µs)**
 
-| Statistic | GLRMask | GLRMask dynamic | llguidance | XGrammar |
+| Statistic | GLRMask | GLRMask dynamic<sup>*</sup> | llguidance | XGrammar |
 |---|---:|---:|---:|---:|
 | mean | 17.2 | 1,126.5 | 1,152.4 | 116,561.8 |
 | p50 | 18.4 | 26.5 | 938.6 | 47,894.1 |
@@ -68,13 +77,13 @@ Time between masks. Lower is better.
 
 **Time to first mask (ms)**
 
-| Statistic | GLRMask | GLRMask dynamic | llguidance | XGrammar |
+| Statistic | GLRMask | GLRMask dynamic<sup>*</sup> | llguidance | XGrammar |
 |---|---:|---:|---:|---:|
 | JavaScript | 5,593.7 | 109.0 | 8.9 | 4,175.5 |
 
-GLRMask’s dynamic mode trades some mask-generation speed for lower cold-start latency. It is heavily based on [llguidance](https://github.com/guidance-ai/llguidance).
+<sub>* GLRMask’s dynamic mode trades some mask-generation speed for lower cold-start latency. It is heavily based on [llguidance](https://github.com/guidance-ai/llguidance).</sub>
 
-19 October 2026 campaign · AWS c7i.16xlarge, Llama 3.1 8B Instruct vocabulary; GLRMask 3d65c7a, llguidance 1.9.1, XGrammar 0.2.8; matched valid trajectories (JSON: 1,570,228 positions; JavaScript: 2,370); JavaScript TTFM is a single cold observation. [Measurement details](https://glrmask.com/#benchmarks).
+<sub>19 October 2026 campaign · AWS c7i.16xlarge, Llama 3.1 8B Instruct vocabulary; GLRMask 3d65c7a, llguidance 1.9.1, XGrammar 0.2.8; matched valid trajectories (JSON: 1,570,228 positions; JavaScript: 2,370); JavaScript TTFM is a single cold observation. [Measurement details](https://glrmask.com/#benchmarks).</sub>
 
 ## Getting started
 
