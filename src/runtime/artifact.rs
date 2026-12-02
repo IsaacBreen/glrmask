@@ -10342,6 +10342,53 @@ impl GroupedWordProjection {
     }
 }
 
+/// Per-terminal runs of equal original-ID words: `(first, end, bits)` ORs
+/// `bits` into words `first..end`.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct TerminalWordRuns {
+    offsets: Vec<u32>,
+    runs: Vec<(u32, u32, u32)>,
+}
+
+impl TerminalWordRuns {
+    /// `rows` must be sorted by terminal, each with ascending distinct words.
+    pub(crate) fn new(terminal_count: usize, rows: &[(TerminalID, Box<[(usize, u32)]>)]) -> Self {
+        let mut offsets = Vec::with_capacity(terminal_count + 1);
+        let mut runs = Vec::<(u32, u32, u32)>::new();
+        offsets.push(0);
+        let mut rows = rows.iter().peekable();
+        for terminal in 0..terminal_count {
+            let start = runs.len();
+            if let Some((_, words)) = rows.next_if(|row| row.0 as usize == terminal) {
+                for &(word, bits) in words.iter() {
+                    let word = u32::try_from(word).expect("original-ID word index fits u32");
+                    let own = runs.len() > start;
+                    match runs.last_mut() {
+                        Some((_, end, last)) if own && *end == word && *last == bits => *end += 1,
+                        _ => runs.push((word, word + 1, bits)),
+                    }
+                }
+            }
+            offsets.push(u32::try_from(runs.len()).expect("word run count fits u32"));
+        }
+        assert!(rows.next().is_none(), "special terminal rows exceed the terminal coordinate");
+        Self { offsets, runs }
+    }
+
+    /// ORs `terminal`'s words into `out`; returns the number of words touched.
+    pub(crate) fn or_into(&self, terminal: usize, out: &mut [u32]) -> usize {
+        let Some(bounds) = self.offsets.get(terminal..terminal + 2) else { return 0; };
+        let mut count = 0;
+        for &(first, end, bits) in &self.runs[bounds[0] as usize..bounds[1] as usize] {
+            let end = (end as usize).min(out.len());
+            let first = (first as usize).min(end);
+            for slot in &mut out[first..end] { *slot |= bits; }
+            count += end - first;
+        }
+        count
+    }
+}
+
 /// Compile-time projection from a boundary's internal token classes to
 /// original ID words. Runtime selects class rows, then intersects whole words.
 #[derive(Debug, Clone, Default)]
@@ -10697,8 +10744,11 @@ pub(crate) struct TokenMaskDomain {
     pub(crate) special_ids: Box<[u32]>,
     pub(crate) special: Vec<(TerminalID, Box<[(usize, u32)]>)>,
     pub(crate) special_candidates: crate::ds::bitset::BitSet,
-    pub(crate) special_empty_candidates: crate::ds::bitset::BitSet,
-    pub(crate) special_projection: GroupedWordProjection,
+    pub(crate) special_runs: TerminalWordRuns,
+    /// Occupied words of `empty`.
+    pub(crate) empty_rows: Box<[(usize, u32)]>,
+    /// Per special terminal: `(index into empty_rows, bits)` of its empty-spelled IDs.
+    pub(crate) special_empty: Box<[(TerminalID, Box<[(usize, u32)]>)]>,
     pub(crate) special_top_admission: Option<super::parser_backend::SpecialTopAdmission>,
     pub(crate) placeholder: Box<[(usize, u32)]>,
     pub(crate) bounded_vocab: Option<crate::compiler::constraint_possible_matches::PreparedOrderedTokens>,

@@ -3858,8 +3858,7 @@ fn try_full_walk_mask_in_output_scope(
     debug_assert!(ignored_output.is_none_or(|mask| mask.len() == buf.len()));
     if root_branches.is_empty() {
         buf.fill(0);
-        update_special_token_mask(state, buf);
-        state.clear_late_grammar_placeholder_mask(buf);
+        state.or_live_special_and_clear_late(buf);
         #[cfg(test)]
         TEST_FULL_WALK_USES.with(|count| count.set(count.get() + 1));
         return Ok(true);
@@ -6862,8 +6861,7 @@ fn try_full_walk_mask_with_table<
     // The strict walk above computes the byte-language contribution for every
     // model token; the existing special-token routine then ORs in token-ID-only
     // paths. This also handles a token ID that is valid through both routes.
-    update_special_token_mask(state, buf);
-    state.clear_late_grammar_placeholder_mask(buf);
+    state.or_live_special_and_clear_late(buf);
     #[cfg(test)]
     TEST_FULL_WALK_USES.with(|count| count.set(count.get() + 1));
     Ok(true)
@@ -8396,10 +8394,6 @@ fn flat16_mask_vocab_terminal_matches(
     Some(any_match)
 }
 
-fn update_special_token_mask(state: &ConstraintState, buf: &mut [u32]) {
-    state.or_live_special_token_words(buf);
-}
-
 /// Dynamic masking keeps terminal restrictions outside the parser GSS. The
 /// parser table routines still use `ParserGSS`, so give their stack operations
 /// an otherwise-unused empty accumulator.
@@ -9181,8 +9175,7 @@ fn fill_recursive_mask_using_roots<T: FullWalkTransitionTable>(
     let trie = vocab.trie.as_ref();
     if roots.is_empty() {
         buf.fill(0);
-        update_special_token_mask(state, buf);
-        state.clear_late_grammar_placeholder_mask(buf);
+        state.or_live_special_and_clear_late(buf);
         return Ok(true);
     }
     let filled = if roots.len() == 1 {
@@ -9215,8 +9208,7 @@ fn fill_recursive_mask_using_roots<T: FullWalkTransitionTable>(
         for &(word, bits) in vocab.token_word_masks(canonical) {
             if let Some(slot) = buf.get_mut(word as usize) { *slot &= !bits; }
         }
-        update_special_token_mask(state, buf);
-        state.clear_late_grammar_placeholder_mask(buf);
+        state.or_live_special_and_clear_late(buf);
     }
     Ok(filled)
 }

@@ -2148,6 +2148,53 @@ mod tests {
         assert!(!BoundaryOriginalWordRows::default().or_all(rows.len(), &allowed, &mut output));
     }
 
+    /// Grouped nibble rows and terminal word runs equal an independent per-pair oracle.
+    #[test]
+    fn scoped_fusion_word_rows_match_independent_pair_oracle() {
+        use crate::runtime::artifact::{GroupedWordProjection, TerminalWordRuns};
+        use std::collections::BTreeMap;
+        // (target original ID, source class) pairs: shared targets, word edges,
+        // full-word spans and equal partial words that coalesce into runs.
+        let mut pairs = vec![(0u32, 31u32), (65535, 32), (65535, 31), (0, 31),
+            (4096, 65535), (32, 0), (31, 1), (127, 4096), (1, 4), (33, 4), (64, 4), (95, 4), (300, 7)];
+        pairs.extend((128..256).map(|target| (target, 7)));
+        pairs.extend((0..4).map(|i| (512 + 32 * i, 9)));
+        let mut by_source = BTreeMap::<u32, BTreeMap<usize, u32>>::new();
+        for &(target, source) in &pairs {
+            *by_source.entry(source).or_default().entry(target as usize / 32).or_default() |= 1 << (target % 32);
+        }
+        let rows: Vec<(u32, Box<[(usize, u32)]>)> = by_source.iter()
+            .map(|(&source, words)| (source, words.iter().map(|(&w, &b)| (w, b)).collect())).collect();
+        let classes = 65536;
+        let grouped = GroupedWordProjection::new(classes, |class, visit| {
+            if let Some(words) = by_source.get(&(class as u32)) {
+                for (&word, &bits) in words { visit(word, bits); }
+            }
+        });
+        let runs = TerminalWordRuns::new(classes, &rows);
+        for seed in [0u32, 1, 0x5555_5555, 0xaaaa_aaaa, u32::MAX] {
+            for rotate in 0..32 {
+                let input: Vec<u32> = (0..2048).map(|word| seed.rotate_left((word + rotate) % 32)).collect();
+                let mut expected = vec![0x1234_5678u32; input.len()];
+                let (mut grouped_out, mut runs_out) = (expected.clone(), expected.clone());
+                for &(target, source) in &pairs {
+                    if input[source as usize / 32] & (1u32 << (source % 32)) != 0 {
+                        expected[target as usize / 32] |= 1u32 << (target % 32);
+                    }
+                }
+                for (word, halves) in input.chunks(2).enumerate() {
+                    let bits = halves[0] as u64 | (halves[1] as u64) << 32;
+                    grouped.for_each_word(word, bits, |target, selected| grouped_out[target] |= selected);
+                }
+                for source in (0..classes).filter(|&c| input[c / 32] & (1u32 << (c % 32)) != 0) {
+                    runs.or_into(source, &mut runs_out);
+                }
+                assert_eq!(grouped_out, expected, "grouped seed={seed:#x} rotate={rotate}");
+                assert_eq!(runs_out, expected, "runs seed={seed:#x} rotate={rotate}");
+            }
+        }
+    }
+
     #[test]
     fn exact_domain_word_bound_is_independent_of_id_holes() {
         use crate::{CompileOptions, MaskStrategy, Module, TokenSet};
@@ -4193,21 +4240,20 @@ impl Constraint {
             .unwrap_or(0)
             .max(special.last().map_or(0, |row| row.0 as usize + 1));
         let mut special_candidates = crate::ds::bitset::BitSet::new(terminal_count);
-        let mut special_empty_candidates = crate::ds::bitset::BitSet::new(terminal_count);
+        let empty_rows: Box<[(usize, u32)]> = empty.iter().enumerate()
+            .filter(|&(_, &bits)| bits != 0).map(|(word, &bits)| (word, bits)).collect();
+        let mut special_empty = Vec::new();
         for (terminal, words) in &special {
             special_candidates.set(*terminal as usize);
-            if words.iter().any(|&(word, bits)| empty.get(word).is_some_and(|&e| e & bits != 0)) {
-                special_empty_candidates.set(*terminal as usize);
-            }
+            let rows: Box<[(usize, u32)]> = words.iter().filter_map(|&(word, bits)| {
+                let index = empty_rows.binary_search_by_key(&word, |row| row.0).ok()?;
+                let bits = bits & empty_rows[index].1;
+                (bits != 0).then_some((index, bits))
+            }).collect();
+            if !rows.is_empty() { special_empty.push((*terminal, rows)); }
         }
-        let special_projection = crate::runtime::artifact::GroupedWordProjection::new(
-            if special.is_empty() { 0 } else { terminal_count },
-            |terminal, visit| {
-                if let Ok(index) = special.binary_search_by_key(&(terminal as u32), |row| row.0) {
-                    for &(word, bits) in special[index].1.iter() { visit(word, bits); }
-                }
-            },
-        );
+        let special_runs = crate::runtime::artifact::TerminalWordRuns::new(
+            if special.is_empty() { 0 } else { terminal_count }, &special);
         let special_top_admission = self.template_parser.as_ref().and_then(|parser|
             crate::runtime::parser_backend::SpecialTopAdmission::build(parser, &special_candidates));
         // The bounded-witness APIs share this immutable ordered prefix index.
@@ -4228,7 +4274,8 @@ impl Constraint {
             max_id, max_byte_len, mapped_internal_count,
             known: known.into_boxed_slice(), byte_words, empty: empty.into_boxed_slice(),
             special_ids: special_ids.into_boxed_slice(), special,
-            special_candidates, special_empty_candidates, special_projection, special_top_admission,
+            special_candidates, special_runs, empty_rows, special_empty: special_empty.into_boxed_slice(),
+            special_top_admission,
             placeholder: placeholder.into_iter().collect(), bounded_vocab,
         });
     }
@@ -6199,63 +6246,71 @@ impl ConstraintState {
     /// Exact overlay for an out-of-vocabulary special token reached only after
     /// a linker control chain. Ordinary parser-DWA weights remain the fast path;
     /// constraints without explicit controls pay nothing here.
-    fn update_control_special_token_mask(&self, buf: &mut [u32]) {
-        if self.constraint.special_token_terminals.is_empty() { return; }
+    fn update_control_special_and_clear_late(&self, buf: &mut [u32]) {
         // A data-only constructor's static byte DWA deliberately has no exact
         // token edges. Query the same complete parser relation for those IDs;
         // exact-only tokens must never be reinterpreted as their vocabulary bytes.
-        if !self.constraint.parser_has_controls()
-            && !self.constraint.uses_compact_segmented_parser_runtime()
-            && !self.constraint.has_template_parser()
-        {
-            return;
-        }
-        self.or_live_special_token_words(buf);
+        let control = !self.constraint.special_token_terminals.is_empty()
+            && (self.constraint.parser_has_controls()
+                || self.constraint.uses_compact_segmented_parser_runtime()
+                || self.constraint.has_template_parser());
+        self.finish_special_domain(buf, control);
     }
 
-    pub(super) fn or_live_special_token_words(&self, buf: &mut [u32]) {
-        self.or_admitted_special_words(&self.constraint.token_mask_domain.special_candidates, buf);
-    }
-
-    fn or_admitted_special_words(&self, candidates: &crate::ds::bitset::BitSet, buf: &mut [u32]) {
-        if candidates.is_empty() { return; }
-        let domain = &self.constraint.token_mask_domain;
-        let admitted = super::commit::admitted_special_terminals(&self.constraint, &self.state, candidates);
-        for (word, &bits) in admitted.words().iter().enumerate() {
-            let _ops = domain.special_projection.for_each_word(word, bits, |target, selected| {
-                if let Some(slot) = buf.get_mut(target) { *slot |= selected; }
-            });
-            #[cfg(test)]
-            DOMAIN_WORD_OPS.with(|n| n.set(n.get() + _ops));
-        }
+    /// ORs live exact-event IDs, then applies the late body domain; admits once.
+    pub(crate) fn or_live_special_and_clear_late(&self, buf: &mut [u32]) {
+        self.finish_special_domain(buf, true);
     }
 
     pub(crate) fn clear_late_grammar_placeholder_mask(&self, buf: &mut [u32]) {
+        self.finish_special_domain(buf, false);
+    }
+
+    fn finish_special_domain(&self, buf: &mut [u32], or_live: bool) {
+        let domain = &self.constraint.token_mask_domain;
+        let empty_domain = self.empty_byte_domain_active();
+        let admitted = ((or_live || (empty_domain && !domain.special_empty.is_empty()))
+            && !domain.special_candidates.is_empty())
+            .then(|| super::commit::admitted_special_terminals(&self.constraint, &self.state, &domain.special_candidates));
+        if or_live && let Some(admitted) = &admitted {
+            for terminal in admitted.iter() {
+                let _ops = domain.special_runs.or_into(terminal, buf);
+                #[cfg(test)]
+                DOMAIN_WORD_OPS.with(|n| n.set(n.get() + _ops));
+            }
+        }
         #[cfg(test)]
-        DOMAIN_WORD_OPS.with(|n| n.set(n.get() + self.constraint.token_mask_domain.placeholder.len()));
-        for &(word, bits) in self.constraint.token_mask_domain.placeholder.iter() {
+        DOMAIN_WORD_OPS.with(|n| n.set(n.get() + domain.placeholder.len()));
+        for &(word, bits) in domain.placeholder.iter() {
             if let Some(slot) = buf.get_mut(word) { *slot &= !bits; }
         }
-        self.enforce_empty_byte_token_domain(buf);
+        if empty_domain { self.enforce_empty_byte_token_domain(buf, admitted.as_ref()); }
+    }
+
+    fn empty_byte_domain_active(&self) -> bool {
+        !self.constraint.empty_byte_token_ids.is_empty()
+            && (self.constraint.has_template_parser()
+                || self.constraint.uses_dynamic_runtime()
+                || self.constraint.uses_compact_segmented_parser_runtime())
     }
 
     /// A zero-byte model ID is not an ordinary byte transition. Enforce the
     /// shared commit endpoint policy at final output, retaining an
     /// empty-spelled special ID only via its exact live action. Root end IDs
     /// are applied separately after this body-domain filter.
-    fn enforce_empty_byte_token_domain(&self, buf: &mut [u32]) {
-        if self.constraint.empty_byte_token_ids.is_empty()
-            || !(self.constraint.has_template_parser()
-                || self.constraint.uses_dynamic_runtime()
-                || self.constraint.uses_compact_segmented_parser_runtime())
-        { return; }
-        let empty = &self.constraint.token_mask_domain.empty;
-        let mut live = vec![0u32; empty.len()];
-        self.or_admitted_special_words(&self.constraint.token_mask_domain.special_empty_candidates, &mut live);
+    fn enforce_empty_byte_token_domain(&self, buf: &mut [u32], admitted: Option<&crate::ds::bitset::BitSet>) {
+        let domain = &self.constraint.token_mask_domain;
+        let mut allowed = SmallVec::<[u32; 16]>::from_elem(0, domain.empty_rows.len());
+        if let Some(admitted) = admitted {
+            for (terminal, rows) in domain.special_empty.iter() {
+                if !admitted.contains(*terminal as usize) { continue; }
+                for &(index, bits) in rows.iter() { allowed[index] |= bits; }
+            }
+        }
         #[cfg(test)]
-        DOMAIN_WORD_OPS.with(|n| n.set(n.get() + buf.len().min(empty.len())));
-        for ((out, &empty), &allowed) in buf.iter_mut().zip(empty.iter()).zip(live.iter()) {
-            *out &= !empty | allowed;
+        DOMAIN_WORD_OPS.with(|n| n.set(n.get() + domain.empty_rows.len()));
+        for (&(word, empty), &allowed) in domain.empty_rows.iter().zip(allowed.iter()) {
+            if let Some(slot) = buf.get_mut(word) { *slot &= !empty | allowed; }
         }
     }
 
@@ -8127,9 +8182,8 @@ impl ConstraintState {
         }
         #[cfg(test)]
         DOMAIN_WORD_OPS.with(|n| n.set(n.get() + domain.len()));
-        // Also finalize cached and ordinary dynamic masks: internal body paths
-        // may return before their composed-mask endpoint filter runs.
-        self.enforce_empty_byte_token_domain(bitmask);
+        // Every body path ends in `finish_special_domain`, which already
+        // applied the empty-ID domain; the `known` filter commutes with it.
         if !self.constraint.end_tokens.is_empty() {
             let accepting = self.frontier_complete();
             #[cfg(test)]
@@ -8204,8 +8258,7 @@ impl ConstraintState {
                 })
             } else { self.try_fill_mask_segmented_single_paths(mask) };
             if filled {
-                self.update_control_special_token_mask(mask);
-                self.clear_late_grammar_placeholder_mask(mask);
+                self.update_control_special_and_clear_late(mask);
                 self.store_mask_cache_reuse_dense(mask);
                 return;
             }
@@ -8261,12 +8314,13 @@ impl ConstraintState {
             }
             return;
         }
-        let cache_hit = self.try_fill_mask_from_cache(mask);
-        if !cache_hit {
+        if self.try_fill_mask_from_cache(mask) {
+            self.clear_late_grammar_placeholder_mask(mask);
+        } else {
             self.fill_mask_uncached(mask);
             assert!(self.or_two_dwa_boundary_parser_mask(mask),
                 "compiled boundary mask evaluator declined its runtime frontier");
-            self.update_control_special_token_mask(mask);
+            self.update_control_special_and_clear_late(mask);
             // Template exact-token admissions are overlaid on the byte DWA.
             // Replace any pre-overlay cached mask before it can be reused.
             if self.constraint.parser_has_controls()
@@ -8276,7 +8330,6 @@ impl ConstraintState {
                 self.store_mask_cache_reuse_dense(mask);
             }
         }
-        self.clear_late_grammar_placeholder_mask(mask);
         #[cfg(test)]
         assert_dynamic_mask_equivalence(self, mask);
     }
@@ -8343,8 +8396,7 @@ impl ConstraintState {
                 total_ns: elapsed_ns(total_start),
                 ..MaskProfile::default()
             });
-        self.update_control_special_token_mask(buf);
-        self.clear_late_grammar_placeholder_mask(buf);
+        self.update_control_special_and_clear_late(buf);
         if self.constraint.parser_has_controls()
             || self.constraint.uses_compact_segmented_parser_runtime()
             || (self.constraint.has_template_parser() && !self.constraint.special_token_terminals.is_empty())

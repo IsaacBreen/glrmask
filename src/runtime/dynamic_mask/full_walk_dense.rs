@@ -6696,8 +6696,7 @@ fn try_full_walk_mask_with_table_from_initial_in_output_scope<
             buf,
         )? {
             Some(true) => {
-                update_special_token_mask(state, buf);
-                state.clear_late_grammar_placeholder_mask(buf);
+                state.or_live_special_and_clear_late(buf);
                 return Ok(true);
             }
             Some(false) | None => {
@@ -7056,8 +7055,7 @@ fn try_full_walk_mask_with_table_from_initial_in_output_scope<
         };
         match dense_result {
             Some(true) => {
-                update_special_token_mask(state, buf);
-                state.clear_late_grammar_placeholder_mask(buf);
+                state.or_live_special_and_clear_late(buf);
                 return Ok(true);
             }
             Some(false) | None => {
@@ -8553,8 +8551,7 @@ fn try_full_walk_mask_with_table_from_initial_in_output_scope<
     // The strict walk above computes the byte-language contribution for every
     // model token; the existing special-token routine then ORs in token-ID-only
     // paths. This also handles a token ID that is valid through both routes.
-    update_special_token_mask(state, buf);
-    state.clear_late_grammar_placeholder_mask(buf);
+    state.or_live_special_and_clear_late(buf);
     Ok(true)
 }
 
