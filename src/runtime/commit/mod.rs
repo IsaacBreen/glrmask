@@ -1118,6 +1118,12 @@ pub(crate) fn initialize_runtime_config() {
     let _ = template_advance_enabled();
     let _ = validate_template_advance_enabled();
     let _ = commit_assertion_flags();
+    let _ = debug_commit_path_enabled();
+}
+
+fn debug_commit_path_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| crate::env::var_os("GLRMASK_DEBUG_COMMIT_PATH").is_some())
 }
 
 fn token_in_mask(mask: &[u32], token_id: u32) -> bool {
@@ -7182,7 +7188,7 @@ fn try_commit_flat_frontier_in_place_observed<O: CommitObserver>(
     frontier.reclaim_retired_gss();
     macro_rules! flat_decline {
         ($reason:literal) => {{
-            if crate::env::var_os("GLRMASK_DEBUG_COMMIT_PATH").is_some() {
+            if debug_commit_path_enabled() {
                 eprintln!("[glrmask/debug][commit_path] flat_frontier_decline reason={}", $reason);
             }
             return None;
@@ -7567,7 +7573,7 @@ fn try_commit_direct_linear_in_place_observed<O: CommitObserver>(
     let result = (|| {
     if constraint.has_template_parser() { return None; }
 
-    let debug_path = crate::env::var_os("GLRMASK_DEBUG_COMMIT_PATH").is_some();
+    let debug_path = debug_commit_path_enabled();
     let (&start_tokenizer_state, gss) = state.iter().next()?;
     let acc = gss.single_path_acc()?;
     if !acc.is_empty()
@@ -7905,7 +7911,7 @@ fn commit_bytes_impl_inner_observed<O: CommitObserver>(
         return Ok(());
     }
 
-    let debug_path = crate::env::var_os("GLRMASK_DEBUG_COMMIT_PATH").is_some();
+    let debug_path = debug_commit_path_enabled();
     if debug_path {
         eprintln!(
             "[glrmask/debug][commit_input] entries={} keys_paths={:?}",

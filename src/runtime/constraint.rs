@@ -12480,7 +12480,14 @@ impl Constraint {
 
     /// Starts a new sequence.
     pub fn start(&self) -> ConstraintState {
-        if self.uses_dynamic_runtime() { return self.start_dynamic(); }
+        let state = self.start_unwarmed();
+        super::state::warm_scratch(self);
+        state
+    }
+
+    /// The initial state without warming this thread's scratch, for one-off component masks.
+    pub(crate) fn start_unwarmed(&self) -> ConstraintState {
+        if self.uses_dynamic_runtime() { return self.start_dynamic_unwarmed(); }
         crate::runtime::initialize_hot_path_config();
         if self.tokenizer_has_epsilon_transitions && !self.tokenizer.has_packed_runtime_metadata() {
             drop(self.tokenizer.all_singleton_epsilon_closures());
@@ -12495,11 +12502,16 @@ impl Constraint {
         };
         state.reserve_linear_stack_hot_path();
         state.initialize_markers();
-        super::state::warm_scratch(self);
         state
     }
 
     pub(crate) fn start_dynamic(&self) -> ConstraintState {
+        let state = self.start_dynamic_unwarmed();
+        super::state::warm_scratch(self);
+        state
+    }
+
+    fn start_dynamic_unwarmed(&self) -> ConstraintState {
         crate::runtime::initialize_hot_path_config();
         let mut state = ConstraintState {
             markers: None,
@@ -12510,7 +12522,6 @@ impl Constraint {
         };
         state.reserve_linear_stack_hot_path();
         state.initialize_markers();
-        super::state::warm_scratch(self);
         state
     }
 

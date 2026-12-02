@@ -872,6 +872,42 @@ fn nondet_wave_specializations_enabled() -> bool {
     *ENABLED.get_or_init(|| env_flag_enabled("GLRMASK_ENABLE_NONDET_WAVE_SPECIALIZATIONS"))
 }
 
+fn provider_reduction_prefix_enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| provider_reduction_policy_value(std::env::var("GLRMASK_PROVIDER_REDUCTION_PREFIX").ok().as_deref()))
+}
+
+fn provider_resume_reductions_enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| provider_reduction_policy_value(std::env::var("GLRMASK_PROVIDER_RESUME_REDUCTIONS").ok().as_deref()))
+}
+
+fn provider_light_start_enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| provider_light_start_policy(std::env::var("GLRMASK_PROVIDER_LIGHT_START").ok().as_deref()))
+}
+
+fn debug_lookahead_factor_enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("GLRMASK_DEBUG_LOOKAHEAD_FACTOR").is_some())
+}
+
+fn validate_fast_lookahead_factor_enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("GLRMASK_VALIDATE_FAST_LOOKAHEAD_FACTOR").is_some())
+}
+
+/// Reads every runtime parser flag now, so the first commit or mask pays no environment lookup.
+pub fn initialize_runtime_flags() {
+    let _ = (assert_row_presence_exact_enabled(), advance_assertion_flags());
+    let _ = (guarded_stack_to_stacks_fallback_disabled(), stack_effect_to_stacks_fallback_disabled());
+    let _ = (advance_trace_enabled(), nondet_wave_specializations_enabled());
+    let _ = (provider_reduction_prefix_enabled(), provider_resume_reductions_enabled(), provider_light_start_enabled());
+    let _ = (debug_lookahead_factor_enabled(), validate_fast_lookahead_factor_enabled());
+    crate::ds::leveled_gss::initialize_runtime_flags();
+    crate::ds::stack_vecs::dispatch::initialize_runtime_flags();
+}
+
 fn trace_action_kind(action: Option<&Action>) -> &'static str {
     match action {
         Some(Action::Shift(..)) => "shift",
@@ -5011,12 +5047,8 @@ fn advance_provider_traversal<P: ParserActionProvider>(
             }
         }
     }
-    static ENABLED: OnceLock<bool> = OnceLock::new();
-    if mode == ProviderAdvanceMode::Advance
-        && *ENABLED.get_or_init(|| provider_reduction_policy_value(std::env::var("GLRMASK_PROVIDER_REDUCTION_PREFIX").ok().as_deref()))
-    {
-        static RESUME: OnceLock<bool> = OnceLock::new();
-        if *RESUME.get_or_init(|| provider_reduction_policy_value(std::env::var("GLRMASK_PROVIDER_RESUME_REDUCTIONS").ok().as_deref())) {
+    if mode == ProviderAdvanceMode::Advance && provider_reduction_prefix_enabled() {
+        if provider_resume_reductions_enabled() {
             advance_provider_traversal_with_policy::<P, true, true>(provider, closure, symbol, mode)
         } else {
             advance_provider_traversal_impl::<P, true>(provider, closure, symbol, mode)
@@ -5055,11 +5087,7 @@ fn advance_provider_traversal_with_policy<P: ParserActionProvider, const REDUCTI
     symbol: P::Symbol,
     mode: ProviderAdvanceMode,
 ) -> ProviderAdvanceResult {
-    static LIGHT_START: OnceLock<bool> = OnceLock::new();
-    if *LIGHT_START.get_or_init(|| {
-        provider_light_start_policy(std::env::var("GLRMASK_PROVIDER_LIGHT_START").ok().as_deref())
-    })
-    {
+    if provider_light_start_enabled() {
         advance_provider_traversal_with_initialization::<P, REDUCTION_PREFIX, RESUME, true>(
             provider, closure, symbol, mode,
         )
@@ -6539,7 +6567,7 @@ pub fn lookahead_reduction_factor(
         blocked.push(bit as TerminalID);
     }
 
-    if std::env::var_os("GLRMASK_DEBUG_LOOKAHEAD_FACTOR").is_some() {
+    if debug_lookahead_factor_enabled() {
         eprintln!(
             "[glrmask/debug][lookahead_factor] policy={:?} top={} reduce=({},{}) reduce_terms={:?} after={:?} blocked={:?} next={:?}",
             table.admission_policy,
@@ -6626,7 +6654,7 @@ pub fn lookahead_reduction_factor_row_subset(
         }
     }
 
-    if std::env::var_os("GLRMASK_VALIDATE_FAST_LOOKAHEAD_FACTOR").is_some()
+    if validate_fast_lookahead_factor_enabled()
         && let Some((exact_next, exact_blocked)) = lookahead_reduction_factor(table, stack) {
             let exact_blocked = exact_blocked.into_iter().collect::<BTreeSet<_>>();
             let fast_blocked = after_terminals

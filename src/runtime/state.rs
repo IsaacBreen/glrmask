@@ -346,8 +346,22 @@ pub(crate) fn mask_scratch(constraint: &Constraint) -> ScratchLease<MaskScratch>
 }
 
 pub(crate) fn warm_scratch(constraint: &Constraint) {
-    drop(commit_scratch(constraint));
+    purge_dead_scratch(&COMMIT_SCRATCH);
+    purge_dead_scratch(&MASK_SCRATCH);
+    // Mask scratch first: its component masks may lease scratch that would evict this commit slot.
     drop(mask_scratch(constraint));
+    drop(commit_scratch(constraint));
+}
+
+/// Drops idle slots of freed constraints, so pool eviction never displaces live scratch.
+fn purge_dead_scratch<T: 'static>(pool: &'static LocalKey<ScratchPool<T>>) {
+    let dead = pool.try_with(|cell| {
+        let Ok(mut slots) = cell.try_borrow_mut() else { return Vec::new(); };
+        let (dead, live): (Vec<_>, Vec<_>) = std::mem::take(&mut *slots).into_iter().partition(|(key, _)| key.strong_count() == 0);
+        *slots = live;
+        dead
+    }).unwrap_or_default();
+    drop(dead);
 }
 
 /// Cached fill_mask result, keyed on generation counter.
@@ -500,7 +514,7 @@ impl MaskScratch {
                 for component in &overlay.segmented_parser_components {
                     let source = component.constraint.as_ref();
                     segmented_component_initial_states.push(source.initial_state_map());
-                    segmented_component_initial_masks.push(source.start().mask());
+                    segmented_component_initial_masks.push(source.start_unwarmed().mask());
                 }
             }
         }

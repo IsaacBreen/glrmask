@@ -483,6 +483,31 @@ pub(crate) fn initialize_runtime_config() {
     let _ = indexed_dag_mask_enabled();
     initialize_mask_profile_config();
     let _ = mask_queue_mode();
+    let _ = (profile_segmented_mask_enabled(), profile_segmented_mask_slow_enabled());
+    let _ = (boundary_vocab_enabled(), profile_dynamic_state_cache_generation());
+    crate::compiler::glr::parser::initialize_runtime_flags();
+}
+
+fn profile_segmented_mask_enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| crate::env::var_os("GLRMASK_PROFILE_SEGMENTED_MASK").is_some())
+}
+
+fn profile_segmented_mask_slow_enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| crate::env::var_os("GLRMASK_PROFILE_SEGMENTED_MASK_SLOW").is_some())
+}
+
+fn boundary_vocab_enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| crate::env::var_os("GLRMASK_DISABLE_BOUNDARY_VOCAB").is_none())
+}
+
+fn profile_dynamic_state_cache_generation() -> Option<u64> {
+    static GENERATION: OnceLock<Option<u64>> = OnceLock::new();
+    *GENERATION.get_or_init(|| {
+        crate::env::var("GLRMASK_PROFILE_DYNAMIC_STATE_CACHE_GENERATION").ok().and_then(|value| value.parse().ok())
+    })
 }
 
 #[cfg(test)]
@@ -4440,7 +4465,7 @@ impl ConstraintState {
     /// component start final, so we also project an empty stack into each
     /// component coordinate for the same branch accumulator.
     fn try_fill_mask_segmented_deterministic_union(&self, buf: &mut [u32]) -> bool {
-        let profile = crate::env::var_os("GLRMASK_PROFILE_SEGMENTED_MASK").is_some();
+        let profile = profile_segmented_mask_enabled();
         let total_started_at = profile.then(Instant::now);
         let Some(overlay) = self.constraint.static_dynamic_overlay.as_ref() else {
             return false;
@@ -4686,8 +4711,8 @@ impl ConstraintState {
     /// irrelevant; truncating there preserves every accepting prefix exactly.
     /// Ambiguous GSSes deliberately decline this fast path for now.
     fn try_fill_mask_segmented_single_paths(&self, buf: &mut [u32]) -> bool {
-        let profile_all = crate::env::var_os("GLRMASK_PROFILE_SEGMENTED_MASK").is_some();
-        let profile_slow = crate::env::var_os("GLRMASK_PROFILE_SEGMENTED_MASK_SLOW").is_some();
+        let profile_all = profile_segmented_mask_enabled();
+        let profile_slow = profile_segmented_mask_slow_enabled();
         let profile = profile_all || profile_slow;
         let total_started_at = profile.then(Instant::now);
         let Some(overlay) = self.constraint.static_dynamic_overlay.as_ref() else {
@@ -4938,7 +4963,7 @@ impl ConstraintState {
             let mut needs_direct_dynamic = false;
             // Vocabulary preparation is binding-local and done once; execution
             // remains the same shared optimized dynamic walker as ordinary masks.
-            let restricted = crate::env::var_os("GLRMASK_DISABLE_BOUNDARY_VOCAB").is_none();
+            let restricted = boundary_vocab_enabled();
             for (component_index, component) in
                 overlay.segmented_parser_components.iter().enumerate()
             {
@@ -8224,7 +8249,7 @@ impl ConstraintState {
                     })
                 })
         });
-        let prepared_boundary_domain = crate::env::var_os("GLRMASK_DISABLE_BOUNDARY_VOCAB").is_none()
+        let prepared_boundary_domain = boundary_vocab_enabled()
             && overlay.is_some_and(|overlay| overlay.segmented_parser_components.iter().any(|component| {
                 component.boundary.as_ref().is_some_and(|shard| {
                     matches!(shard.backend, crate::runtime::SegmentedBoundaryShardBackend::DynamicDirect)
@@ -8271,10 +8296,7 @@ impl ConstraintState {
             // bypass both the state-local last-mask cache and the lower-level
             // dynamic memo so repeated calls expose recomputation cost.
             let disable_dynamic_mask_cache = !super::dynamic_mask::dynamic_mask_cache_enabled();
-            let profile_dynamic_cache = crate::env::var("GLRMASK_PROFILE_DYNAMIC_STATE_CACHE_GENERATION")
-                .ok()
-                .and_then(|value| value.parse::<u64>().ok())
-                == Some(self.generation());
+            let profile_dynamic_cache = profile_dynamic_state_cache_generation() == Some(self.generation());
             let local_started = profile_dynamic_cache.then(Instant::now);
             let local_hit = !disable_dynamic_mask_cache && self.try_fill_mask_from_cache(mask);
             let local_us = local_started.map_or(0.0, |started| started.elapsed().as_secs_f64() * 1e6);
