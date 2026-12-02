@@ -10801,8 +10801,7 @@ pub struct ConstraintData {
 
     /// Runtime-only vocabulary data for direct dynamic masking.
     pub(crate) dynamic_mask_vocab: DynamicMaskVocab,
-    /// Eagerly prepared fallback vocabulary for legacy exclusion and exact
-    /// dynamic walkers. Published before serving, not on the first query.
+    /// Eager execution vocabulary for the selected dynamic walker.
     pub(crate) prepared_dynamic_execution_vocab: OnceLock<DynamicMaskVocab>,
     /// Original IDs with an empty byte spelling. Derived at compile/load,
     /// never by constructing the full vocabulary trie on a mask call. Shared

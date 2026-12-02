@@ -4186,7 +4186,12 @@ impl Constraint {
             }
             (terminal, words.into_iter().collect::<Vec<_>>().into_boxed_slice())
         }).collect();
-        let terminal_count = self.parser_terminal_count() as usize;
+        // Native core decoding constructs the data shell before attaching its parser.
+        // The published runtime rebuild supplies the final parser coordinate.
+        let terminal_count = self.template_parser.as_ref().map(|p| p.terminal_count as usize)
+            .or_else(|| self.table.as_lr().map(|t| t.num_terminals as usize))
+            .unwrap_or(0)
+            .max(special.last().map_or(0, |row| row.0 as usize + 1));
         let mut special_candidates = crate::ds::bitset::BitSet::new(terminal_count);
         let mut special_empty_candidates = crate::ds::bitset::BitSet::new(terminal_count);
         for (terminal, words) in &special {
