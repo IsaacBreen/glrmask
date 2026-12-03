@@ -12,7 +12,7 @@ thread_local! { static BIND_WORK: std::cell::Cell<usize> = const { std::cell::Ce
 
 
 /// Options for compiling a grammar or module.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default)]
 #[non_exhaustive]
 pub struct CompileOptions {
     mask_strategy: MaskStrategy,

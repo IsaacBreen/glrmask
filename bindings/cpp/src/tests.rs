@@ -148,7 +148,7 @@ fn older_shorter_compile_options_default_the_new_switches_to_zero() {
     let reference = core::compile_options(
         g::MaskStrategy::FAST_COMPILE,
     );
-    assert_eq!(options, reference);
+    assert_eq!(format!("{options:?}"), format!("{reference:?}"));
 
     // A struct shorter than the original ABI is still rejected.
     let too_short = OldOptions {

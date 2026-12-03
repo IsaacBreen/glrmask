@@ -761,3 +761,49 @@ fn mask_strategy_consts_are_structural_patterns() {
     assert_eq!(select(MaskStrategy::FAST_MASKS), 2);
     assert_eq!(format!("{:?}", MaskStrategy::FAST_COMPILE), "MaskStrategy::FAST_COMPILE");
 }
+
+/// A compiled `Constraint` used as an `Expr` leaf matches the same language as its grammar inlined.
+#[test]
+fn constraint_leaf_masks_match_inlined_grammar() {
+    use glrmask::{Expr, Grammar, Module, Vocab};
+
+    let vocab = Vocab::new(vec![
+        (0, b"(".to_vec()),
+        (1, b")".to_vec()),
+        (2, b"a".to_vec()),
+        (3, b"b".to_vec()),
+        (4, b"c".to_vec()),
+        (5, b"ab".to_vec()),
+        (6, b"bc".to_vec()),
+        (7, b"c)".to_vec()),
+        (8, b"x".to_vec()),
+    ])
+    .unwrap();
+    let inner = Grammar::from_ebnf(r#"start ::= "a" "b"* "c""#).unwrap();
+    let compiled_inner = inner.compile(&vocab).unwrap();
+
+    let wrap = |leaf: Expr| -> Module {
+        let outer = Grammar::from_glrm("extern grammar VALUE start root nt root = VALUE").unwrap();
+        let mut module = Module::new(&outer);
+        module
+            .bind("VALUE", Expr::sequence([Expr::literal("("), leaf, Expr::literal(")")]))
+            .unwrap();
+        module
+    };
+    let via_constraint = wrap(Expr::from(&compiled_inner)).compile(&vocab).unwrap();
+    let via_grammar = wrap(Expr::from(&inner)).compile(&vocab).unwrap();
+
+    // "(abbbc)" and "(ac)", with multi-byte tokens crossing the leaf boundary.
+    for trajectory in [&[0u32, 5, 3, 6, 1][..], &[0, 2, 7][..]] {
+        let mut a = via_constraint.start();
+        let mut b = via_grammar.start();
+        for &token in trajectory {
+            assert_eq!(a.mask(), b.mask(), "masks differ before token {token}");
+            assert_eq!(a.is_accepting(), b.is_accepting());
+            assert!(a.commit_token(token), "constraint leaf rejected token {token}");
+            assert!(b.commit_token(token), "grammar leaf rejected token {token}");
+        }
+        assert_eq!(a.mask(), b.mask(), "masks differ at the end");
+        assert!(a.is_accepting() && b.is_accepting());
+    }
+}
