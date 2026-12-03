@@ -3551,8 +3551,8 @@ pub(crate) struct DynamicMaskSliceTrie {
     /// `slice_max_token_byte_len` is sufficient to skip every slice token.
     slice_token_bytes: U8Set,
     slice_max_token_byte_len: u32,
-    /// First-byte set of the slice DFA start state. Immutable per slice;
-    /// cached because the dynamic pre-collapse gate needs it on every mask.
+    /// First-byte set of the slice DFA start state. Filled when the slices are
+    /// built or loaded (`prime_first_bytes`), never at mask time.
     #[serde(default, skip)]
     first_bytes: OnceLock<U8Set>,
 }
@@ -3573,22 +3573,29 @@ impl DynamicMaskSliceTrie {
     /// can still reach an accepting slice word are relevant here. This is
     /// deliberately computed from the DFA rather than from the bytes that
     /// occur anywhere inside whole slice tokens (UTF-8 continuation bytes,
-    /// for example, are not valid first bytes). Immutable per slice;
-    /// computed once because the dynamic pre-collapse gate needs it on
-    /// every mask.
+    /// for example, are not valid first bytes). Filled at build or load.
     pub(crate) fn first_bytes(&self) -> U8Set {
-        *self.first_bytes.get_or_init(|| {
-            let dfa = self.dfa.as_ref();
-            let start = dfa.start_state();
-            let mut result = U8Set::empty();
-            for byte in 0u16..=255 {
-                let byte = byte as u8;
-                if dfa.can_reach_accepting(dfa.step(start, byte)) {
-                    result.insert(byte);
-                }
+        *self.first_bytes.get_or_init(|| self.compute_first_bytes())
+    }
+
+    /// Fills the first-byte set now, so no mask has to compute it.
+    fn prime_first_bytes(&self) {
+        if self.first_bytes.get().is_none() {
+            let _ = self.first_bytes.set(self.compute_first_bytes());
+        }
+    }
+
+    fn compute_first_bytes(&self) -> U8Set {
+        let dfa = self.dfa.as_ref();
+        let start = dfa.start_state();
+        let mut result = U8Set::empty();
+        for byte in 0u16..=255 {
+            let byte = byte as u8;
+            if dfa.can_reach_accepting(dfa.step(start, byte)) {
+                result.insert(byte);
             }
-            result
-        })
+        }
+        result
     }
 
     #[inline(always)]
@@ -4826,6 +4833,7 @@ impl DynamicMaskVocab {
             }));
         }
         self.llg_slice_leftovers = Arc::new(built);
+        self.prime_llg_slice_first_bytes();
         self.rebuild_llg_master_residual_ops_from_master_trie();
     }
 
@@ -6422,6 +6430,13 @@ impl DynamicMaskVocab {
     #[inline(always)]
     pub(crate) fn llg_slice_leftovers(&self) -> &[Arc<DynamicMaskSliceTrie>] {
         self.llg_slice_leftovers.as_ref()
+    }
+
+    /// Fills every slice's first-byte set at build or load time.
+    fn prime_llg_slice_first_bytes(&self) {
+        for slice in self.llg_slice_leftovers.iter() {
+            slice.prime_first_bytes();
+        }
     }
 
     #[inline(always)]
@@ -8522,6 +8537,7 @@ impl DynamicMaskVocab {
                 );
                 slice
             }).collect());
+            result.prime_llg_slice_first_bytes();
             if result.llg_master_admitted_words.is_empty() {
                 result.rebuild_llg_master_admitted_words_from_master_trie();
             } else {
