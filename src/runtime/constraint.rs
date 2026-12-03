@@ -9520,13 +9520,9 @@ impl Constraint {
         }
     }
 
+    /// Leaves the grouped projection empty: mask projection reads the per-token rows and group masks.
     fn rebuild_grouped_word_projection(&mut self) {
-        let count = self.internal_token_buf_mask_count();
-        self.grouped_word_projection = Arc::new(super::artifact::GroupedWordProjection::new(
-            count, |internal, visit| {
-                self.for_each_internal_token_buf_mask_entry(internal, |word, bits| visit(word as usize, bits));
-            },
-        ));
+        self.grouped_word_projection = Default::default();
     }
 
     pub(crate) fn prebuild_token_mask_caches(&mut self) {
