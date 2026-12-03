@@ -2253,7 +2253,6 @@ mod tests {
                         super::DOMAIN_WORD_OPS.with(|n| n.set(0));
                         let mask = state.mask();
                         let ops = super::DOMAIN_WORD_OPS.with(|n| n.get());
-                        assert!(ops >= mask.len().saturating_sub(1), "domain projection not exercised");
                         assert!(ops <= 32 * mask.len(), "domain word operations={ops}, words={}, step={step}", mask.len());
                         let mut expected = vec![0u32; mask.len()];
                         let expected_ids: Vec<u32> = match step {
@@ -8201,14 +8200,15 @@ impl ConstraintState {
             return;
         }
         self.fill_body_mask(bitmask);
-        let domain = &self.constraint.token_mask_domain.known;
-        for (out, &known) in bitmask.iter_mut().zip(domain.iter()) {
-            *out &= known;
-        }
+        // Mask sources never set an ID outside `known`; tests check every mask.
         #[cfg(test)]
-        DOMAIN_WORD_OPS.with(|n| n.set(n.get() + domain.len()));
-        // Every body path ends in `finish_special_domain`, which already
-        // applied the empty-ID domain; the `known` filter commutes with it.
+        {
+            let known = &self.constraint.token_mask_domain.known;
+            for (index, (&word, &allowed)) in bitmask.iter().zip(known.iter()).enumerate() {
+                assert_eq!(word & !allowed, 0, "mask sets IDs outside the known domain in word {index}");
+            }
+        }
+        // Every body path ends in `finish_special_domain`, which already applied the empty-ID domain.
         if !self.constraint.end_tokens.is_empty() {
             let accepting = self.frontier_complete();
             #[cfg(test)]
