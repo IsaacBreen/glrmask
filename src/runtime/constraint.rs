@@ -8603,6 +8603,7 @@ impl Constraint {
     ) -> DeltaReplayProfileStats {
         let mut stats = DeltaReplayProfileStats::default();
         let offsets = &self.internal_token_buf_offsets;
+        let heavy = &self.heavy_token_dense_masks;
         let n_internal = if offsets.len() > 1 { offsets.len() - 1 } else { 0 };
 
         if n_internal == 0 {
@@ -8665,9 +8666,23 @@ impl Constraint {
                     }
                 }
             }
-            stats.added_token_entries += self.grouped_word_projection.for_each_word(wi, added, |word, value| {
-                if let Some(slot) = buf.get_mut(word) { *slot |=value; }
-            }) as u64;
+            while added != 0 {
+                stats.added_token_iterations += 1;
+                let bit = added.trailing_zeros() as usize;
+                let internal_token = wi * 64 + bit;
+                if internal_token < heavy.len()
+                    && let Some(ref dense_mask) = heavy[internal_token] {
+                        stats.added_token_entries += dense_mask.len() as u64;
+                        or_dense_buf(buf, dense_mask);
+                        added &= added - 1;
+                        continue;
+                    }
+                let start = offsets[internal_token] as usize;
+                let end = offsets[internal_token + 1] as usize;
+                stats.added_token_entries += (end - start) as u64;
+                self.or_internal_token_buf_range(start, end, buf);
+                added &= added - 1;
+            }
 
         }
 
@@ -8726,9 +8741,23 @@ impl Constraint {
                     }
                 }
             }
-            stats.removed_token_entries += self.grouped_word_projection.for_each_word(wi, removed, |word, value| {
-                if let Some(slot) = buf.get_mut(word) { *slot &= !value; }
-            }) as u64;
+            while removed != 0 {
+                stats.removed_token_iterations += 1;
+                let bit = removed.trailing_zeros() as usize;
+                let internal_token = wi * 64 + bit;
+                if internal_token < heavy.len()
+                    && let Some(ref dense_mask) = heavy[internal_token] {
+                        stats.removed_token_entries += dense_mask.len() as u64;
+                        andnot_dense_buf(buf, dense_mask);
+                        removed &= removed - 1;
+                        continue;
+                    }
+                let start = offsets[internal_token] as usize;
+                let end = offsets[internal_token + 1] as usize;
+                stats.removed_token_entries += (end - start) as u64;
+                self.andnot_internal_token_buf_range(start, end, buf);
+                removed &= removed - 1;
+            }
         }
 
         stats
@@ -11153,6 +11182,10 @@ impl Constraint {
             // original token IDs. Use the grouped replay for dense words.
             if bits == u64::MAX && self.word_group_sparse_masks.get(word).is_some() {
                 self.or_full_internal_word_run_to_buf::<false>(word, word + 1, buf, &mut stats);
+            } else if bits.is_power_of_two() {
+                self.or_internal_token_to_buf_fast::<false>(
+                    word * 64 + bits.trailing_zeros() as usize, buf, &mut stats.normal_sparse_entries,
+                );
             } else {
                 let valid = u64::MAX >> (64 - (n_internal - word * 64).min(64));
                 self.or_internal_bits_to_buf_grouped::<false>(word, bits, valid, buf, &mut stats);
@@ -13717,15 +13750,61 @@ impl Constraint {
     }
 
     #[inline(always)]
-    fn internal_bits_buf_op_cost(&self, wi: usize, bits: u64, _buf_len: usize) -> usize {
-        self.grouped_word_projection.for_each_word(wi, bits, |_, _| {})
+    fn internal_bits_buf_op_cost(&self, wi: usize, mut bits: u64, buf_len: usize) -> usize {
+        let mut cost = 0usize;
+        while bits != 0 {
+            let bit = bits.trailing_zeros() as usize;
+            let internal_token = wi * 64 + bit;
+            cost += self.internal_token_buf_op_cost(internal_token, buf_len);
+            bits &= bits - 1;
+        }
+        cost
     }
 
     #[inline(always)]
     pub(crate) fn internal_bits_grouped_buf_op_cost(
-        &self, wi: usize, bits: u64, valid_mask: u64, buf_len: usize,
+        &self,
+        wi: usize,
+        mut bits: u64,
+        valid_mask: u64,
+        buf_len: usize,
     ) -> usize {
-        self.internal_bits_buf_op_cost(wi, bits & valid_mask, buf_len)
+        let mut cost = 0usize;
+        for byte_idx in 0..8 {
+            let shift = byte_idx * 8;
+            let byte_valid = (valid_mask >> shift) & 0xff;
+            let byte_bits = (bits >> shift) & 0xff;
+            if byte_valid == 0xff && byte_bits == 0xff {
+                let group_idx = wi * 8 + byte_idx;
+                if let Some(group_mask) = self.byte_group_sparse_masks.get(group_idx) {
+                    let dense_mask = self
+                        .byte_group_dense_masks
+                        .get(group_idx)
+                        .and_then(Option::as_deref);
+                    cost += group_buf_mask_cost(group_mask, dense_mask);
+                    bits &= !(0xffu64 << shift);
+                }
+            }
+        }
+
+        for quad_idx in 0..16 {
+            let shift = quad_idx * 4;
+            let quad_valid = (valid_mask >> shift) & 0x0f;
+            let quad_bits = (bits >> shift) & 0x0f;
+            if quad_valid == 0x0f && quad_bits == 0x0f {
+                let group_idx = wi * 16 + quad_idx;
+                if let Some(group_mask) = self.quad_group_sparse_masks.get(group_idx) {
+                    let dense_mask = self
+                        .quad_group_dense_masks
+                        .get(group_idx)
+                        .and_then(Option::as_deref);
+                    cost += group_buf_mask_cost(group_mask, dense_mask);
+                    bits &= !(0x0fu64 << shift);
+                }
+            }
+        }
+
+        cost + self.internal_bits_buf_op_cost(wi, bits, buf_len)
     }
 
     fn full_internal_word_run_buf_op_cost(
@@ -13893,22 +13972,182 @@ impl Constraint {
         cost
     }
 
-    fn or_internal_bits_to_buf_grouped<const PROFILE: bool>(
-        &self, wi: usize, bits: u64, valid_mask: u64, buf: &mut [u32], stats: &mut DenseToBufProfileStats,
+    #[inline(always)]
+    fn or_internal_token_to_buf_fast<const PROFILE: bool>(
+        &self,
+        internal_token: usize,
+        buf: &mut [u32],
+        stats_entries: &mut u64,
     ) {
-        let count = self.grouped_word_projection.for_each_word(wi, bits & valid_mask, |word, value| {
-            if let Some(slot) = buf.get_mut(word) { *slot |= value; }
-        });
-        if PROFILE { stats.group_or_sparse_entries += count as u64; }
+        if internal_token < self.heavy_token_dense_masks.len()
+            && let Some(ref dense_mask) = self.heavy_token_dense_masks[internal_token] {
+                if PROFILE {
+                    *stats_entries += dense_mask.len() as u64;
+                }
+                or_dense_buf(buf, dense_mask);
+                return;
+            }
+        let start = self.internal_token_buf_offsets[internal_token] as usize;
+        let end = self.internal_token_buf_offsets[internal_token + 1] as usize;
+        if PROFILE {
+            *stats_entries += end.saturating_sub(start) as u64;
+        }
+        self.or_internal_token_buf_range(start, end, buf);
+    }
+
+    #[inline(always)]
+    fn andnot_internal_token_from_buf_fast<const PROFILE: bool>(
+        &self,
+        internal_token: usize,
+        buf: &mut [u32],
+        stats_entries: &mut u64,
+    ) {
+        if internal_token < self.heavy_token_dense_masks.len()
+            && let Some(ref dense_mask) = self.heavy_token_dense_masks[internal_token] {
+                if PROFILE {
+                    *stats_entries += dense_mask.len() as u64;
+                }
+                andnot_dense_buf(buf, dense_mask);
+                return;
+            }
+        let start = self.internal_token_buf_offsets[internal_token] as usize;
+        let end = self.internal_token_buf_offsets[internal_token + 1] as usize;
+        if PROFILE {
+            *stats_entries += end.saturating_sub(start) as u64;
+        }
+        self.andnot_internal_token_buf_range(start, end, buf);
+    }
+
+    fn or_internal_bits_to_buf_grouped<const PROFILE: bool>(
+        &self,
+        wi: usize,
+        mut bits: u64,
+        valid_mask: u64,
+        buf: &mut [u32],
+        stats: &mut DenseToBufProfileStats,
+    ) {
+        for byte_idx in 0..8 {
+            let shift = byte_idx * 8;
+            let byte_valid = (valid_mask >> shift) & 0xff;
+            let byte_bits = (bits >> shift) & 0xff;
+            if byte_valid == 0xff && byte_bits == 0xff {
+                let group_idx = wi * 8 + byte_idx;
+                if let Some(group_mask) = self.byte_group_sparse_masks.get(group_idx) {
+                    let dense_mask = self
+                        .byte_group_dense_masks
+                        .get(group_idx)
+                        .and_then(Option::as_deref);
+                    let replay_cost = or_group_buf_mask(buf, group_mask, dense_mask);
+                    if PROFILE {
+                        stats.group_or_sparse_entries += replay_cost as u64;
+                    }
+                    bits &= !(0xffu64 << shift);
+                }
+            }
+        }
+
+        for quad_idx in 0..16 {
+            let shift = quad_idx * 4;
+            let quad_valid = (valid_mask >> shift) & 0x0f;
+            let quad_bits = (bits >> shift) & 0x0f;
+            if quad_valid == 0x0f && quad_bits == 0x0f {
+                let group_idx = wi * 16 + quad_idx;
+                if let Some(group_mask) = self.quad_group_sparse_masks.get(group_idx) {
+                    let dense_mask = self
+                        .quad_group_dense_masks
+                        .get(group_idx)
+                        .and_then(Option::as_deref);
+                    let replay_cost = or_group_buf_mask(buf, group_mask, dense_mask);
+                    if PROFILE {
+                        stats.group_or_sparse_entries += replay_cost as u64;
+                    }
+                    bits &= !(0x0fu64 << shift);
+                }
+            }
+        }
+
+        while bits != 0 {
+            if PROFILE {
+                stats.normal_token_iterations += 1;
+            }
+            let bit = bits.trailing_zeros() as usize;
+            let internal_token = wi * 64 + bit;
+            if internal_token < self.internal_token_buf_offsets.len().saturating_sub(1) {
+                self.or_internal_token_to_buf_fast::<PROFILE>(
+                    internal_token,
+                    buf,
+                    &mut stats.normal_sparse_entries,
+                );
+            }
+            bits &= bits - 1;
+        }
     }
 
     fn andnot_internal_bits_from_buf_grouped<const PROFILE: bool>(
-        &self, wi: usize, bits: u64, valid_mask: u64, buf: &mut [u32], stats: &mut DenseToBufProfileStats,
+        &self,
+        wi: usize,
+        mut bits: u64,
+        valid_mask: u64,
+        buf: &mut [u32],
+        stats: &mut DenseToBufProfileStats,
     ) {
-        let count = self.grouped_word_projection.for_each_word(wi, bits & valid_mask, |word, value| {
-            if let Some(slot) = buf.get_mut(word) { *slot &= !value; }
-        });
-        if PROFILE { stats.group_andnot_sparse_entries += count as u64; }
+        for byte_idx in 0..8 {
+            let shift = byte_idx * 8;
+            let byte_valid = (valid_mask >> shift) & 0xff;
+            let byte_bits = (bits >> shift) & 0xff;
+            if byte_valid == 0xff && byte_bits == 0xff {
+                let group_idx = wi * 8 + byte_idx;
+                if let Some(group_mask) = self.byte_group_sparse_masks.get(group_idx) {
+                    let dense_mask = self
+                        .byte_group_dense_masks
+                        .get(group_idx)
+                        .and_then(Option::as_deref);
+                    let replay_cost = andnot_group_buf_mask(buf, group_mask, dense_mask);
+                    if PROFILE {
+                        stats.complement_full_byte_groups += 1;
+                        stats.group_andnot_sparse_entries += replay_cost as u64;
+                    }
+                    bits &= !(0xffu64 << shift);
+                }
+            }
+        }
+
+        for quad_idx in 0..16 {
+            let shift = quad_idx * 4;
+            let quad_valid = (valid_mask >> shift) & 0x0f;
+            let quad_bits = (bits >> shift) & 0x0f;
+            if quad_valid == 0x0f && quad_bits == 0x0f {
+                let group_idx = wi * 16 + quad_idx;
+                if let Some(group_mask) = self.quad_group_sparse_masks.get(group_idx) {
+                    let dense_mask = self
+                        .quad_group_dense_masks
+                        .get(group_idx)
+                        .and_then(Option::as_deref);
+                    let replay_cost = andnot_group_buf_mask(buf, group_mask, dense_mask);
+                    if PROFILE {
+                        stats.complement_full_nibble_groups += 1;
+                        stats.group_andnot_sparse_entries += replay_cost as u64;
+                    }
+                    bits &= !(0x0fu64 << shift);
+                }
+            }
+        }
+
+        while bits != 0 {
+            if PROFILE {
+                stats.complement_token_iterations += 1;
+            }
+            let bit = bits.trailing_zeros() as usize;
+            let internal_token = wi * 64 + bit;
+            if internal_token < self.internal_token_buf_offsets.len().saturating_sub(1) {
+                self.andnot_internal_token_from_buf_fast::<PROFILE>(
+                    internal_token,
+                    buf,
+                    &mut stats.complement_sparse_entries,
+                );
+            }
+            bits &= bits - 1;
+        }
     }
 
     fn fill_internal_dense_complement_to_buf<const PROFILE: bool>(
