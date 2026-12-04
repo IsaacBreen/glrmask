@@ -1118,6 +1118,12 @@ pub(crate) fn initialize_runtime_config() {
     let _ = template_advance_enabled();
     let _ = validate_template_advance_enabled();
     let _ = commit_assertion_flags();
+    let _ = debug_commit_path_enabled();
+}
+
+fn debug_commit_path_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| crate::env::var_os("GLRMASK_DEBUG_COMMIT_PATH").is_some())
 }
 
 fn token_in_mask(mask: &[u32], token_id: u32) -> bool {
@@ -1210,6 +1216,37 @@ fn special_terminal_admissible(
     advance_single_special_terminal(constraint, tokenizer_state, gss, terminal_id).is_some()
 }
 
+/// Batch exact-event admission by reset coordinate and correlated exclusions.
+pub(super) fn admitted_special_terminals(
+    constraint: &Constraint,
+    state: &ParserStateMap,
+    candidates: &crate::ds::bitset::BitSet,
+) -> crate::ds::bitset::BitSet {
+    let mut admitted = crate::ds::bitset::BitSet::new(candidates.len());
+    for (&initial_state, initial_gss) in state.iter() {
+        if !runtime_tokenizer_is_reset_state(constraint, initial_state) { continue; }
+        for (stacks, accumulator) in initial_gss.partition_by_accumulator() {
+            let mut eligible = candidates.clone();
+            if let Some(blocked) = accumulator.get(&initial_state) {
+                for &terminal in blocked {
+                    if (terminal as usize) < eligible.len() { eligible.clear(terminal as usize); }
+                }
+            }
+            if eligible.is_empty() { continue; }
+            let gss = stacks.apply(|_| TerminalsDisallowed::new());
+            let selected = if let (Some(parser), Some(index)) = (
+                &constraint.template_parser, &constraint.token_mask_domain.special_top_admission,
+            ) {
+                index.admitted(parser, &gss, &eligible)
+            } else {
+                exact_admitted_terminals_for_candidates(constraint, &gss, &eligible)
+            };
+            admitted.union_with(&selected);
+        }
+    }
+    admitted
+}
+
 pub(super) fn advance_special_terminal_paths(
     constraint: &Constraint,
     state: &ParserStateMap,
@@ -1235,8 +1272,10 @@ pub(super) fn advance_special_token_paths(
     token_id: u32,
 ) -> Option<ParserGSS> {
     let mut merged = None::<ParserGSS>;
-    for special in constraint.special_token_terminals.iter().filter(|special| special.contains(token_id)) {
-        let Some(advanced) = advance_special_terminal_paths(constraint, state, special.terminal_id)
+    for (terminal, words) in &constraint.token_mask_domain.special {
+        let Ok(index) = words.binary_search_by_key(&(token_id as usize / 32), |&(word, _)| word) else { continue; };
+        if words[index].1 & (1u32 << (token_id % 32)) == 0 { continue; }
+        let Some(advanced) = advance_special_terminal_paths(constraint, state, *terminal)
             else { continue; };
         merged = Some(match merged.take() {
             Some(existing) => existing.merge(&advanced),
@@ -1616,14 +1655,8 @@ fn commit_token_impl_observed<O: CommitObserver>(
     finish_token_commit(state)
 }
 
-/// Exact one-token admission probe over an existing runtime state.
-///
-/// This is intentionally the ordinary authoritative commit implementation,
-/// not a second recognizer. Recursive boundary-B masking uses it to validate
-/// its small composition-owned candidate domain without translating the live
-/// leaf-scoped tokenizer/parser state back into the transitional outer lexer
-/// coordinate. `buffers` is reusable across probes; state-dependent caches are
-/// reset between candidates while their allocated capacity is retained.
+/// Independent test oracle: deliberately commits one token at a time.
+#[cfg(test)]
 pub(crate) fn token_admissible_from_state_exact(
     constraint: &Constraint,
     source: &ParserStateMap,
@@ -1664,6 +1697,7 @@ pub(crate) fn advance_bytes_from_state_exact(
 /// tokens with special-token semantics on `token_admissible_from_state_exact`,
 /// because those tokens additionally fork parser paths that are not represented
 /// by their byte spelling.
+#[cfg(test)]
 pub(crate) fn admissible_byte_token_candidates_from_state_exact(
     constraint: &Constraint,
     source: &ParserStateMap,
@@ -1921,9 +1955,8 @@ pub(crate) fn entry_can_continue(
     if end_state_may_advance_exact(constraint, gss, tokenizer_state) {
         return true;
     }
-    constraint.special_token_terminals.iter().any(|special| {
-        !constraint.is_late_grammar_placeholder_terminal(special.terminal_id)
-            && special_terminal_admissible(constraint, tokenizer_state, gss, special.terminal_id)
+    constraint.token_mask_domain.special.iter().any(|(terminal, _)| {
+        special_terminal_admissible(constraint, tokenizer_state, gss, *terminal)
     })
 }
 
@@ -7155,7 +7188,7 @@ fn try_commit_flat_frontier_in_place_observed<O: CommitObserver>(
     frontier.reclaim_retired_gss();
     macro_rules! flat_decline {
         ($reason:literal) => {{
-            if crate::env::var_os("GLRMASK_DEBUG_COMMIT_PATH").is_some() {
+            if debug_commit_path_enabled() {
                 eprintln!("[glrmask/debug][commit_path] flat_frontier_decline reason={}", $reason);
             }
             return None;
@@ -7540,7 +7573,7 @@ fn try_commit_direct_linear_in_place_observed<O: CommitObserver>(
     let result = (|| {
     if constraint.has_template_parser() { return None; }
 
-    let debug_path = crate::env::var_os("GLRMASK_DEBUG_COMMIT_PATH").is_some();
+    let debug_path = debug_commit_path_enabled();
     let (&start_tokenizer_state, gss) = state.iter().next()?;
     let acc = gss.single_path_acc()?;
     if !acc.is_empty()
@@ -7878,7 +7911,7 @@ fn commit_bytes_impl_inner_observed<O: CommitObserver>(
         return Ok(());
     }
 
-    let debug_path = crate::env::var_os("GLRMASK_DEBUG_COMMIT_PATH").is_some();
+    let debug_path = debug_commit_path_enabled();
     if debug_path {
         eprintln!(
             "[glrmask/debug][commit_input] entries={} keys_paths={:?}",
@@ -8621,8 +8654,8 @@ impl ConstraintState {
     }
 
     pub(crate) fn knows_token_id(&self, token_id: u32) -> bool {
-        token_bytes_for_id(&self.constraint, token_id).is_some()
-            || self.constraint.has_special_token_id(token_id)
+        self.constraint.token_mask_domain.known.get(token_id as usize / 32)
+            .is_some_and(|&word| word & (1u32 << (token_id % 32)) != 0)
     }
 
     /// Snapshot the exact runtime state only when a reusable mask is currently

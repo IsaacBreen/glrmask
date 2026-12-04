@@ -147,6 +147,7 @@ struct OrderedVocab {
 struct OrderedVocabTrieArtifacts {
     ordered_vocab: Arc<OrderedVocab>,
     trie: Arc<VocabPrefixTree>,
+    ordered_word_rows: Arc<OnceLock<crate::runtime::BoundaryOriginalWordRows>>,
     /// Fully materialized vocabulary-only dynamic-mask template. Constraint
     /// builds clone its immutable indexes into fresh runtime-local caches.
     runtime_dynamic_vocab: Arc<OnceLock<Arc<DynamicMaskVocab>>>,
@@ -171,6 +172,7 @@ impl OrderedVocabTrieArtifacts {
         Self {
             ordered_vocab,
             trie,
+            ordered_word_rows: Arc::new(OnceLock::new()),
             runtime_dynamic_vocab: Arc::new(OnceLock::new()),
             runtime_dynamic_vocab_llg: Arc::new(OnceLock::new()),
             llg_safe_slice_token_bytes: Arc::new(OnceLock::new()),
@@ -3778,7 +3780,7 @@ fn compute_constraint_possible_matches_with_artifacts(
 
     let (artifacts, ordered_vocab_cache_profile) = artifacts_and_profile;
     emit_ordered_vocab_cache_profile(ordered_vocab_cache_profile);
-    let runtime_dynamic_vocab = runtime_dynamic_vocab_artifacts(&artifacts);
+    let runtime_dynamic_vocab = lazy_runtime_dynamic_vocab_artifacts();
     let ordered_vocab = artifacts.ordered_vocab;
     let trie = artifacts.trie;
 
@@ -4142,9 +4144,7 @@ fn compute_constraint_possible_matches_for_vocab_impl(
     raw_byte_to_class: Option<&[u8; 256]>,
 ) -> ConstraintPossibleMatchesComputation {
     if config.defer_to_dynamic_mask {
-        let (full_artifacts, full_profile) = get_ordered_vocab_trie_artifacts_for_vocab(vocab);
-        emit_ordered_vocab_cache_profile(full_profile);
-        let runtime_dynamic_vocab = runtime_dynamic_vocab_artifacts(&full_artifacts);
+        let runtime_dynamic_vocab = lazy_runtime_dynamic_vocab_artifacts();
         return empty_possible_matches_computation(
             tokenizer,
             vocab.entries_map().len(),
@@ -4169,7 +4169,7 @@ fn compute_constraint_possible_matches_for_vocab_impl(
 
     if pm_vocab_equiv_enabled() && pm_vocab_equiv_supported(tokenizer) {
         let (full_artifacts, full_profile) = get_ordered_vocab_trie_artifacts_for_vocab(vocab);
-        let runtime_dynamic_vocab = runtime_dynamic_vocab_artifacts(&full_artifacts);
+        let runtime_dynamic_vocab = lazy_runtime_dynamic_vocab_artifacts();
         emit_ordered_vocab_cache_profile(full_profile);
         let vocab_equiv_started_at = Instant::now();
         let use_naive = crate::env::var("GLRMASK_PM_VOCAB_EQUIV_NAIVE")
@@ -4248,28 +4248,38 @@ pub(crate) fn compute_constraint_possible_matches_for_vocab_with_raw_byte_classe
 }
 
 pub(crate) fn prepare_vocab_for_possible_matches(vocab: &Vocab) {
-    // Cache the byte-sorted vocabulary and its prefix tree. The packed dynamic
-    // mask trie is substantially larger and is irrelevant to ordinary static
-    // constraints with complete possible-match tables, so leave that second
-    // representation lazy until a dynamic mask is actually requested.
+    // Cache the byte-sorted vocabulary and its prefix tree. Constraint
+    // finalization prepares the packed fallback trie before serving.
     let _ = get_ordered_vocab_trie_artifacts_for_vocab(vocab);
 }
 
 
 /// Read-only byte-ordered vocabulary data that compilation already prepared.
 /// A cold bounded-token query must not build or sort a whole new vocabulary.
+#[derive(Debug, Clone)]
 pub(crate) struct PreparedOrderedTokens { data:Arc<OrderedVocabTrieArtifacts> }
 impl PreparedOrderedTokens {
     pub(crate) fn len(&self)->usize {self.data.ordered_vocab.ordered_token_bytes.len()}
+    pub(crate) fn runtime_dynamic_vocab(&self) -> DynamicMaskVocab {
+        prepared_runtime_dynamic_vocab(&self.data).fresh_runtime_instance()
+    }
     pub(crate) fn bytes(&self,index:usize)->&[u8] {&self.data.ordered_vocab.ordered_token_bytes[index]}
-    pub(crate) fn originals(&self,index:usize)->&[u32] {&self.data.ordered_vocab.ordered_to_originals[index]}
+    pub(crate) fn words(&self,index:usize)->&[(usize,u32)] {
+        self.data.ordered_word_rows.get().expect("prepared byte-order word rows")
+            .words_for(index).expect("valid byte-order index")
+    }
     pub(crate) fn child_end(&self,start:usize,end:usize,offset:usize)->usize {
         let byte=self.bytes(start)[offset];
         start+self.data.ordered_vocab.ordered_token_bytes[start..end].partition_point(|b|b[offset]==byte)
     }
 }
-pub(crate) fn prepared_ordered_tokens(vocab:&Vocab)->Option<PreparedOrderedTokens> {
-    vocab.vocab_derived_cache_get::<OrderedVocabTrieArtifacts>().map(|data|PreparedOrderedTokens {data})
+/// Construct or share the immutable ordered prefix index during compile/load.
+pub(crate) fn prepare_ordered_tokens(vocab:&Vocab)->PreparedOrderedTokens {
+    let data = vocab.vocab_derived_cache_get::<OrderedVocabTrieArtifacts>()
+        .unwrap_or_else(|| Arc::new(get_ordered_vocab_trie_artifacts_for_vocab(vocab).0));
+    data.ordered_word_rows.get_or_init(||
+        crate::runtime::BoundaryOriginalWordRows::new(&data.ordered_vocab.ordered_to_originals));
+    PreparedOrderedTokens { data }
 }
 
 #[cfg(test)]

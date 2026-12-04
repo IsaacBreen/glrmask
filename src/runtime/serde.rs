@@ -3543,6 +3543,7 @@ fn restore_boundary_terminal_trie_v22(
             .collect(),
         root_by_tsid: boundary.root_by_tsid,
         tokenizer_state_to_tsid: boundary.tokenizer_state_to_tsid,
+        original_word_rows: crate::runtime::artifact::BoundaryOriginalWordRows::new(&boundary.internal_token_to_originals),
         internal_token_to_originals: boundary.internal_token_to_originals,
         symbolic_nwa: boundary.symbolic_nwa,
     })
@@ -3659,7 +3660,10 @@ fn restore_segmented_runtime_v22(
     overlay.segmented_static_baseline = has_static_baseline;
     overlay.segmented_component_union_root_dispatch =
         runtime.segmented_component_union_root_dispatch;
-    overlay.segmented_boundary_parser = runtime.boundary_parser.map(Arc::new);
+    overlay.segmented_boundary_parser = runtime.boundary_parser.map(|mut boundary| {
+        boundary.original_word_rows = crate::runtime::artifact::BoundaryOriginalWordRows::new(&boundary.internal_token_to_originals);
+        Arc::new(boundary)
+    });
     overlay.segmented_boundary_terminal_trie = runtime
         .boundary_terminal_trie
         .map(|boundary| restore_boundary_terminal_trie_v22(boundary, global_terminal_count))
@@ -3751,6 +3755,7 @@ fn restore_boundary_parser_v23(
         recursive_parser_dwa: None,
         uses_composed_tsid_coordinate: boundary.uses_composed_tsid_coordinate,
         tokenizer_state_to_tsid: boundary.tokenizer_state_to_tsid,
+        original_word_rows: crate::runtime::artifact::BoundaryOriginalWordRows::new(&boundary.internal_token_to_originals),
         internal_token_to_originals: boundary.internal_token_to_originals,
     })
 }
@@ -3859,6 +3864,7 @@ fn restore_recursive_boundary_parser_v27(
         recursive_parser_dwa: Some(boundary.parser_dwa),
         uses_composed_tsid_coordinate: boundary.uses_composed_tsid_coordinate,
         tokenizer_state_to_tsid: boundary.tokenizer_state_to_tsid,
+        original_word_rows: crate::runtime::artifact::BoundaryOriginalWordRows::new(&boundary.internal_token_to_originals),
         internal_token_to_originals: boundary.internal_token_to_originals,
     })
 }
@@ -6954,6 +6960,7 @@ impl Constraint {
             }
             constraint.token_bytes = vocab.entries_arc();
         }
+        constraint.rebuild_token_mask_domain();
         Ok(DecodedNativeArtifactLoad {
             constraint,
             runtime,
@@ -7213,9 +7220,8 @@ impl Constraint {
             constraint.empty_byte_token_ids = empty_byte_token_ids.into();
         }
         let rebuild_started = profile.then(glrmask_invariant::Instant::now);
-        let skip_runtime_rebuild_for_profile = deferred
-            || crate::env::var_os("GLRMASK_SKIP_RUNTIME_REBUILD_FOR_PROFILE").is_some();
-        if !skip_runtime_rebuild_for_profile {
+        if !deferred {
+            constraint.validate_local_mask_plan().map_err(crate::Error::Serialization)?;
             // Current late-bind artifacts are written with linker-only
             // placeholder token IDs removed from the public token coordinate.
             // Repair older/current-process artifacts that were saved before
@@ -7281,6 +7287,7 @@ impl Constraint {
                 eprintln!("[glrmask/profile][component_completion_load] certified=true ms={:.3}",started.elapsed().as_secs_f64()*1000.0);
             }
         }
+        if !deferred { constraint.prepare_boundary_mask_vocabularies().map_err(crate::Error::Serialization)?; }
         Ok(*constraint)
     }
 }
@@ -7358,8 +7365,8 @@ mod tests {
         // preserving the source-specific proof restore order.
         let mut reference = original.inner.clone();
         reference.dynamic_mask_vocab = Default::default();
-        reference.lazy_dynamic_mask_vocab = Default::default();
-        assert!(reference.lazy_dynamic_mask_vocab.get().is_none());
+        reference.prepared_dynamic_execution_vocab = Default::default();
+        assert!(reference.prepared_dynamic_execution_vocab.get().is_none());
         crate::dynamic_constraint::TemplateDynamicProofs::from_constraint(&original.inner)
             .restore(&mut reference).unwrap();
         reference.rebuild_dynamic_runtime_caches();

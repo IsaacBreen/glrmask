@@ -2764,6 +2764,16 @@ enum PushMode {
 
 static PUSH_MODE: OnceLock<PushMode> = OnceLock::new();
 
+fn partial_segment_pop_enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("GLRMASK_DISABLE_PARTIAL_SEGMENT_POP").is_none())
+}
+
+/// Reads the GSS environment flags now rather than on first use.
+pub(crate) fn initialize_runtime_flags() {
+    let _ = (push_mode(), partial_segment_pop_enabled());
+}
+
 fn push_mode() -> PushMode {
     *PUSH_MODE.get_or_init(|| {
         match std::env::var("PUSH_MODE").as_deref() {
@@ -4719,10 +4729,7 @@ impl<T: Clone + Eq + Hash, A: Merge + Clone + Eq + Hash> LeveledGSS<T, A> {
                     remaining -= values.len() as isize - 1;
                     Some(current.segment_next().clone())
                 } else {
-                    static ENABLED: OnceLock<bool> = OnceLock::new();
-                    if !*ENABLED.get_or_init(|| {
-                        std::env::var_os("GLRMASK_DISABLE_PARTIAL_SEGMENT_POP").is_none()
-                    }) {
+                    if !partial_segment_pop_enabled() {
                         return None;
                     }
                     // This is the same suffix removal as the generic segment

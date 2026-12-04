@@ -813,6 +813,7 @@ impl DynamicConstraint {
                     Some(prepared.runtime),
                 );
                 inner.special_token_terminals = special_token_terminals;
+                inner.rebuild_token_mask_domain();
                 inner.direct_regular_automaton = direct_regular_automaton;
                 Ok(Self { inner, alternatives: Vec::new(), composition_grammars: vec![None],
                     external_vocab_artifact_cache: None })
@@ -874,6 +875,7 @@ impl DynamicConstraint {
         result.inner.internal_tsid_to_states = id_map.tokenizer_states.internal_to_originals;
         result.inner.original_token_to_internal = id_map.vocab_tokens.original_to_internal;
         result.inner.internal_token_to_tokens = id_map.vocab_tokens.internal_to_originals;
+        result.inner.rebuild_token_mask_domain();
         Ok(result)
     }
 
@@ -993,18 +995,18 @@ impl DynamicConstraint {
         
         Constraint::from_data(crate::runtime::ConstraintData {
             cached_mask_bit_len: std::sync::OnceLock::new(),
+            token_mask_domain: Default::default(),
             end_tokens: std::sync::Arc::from([]),
+            end_token_words: std::sync::Arc::from([]),
             marker_queries: None,
             runtime_backend: crate::runtime::ConstraintRuntimeBackend::Dynamic,
             static_dynamic_overlay: None,
             boundary_trigger: crate::runtime::BoundaryTrigger::None,
             boundary_candidate_summary: std::sync::OnceLock::new(),
             late_grammar_slots: Vec::new(),
-            late_bind_vocab: std::sync::OnceLock::new(),
+            late_bind_vocab: source_vocab.map(|v| std::sync::OnceLock::from(v.clone())).unwrap_or_default(),
             pending_vocab_fingerprint: None,
             pending_special_token_ids: None,
-            scoped_ignore_only_tokens: Vec::new(),
-            scoped_ignore_prefix_fusions: Vec::new(),
             parser_dwa: DWA::new(payload.tokenizer.num_states(), max_token_id),
             packed_parser_dwa: None,
             parser_start_final_override: None,
@@ -1024,7 +1026,7 @@ impl DynamicConstraint {
             ignore_terminal: payload.ignore_terminal,
             special_token_terminals,
             dynamic_mask_vocab,
-            lazy_dynamic_mask_vocab: std::sync::OnceLock::new(),
+            prepared_dynamic_execution_vocab: std::sync::OnceLock::new(),
             empty_byte_token_ids,
             possible_matches: BTreeMap::new(),
             possible_matches_complete: false,
@@ -1080,7 +1082,6 @@ impl DynamicConstraint {
             weight_token_sparse_buf_masks: Default::default(),
             direct_sparse_weight_token_sets: Default::default(),
             seed_terminal_dense: Default::default(),
-            seed_terminal_dense_fallback: Default::default(),
             seed_universe_dense: Arc::from(Vec::<u64>::new().into_boxed_slice()),
             dwa_fast_transitions: Default::default(),
             parser_runtime_caches_prebuilt: false,
@@ -1098,6 +1099,7 @@ impl DynamicConstraint {
             internal_token_buf_op_costs: Vec::new(),
             word_group_buf_op_costs: Vec::new(),
             final_mask_mapping: Default::default(),
+            grouped_word_projection: Default::default(),
             parser_state_domain_labels: Vec::new(),
             ignore_expr: payload.ignore_expr,
             serialized_artifact_cache: None,
@@ -1265,6 +1267,7 @@ impl DynamicConstraint {
                     terminal_id,
                 });
             }
+            constraint.rebuild_token_mask_domain();
         }
         Ok(())
     }
@@ -1289,11 +1292,8 @@ impl DynamicConstraint {
             )));
         }
 
-        let special_by_terminal = constraint
-            .special_token_terminals
-            .iter()
-            .map(|special| (special.terminal_id, (special.token_id, special.token_id_end)))
-            .collect::<BTreeMap<_, _>>();
+        let mut special_by_terminal = BTreeMap::<u32, Vec<(u32,u32)>>::new();
+        for special in &constraint.special_token_terminals { special_by_terminal.entry(special.terminal_id).or_default().push((special.token_id,special.token_id_end)); }
         let markers_by_terminal = constraint.marker_queries.as_deref().map(|queries|
             queries.terminals.iter().map(|marker| (marker.terminal_id, marker.marker_id)).collect::<BTreeMap<_, _>>()
         ).unwrap_or_default();
@@ -1306,12 +1306,12 @@ impl DynamicConstraint {
                 if let Some(&marker_id) = markers_by_terminal.get(&id) {
                     return Terminal::MarkerProbe { id, marker_id };
                 }
-                special_by_terminal.get(&id).copied().map_or(
-                    Terminal::Expr { id, expr },
-                    |(start, end)| if start == end {
-                        Terminal::SpecialToken { id, token_id: start }
-                    } else { Terminal::SpecialTokenRange { id, start, end } },
-                )
+                match special_by_terminal.get(&id).map(Vec::as_slice) {
+                    Some(&[(start,end)]) if start == end => Terminal::SpecialToken { id, token_id:start },
+                    Some(&[(start,end)]) => Terminal::SpecialTokenRange { id,start,end },
+                    Some(ranges) => Terminal::SpecialTokenSet { id,ranges:ranges.to_vec() },
+                    None => Terminal::Expr { id,expr },
+                }
             })
             .collect::<Vec<_>>();
         let terminal_names = constraint
@@ -2793,6 +2793,7 @@ impl DynamicConstraint {
                 .map_err(crate::Error::Serialization)?;
             let mut constraint = Self::from_payload_v2(alternative.v2);
             constraint.inner.late_grammar_slots = alternative.late_grammar_slots;
+            constraint.inner.rebuild_token_mask_domain();
             alternatives.push(constraint);
         }
         if alternatives.is_empty() {
@@ -3028,6 +3029,7 @@ impl DynamicConstraint {
             .map(|alternative| {
                 let mut constraint = Self::from_payload_v2(alternative.constraint);
                 constraint.inner.late_grammar_slots = alternative.late_grammar_slots;
+                constraint.inner.rebuild_token_mask_domain();
                 constraint
             })
             .collect::<Vec<_>>();
@@ -5187,7 +5189,7 @@ mod tests {
             .expect("build finalization must prepare the finite exact product");
         let start_mask = constraint.start().mask();
         assert!(
-            constraint.inner.lazy_dynamic_mask_vocab.get().is_none(),
+            constraint.inner.prepared_dynamic_execution_vocab.get().is_none(),
             "first mask must not hide projection construction in a lazy runtime cache",
         );
         assert!(

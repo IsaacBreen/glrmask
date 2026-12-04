@@ -42,11 +42,11 @@ pub struct MaskStrategy(MaskPreference);
 enum MaskPreference { Auto, FastCompile, FastMasks }
 
 impl MaskStrategy {
-    /// The default; currently `FAST_MASKS`.
+    /// The default; prefers static masking and may choose dynamic masking during compilation.
     pub const AUTO: Self = Self(MaskPreference::Auto);
-    /// Faster compilation, slower masks.
+    /// Dynamic masking for new work; compilation never retries as static.
     pub const FAST_COMPILE: Self = Self(MaskPreference::FastCompile);
-    /// Faster masks, slower compilation.
+    /// Static masking; returns an error if static compilation cannot succeed.
     pub const FAST_MASKS: Self = Self(MaskPreference::FastMasks);
 }
 
@@ -2049,7 +2049,8 @@ impl<'a> ConstraintSpec<'a> {
         } else {
             SegmentedBoundaryBackend::StaticParserDwa
         };
-        compose_boxed_parent(parent, &children, self.vocab, boundary_backend)
+        compose_named_children_selected(*parent, &children, self.vocab, boundary_backend,
+            self.automatic_boundary_selection).map(Box::new)
     }
 
     /// Compile this specification into a [`DynamicConstraint`].
@@ -2447,7 +2448,7 @@ fn prepare_compiled_children(
             )?;
             // Root termination is policy, not an embedded grammar terminal.
             // The native artifact cache already contains body-only bytes.
-            constraint.end_tokens = Arc::from([]);
+            constraint.clear_end_tokens();
             // `compose_named_children` always uses the segmented linker. Decode
             // composition-only metadata on this first owned child copy so the
             // linker does not clone the whole compiled child a second time
@@ -2527,18 +2528,23 @@ fn compose_boxed_dynamic_parents(
     Ok(Box::new(DynamicConstraint::from_constraints(alternatives)))
 }
 
-// Unbox only after the independent compiler jobs have completed. Keeping this
-// in a separate frame prevents the by-value linker slots from occupying every
-// suspended source-compiler frame in unoptimized builds.
-#[inline(never)]
-#[allow(clippy::boxed_local)] // Keep the large parent boxed until this separate frame.
-fn compose_boxed_parent(
-    parent: Box<RuntimeConstraint>,
+fn compose_named_children_selected(
+    parent: RuntimeConstraint,
     children: &[(String, Arc<RuntimeConstraint>)],
     vocab: &Vocab,
     boundary_backend: SegmentedBoundaryBackend,
-) -> Result<Box<RuntimeConstraint>> {
-    compose_named_children(*parent, children, vocab, boundary_backend).map(Box::new)
+    auto: bool,
+) -> Result<RuntimeConstraint> {
+    if auto && parent.has_template_parser()
+        && matches!(boundary_backend, SegmentedBoundaryBackend::StaticParserDwa) {
+        match compose_named_children(parent.clone(), children, vocab, boundary_backend) {
+            Err(error) if crate::compiler::template_boundary::is_template_budget_decline(&error) =>
+                compose_named_children(parent, children, vocab, SegmentedBoundaryBackend::Dynamic),
+            result => result,
+        }
+    } else {
+        compose_named_children(parent, children, vocab, boundary_backend)
+    }
 }
 
 fn compose_named_children(
@@ -2548,23 +2554,18 @@ fn compose_named_children(
     boundary_backend: SegmentedBoundaryBackend,
 ) -> Result<RuntimeConstraint> {
     if parent.has_template_parser() {
-        let mut linked = crate::runtime::parser_backend::link::compose(parent, children, vocab)?;
-        if matches!(boundary_backend, SegmentedBoundaryBackend::StaticParserDwa) {
-            match crate::compiler::template_boundary::install(&mut linked, vocab) {
-                Ok(()) => {}
-                // The backend was selected heuristically. When the exact static
-                // constructor declines a shard for a resource budget, the
-                // segmented dynamic boundary that `compose` already installed
-                // is the exact fallback; it supports the same nested shape.
-                Err(error) if crate::compiler::template_boundary::is_template_budget_decline(&error) => {
-                    if crate::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some() {
-                        eprintln!("[glrmask/profile][static_template_boundary] fallback=dynamic reason=budget_decline");
-                    }
-                }
-                Err(error) => return Err(error),
+        return match boundary_backend {
+            SegmentedBoundaryBackend::StaticParserDwa => {
+                let mut linked = crate::runtime::parser_backend::link::compose_owned_for_static(
+                    parent, children.to_vec(), vocab,
+                )?;
+                crate::compiler::template_boundary::install(&mut linked, vocab)?;
+                Ok(linked)
             }
-        }
-        return Ok(linked);
+            SegmentedBoundaryBackend::Dynamic => {
+                crate::runtime::parser_backend::link::compose(parent, children, vocab)
+            }
+        };
     }
     let bound_names = children
         .iter()
@@ -2858,6 +2859,7 @@ fn ensure_runnable_constraint(constraint: &RuntimeConstraint) -> Result<()> {
             slot.name,
         )));
     }
+    constraint.prepare_boundary_mask_vocabularies().map_err(Error::Compilation)?;
     Ok(())
 }
 
@@ -2931,9 +2933,8 @@ fn boundary_for_optimization(
 ) -> Result<SegmentedBoundaryBackend> {
     match optimization {
         Engine::TokenTrie | Engine::MergedTokenTrie => Ok(SegmentedBoundaryBackend::Dynamic),
-        Engine::Auto | Engine::ParserDwa => {
-            select_supported_boundary(parent, children)
-        }
+        Engine::Auto => select_supported_boundary(parent, children),
+        Engine::ParserDwa => Ok(SegmentedBoundaryBackend::StaticParserDwa),
     }
 }
 
@@ -3141,7 +3142,7 @@ impl PreparedGrammar {
                     }
                 };
                 // Standalone termination is root policy, never an embedded body.
-                child.end_tokens = Arc::from([]);
+                child.clear_end_tokens();
                 Ok(((*name).clone(), child))
             })
             .collect::<Result<Vec<_>>>()?;
@@ -3162,11 +3163,9 @@ impl PreparedGrammar {
             &vocab,
             backend,
         )?;
-        compose_named_children(
-            self.inner.as_ref().clone(),
-            &prepared,
-            &vocab,
-            backend,
+        compose_named_children_selected(
+            self.inner.as_ref().clone(), &prepared, &vocab, backend,
+            optimization == Engine::Auto,
         )
     }
 
@@ -3208,7 +3207,7 @@ impl PreparedGrammar {
                 ModuleBinding::Constraint(constraint) => constraint.as_ref().clone(),
                 ModuleBinding::TokenSet(ids) => ids.compiled(&vocab)?.as_ref().clone(),
             };
-            child.end_tokens = Arc::from([]);
+            child.clear_end_tokens();
             if child.has_template_parser() {
                 prepare_immutable_template_component_boundary_summary(
                     &mut child,
@@ -3223,11 +3222,13 @@ impl PreparedGrammar {
         }).collect::<Result<Vec<_>>>()?;
         if children.is_empty(){return Ok(parent);}
         crate::error::catch_internal_invariant(|| {
-            let mut linked = crate::runtime::parser_backend::link::compose_owned(parent, children, &vocab)?;
             if optimization == Engine::ParserDwa {
+                let mut linked = crate::runtime::parser_backend::link::compose_owned_for_static(parent, children, &vocab)?;
                 crate::compiler::template_boundary::install(&mut linked, &vocab)?;
+                Ok(linked)
+            } else {
+                crate::runtime::parser_backend::link::compose_owned(parent, children, &vocab)
             }
-            Ok(linked)
         })?
     }
 
@@ -3546,7 +3547,7 @@ mod tests {
             let mut p = parent.inner.as_ref().clone();
             prepare_immutable_template_component_boundary_summary(&mut p, &vocab);
             p.install_template_parser().unwrap();
-            let mut c = child.clone(); c.end_tokens = Arc::from([]);
+            let mut c = child.clone(); c.clear_end_tokens();
             prepare_immutable_template_component_boundary_summary(&mut c, &vocab);
             c.install_template_parser().unwrap();
             (p, Arc::new(c))

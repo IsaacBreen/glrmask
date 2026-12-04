@@ -38,7 +38,7 @@ A `TokenSet` matches one of its token IDs, including special tokens with no byte
 
 ## Mask strategies
 
-`FAST_MASKS` favors fast mask computation; `FAST_COMPILE` favors fast compilation. `AUTO`, the default, currently prefers `FAST_MASKS`. Pass the preference when compiling or precompiling.
+`FAST_MASKS` selects static masking for new work and composition boundaries; `FAST_COMPILE` selects dynamic masking for new work and composition boundaries. Previously compiled components retain their own masking engine. An explicit strategy does not retry compilation with the other engine. `AUTO`, the default, can select either engine during compilation. Pass the strategy when compiling or precompiling.
 
 ## Grammar formats
 

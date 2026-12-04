@@ -1301,6 +1301,8 @@ pub mod __private {
         }
 
         fn fill_mask_dynamic_vec(&self) -> Vec<u32> {
+            // Explicit diagnostic oracle, not the selected serving strategy.
+            self.constraint.prepare_dynamic_mask_vocabulary();
             let mut buf = vec![0u32; self.constraint.mask_bit_len().div_ceil(32)];
             ConstraintState::fill_mask_dynamic(self, &mut buf);
             buf

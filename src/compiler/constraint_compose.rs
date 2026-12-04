@@ -2506,6 +2506,7 @@ fn publish_static_boundary_shard_work(
             recursive_parser_dwa: Some(parser_dwa),
             uses_composed_tsid_coordinate: true,
             tokenizer_state_to_tsid: Vec::new(),
+            original_word_rows: crate::runtime::BoundaryOriginalWordRows::new(&id_map.vocab_tokens.internal_to_originals),
             internal_token_to_originals: id_map.vocab_tokens.internal_to_originals,
         }),
     })
@@ -2732,6 +2733,7 @@ fn finish_walk_shard_publication(
                 recursive_parser_dwa: Some(parser_dwa),
                 uses_composed_tsid_coordinate: false,
                 tokenizer_state_to_tsid,
+                original_word_rows: crate::runtime::BoundaryOriginalWordRows::new(&id_map.vocab_tokens.internal_to_originals),
                 internal_token_to_originals: id_map.vocab_tokens.internal_to_originals.clone(),
             }),
         },
@@ -8491,9 +8493,10 @@ fn add_boundary_special_token_paths(
     let source_tsid = state_map.original_to_internal.get(raw_source_state as usize)
         .copied().filter(|&id| id != u32::MAX)
         .ok_or_else(|| format!("boundary special-token source state {raw_source_state} has no tokenizer-state coordinate"))?;
+    let (vocab_tokens, by_terminal) = crate::compiler::pipeline::special_token_partition(special_token_terminals);
     let exact_map = InternalIdMap {
         tokenizer_states: state_map.clone(),
-        vocab_tokens: crate::compiler::pipeline::special_token_id_map(special_token_terminals),
+        vocab_tokens,
         deferred_vocab_singleton_original_ids: None,
     };
     let mut exact = crate::automata::weighted_u32::nwa::NWA::new(
@@ -8506,11 +8509,9 @@ fn add_boundary_special_token_paths(
     for &control in control_terminals {
         exact.add_transition(exact_final, control as i32, exact_final, Weight::all());
     }
-    for special in special_token_terminals {
-        let first = exact_map.vocab_tokens.original_to_internal[special.token_id as usize];
-        let last = exact_map.vocab_tokens.original_to_internal[special.token_id_end as usize];
-        exact.add_transition(exact_start, special.terminal_id as i32, exact_final,
-            Weight::from_per_tsid_token_sets([(source_tsid, RangeSetBlaze::from_iter(std::iter::once(first..=last)))]));
+    for (terminal,tokens) in by_terminal {
+        exact.add_transition(exact_start, terminal as i32, exact_final,
+            Weight::from_per_tsid_token_sets([(source_tsid,tokens)]));
     }
     let paired = MappedArtifact::from((artifact,
         MappedArtifact::new(TerminalAutomaton::EpsilonNwa(exact), exact_map)));
@@ -19099,7 +19100,9 @@ fn build_composed_constraint_unfinalized(
     let token_bytes_ms = phase_started_at.elapsed().as_secs_f64() * 1000.0;
     let constraint = Constraint::from_data(crate::runtime::ConstraintData {
         cached_mask_bit_len: std::sync::OnceLock::new(),
+            token_mask_domain: Default::default(),
             end_tokens: std::sync::Arc::from([]),
+            end_token_words: std::sync::Arc::from([]),
             marker_queries: None,
         runtime_backend: ConstraintRuntimeBackend::Static,
         static_dynamic_overlay: None,
@@ -19109,8 +19112,6 @@ fn build_composed_constraint_unfinalized(
         late_bind_vocab: OnceLock::from(vocab.clone()),
         pending_vocab_fingerprint: None,
         pending_special_token_ids: None,
-        scoped_ignore_only_tokens: Vec::new(),
-        scoped_ignore_prefix_fusions: Vec::new(),
         parser_dwa,
         packed_parser_dwa: None,
         parser_start_final_override: None,
@@ -19135,7 +19136,7 @@ fn build_composed_constraint_unfinalized(
         ignore_terminal,
         special_token_terminals,
         dynamic_mask_vocab,
-        lazy_dynamic_mask_vocab: OnceLock::new(),
+        prepared_dynamic_execution_vocab: OnceLock::new(),
         empty_byte_token_ids: crate::compiler::compile::vocab_empty_byte_token_ids(vocab),
         // Constraint composition is not allowed to rely on the legacy dynamic
         // possible-matches fallback. This is the exact transported and
@@ -19195,7 +19196,6 @@ fn build_composed_constraint_unfinalized(
         weight_token_sparse_buf_masks: FxHashMap::default(),
         direct_sparse_weight_token_sets: FxHashSet::default(),
         seed_terminal_dense: FxHashMap::default(),
-        seed_terminal_dense_fallback: Default::default(),
         seed_universe_dense: Arc::<[u64]>::from(Vec::<u64>::new().into_boxed_slice()),
         dwa_fast_transitions: Default::default(),
         parser_runtime_caches_prebuilt: false,
@@ -19213,6 +19213,7 @@ fn build_composed_constraint_unfinalized(
         internal_token_buf_op_costs: Vec::new(),
         word_group_buf_op_costs: Vec::new(),
         final_mask_mapping: crate::runtime::mask_mapping::FinalMaskMapping::default(),
+        grouped_word_projection: Default::default(),
         parser_state_domain_labels,
         ignore_expr,
         serialized_artifact_cache: None,
@@ -19763,6 +19764,7 @@ fn compose_dynamic_recursive_shared_fast(
             started_at.elapsed().as_secs_f64() * 1000.0,
         );
     }
+    result.constraint.prepare_boundary_mask_vocabularies()?;
     Ok(result)
 }
 
@@ -20301,7 +20303,6 @@ pub(crate) fn compose_constraints(
         );
         result.constraint.static_dynamic_overlay = static_dynamic_overlay;
         result.constraint.composition_grammar_summary = composed_grammar_summary.clone();
-        result.constraint.rebuild_scoped_ignore_runtime_tokens();
         let finalize_ms = finalize_started_at.elapsed().as_secs_f64() * 1000.0;
         if compose_profile_enabled() {
             eprintln!(
@@ -20743,8 +20744,13 @@ fn compose_constraints_owned_parent_impl(
         }
         let source_state_counts = std::iter::once(parent.parser_symbol_count())
             .chain(children.iter().map(|input| input.constraint.parser_symbol_count())).collect::<Vec<_>>();
-        let mut constraint = crate::runtime::parser_backend::link::compose(parent, &named_children, vocab)
-            .map_err(|error| error.to_string())?;
+        parent.rebuild_token_mask_domain();
+        let mut constraint = if explicit_segmented_boundary == Some(SegmentedBoundaryBackend::Dynamic)
+            || static_boundary_components.is_some() {
+            crate::runtime::parser_backend::link::compose(parent, &named_children, vocab)
+        } else {
+            crate::runtime::parser_backend::link::compose_owned_for_static(parent, named_children, vocab)
+        }.map_err(|error| error.to_string())?;
         let dynamic_boundaries = static_boundary_components.map(|_| constraint.static_dynamic_overlay.as_ref()
             .unwrap().segmented_parser_components.iter().map(|component| component.boundary.clone()).collect::<Vec<_>>());
         if explicit_segmented_boundary != Some(SegmentedBoundaryBackend::Dynamic) {
@@ -20758,6 +20764,10 @@ fn compose_constraints_owned_parent_impl(
             overlay.segmented_boundary_shards = overlay.segmented_parser_components.iter()
                 .filter_map(|component| component.boundary.clone()).collect();
             constraint.serialized_artifact_cache = None;
+            // This is a deliberately mixed boundary plan selected by the
+            // compiler. Publish dynamic data only after its final shards are
+            // installed, not during ordinary static compilation.
+            constraint.prepare_boundary_mask_vocabularies()?;
         }
         let (terminal_offsets, tokenizer_state_offsets) = constraint.static_dynamic_overlay.as_ref()
             .map(|overlay| (overlay.terminal_offsets.clone(), overlay.tokenizer_state_offsets.clone()))
@@ -22477,6 +22487,7 @@ fn compose_constraints_owned_parent_legacy_impl(
                             recursive_parser_dwa: None,
                             uses_composed_tsid_coordinate: false,
                             tokenizer_state_to_tsid,
+                            original_word_rows: crate::runtime::BoundaryOriginalWordRows::new(&internal_token_to_originals),
                             internal_token_to_originals,
                         });
                     overlay.segmented_boundary_parser = Some(Arc::clone(&boundary));
@@ -22552,6 +22563,7 @@ fn compose_constraints_owned_parent_legacy_impl(
                             recursive_parser_dwa: None,
                             uses_composed_tsid_coordinate: false,
                             tokenizer_state_to_tsid,
+                            original_word_rows: crate::runtime::BoundaryOriginalWordRows::new(&internal_token_to_originals),
                             internal_token_to_originals,
                         });
                     overlay.segmented_boundary_parser = Some(Arc::clone(&boundary));
@@ -22592,6 +22604,7 @@ fn compose_constraints_owned_parent_legacy_impl(
                             nodes: trie.nodes,
                             root_by_tsid: trie.root_by_tsid,
                             tokenizer_state_to_tsid,
+                            original_word_rows: crate::runtime::BoundaryOriginalWordRows::new(&internal_token_to_originals),
                             internal_token_to_originals,
                             symbolic_nwa: trie.symbolic_nwa,
                         });
@@ -23114,6 +23127,7 @@ fn compose_constraints_owned_parent_legacy_impl(
             recursive_parser_dwa: None,
             uses_composed_tsid_coordinate: false,
             tokenizer_state_to_tsid,
+            original_word_rows: crate::runtime::BoundaryOriginalWordRows::new(&internal_token_to_originals),
             internal_token_to_originals,
         });
         overlay.segmented_boundary_parser = Some(Arc::clone(&boundary));
@@ -23404,6 +23418,7 @@ fn compose_constraints_owned_parent_legacy_impl(
             total_started_at.elapsed().as_secs_f64() * 1000.0,
         );
     }
+    result.constraint.prepare_boundary_mask_vocabularies()?;
     Ok(result)
 }
 

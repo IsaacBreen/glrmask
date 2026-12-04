@@ -44,30 +44,48 @@ impl Constraint {
 
 	#[inline]
 	pub(crate) fn internal_token_count(&self) -> usize {
+		self.resident_internal_token_count()
+			.or(self.token_mask_domain.mapped_internal_count)
+			.unwrap_or_else(|| self.token_mask_domain.max_id.map_or(0, |id| id as usize + 1))
+	}
+
+	/// Already published quotient dimensions are constant-time, even when the
+	/// corresponding original-ID map remains packed.
+	fn resident_internal_token_count(&self) -> Option<usize> {
 		if !self.internal_token_to_tokens.is_empty() {
-			return self.internal_token_to_tokens.len();
+			return Some(self.internal_token_to_tokens.len());
 		}
 		if let Some(groups) = self.deferred_internal_token_to_tokens.get() {
-			return groups.len();
+			return Some(groups.len());
 		}
 		if self.internal_token_buf_offsets.len() > 1
 			&& self.internal_token_buf_offsets.last().copied().map(|end| end as usize)
 				== Some(self.internal_token_buf_flat_len())
 		{
-			return self.internal_token_buf_offsets.len() - 1;
+			return Some(self.internal_token_buf_offsets.len() - 1);
 		}
 		if !self.internal_token_buf_masks.is_empty() {
-			return self.internal_token_buf_masks.len();
+			return Some(self.internal_token_buf_masks.len());
 		}
-		self.original_token_map()
-			.iter()
-			.copied()
-			.filter(|&internal| internal != u32::MAX)
-			.max()
-			.map_or_else(
-				|| self.max_original_token_id().map_or(0, |id| id as usize + 1),
-				|internal| internal as usize + 1,
-			)
+		None
+	}
+
+	/// Construction/load only. A legacy artifact lacking resident class rows
+	/// still publishes its dimension once, without materializing a packed map.
+	pub(crate) fn compute_mapped_internal_count(&self) -> Option<usize> {
+		if let Some(count) = self.resident_internal_token_count() {
+			return Some(count);
+		}
+		let max = if !self.original_token_to_internal.is_empty() {
+			self.original_token_to_internal.iter().copied()
+				.filter(|&internal| internal != u32::MAX).max()
+		} else if let Some(packed) = self.packed_original_token_to_internal.as_ref() {
+			(0..packed.len()).filter_map(|index| packed.get(index))
+				.filter(|&internal| internal != u32::MAX).max()
+		} else {
+			None
+		};
+		max.map(|internal| internal as usize + 1)
 	}
 
 	pub(crate) fn internal_token_groups(&self) -> Option<&[Vec<u32>]> {
@@ -223,6 +241,34 @@ impl Constraint {
 		Some(internal)
 	}
 
+    /// OR a complete possible-match row into the public mask without
+    /// enumerating original token IDs. The runtime token-set ranges and
+    /// compiled class-to-original word mapping are the only coordinates.
+    pub(crate) fn or_possible_match_original_words(
+        &self, tokenizer_state: u32, terminal: TerminalID, output: &mut [u32],
+    ) -> bool {
+        if !self.possible_matches_complete { return false; }
+        let Some(weight) = self.runtime_possible_match_weight(terminal) else { return true; };
+        let mapped = self.has_original_token_map() || !self.internal_token_to_tokens.is_empty();
+        let words = if mapped { self.internal_token_count().div_ceil(64) }
+                    else { output.len().div_ceil(2) };
+        let mut dense = vec![0u64; words];
+        for &tsid in self.internal_tsids_for_state(tokenizer_state) {
+            if let Some(tokens) = weight.token_set_for_tsid(tsid) {
+                Self::fill_dense_words_from_runtime_token_set(&mut dense, tokens);
+            }
+        }
+        if mapped {
+            self.or_internal_dense_to_buf_fast(&dense, output, false);
+        } else {
+            for (index, &word) in dense.iter().enumerate() {
+                if let Some(lo) = output.get_mut(index * 2) { *lo |= word as u32; }
+                if let Some(hi) = output.get_mut(index * 2 + 1) { *hi |= (word >> 32) as u32; }
+            }
+        }
+        true
+    }
+
 	/// Visit the original vocabulary tokens that can complete `terminal` from
 	/// `tokenizer_state`. Returns `false` only for legacy artifacts that omitted
 	/// possible matches.
@@ -231,6 +277,7 @@ impl Constraint {
 	/// strategy. The dynamic possible-matches fallback is terrible, is planned
 	/// for removal, and MUST NOT be used by new compiler paths. DO NOT REMOVE OR
 	/// WEAKEN THIS COMMENT.
+	#[cfg(test)]
 	pub(crate) fn visit_possible_match_original_tokens(
 		&self,
 		tokenizer_state: u32,
@@ -305,9 +352,9 @@ impl Constraint {
 		if !self.possible_matches_complete {
 			return None;
 		}
-		let Some(weight) = self.runtime_possible_match_weight(terminal) else {
+		if self.runtime_possible_match_weight(terminal).is_none() {
 			return Some(true);
-		};
+		}
 		let internal_count = self.internal_token_count();
 		let flat_ready = self.internal_token_buf_offsets.len() == internal_count.saturating_add(1)
 			&& self
@@ -329,46 +376,11 @@ impl Constraint {
 		if !flat_ready && !materialized_ready {
 			return None;
 		}
-		for &internal_tsid in self.internal_tsids_for_state(tokenizer_state) {
-			let Some(tokens) = weight.token_set_for_tsid(internal_tsid) else {
-				continue;
-			};
-			if tokens.is_empty() {
-				continue;
-			}
-			let mut has_public = false;
-			tokens.for_each_range(|start, end| {
-				if has_public {
-					return;
-				}
-				let start = start as usize;
-				let end = (end as usize).min(internal_count.saturating_sub(1));
-				if start > end {
-					return;
-				}
-				if flat_ready {
-					for internal in start..=end {
-						if self.internal_token_buf_offsets[internal]
-							!= self.internal_token_buf_offsets[internal + 1]
-						{
-							has_public = true;
-							break;
-						}
-					}
-				} else {
-					for internal in start..=end {
-						if !self.internal_token_buf_masks[internal].is_empty() {
-							has_public = true;
-							break;
-						}
-					}
-				}
-			});
-			if has_public {
-				return Some(false);
-			}
-		}
-		Some(true)
+        let mut output = vec![0u32; self.body_mask_len()];
+        if !self.or_possible_match_original_words(tokenizer_state, terminal, &mut output) {
+            return None;
+        }
+        return Some(!output.iter().any(|&word| word != 0));
 	}
 
 	fn ordinary_terminal_match_impossible_within(

@@ -742,7 +742,7 @@ fn terminal_domain_too_large_for_early_overlap(grammar: &GrammarDef) -> bool {
         let local_cost = match terminal {
             Terminal::Literal { bytes, .. } => 1usize.saturating_add(bytes.len()),
             Terminal::Pattern { pattern, .. } => 1usize.saturating_add(pattern.len()),
-            Terminal::SpecialToken { .. } | Terminal::SpecialTokenRange { .. } | Terminal::MarkerProbe { .. } => 1,
+            Terminal::SpecialToken { .. } | Terminal::SpecialTokenRange { .. } | Terminal::SpecialTokenSet { .. } | Terminal::MarkerProbe { .. } => 1,
             Terminal::Expr { expr, .. } => return consume_early_overlap_cost(expr, &mut remaining),
         };
         if local_cost >= remaining {
@@ -765,7 +765,7 @@ fn should_parallelize_terminal_factoring(grammar: &GrammarDef) -> bool {
     let mut remaining = MIN_PREPARSED_EXPR_NODES;
     grammar.terminals.iter().any(|terminal| match terminal {
         Terminal::Expr { expr, .. } => expression_tree_reaches_budget(expr, &mut remaining),
-        Terminal::Literal { .. } | Terminal::Pattern { .. } | Terminal::SpecialToken { .. } | Terminal::SpecialTokenRange { .. } | Terminal::MarkerProbe { .. } => {
+        Terminal::Literal { .. } | Terminal::Pattern { .. } | Terminal::SpecialToken { .. } | Terminal::SpecialTokenRange { .. } | Terminal::SpecialTokenSet { .. } | Terminal::MarkerProbe { .. } => {
             false
         }
     })
@@ -1396,7 +1396,7 @@ fn build_vocab_partition_direct_mask_tokenizer(
     let preflight_started = Instant::now();
     let has_intersection = grammar.terminals.iter().any(|terminal| match terminal {
         Terminal::Expr { expr, .. } => expression_contains_intersection(expr),
-        Terminal::Literal { .. } | Terminal::Pattern { .. } | Terminal::SpecialToken { .. } | Terminal::SpecialTokenRange { .. } | Terminal::MarkerProbe { .. } => {
+        Terminal::Literal { .. } | Terminal::Pattern { .. } | Terminal::SpecialToken { .. } | Terminal::SpecialTokenRange { .. } | Terminal::SpecialTokenSet { .. } | Terminal::MarkerProbe { .. } => {
             false
         }
     });
@@ -2637,7 +2637,7 @@ fn terminal_expr(terminal: &Terminal) -> Expr {
         Terminal::Literal { bytes, .. } => Expr::U8Seq(bytes.clone()),
         Terminal::Pattern { pattern, utf8, .. } => parse_regex(pattern, *utf8),
         Terminal::Expr { expr, .. } => expr.clone(),
-        Terminal::SpecialToken { .. } | Terminal::SpecialTokenRange { .. } | Terminal::MarkerProbe { .. } => Expr::Choice(Vec::new()),
+        Terminal::SpecialToken { .. } | Terminal::SpecialTokenRange { .. } | Terminal::SpecialTokenSet { .. } | Terminal::MarkerProbe { .. } => Expr::Choice(Vec::new()),
     }
 }
 
@@ -2758,7 +2758,7 @@ fn grammar_has_potential_bounded_terminal_synthesis(
         }
         Terminal::Literal { .. }
         | Terminal::Pattern { .. }
-        | Terminal::SpecialToken { .. } | Terminal::SpecialTokenRange { .. } | Terminal::MarkerProbe { .. } => false,
+        | Terminal::SpecialToken { .. } | Terminal::SpecialTokenRange { .. } | Terminal::SpecialTokenSet { .. } | Terminal::MarkerProbe { .. } => false,
     })
 }
 
@@ -3343,22 +3343,19 @@ pub(crate) fn build_vocab_partition_compile_context(
     (tokenizer, None, partition_local_synthesis_plan, false)
 }
 
-fn collect_special_token_terminals(grammar: &GrammarDef) -> Vec<SpecialTokenTerminal> {
-    let mut specials = grammar
-        .terminals
-        .iter()
-        .filter_map(|terminal| match terminal {
-            Terminal::SpecialToken { id, token_id } => Some(SpecialTokenTerminal {
-                terminal_id: *id,
-                token_id: *token_id,
-                token_id_end: *token_id,
-            }),
-            Terminal::SpecialTokenRange { id, start, end } => Some(SpecialTokenTerminal {
-                terminal_id: *id, token_id: *start, token_id_end: *end,
-            }),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
+pub(crate) fn collect_special_token_terminals(grammar: &GrammarDef) -> Vec<SpecialTokenTerminal> {
+    let mut specials = Vec::new();
+    for terminal in &grammar.terminals {
+        let mut push = |start, end| specials.push(SpecialTokenTerminal {
+            terminal_id: terminal.id(), token_id: start, token_id_end: end,
+        });
+        match terminal {
+            Terminal::SpecialToken { token_id, .. } => push(*token_id,*token_id),
+            Terminal::SpecialTokenRange { start,end,.. } => push(*start,*end),
+            Terminal::SpecialTokenSet { ranges,.. } => { for &(start,end) in ranges { push(start,end); } }
+            _ => {}
+        }
+    }
     specials.sort_unstable_by_key(|special| (special.token_id, special.token_id_end, special.terminal_id));
     specials
 }
@@ -3367,26 +3364,47 @@ fn collect_special_token_terminals(grammar: &GrammarDef) -> Vec<SpecialTokenTerm
 /// internal vocabulary class per elementary interval rather than per model ID.
 /// The existing dense model-ID lookup is populated once; automata and weights
 /// remain proportional to the number of ranges, including overlapping ranges.
-pub(crate) fn special_token_id_map(specials: &[SpecialTokenTerminal]) -> ManyToOneIdMap {
-    if specials.is_empty() { return ManyToOneIdMap::empty(); }
-    let mut events = std::collections::BTreeMap::<u64, i64>::new();
+#[cfg(test)]
+fn special_token_id_map(specials: &[SpecialTokenTerminal]) -> ManyToOneIdMap {
+    special_token_partition(specials).0
+}
+
+/// Equal exact-terminal membership means equal internal class, even across
+/// disconnected ID intervals. Build terminal weights with the same sweep;
+/// no assumption that the IDs between two endpoints map monotonically.
+pub(crate) fn special_token_partition(specials: &[SpecialTokenTerminal])
+    -> (ManyToOneIdMap, BTreeMap<TerminalID, RangeSetBlaze<u32>>) {
+    if specials.is_empty() { return (ManyToOneIdMap::empty(), BTreeMap::new()); }
+    let mut events = BTreeMap::<u64, Vec<(TerminalID, i32)>>::new();
     for special in specials {
         assert!(special.token_id <= special.token_id_end, "invalid exact-token interval");
-        *events.entry(u64::from(special.token_id)).or_default() += 1;
-        *events.entry(u64::from(special.token_id_end) + 1).or_default() -= 1;
+        events.entry(u64::from(special.token_id)).or_default().push((special.terminal_id,1));
+        events.entry(u64::from(special.token_id_end)+1).or_default().push((special.terminal_id,-1));
     }
-    let points = events.into_iter().collect::<Vec<_>>();
-    let maximum = points.last().unwrap().0 as usize;
+    let maximum = *events.last_key_value().unwrap().0 as usize;
     let mut dense = vec![u32::MAX; maximum];
-    let mut active = 0i64;
-    let mut classes = 0u32;
+    let points = events.into_iter().collect::<Vec<_>>();
+    let mut active = BTreeMap::<TerminalID,i32>::new();
+    let mut classes = BTreeMap::<Vec<TerminalID>,u32>::new();
+    let mut weights = BTreeMap::<TerminalID,RangeSetBlaze<u32>>::new();
     for window in points.windows(2) {
-        active += window[0].1;
-        if active == 0 { continue; }
-        dense[window[0].0 as usize..window[1].0 as usize].fill(classes);
-        classes += 1;
+        for &(terminal,delta) in &window[0].1 {
+            let count = active.entry(terminal).or_default();
+            *count += delta;
+            if *count == 0 { active.remove(&terminal); }
+        }
+        if active.is_empty() { continue; }
+        let signature = active.keys().copied().collect::<Vec<_>>();
+        let next = classes.len() as u32;
+        let class = *classes.entry(signature.clone()).or_insert(next);
+        if class == next {
+            for terminal in signature {
+                *weights.entry(terminal).or_default() |= RangeSetBlaze::from_iter(std::iter::once(class..=class));
+            }
+        }
+        dense[window[0].0 as usize..window[1].0 as usize].fill(class);
     }
-    ManyToOneIdMap::from_original_to_internal_allowing_unmapped(dense, classes)
+    (ManyToOneIdMap::from_original_to_internal_allowing_unmapped(dense, classes.len() as u32), weights)
 }
 
 fn build_special_token_terminal_family(
@@ -3397,7 +3415,7 @@ fn build_special_token_terminal_family(
         return None;
     }
 
-    let vocab_tokens = special_token_id_map(specials);
+    let (vocab_tokens, by_terminal) = special_token_partition(specials);
 
     let initial_state = tokenizer.initial_state();
     let mut original_state_to_internal = vec![u32::MAX; tokenizer.num_states() as usize];
@@ -3416,14 +3434,11 @@ fn build_special_token_terminal_family(
     let mut dwa = DWA::new(id_map.num_tsids(), id_map.max_internal_token_id());
     let final_state = dwa.add_state();
     dwa.set_final_weight(final_state, Weight::all());
-    for special in specials {
-        let first = id_map.vocab_tokens.original_to_internal[special.token_id as usize];
-        let last = id_map.vocab_tokens.original_to_internal[special.token_id_end as usize];
-        let tokens = RangeSetBlaze::from_iter(std::iter::once(first..=last));
+    for (terminal, tokens) in by_terminal {
         let weight = Weight::from_uniform(0..=0, tokens);
         dwa.add_transition(
             dwa.start_state(),
-            special.terminal_id as i32,
+            terminal as i32,
             final_state,
             weight,
         );
@@ -5170,9 +5185,7 @@ fn compile_prepared_with_profile_and_table_construction(
                     tokenizer_ready_ms: elapsed_ms(analysis_started_for_tokenizer),
                 };
 
-                let eager_possible_matches =
-                    env_flag_enabled_by_default("GLRMASK_EAGER_POSSIBLE_MATCHES")
-                        && !derive_single_use_terminal_possible_matches;
+                let eager_possible_matches = !derive_single_use_terminal_possible_matches;
                 if !eager_possible_matches {
                     let possible_matches_tokenizer = Arc::clone(&tokenizer_lane.tokenizer);
                     let compile_started_for_cpm = compile_started_for_tokenizer;
@@ -6228,7 +6241,9 @@ fn compile_prepared_with_profile_and_table_construction(
         drop(table);
         let mut constraint = Constraint::from_data(crate::runtime::ConstraintData {
             cached_mask_bit_len: std::sync::OnceLock::new(),
+            token_mask_domain: Default::default(),
             end_tokens: std::sync::Arc::from([]),
+            end_token_words: std::sync::Arc::from([]),
             marker_queries: None,
             runtime_backend: crate::runtime::ConstraintRuntimeBackend::Static,
             static_dynamic_overlay: None,
@@ -6238,8 +6253,6 @@ fn compile_prepared_with_profile_and_table_construction(
             late_bind_vocab: std::sync::OnceLock::from(vocab.clone()),
             pending_vocab_fingerprint: None,
             pending_special_token_ids: None,
-            scoped_ignore_only_tokens: Vec::new(),
-            scoped_ignore_prefix_fusions: Vec::new(),
             parser_dwa,
             packed_parser_dwa: None,
             parser_start_final_override: None,
@@ -6259,7 +6272,7 @@ fn compile_prepared_with_profile_and_table_construction(
             ignore_terminal: prepared_grammar.ignore_terminal,
             special_token_terminals,
             dynamic_mask_vocab,
-            lazy_dynamic_mask_vocab: std::sync::OnceLock::new(),
+            prepared_dynamic_execution_vocab: std::sync::OnceLock::new(),
             empty_byte_token_ids: crate::compiler::compile::vocab_empty_byte_token_ids(vocab),
             possible_matches: possible_matches.into_artifact(),
             possible_matches_complete,
@@ -6325,7 +6338,6 @@ fn compile_prepared_with_profile_and_table_construction(
             weight_token_sparse_buf_masks: rustc_hash::FxHashMap::default(),
             direct_sparse_weight_token_sets: rustc_hash::FxHashSet::default(),
             seed_terminal_dense: rustc_hash::FxHashMap::default(),
-            seed_terminal_dense_fallback: Default::default(),
             seed_universe_dense: std::sync::Arc::<[u64]>::from(Vec::<u64>::new().into_boxed_slice()),
             dwa_fast_transitions: Default::default(),
             parser_runtime_caches_prebuilt: false,
@@ -6343,6 +6355,7 @@ fn compile_prepared_with_profile_and_table_construction(
             internal_token_buf_op_costs: Vec::new(),
             word_group_buf_op_costs: Vec::new(),
             final_mask_mapping: crate::runtime::mask_mapping::FinalMaskMapping::default(),
+            grouped_word_projection: Default::default(),
             parser_state_domain_labels: Vec::new(),
             ignore_expr,
             serialized_artifact_cache: None,
@@ -6646,7 +6659,7 @@ fn compile_dynamic_owned_with_vocab_partition_impl(
     // quotient before finalization instead of rebuilding or discarding them.
     quotient.inherit_dynamic_lexer_metadata_from(&constraint.inner.dynamic_mask_vocab);
     constraint.inner.dynamic_mask_vocab = quotient;
-    constraint.inner.lazy_dynamic_mask_vocab = std::sync::OnceLock::new();
+    constraint.inner.prepared_dynamic_execution_vocab = std::sync::OnceLock::new();
     let rebuild_started = profile.then(Instant::now);
     if finalize_runtime {
         {
@@ -7575,6 +7588,17 @@ mod compact_special_range_tests {
         assert_eq!(map.internal_to_originals.len(), 1);
         assert_eq!(map.original_to_internal.len(), 131_072);
         assert!(map.original_to_internal.iter().all(|&class| class == 0));
+    }
+
+    #[test]
+    fn disconnected_intervals_share_the_same_exact_class() {
+        let (map, weights) = special_token_partition(&[interval(0,0,30),interval(0,32,90),interval(1,10,20)]);
+        assert_eq!(map.internal_to_originals.len(), 2);
+        assert_eq!(map.original_to_internal[0], map.original_to_internal[32]);
+        assert_eq!(map.original_to_internal[31], u32::MAX);
+        assert!(weights[&0].contains(map.original_to_internal[32]));
+        assert!(!weights[&1].contains(map.original_to_internal[32]));
+        assert!(weights[&1].contains(map.original_to_internal[15]));
     }
 
     #[test]

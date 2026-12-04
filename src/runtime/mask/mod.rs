@@ -7,12 +7,7 @@ use crate::automata::lexer::Lexer;
 use crate::compiler::glr::accumulator::TerminalsDisallowed;
 use crate::grammar::flat::TerminalID;
 use crate::compiler::glr::labels::{DEFAULT_LABEL, encode_positive_label};
-use crate::compiler::glr::parser::{
-    lookahead_reduction_factor,
-    lookahead_reduction_factor_row_subset,
-    ParserGSS,
-};
-use crate::ds::bitset::BitSet;
+use crate::compiler::glr::parser::ParserGSS;
 use crate::ds::leveled_gss::{
     IndexedLeveledGss, IndexedLeveledGssNode, IndexedLowerIdentity, LeveledGSS, Merge,
 };
@@ -47,6 +42,9 @@ use self::profile::{
     MaskInnerProfileStats,
 };
 use self::queue::{mask_queue_mode, MaskQueue};
+
+#[cfg(test)]
+thread_local! { static DOMAIN_WORD_OPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 
 type DenseTokenMaskCache = FxHashMap<usize, Arc<[u64]>>;
 type DenseMaskGSS = LeveledGSS<u32, DenseMaskAcc>;
@@ -241,12 +239,6 @@ fn set_original_mask_bit(buf: &mut [u32], token_id: u32) {
     if let Some(slot) = buf.get_mut(word) {
         *slot |= 1u32 << bit;
     }
-}
-
-#[inline(always)]
-fn original_mask_contains(buf: &[u32], token_id: u32) -> bool {
-    buf.get(token_id as usize / 32)
-        .is_some_and(|word| word & (1u32 << (token_id % 32)) != 0)
 }
 
 /// Test-only switch for the segmented-mask stage trace. Enabled by
@@ -472,6 +464,7 @@ fn indexed_dag_mask_profile_enabled() -> bool {
     crate::env::var_os("GLRMASK_PROFILE_INDEXED_DAG_MASK").is_some()
 }
 
+#[cfg(test)]
 fn dynamic_mask_equivalence_assert_enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
     *ENABLED.get_or_init(|| {
@@ -485,12 +478,39 @@ fn dynamic_mask_equivalence_assert_enabled() -> bool {
 }
 
 pub(crate) fn initialize_runtime_config() {
+    #[cfg(test)]
     let _ = dynamic_mask_equivalence_assert_enabled();
     let _ = indexed_dag_mask_enabled();
     initialize_mask_profile_config();
     let _ = mask_queue_mode();
+    let _ = (profile_segmented_mask_enabled(), profile_segmented_mask_slow_enabled());
+    let _ = (boundary_vocab_enabled(), profile_dynamic_state_cache_generation());
+    crate::compiler::glr::parser::initialize_runtime_flags();
 }
 
+fn profile_segmented_mask_enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| crate::env::var_os("GLRMASK_PROFILE_SEGMENTED_MASK").is_some())
+}
+
+fn profile_segmented_mask_slow_enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| crate::env::var_os("GLRMASK_PROFILE_SEGMENTED_MASK_SLOW").is_some())
+}
+
+fn boundary_vocab_enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| crate::env::var_os("GLRMASK_DISABLE_BOUNDARY_VOCAB").is_none())
+}
+
+fn profile_dynamic_state_cache_generation() -> Option<u64> {
+    static GENERATION: OnceLock<Option<u64>> = OnceLock::new();
+    *GENERATION.get_or_init(|| {
+        crate::env::var("GLRMASK_PROFILE_DYNAMIC_STATE_CACHE_GENERATION").ok().and_then(|value| value.parse().ok())
+    })
+}
+
+#[cfg(test)]
 fn assert_dynamic_mask_equivalence(state: &ConstraintState, static_mask: &[u32]) {
     if !dynamic_mask_equivalence_assert_enabled() {
         return;
@@ -582,7 +602,7 @@ struct DenseGssTransitionKey {
 /// The token ids here must match parser-DWA Weight token ids. They also match
 /// Constraint.possible_matches bitmap token ids after compile-time vocab
 /// reconciliation.
-#[derive(Clone, PartialEq, Eq, Hash)]
+#[derive(Clone, Default, PartialEq, Eq, Hash)]
 struct DenseMaskAcc(SmallVec<[(u32, Arc<[u64]>); 2]>);
 
 impl DenseMaskAcc {
@@ -681,34 +701,11 @@ impl DenseMaskAcc {
     fn for_each_runtime_token_range_word<F>(
         tokens: RuntimeTokenSetRef<'_>,
         word_limit: usize,
-        mut f: F,
+        f: F,
     ) where
         F: FnMut(usize, u64),
     {
-        if word_limit == 0 {
-            return;
-        }
-        let max_token_exclusive = word_limit.saturating_mul(64);
-        if max_token_exclusive == 0 {
-            return;
-        }
-        tokens.for_each_range(|start, end| {
-            let lo = start as usize;
-            if lo >= max_token_exclusive {
-                return;
-            }
-            let hi = (end as usize).min(max_token_exclusive - 1);
-            if lo > hi {
-                return;
-            }
-            let word_lo = lo / 64;
-            let word_hi = hi / 64;
-            for word_idx in word_lo..=word_hi {
-                let lo_bit = if word_idx == word_lo { lo % 64 } else { 0 };
-                let hi_bit = if word_idx == word_hi { hi % 64 } else { 63 };
-                f(word_idx, Self::bit_range_mask(lo_bit, hi_bit));
-            }
-        });
+        tokens.for_each_word(word_limit.saturating_mul(64), f);
     }
 
     fn intersect_dense_with_runtime_token_set(
@@ -1274,9 +1271,8 @@ impl DenseMaskAcc {
 //
 // Production static boundary shards evaluate a determinized parser DWA over
 // every concrete parser stack in the current GSS. Enumerating stacks with
-// `for_each_stack_top_first_bounded(128, ...)` and declining past the cap is
-// unacceptable for a claimed supported static shard: callers interpret
-// `false` as "run the exact dynamic fallback". This evaluator computes the
+// Shared graph evaluation must not decline based on concrete path count.
+// This evaluator computes the
 // exact same union the enumeration denotes — union over paths of
 // (DWA acceptance(path) intersect eligibility(path)) — by dynamic programming
 // over the indexed GSS DAG x DWA product with memoized shared tails. No
@@ -2046,7 +2042,6 @@ mod tests {
         MASK_SINGLE_PATH_DIRECT_MAX_PATHS_PER_GSS,
         MASK_SINGLE_PATH_DIRECT_MAX_TOTAL_STACK_VALUES,
     };
-    use crate::automata::lexer::Lexer;
     use crate::compiler::glr::accumulator::TerminalsDisallowed;
     use crate::compiler::glr::parser::ParserGSS;
     use crate::{runtime::Constraint as Constraint, Grammar, Vocab};
@@ -2077,6 +2072,7 @@ mod tests {
             (0..32).collect::<Vec<u32>>(),
             (0..35).collect::<Vec<u32>>(),
             vec![0, 3, 31, 32, 65, 96],
+            (0..4097).filter(|id| id % 127 != 0).collect(),
         ];
         for ids in vocabularies {
             let vocab = Vocab::from_entries_unchecked(ids.iter().map(|&id| (id, b"a".to_vec())).collect());
@@ -2095,13 +2091,185 @@ mod tests {
                         .collect();
                     for (word, (&bits, output)) in source.iter().zip(&mut expected).enumerate() {
                         for bit in 0..32 {
-                            if bits & (1u32 << bit) != 0 && state.knows_token_id(word as u32 * 32 + bit) {
+                            let id = word as u32 * 32 + bit;
+                            let known = constraint.token_bytes_for_id(id).is_some() || constraint.special_token_terminals.iter().any(|s| s.contains(id) && !constraint.is_late_grammar_placeholder_terminal(s.terminal_id));
+                            if bits & (1u32 << bit) != 0 && known {
                                 *output |= 1u32 << bit;
                             }
                         }
                     }
                     state.or_segmented_component_mask(&mut actual, &source);
                     assert_eq!(actual, expected, "ids={ids:?}, seed={seed}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn boundary_word_rows_match_independent_original_id_oracle() {
+        use crate::runtime::BoundaryOriginalWordRows;
+        // Empty/unsorted/duplicate rows, aliases crossing word boundaries,
+        // overlapping classes and a sparse large original ID.
+        let rows = vec![vec![65535, 32, 0, 32, 1], vec![], vec![31, 32, 127], vec![65535, 4096]];
+        let projection = BoundaryOriginalWordRows::new(&rows);
+        for selected in 0..(1u64 << rows.len()) {
+            for seed in [0u32, 0x5555_5555, u32::MAX] {
+                let allowed: Vec<u32> = (0..2048).map(|word| seed.rotate_left(word as u32 % 32)).collect();
+                let mut actual = vec![0x1234_5678; allowed.len()];
+                let mut expected = actual.clone();
+                for (class, row) in rows.iter().enumerate() {
+                    if selected & (1 << class) == 0 { continue; }
+                    for &id in row {
+                        let word = id as usize / 32;
+                        let bit = 1 << (id % 32);
+                        expected[word] |= allowed[word] & bit;
+                    }
+                }
+                assert!(projection.or_dense(&[selected], &allowed, &mut actual));
+                assert_eq!(actual, expected, "class bits={selected}, seed={seed}");
+            }
+        }
+    }
+
+    #[test]
+    fn broad_boundary_class_groups_and_ranges_match_id_oracle() {
+        use crate::runtime::BoundaryOriginalWordRows;
+        let rows: Vec<Vec<u32>> = (0..133u32).map(|i| vec![i, i, i % 13, 65535 - i % 5]).collect();
+        let projection = BoundaryOriginalWordRows::new(&rows);
+        let allowed: Vec<u32> = (0..2048).map(|word| 0x5555_5555u32.rotate_left(word as u32 % 32)).collect();
+        let selections = [
+            [u64::MAX, u64::MAX, 31],
+            [u64::MAX, 0x5555_5555_5555_5555, 31],
+            [0, u64::MAX, 1],
+            [1, 0, 16],
+        ];
+        for selected in selections {
+            let ids: Vec<u32> = (0..rows.len() as u32)
+                .filter(|&i| selected[i as usize / 64] & (1u64 << (i % 64)) != 0).collect();
+            let set = Arc::new(RangeSetBlaze::from_iter(ids.iter().copied()));
+            let mut expected = vec![0x1234_5678; allowed.len()];
+            for &i in &ids {
+                for &id in &rows[i as usize] {
+                    let w = id as usize / 32;
+                    expected[w] |= allowed[w] & (1 << (id % 32));
+                }
+            }
+            let mut dense = vec![0x1234_5678; allowed.len()];
+            assert!(projection.or_dense(&selected, &allowed, &mut dense));
+            assert_eq!(dense, expected);
+            let mut range = vec![0x1234_5678; allowed.len()];
+            assert!(projection.or_set(&set, &allowed, &mut range));
+            assert_eq!(range, expected);
+            if ids.len() == rows.len() {
+                let mut all = vec![0x1234_5678; allowed.len()];
+                assert!(projection.or_all(rows.len(), &allowed, &mut all));
+                assert_eq!(all, expected);
+            }
+        }
+        let mut output = vec![0; allowed.len()];
+        assert!(!projection.or_dense(&[0, 0, 32], &allowed, &mut output));
+        let invalid = Arc::new(RangeSetBlaze::from_iter([133u32]));
+        assert!(!projection.or_set(&invalid, &allowed, &mut output));
+        assert!(!BoundaryOriginalWordRows::default().or_all(rows.len(), &allowed, &mut output));
+    }
+
+    /// Grouped nibble rows and terminal word runs equal an independent per-pair oracle.
+    #[test]
+    fn scoped_fusion_word_rows_match_independent_pair_oracle() {
+        use crate::runtime::artifact::{GroupedWordProjection, TerminalWordRuns};
+        use std::collections::BTreeMap;
+        // (target original ID, source class) pairs: shared targets, word edges,
+        // full-word spans and equal partial words that coalesce into runs.
+        let mut pairs = vec![(0u32, 31u32), (65535, 32), (65535, 31), (0, 31),
+            (4096, 65535), (32, 0), (31, 1), (127, 4096), (1, 4), (33, 4), (64, 4), (95, 4), (300, 7)];
+        pairs.extend((128..256).map(|target| (target, 7)));
+        pairs.extend((0..4).map(|i| (512 + 32 * i, 9)));
+        let mut by_source = BTreeMap::<u32, BTreeMap<usize, u32>>::new();
+        for &(target, source) in &pairs {
+            *by_source.entry(source).or_default().entry(target as usize / 32).or_default() |= 1 << (target % 32);
+        }
+        let rows: Vec<(u32, Box<[(usize, u32)]>)> = by_source.iter()
+            .map(|(&source, words)| (source, words.iter().map(|(&w, &b)| (w, b)).collect())).collect();
+        let classes = 65536;
+        let grouped = GroupedWordProjection::new(classes, |class, visit| {
+            if let Some(words) = by_source.get(&(class as u32)) {
+                for (&word, &bits) in words { visit(word, bits); }
+            }
+        });
+        let runs = TerminalWordRuns::new(classes, &rows);
+        for seed in [0u32, 1, 0x5555_5555, 0xaaaa_aaaa, u32::MAX] {
+            for rotate in 0..32 {
+                let input: Vec<u32> = (0..2048).map(|word| seed.rotate_left((word + rotate) % 32)).collect();
+                let mut expected = vec![0x1234_5678u32; input.len()];
+                let (mut grouped_out, mut runs_out) = (expected.clone(), expected.clone());
+                for &(target, source) in &pairs {
+                    if input[source as usize / 32] & (1u32 << (source % 32)) != 0 {
+                        expected[target as usize / 32] |= 1u32 << (target % 32);
+                    }
+                }
+                for (word, halves) in input.chunks(2).enumerate() {
+                    let bits = halves[0] as u64 | (halves[1] as u64) << 32;
+                    grouped.for_each_word(word, bits, |target, selected| grouped_out[target] |= selected);
+                }
+                for source in (0..classes).filter(|&c| input[c / 32] & (1u32 << (c % 32)) != 0) {
+                    runs.or_into(source, &mut runs_out);
+                }
+                assert_eq!(grouped_out, expected, "grouped seed={seed:#x} rotate={rotate}");
+                assert_eq!(runs_out, expected, "runs seed={seed:#x} rotate={rotate}");
+            }
+        }
+    }
+
+    #[test]
+    fn exact_domain_word_bound_is_independent_of_id_holes() {
+        use crate::{CompileOptions, MaskStrategy, Module, TokenSet};
+        let patterns = [
+            (0..512).collect::<Vec<u32>>(),
+            (31..512).collect(),
+            (0..512).filter(|id| !(128..256).contains(id)).collect(),
+            (0..512).filter(|id| *id < 489).collect(),
+            (0..512).filter(|id| id % 2 == 0).collect(),
+            vec![0, 31, 32, 4096, 65535],
+        ];
+        for ids in patterns {
+            let vocab = Vocab::from_entries_unchecked(ids.iter().map(|&id| (id, b"x".to_vec())).collect());
+            let stop = ids.last().copied().unwrap() + 1;
+            let start = stop + 1;
+            let mut m = Module::new(&Grammar::glrm(
+                "glrm 1; start document; extern token START; extern token ANY; extern token STOP; extern grammar ANSWER; nt document = START ANY{0,4} STOP ANSWER;"
+            ));
+            m.bind("START", TokenSet::new([start])).unwrap();
+            m.bind("ANY", TokenSet::new(ids.iter().copied())).unwrap();
+            m.bind("STOP", TokenSet::new([stop])).unwrap();
+            m.bind("ANSWER", Grammar::glrm("glrm 1; start answer; nt answer = \"x\";")).unwrap();
+            let mut all_masks = None;
+            for strategy in [MaskStrategy::FAST_COMPILE, MaskStrategy::FAST_MASKS, MaskStrategy::AUTO] {
+                let c = m.compile_with(&vocab, CompileOptions::default().mask_strategy(strategy.clone())).unwrap();
+                let loaded = crate::Constraint::load(&c.save(), &vocab).unwrap();
+                for constraint in [&c, &loaded] {
+                    let mut state = constraint.start();
+                    let mut masks = Vec::new();
+                    for step in 0..7 {
+                        super::DOMAIN_WORD_OPS.with(|n| n.set(0));
+                        let mask = state.mask();
+                        let ops = super::DOMAIN_WORD_OPS.with(|n| n.get());
+                        assert!(ops <= 32 * mask.len(), "domain word operations={ops}, words={}, step={step}", mask.len());
+                        let mut expected = vec![0u32; mask.len()];
+                        let expected_ids: Vec<u32> = match step {
+                            0 => vec![start],
+                            1..=4 => ids.iter().copied().chain([stop]).collect(),
+                            5 => vec![stop],
+                            _ => ids.clone(),
+                        };
+                        for id in expected_ids { expected[id as usize / 32] |= 1u32 << (id % 32); }
+                        assert_eq!(mask, expected, "strategy={strategy:?}, step={step}");
+                        masks.push(mask);
+                        let token = match step { 0 => start, 1..=4 => ids[0], 5 => stop, _ => ids[0] };
+                        assert!(state.commit_token(token));
+                    }
+                    assert!(state.is_accepting());
+                    if let Some(reference) = &all_masks { assert_eq!(&masks, reference); }
+                    else { all_masks = Some(masks); }
                 }
             }
         }
@@ -2538,59 +2706,18 @@ mod tests {
     }
 
     #[test]
-    fn empty_possible_matches_uses_exact_seed_exclusion_scan() {
+    fn static_artifact_with_incomplete_possible_matches_is_rejected() {
+        let vocab = Vocab::from_entries_unchecked(vec![
+            (0, b"a".to_vec()), (1, b"b".to_vec()), (2, b"ab".to_vec()),
+        ]);
         let mut constraint = Constraint::from_glrm_grammar(
-            r#"
-                start start;
-                t A = "a";
-                t B = "b";
-                nt start = A | B;
-            "#,
-            &Vocab::from_entries_unchecked(
-                vec![
-                    (0, b"a".to_vec()),
-                    (1, b"b".to_vec()),
-                    (2, b"ab".to_vec()),
-                ]),
-        )
-        .expect("test constraint should compile");
-        let terminal_a = constraint
-            .terminal_display_names
-            .iter()
-            .position(|name| name == "A")
-            .expect("A terminal should have a display name") as u32;
+            "start start; t A = 'a'+; t B = 'b'; nt start = A | B;", &vocab,
+        ).expect("static fixture");
+        assert!(!constraint.uses_dynamic_runtime());
         constraint.possible_matches.clear();
         constraint.possible_matches_complete = false;
-
-        let tokenizer_state = constraint.tokenizer.initial_state();
-        let disallowed = TerminalsDisallowed::new().with_insert(tokenizer_state, terminal_a);
-        let mut state = constraint.start_dynamic();
-        state.state = crate::runtime::state::ParserStateMap::singleton(
-            tokenizer_state,
-            ParserGSS::from_stacks(&[(vec![0u32], disallowed)]),
-        );
-
-        let mut expected = vec![0u32; constraint.body_mask_len()];
-        state.fill_mask_dynamic(&mut expected);
-        let mut actual = vec![0u32; constraint.body_mask_len()];
-        state.fill_mask(&mut actual);
-        assert_eq!(actual, expected);
-
-        let loaded = Constraint::load(constraint.save(), &crate::public_api::constraint_vocab(&constraint)).expect("empty-PM constraint should roundtrip");
-        assert!(loaded.possible_matches.is_empty());
-        let mut loaded_state = loaded.start_dynamic();
-        let loaded_tokenizer_state = loaded.tokenizer.initial_state();
-        let loaded_disallowed =
-            TerminalsDisallowed::new().with_insert(loaded_tokenizer_state, terminal_a);
-        loaded_state.state = crate::runtime::state::ParserStateMap::singleton(
-            loaded_tokenizer_state,
-            ParserGSS::from_stacks(&[(vec![0u32], loaded_disallowed)]),
-        );
-        let mut loaded_expected = vec![0u32; loaded.body_mask_len()];
-        loaded_state.fill_mask_dynamic(&mut loaded_expected);
-        let mut loaded_actual = vec![0u32; loaded.body_mask_len()];
-        loaded_state.fill_mask(&mut loaded_actual);
-        assert_eq!(loaded_actual, loaded_expected);
+        let loaded = Constraint::load(constraint.save(), &vocab);
+        assert!(loaded.is_err(), "a static artifact must not request runtime PM construction");
     }
 
     #[test]
@@ -4055,52 +4182,136 @@ fn boundary_mask64_via_shared_queue(
     output
 }
 
+impl Constraint {
+    /// Prepare candidate-only tries at compile/link/load time. Candidate
+    /// certificates and the runtime vocabulary belong to the same binding.
+    pub(crate) fn prepare_boundary_mask_vocabularies(&self) -> Result<(), String> {
+        let mut pending = vec![self];
+        while let Some(c) = pending.pop() {
+            c.validate_local_mask_plan()?;
+            c.prepare_runtime_mask_vocabulary();
+            let Some(overlay) = c.static_dynamic_overlay.as_ref() else { continue; };
+            let shards = overlay.segmented_boundary_shards.iter().chain(
+                overlay.segmented_parser_components.iter().filter_map(|part| part.boundary.as_ref()));
+            for shard in shards {
+                if !matches!(shard.backend, crate::runtime::SegmentedBoundaryShardBackend::DynamicDirect) {
+                    continue;
+                }
+                let Some(ids) = shard.candidate_tokens.as_deref() else { continue; };
+                shard.mask_vocabulary.get_or_init(|| {
+                    super::dynamic_mask::PreparedMaskVocabulary::new(c, ids)
+                }).as_ref().map_err(Clone::clone)?;
+            }
+            pending.extend(overlay.segmented_parser_components.iter().map(|part| part.constraint.as_ref()));
+        }
+        Ok(())
+    }
+
+    /// Called only by constructors, linking, loading and domain mutations.
+    /// The serving path has no builder and cannot fall back to ID lookups.
+    pub(crate) fn rebuild_token_mask_domain(&mut self) {
+        use crate::runtime::artifact::TokenMaskDomain;
+        let max_id = self.raw_body_max_original_token_id();
+        let mapped_internal_count = self.compute_mapped_internal_count();
+        let len = max_id.map_or(0, |id| id as usize / 32 + 1);
+        let mut known = vec![0u32; len];
+        let mut empty = vec![0u32; len];
+        let mut special_ids = vec![0u32; len];
+        let mut max_byte_len = 0;
+        for (id, bytes) in self.token_bytes_iter() {
+            max_byte_len = max_byte_len.max(bytes.len());
+            set_original_mask_bit(&mut known, id);
+            if bytes.is_empty() { set_original_mask_bit(&mut empty, id); }
+        }
+        if self.packed_token_bytes.is_some() {
+            for (&id, bytes) in self.token_bytes.iter() {
+                max_byte_len = max_byte_len.max(bytes.len());
+                set_original_mask_bit(&mut known, id);
+                if bytes.is_empty() && self.token_bytes_for_id(id).is_some_and(<[u8]>::is_empty) {
+                    set_original_mask_bit(&mut empty, id);
+                }
+            }
+        }
+        let byte_words = known.clone().into_boxed_slice();
+        let mut placeholder = std::collections::BTreeMap::<usize, u32>::new();
+        let mut by_terminal = std::collections::BTreeMap::<TerminalID, Vec<&crate::runtime::SpecialTokenTerminal>>::new();
+        for special in &self.special_token_terminals {
+            if !self.is_late_grammar_placeholder_terminal(special.terminal_id) {
+                by_terminal.entry(special.terminal_id).or_default().push(special);
+                special.or_mask(&mut known);
+                special.or_mask(&mut special_ids);
+            } else if (special.token_id as usize / 32) < len {
+                *placeholder.entry(special.token_id as usize / 32).or_default() |= 1u32 << (special.token_id % 32);
+            }
+        }
+        let special: Vec<(TerminalID, Box<[(usize, u32)]>)> = by_terminal.into_iter().map(|(terminal, intervals)| {
+            let mut words = std::collections::BTreeMap::<usize, u32>::new();
+            for interval in intervals {
+                let first = interval.token_id as usize / 32;
+                let last = interval.token_id_end as usize / 32;
+                for word in first..=last {
+                    let lo = if word == first { u32::MAX << (interval.token_id % 32) } else { u32::MAX };
+                    let hi = if word == last { u32::MAX >> (31 - interval.token_id_end % 32) } else { u32::MAX };
+                    *words.entry(word).or_default() |= lo & hi;
+                }
+            }
+            (terminal, words.into_iter().collect::<Vec<_>>().into_boxed_slice())
+        }).collect();
+        // Native core decoding constructs the data shell before attaching its parser.
+        // The published runtime rebuild supplies the final parser coordinate.
+        let terminal_count = self.template_parser.as_ref().map(|p| p.terminal_count as usize)
+            .or_else(|| self.table.as_lr().map(|t| t.num_terminals as usize))
+            .unwrap_or(0)
+            .max(special.last().map_or(0, |row| row.0 as usize + 1));
+        let mut special_candidates = crate::ds::bitset::BitSet::new(terminal_count);
+        let empty_rows: Box<[(usize, u32)]> = empty.iter().enumerate()
+            .filter(|&(_, &bits)| bits != 0).map(|(word, &bits)| (word, bits)).collect();
+        let mut special_empty = Vec::new();
+        for (terminal, words) in &special {
+            special_candidates.set(*terminal as usize);
+            let rows: Box<[(usize, u32)]> = words.iter().filter_map(|&(word, bits)| {
+                let index = empty_rows.binary_search_by_key(&word, |row| row.0).ok()?;
+                let bits = bits & empty_rows[index].1;
+                (bits != 0).then_some((index, bits))
+            }).collect();
+            if !rows.is_empty() { special_empty.push((*terminal, rows)); }
+        }
+        let special_runs = crate::runtime::artifact::TerminalWordRuns::new(
+            if special.is_empty() { 0 } else { terminal_count }, &special);
+        let special_top_admission = self.template_parser.as_ref().and_then(|parser|
+            crate::runtime::parser_backend::SpecialTopAdmission::build(parser, &special_candidates));
+        // The bounded-witness APIs share this immutable ordered prefix index.
+        // Never create or sort a vocabulary during a query.
+        let bounded_vocab = if self.token_bytes_count() == 0 {
+            None
+        } else if let Some(vocab) = self.late_bind_vocab.get().filter(|v| self.token_bytes_match_vocab(v)) {
+            Some(crate::compiler::constraint_possible_matches::prepare_ordered_tokens(vocab))
+        } else {
+            use glrmask_vocab::__private::VocabExt as _;
+            let vocab = crate::Vocab::from_entries_unchecked(self.token_bytes_iter()
+                .map(|(id, bytes)| (id, bytes.to_vec())).collect());
+            Some(crate::compiler::constraint_possible_matches::prepare_ordered_tokens(&vocab))
+        };
+        let data = Arc::make_mut(&mut self.data);
+        data.cached_mask_bit_len.take();
+        data.token_mask_domain = Arc::new(TokenMaskDomain {
+            max_id, max_byte_len, mapped_internal_count,
+            known: known.into_boxed_slice(), byte_words, empty: empty.into_boxed_slice(),
+            special_ids: special_ids.into_boxed_slice(), special,
+            special_candidates, special_runs, empty_rows, special_empty: special_empty.into_boxed_slice(),
+            special_top_admission,
+            placeholder: placeholder.into_iter().collect(), bounded_vocab,
+        });
+    }
+}
+
 impl ConstraintState {
     fn or_segmented_component_mask(&self, output: &mut [u32], component_mask: &[u32]) {
-        // Retained components can carry private linker sentinel IDs (and other
-        // component-local specials) that are deliberately absent from the
-        // finished outer constraint.  Their masks are expressed in original
-        // token-ID space, so never OR those private IDs straight through into
-        // the caller-visible mask.  Intersect with the outer constraint's
-        // actual token universe while copying set bits.
-        // Most model vocabularies have exactly the byte IDs 0..N. Prove that
-        // from the existing immutable index: N distinct nonnegative IDs with
-        // maximum N-1 leave no holes. No vocabulary scan, derived table or
-        // composition-build work is needed. Copy this proven prefix with the
-        // same word-wise OR used by the ordinary mask path, and retain exact
-        // pointwise membership for sparse IDs / private-special-token tails.
-        let (byte_count, max_byte_id) = self.constraint.packed_token_bytes.as_ref()
-            .map(|packed| (packed.len(), packed.max_token_id()))
-            .unwrap_or_else(|| (
-                self.constraint.token_bytes.len(),
-                self.constraint.token_bytes.last_key_value().map(|(&id, _)| id),
-            ));
-        let dense_byte_count = if byte_count != 0
-            && max_byte_id.is_some_and(|id| u64::from(id) + 1 == byte_count as u64)
-        { byte_count } else { 0 };
-        let full_words = (dense_byte_count / 32).min(output.len()).min(component_mask.len());
-        for (target, &source) in output[..full_words].iter_mut().zip(&component_mask[..full_words]) {
-            *target |= source;
-        }
-        for (word_index, (&source_word, target_word)) in component_mask
-            .iter()
-            .zip(output.iter_mut())
-            .enumerate()
-            .skip(full_words)
-        {
-            let known_prefix = if word_index == dense_byte_count / 32 && dense_byte_count % 32 != 0 {
-                (1u32 << (dense_byte_count % 32)) - 1
-            } else { 0 };
-            *target_word |= source_word & known_prefix;
-            let mut remaining = source_word & !*target_word;
-            while remaining != 0 {
-                let bit = remaining.trailing_zeros();
-                let token_id = word_index as u32 * 32 + bit;
-                if self.knows_token_id(token_id) {
-                    *target_word |= 1u32 << bit;
-                }
-                remaining &= remaining - 1;
-            }
+        let domain = &self.constraint.token_mask_domain.known;
+        #[cfg(test)]
+        DOMAIN_WORD_OPS.with(|n| n.set(n.get() + output.len().min(component_mask.len()).min(domain.len())));
+        for ((target, &source), &known) in output.iter_mut().zip(component_mask).zip(domain.iter()) {
+            *target |= source & known;
         }
     }
 
@@ -4246,241 +4457,6 @@ impl ConstraintState {
         result
     }
 
-    fn try_fill_mask_segmented_deterministic_union_direct(&self, buf: &mut [u32]) -> bool {
-        fn accepted_for_stack(
-            component: &crate::runtime::SegmentedParserComponent,
-            top_first: &[u32],
-        ) -> Weight {
-            let constraint = component.constraint.as_ref();
-            let dwa = &constraint.parser_dwa;
-            let mut ops = crate::ds::weight::ScopedWeightOpCache::default();
-            let mut state_id = dwa.start_state();
-            let mut path_weight = Weight::all();
-            let mut accepted = Weight::empty();
-            let accumulate = |state_id: u32,
-                              path_weight: &Weight,
-                              accepted: &mut Weight,
-                              ops: &mut crate::ds::weight::ScopedWeightOpCache| {
-                if let Some(final_weight) = dwa
-                    .states()
-                    .get(state_id as usize)
-                    .and_then(|state| state.final_weight.as_ref())
-                {
-                    let contribution = ops.intersection(path_weight, final_weight);
-                    if !contribution.is_empty() {
-                        *accepted = ops.union(accepted, &contribution);
-                    }
-                }
-            };
-            accumulate(state_id, &path_weight, &mut accepted, &mut ops);
-            for &parser_state in top_first {
-                let Some(state) = dwa.states().get(state_id as usize) else {
-                    break;
-                };
-                let positive = encode_positive_label(parser_state);
-                let transition = state
-                    .transitions
-                    .get(&positive)
-                    .or_else(|| {
-                        constraint
-                            .parser_state_domain_label(parser_state)
-                            .and_then(|label| state.transitions.get(&label))
-                    })
-                    .or_else(|| state.transitions.get(&DEFAULT_LABEL));
-                let Some((target, edge_weight)) = transition else {
-                    break;
-                };
-                path_weight = ops.intersection(&path_weight, edge_weight);
-                if path_weight.is_empty() {
-                    break;
-                }
-                state_id = *target;
-                accumulate(state_id, &path_weight, &mut accepted, &mut ops);
-            }
-            accepted
-        }
-
-        fn dense_contains(acc: &DenseMaskAcc, token: u32) -> bool {
-            let word = token as usize / 64;
-            let bit = token % 64;
-            acc.0.iter().any(|(_, dense)| {
-                dense.get(word)
-                    .is_some_and(|word_value| (*word_value & (1u64 << bit)) != 0)
-            })
-        }
-
-        fn or_component_weight(
-            outer: &ConstraintState,
-            component_index: usize,
-            component: &crate::runtime::SegmentedParserComponent,
-            global_tokenizer_state: u32,
-            accepted: &Weight,
-            allowed: &DenseMaskAcc,
-            root_disallow: bool,
-            buf: &mut [u32],
-        ) -> bool {
-            let local_tokenizer_states = outer.segmented_local_tokenizer_states(
-                component_index,
-                component,
-                global_tokenizer_state,
-            );
-            if local_tokenizer_states.is_empty() {
-                return true;
-            }
-            let source = component.constraint.as_ref();
-            let blocked = root_disallow
-                .then_some(component.root_disallowed_terminal)
-                .flatten()
-                .and_then(|terminal| source.possible_matches.get(&terminal));
-            for local_tokenizer_state in local_tokenizer_states {
-                for &tsid in source.internal_tsids_for_state(local_tokenizer_state) {
-                    let accepted_tokens = if accepted.is_full() {
-                        source.internal_token_universe()
-                    } else {
-                        accepted.tokens_for_tsid(tsid)
-                    };
-                    if accepted_tokens.is_empty() {
-                        continue;
-                    }
-                    let blocked_tokens = blocked.map(|weight| {
-                        if weight.is_full() {
-                            source.internal_token_universe()
-                        } else {
-                            weight.tokens_for_tsid(tsid)
-                        }
-                    });
-                    for internal_token in accepted_tokens.iter() {
-                        if blocked_tokens
-                            .as_ref()
-                            .is_some_and(|tokens| tokens.contains(internal_token))
-                        {
-                            continue;
-                        }
-                        if source.internal_token_to_tokens.is_empty() {
-                            let original = internal_token;
-                            let outer_internal = outer
-                                .constraint
-                                .original_token_internal_at(original)
-                                .unwrap_or(u32::MAX);
-                            if outer_internal != u32::MAX && dense_contains(allowed, outer_internal) {
-                                set_original_mask_bit(buf, original);
-                            }
-                        } else if let Some(originals) =
-                            source.internal_token_to_tokens.get(internal_token as usize)
-                        {
-                            for &original in originals {
-                                let outer_internal = outer
-                                    .constraint
-                                    .original_token_internal_at(original)
-                                    .unwrap_or(u32::MAX);
-                                if outer_internal != u32::MAX
-                                    && dense_contains(allowed, outer_internal)
-                                {
-                                    set_original_mask_bit(buf, original);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            true
-        }
-
-        let Some(overlay) = self.constraint.static_dynamic_overlay.as_ref() else {
-            return false;
-        };
-        let dispatch = &overlay.segmented_component_union_root_dispatch;
-        if overlay.segmented_parser_components.is_empty()
-            || (!self.constraint.uses_compact_segmented_parser_runtime() && dispatch.is_empty())
-        {
-            return false;
-        }
-        if overlay.segmented_static_baseline {
-            self.fill_mask_uncached(buf);
-        } else {
-            buf.fill(0);
-        }
-        for (&global_tokenizer_state, gss) in self.state.iter() {
-            let mut complete = true;
-            let traversal_complete = gss.for_each_stack_top_first_bounded(128, |top_first, acc| {
-                let Some(allowed) =
-                    self.terminals_disallowed_to_dense_acc(acc, global_tokenizer_state)
-                else {
-                    complete = false;
-                    return;
-                };
-                // Synthetic root final: every component start final contributes.
-                for (component_index, component) in
-                    overlay.segmented_parser_components.iter().enumerate()
-                {
-                    let accepted = accepted_for_stack(component, &[]);
-                    if !or_component_weight(
-                        self,
-                        component_index,
-                        component,
-                        global_tokenizer_state,
-                        &accepted,
-                        &allowed,
-                        true,
-                        buf,
-                    ) {
-                        complete = false;
-                        return;
-                    }
-                }
-                let Some(&global_top) = top_first.first() else {
-                    return;
-                };
-                let Some(component_index) =
-                    self.segmented_component_for_parser_state(dispatch, global_top)
-                else {
-                    return;
-                };
-                let Some(component) = overlay
-                    .segmented_parser_components
-                    .get(component_index)
-                else {
-                    complete = false;
-                    return;
-                };
-                let mut local_top_first = SmallVec::<[u32; 64]>::new();
-                for &global_parser_state in top_first {
-                    let Some(local) = self.segmented_local_parser_state(
-                        component_index,
-                        component,
-                        global_parser_state,
-                    ) else {
-                        break;
-                    };
-                    local_top_first.push(local);
-                }
-                if local_top_first.is_empty() {
-                    return;
-                }
-                let accepted = accepted_for_stack(component, &local_top_first);
-                if !or_component_weight(
-                    self,
-                    component_index,
-                    component,
-                    global_tokenizer_state,
-                    &accepted,
-                    &allowed,
-                    false,
-                    buf,
-                ) {
-                    complete = false;
-                }
-            });
-            if !traversal_complete || !complete {
-                return false;
-            }
-        }
-        if !self.or_segmented_boundary_shards_mask(overlay, buf) {
-            return false;
-        }
-        true
-    }
-
     /// Evaluate deterministic component A. In the recursive parser runtime,
     /// immediate-wrapper state intervals select the component directly. Legacy
     /// materialized-coordinate runtimes use `segmented_component_union_root_dispatch`
@@ -4488,12 +4464,7 @@ impl ConstraintState {
     /// component start final, so we also project an empty stack into each
     /// component coordinate for the same branch accumulator.
     fn try_fill_mask_segmented_deterministic_union(&self, buf: &mut [u32]) -> bool {
-        if !self.constraint.uses_compact_segmented_parser_runtime()
-            && crate::env::var_os("GLRMASK_EXPERIMENT_SEGMENTED_DIRECT_COMPONENT_DWA_MASK").is_some()
-        {
-            return self.try_fill_mask_segmented_deterministic_union_direct(buf);
-        }
-        let profile = crate::env::var_os("GLRMASK_PROFILE_SEGMENTED_MASK").is_some();
+        let profile = profile_segmented_mask_enabled();
         let total_started_at = profile.then(Instant::now);
         let Some(overlay) = self.constraint.static_dynamic_overlay.as_ref() else {
             return false;
@@ -4515,18 +4486,39 @@ impl ConstraintState {
             // A control-closed recursive frontier can represent exponentially
             // many valid stacks. Project its shared graph instead of declaring
             // a static-mask failure after enumerating 128 concrete paths.
-            if self.constraint.uses_compact_segmented_parser_runtime() && !gss.is_single_path() {
+            if !gss.is_single_path() {
+                let recursive = self.constraint.uses_compact_segmented_parser_runtime();
                 for (component_index, component) in overlay.segmented_parser_components.iter().enumerate() {
                     let local_tokenizer_states = self.segmented_local_tokenizer_states(
                         component_index, component, global_tokenizer_state);
                     if local_tokenizer_states.is_empty() { continue; }
-                    let projected = gss.map_nonempty_top_prefixes(|&global|
+                    let source = if recursive { gss.clone() } else {
+                        let mut owned = ParserGSS::empty();
+                        for top in gss.peek_values() {
+                            if self.segmented_component_for_parser_state(dispatch, top) == Some(component_index) {
+                                owned = owned.merge(&gss.isolate(Some(top)));
+                            }
+                        }
+                        owned
+                    };
+                    let projected = source.map_nonempty_top_prefixes(|&global|
                         self.segmented_local_parser_state(component_index, component, global));
-                    if projected.is_empty() { continue; }
                     let projected = projected.apply_and_prune(|acc|
                         Some(self.segmented_local_disallowed(component_index, component, acc)));
                     for local_state in local_tokenizer_states {
-                        projected_states[component_index].merge_insert(local_state, projected.clone());
+                        if !projected.is_empty() {
+                            projected_states[component_index].merge_insert(local_state, projected.clone());
+                        }
+                        if !recursive {
+                            gss.for_each_acc(|acc| {
+                                let mut blocked = self.segmented_local_disallowed(component_index, component, acc);
+                                if let Some(terminal) = component.root_disallowed_terminal {
+                                    blocked = blocked.with_insert(local_state, terminal);
+                                }
+                                projected_states[component_index].merge_insert(
+                                    local_state, ParserGSS::from_single_stack(Vec::new(), blocked));
+                            });
+                        }
                     }
                 }
                 continue;
@@ -4672,7 +4664,7 @@ impl ConstraintState {
                 constraint: component.constraint.as_ref().clone(),
                 state,
                 epoch: self.generation(),
-                mask_cache: StateMaskCache::new(),
+                mask_cache: StateMaskCache::scratch(),
             };
             // Dispatch through the retained component itself. Static source
             // constraints therefore keep their parser DWA and precomputed mask
@@ -4718,8 +4710,8 @@ impl ConstraintState {
     /// irrelevant; truncating there preserves every accepting prefix exactly.
     /// Ambiguous GSSes deliberately decline this fast path for now.
     fn try_fill_mask_segmented_single_paths(&self, buf: &mut [u32]) -> bool {
-        let profile_all = crate::env::var_os("GLRMASK_PROFILE_SEGMENTED_MASK").is_some();
-        let profile_slow = crate::env::var_os("GLRMASK_PROFILE_SEGMENTED_MASK_SLOW").is_some();
+        let profile_all = profile_segmented_mask_enabled();
+        let profile_slow = profile_segmented_mask_slow_enabled();
         let profile = profile_all || profile_slow;
         let total_started_at = profile.then(Instant::now);
         let Some(overlay) = self.constraint.static_dynamic_overlay.as_ref() else {
@@ -4746,74 +4738,27 @@ impl ConstraintState {
         );
 
         for (&global_tokenizer_state, gss) in self.state.iter() {
-            let complete = gss.for_each_stack_top_first_bounded(128, |top_first, acc| {
-                for (component_index, component) in
-                    overlay.segmented_parser_components.iter().enumerate()
-                {
-                    let local_tokenizer_states =
-                        self.segmented_local_tokenizer_states(
-                            component_index,
-                            component,
-                            global_tokenizer_state,
-                        );
-                    if local_tokenizer_states.is_empty() {
-                        continue;
+            for (component_index, component) in overlay.segmented_parser_components.iter().enumerate() {
+                let states = self.segmented_local_tokenizer_states(component_index, component, global_tokenizer_state);
+                if states.is_empty() { continue; }
+                let projected = gss.map_nonempty_top_prefixes(|&global|
+                    self.segmented_local_parser_state(component_index, component, global))
+                    .apply_and_prune(|acc| Some(self.segmented_local_disallowed(component_index, component, acc)));
+                for local_state in states {
+                    if !projected.is_empty() {
+                        projected_states[component_index].merge_insert(local_state, projected.clone());
                     }
-
-                    let mut local_top_first = SmallVec::<[u32; 64]>::new();
-                    for &global_parser_state in top_first {
-                        let Some(local) = self.segmented_local_parser_state(
-                            component_index,
-                            component,
-                            global_parser_state,
-                        ) else {
-                            break;
-                        };
-                        local_top_first.push(local);
-                    }
-                    let local_disallowed =
-                        self.segmented_local_disallowed(component_index, component, acc);
-                    let local_stack = if local_top_first.is_empty() {
-                        // An empty *composed* parser stack belongs to the outer
-                        // parent root.  An empty projection of a non-empty
-                        // composed stack means instead that this component does
-                        // not own the current stack top.  In particular, while
-                        // a child is active the buried parent caller frame must
-                        // not reactivate parent A (or its scoped ignore) merely
-                        // because the child's top state has no parent preimage.
-                        if !top_first.is_empty() || component.terminal_offset != 0 {
-                            continue;
-                        }
-                        Vec::new()
-                    } else {
-                        local_top_first.reverse();
-                        local_top_first.into_vec()
-                    };
-                    // Boundary reachability is accounted for separately by B.
-                    // At a synthetic component root suppress standalone scoped
-                    // ignore independently in every lifted lexer lane.
-                    for local_tokenizer_state in local_tokenizer_states {
-                        let mut branch_disallowed = local_disallowed.clone();
-                        if local_stack.is_empty()
-                            && let Some(terminal) = component.root_disallowed_terminal
-                        {
-                            branch_disallowed = branch_disallowed.with_insert(
-                                local_tokenizer_state,
-                                terminal,
-                            );
-                        }
-                        projected_states[component_index].merge_insert(
-                            local_tokenizer_state,
-                            ParserGSS::from_single_stack(
-                                local_stack.clone(),
-                                branch_disallowed,
-                            ),
-                        );
+                    if component.terminal_offset == 0 {
+                        gss.isolate(None).for_each_acc(|acc| {
+                            let mut blocked = self.segmented_local_disallowed(component_index, component, acc);
+                            if let Some(terminal) = component.root_disallowed_terminal {
+                                blocked = blocked.with_insert(local_state, terminal);
+                            }
+                            projected_states[component_index].merge_insert(
+                                local_state, ParserGSS::from_single_stack(Vec::new(), blocked));
+                        });
                     }
                 }
-            });
-            if !complete {
-                return false;
             }
         }
 
@@ -4873,7 +4818,7 @@ impl ConstraintState {
                 constraint: component.constraint.as_ref().clone(),
                 state,
                 epoch: self.generation(),
-                mask_cache: StateMaskCache::new(),
+                mask_cache: StateMaskCache::scratch(),
             };
             // Preserve the supplied component's runtime backend. A static
             // component reuses its compiled parser-DWA/mask machinery; a
@@ -5017,7 +4962,7 @@ impl ConstraintState {
             let mut needs_direct_dynamic = false;
             // Vocabulary preparation is binding-local and done once; execution
             // remains the same shared optimized dynamic walker as ordinary masks.
-            let restricted = crate::env::var_os("GLRMASK_DISABLE_BOUNDARY_VOCAB").is_none();
+            let restricted = boundary_vocab_enabled();
             for (component_index, component) in
                 overlay.segmented_parser_components.iter().enumerate()
             {
@@ -5062,11 +5007,11 @@ impl ConstraintState {
                             "segmented_dynamic_direct_shard",
                             self.constraint.uses_dynamic_runtime(),
                         );
-                        let handled = restricted && shard.candidate_tokens.as_deref().is_some_and(|ids| {
-                            let prepared = shard.mask_vocabulary.get_or_init(|| {
-                                super::dynamic_mask::PreparedMaskVocabulary::new(&self.constraint, ids)
-                            });
-                            prepared.as_ref().ok().is_some_and(|vocab| {
+                        let handled = restricted && shard.candidate_tokens.is_some() && {
+                            let vocab = shard.mask_vocabulary.get()
+                                .expect("boundary vocabulary must be prepared before serving")
+                                .as_ref().expect("invalid prepared boundary vocabulary");
+                            (|| {
                                 if crate::env::var_os("GLRMASK_DISABLE_BOUNDARY_FRONTIER_SELECTION").is_some() {
                                     return vocab.or_mask(self, buf).expect("exact vocabulary mask failed");
                                 }
@@ -5082,11 +5027,11 @@ impl ConstraintState {
                                     constraint: self.constraint.clone(),
                                     state: frontier,
                                     epoch: self.epoch,
-                                    mask_cache: StateMaskCache::new(),
+                                    mask_cache: StateMaskCache::scratch(),
                                 };
                                 vocab.or_mask(&view, buf).expect("exact vocabulary mask failed")
-                            })
-                        });
+                            })()
+                        };
                         needs_direct_dynamic |= !handled;
                         true
                     }
@@ -5300,15 +5245,6 @@ impl ConstraintState {
     ) -> bool {
         const MAX_NWA_PRODUCT_ENTRIES: usize = 4096;
 
-        fn dense_contains(acc: &DenseMaskAcc, token: u32) -> bool {
-            let word = token as usize / 64;
-            let bit = token % 64;
-            acc.0.iter().any(|(_, dense)| {
-                dense.get(word)
-                    .is_some_and(|word_value| (*word_value & (1u64 << bit)) != 0)
-            })
-        }
-
         #[derive(Clone)]
         enum BoundaryTokenDomain {
             Full,
@@ -5408,27 +5344,7 @@ impl ConstraintState {
                     ParserGSS::from_single_stack(stack.into_vec(), acc.clone())
                 };
 
-                let mut admit_internal_token = |internal_token: u32| -> bool {
-                    let Some(originals) = boundary
-                        .internal_token_to_originals
-                        .get(internal_token as usize)
-                    else {
-                        return false;
-                    };
-                    for &original in originals {
-                        let outer_internal = self
-                            .constraint
-                            .original_token_internal_at(original)
-                            .unwrap_or(u32::MAX);
-                        let outer_allowed = outer_internal != u32::MAX
-                            && dense_contains(&allowed, outer_internal);
-                        if outer_allowed {
-                            set_original_mask_bit(buf, original);
-                        }
-                    }
-                    true
-                };
-
+                let eligible = self.project_boundary_eligibility(&allowed, buf.len());
                 if let Some(nwa) = boundary.symbolic_nwa.as_ref() {
                     let mut buckets = SmallVec::<[ProductBucket; 16]>::new();
                     buckets.resize_with(nwa.nodes.len(), ProductBucket::new);
@@ -5466,23 +5382,17 @@ impl ConstraintState {
                             {
                                 match output_domain {
                                     BoundaryTokenDomain::Full => {
-                                        for internal_token in
-                                            0..boundary.internal_token_to_originals.len() as u32
-                                        {
-                                            if !admit_internal_token(internal_token) {
-                                                complete = false;
-                                                return;
-                                            }
+                                        if !boundary.original_word_rows.or_all(
+                                            boundary.internal_token_to_originals.len(), &eligible, buf,
+                                        ) {
+                                            complete = false;
+                                            return;
                                         }
                                     }
                                     BoundaryTokenDomain::Set(tokens) => {
-                                        for range in tokens.ranges() {
-                                            for internal_token in range {
-                                                if !admit_internal_token(internal_token) {
-                                                    complete = false;
-                                                    return;
-                                                }
-                                            }
+                                        if !boundary.original_word_rows.or_set(&tokens, &eligible, buf) {
+                                            complete = false;
+                                            return;
                                         }
                                     }
                                 }
@@ -5554,7 +5464,7 @@ impl ConstraintState {
                         return;
                     };
                     for &internal_token in &node.outputs {
-                        if !admit_internal_token(internal_token) {
+                        if !boundary.original_word_rows.or_row(internal_token as usize, &eligible, buf) {
                             complete = false;
                             return;
                         }
@@ -5748,9 +5658,10 @@ impl ConstraintState {
                 }
                 for &local_tokenizer_state in &local_tokenizer_states {
                     let tokens = accepted.tokens_for_tsid(local_tokenizer_state);
-                    for original_token in tokens.iter() {
-                        set_original_mask_bit(buf, original_token);
-                    }
+                    DenseMaskAcc::for_each_token_range_word(&tokens, buf.len().div_ceil(2), |word, bits| {
+                        if let Some(slot) = buf.get_mut(word * 2) { *slot |= bits as u32; }
+                        if let Some(slot) = buf.get_mut(word * 2 + 1) { *slot |= (bits >> 32) as u32; }
+                    });
                 }
             });
             if !traversal_complete || !complete {
@@ -5760,11 +5671,23 @@ impl ConstraintState {
         true
     }
 
+    fn project_boundary_eligibility(&self, allowed: &DenseMaskAcc, words: usize) -> Vec<u32> {
+        let mut result = vec![0u32; words];
+        for (_, dense) in &allowed.0 {
+            if self.constraint.has_original_token_map() || !self.constraint.internal_token_to_tokens.is_empty() {
+                self.constraint.or_internal_dense_to_buf_fast(dense, &mut result, false);
+            } else {
+                for (word, &bits) in dense.iter().enumerate() {
+                    if let Some(slot) = result.get_mut(word * 2) { *slot |= bits as u32; }
+                    if let Some(slot) = result.get_mut(word * 2 + 1) { *slot |= (bits >> 32) as u32; }
+                }
+            }
+        }
+        result
+    }
+
     /// Admit one exact-DAG group's accepted Weight into `buf`, preserving the
-    /// per-path eligibility correlation (the group already unions exactly the
-    /// paths sharing its accumulator). Returns `false` to decline when an
-    /// internal token has no original mapping; the caller then runs the exact
-    /// fallback (which the strict-static trap turns into a loud panic).
+    /// per-path eligibility correlation; missing projection metadata is invalid.
     fn admit_boundary_weight_group(
         &self,
         boundary: &crate::runtime::SegmentedBoundaryParser,
@@ -5773,79 +5696,23 @@ impl ConstraintState {
         allowed: &DenseMaskAcc,
         buf: &mut [u32],
     ) -> bool {
-        fn dense_contains(acc: &DenseMaskAcc, token: u32) -> bool {
-            let word = token as usize / 64;
-            let bit = token % 64;
-            acc.0.iter().any(|(_, dense)| {
-                dense.get(word)
-                    .is_some_and(|word_value| (*word_value & (1u64 << bit)) != 0)
-            })
-        }
+        let eligible = self.project_boundary_eligibility(allowed, buf.len());
         for &boundary_tsid in boundary_tsids {
-            let Some(tokens) = accepted.token_set_for_tsid_ref(boundary_tsid) else {
-                continue;
-            };
-            for range in tokens.ranges() {
-                for internal_token in range {
-                    let Some(originals) = boundary
-                        .internal_token_to_originals
-                        .get(internal_token as usize)
-                    else {
-                        return false;
-                    };
-                    for &original in originals {
-                        let outer_internal = self
-                            .constraint
-                            .original_token_internal_at(original)
-                            .unwrap_or(u32::MAX);
-                        if outer_internal != u32::MAX && dense_contains(allowed, outer_internal)
-                        {
-                            set_original_mask_bit(buf, original);
-                        }
-                    }
-                }
-            }
+            let Some(tokens) = accepted.token_set_for_tsid_ref(boundary_tsid) else { continue; };
+            if !boundary.original_word_rows.or_set(tokens, &eligible, buf) { return false; }
         }
         true
     }
 
-    /// Admit one exact-DAG group's accepted compact u64 mask into `buf`.
-    /// Same decline contract as `admit_boundary_weight_group`.
     fn admit_boundary_mask64_group(
         &self,
         boundary: &crate::runtime::SegmentedBoundaryParser,
-        mut accepted: u64,
+        accepted: u64,
         allowed: &DenseMaskAcc,
         buf: &mut [u32],
     ) -> bool {
-        fn dense_contains(acc: &DenseMaskAcc, token: u32) -> bool {
-            let word = token as usize / 64;
-            let bit = token % 64;
-            acc.0.iter().any(|(_, dense)| {
-                dense.get(word)
-                    .is_some_and(|word_value| (*word_value & (1u64 << bit)) != 0)
-            })
-        }
-        while accepted != 0 {
-            let internal_token = accepted.trailing_zeros();
-            accepted &= accepted - 1;
-            let Some(originals) = boundary
-                .internal_token_to_originals
-                .get(internal_token as usize)
-            else {
-                return false;
-            };
-            for &original in originals {
-                let outer_internal = self
-                    .constraint
-                    .original_token_internal_at(original)
-                    .unwrap_or(u32::MAX);
-                if outer_internal != u32::MAX && dense_contains(allowed, outer_internal) {
-                    set_original_mask_bit(buf, original);
-                }
-            }
-        }
-        true
+        let eligible = self.project_boundary_eligibility(allowed, buf.len());
+        boundary.original_word_rows.or_dense(&[accepted], &eligible, buf)
     }
 
     fn or_boundary_dag_via_shared_queue(
@@ -5882,24 +5749,9 @@ impl ConstraintState {
                     boundary.internal_token_to_originals.len(), &stacks, top_live)
             };
             let Some(accepted) = accepted else { continue; };
+            let eligible = self.project_boundary_eligibility(&allowed, buf.len());
             for (_, dense) in &accepted.0 {
-                for (word, &bits) in dense.iter().enumerate() {
-                    let mut bits = bits;
-                    while bits != 0 {
-                        let internal = word * 64 + bits.trailing_zeros() as usize;
-                        bits &= bits - 1;
-                        let Some(originals) = boundary.internal_token_to_originals.get(internal)
-                            else { return false; };
-                        for &original in originals {
-                            let Some(outer_internal) = self.constraint.original_token_internal_at(original)
-                                .filter(|&token| token != u32::MAX) else { continue; };
-                            if allowed.0.iter().any(|(_, dense)| {
-                                dense.get(outer_internal as usize / 64)
-                                    .is_some_and(|word| word & (1u64 << (outer_internal % 64)) != 0)
-                            }) { set_original_mask_bit(buf, original); }
-                        }
-                    }
-                }
+                if !boundary.original_word_rows.or_dense(dense, &eligible, buf) { return false; }
             }
         }
         if let Some(started) = started {
@@ -6076,15 +5928,6 @@ impl ConstraintState {
             accepted
         }
 
-        fn dense_contains(acc: &DenseMaskAcc, token: u32) -> bool {
-            let word = token as usize / 64;
-            let bit = token % 64;
-            acc.0.iter().any(|(_, dense)| {
-                dense.get(word)
-                    .is_some_and(|word_value| (*word_value & (1u64 << bit)) != 0)
-            })
-        }
-
         let recursive_parser = self.constraint.uses_compact_segmented_parser_runtime();
         let parser_dwa = if recursive_parser {
             boundary
@@ -6176,10 +6019,7 @@ impl ConstraintState {
                 let Some(allowed) =
                     self.terminals_disallowed_to_dense_acc(acc, global_tokenizer_state)
                 else {
-                    // This segmented evaluator is an optimization. If an
-                    // exclusion accumulator cannot be represented exactly in
-                    // its dense scratch form, decline the whole projection so
-                    // the caller runs the unified exact fallback.
+                    // Missing observation coordinates are invalid compiled metadata.
                     complete = false;
                     return;
                 };
@@ -6191,7 +6031,7 @@ impl ConstraintState {
                 {
                     let boundary_tsid = boundary_tsids[0];
                     let walk_mark = single_started.is_some().then(Instant::now);
-                    let mut accepted = accepted_mask_for_stack(compact, boundary_tsid, top_first);
+                    let accepted = accepted_mask_for_stack(compact, boundary_tsid, top_first);
                     if let Some(mark) = walk_mark {
                         phase_walk_ns += elapsed_ns(mark);
                     }
@@ -6212,25 +6052,9 @@ impl ConstraintState {
                         );
                     }
                     let admit_mark = single_started.is_some().then(Instant::now);
-                    while accepted != 0 {
-                        let internal_token = accepted.trailing_zeros();
-                        accepted &= accepted - 1;
-                        let Some(originals) = boundary
-                            .internal_token_to_originals
-                            .get(internal_token as usize)
-                        else {
-                            complete = false;
-                            return;
-                        };
-                        for &original in originals {
-                            let outer_internal = self
-                                .constraint
-                                .original_token_internal_at(original)
-                                .unwrap_or(u32::MAX);
-                            if outer_internal != u32::MAX && dense_contains(&allowed, outer_internal) {
-                                set_original_mask_bit(buf, original);
-                            }
-                        }
+                    if !self.admit_boundary_mask64_group(boundary, accepted, &allowed, buf) {
+                        complete = false;
+                        return;
                     }
                     if let Some(mark) = admit_mark {
                         phase_admit_ns += elapsed_ns(mark);
@@ -6248,33 +6072,23 @@ impl ConstraintState {
                             phase_walk_ns += elapsed_ns(mark);
                         }
                         let admit_mark = single_started.is_some().then(Instant::now);
-                        for (word_index, mut bits) in accepted.into_iter().enumerate() {
-                            while bits != 0 {
-                                let internal_token = (word_index * 64) as u32 + bits.trailing_zeros();
-                                bits &= bits - 1;
-                                let Some(originals) = boundary
-                                    .internal_token_to_originals
-                                    .get(internal_token as usize)
-                                else {
-                                    complete = false;
-                                    return;
-                                };
-                                if debug_boundary {
-                                    debug_internal.push(internal_token);
-                                    debug_originals.extend_from_slice(originals);
-                                }
-                                for &original in originals {
-                                    let outer_internal = self
-                                        .constraint
-                                        .original_token_internal_at(original)
-                                        .unwrap_or(u32::MAX);
-                                    if outer_internal != u32::MAX
-                                        && dense_contains(&allowed, outer_internal)
-                                    {
-                                        set_original_mask_bit(buf, original);
+                        if debug_boundary {
+                            for (word_index, &bits) in accepted.iter().enumerate() {
+                                let mut bits = bits;
+                                while bits != 0 {
+                                    let internal = (word_index * 64) as u32 + bits.trailing_zeros();
+                                    bits &= bits - 1;
+                                    debug_internal.push(internal);
+                                    if let Some(originals) = boundary.internal_token_to_originals.get(internal as usize) {
+                                        debug_originals.extend_from_slice(originals);
                                     }
                                 }
                             }
+                        }
+                        let eligible = self.project_boundary_eligibility(&allowed, buf.len());
+                        if !boundary.original_word_rows.or_dense(&accepted, &eligible, buf) {
+                            complete = false;
+                            return;
                         }
                         if let Some(mark) = admit_mark {
                             phase_admit_ns += elapsed_ns(mark);
@@ -6456,75 +6270,72 @@ impl ConstraintState {
     /// Exact overlay for an out-of-vocabulary special token reached only after
     /// a linker control chain. Ordinary parser-DWA weights remain the fast path;
     /// constraints without explicit controls pay nothing here.
-    fn update_control_special_token_mask(&self, buf: &mut [u32]) {
-        if self.constraint.special_token_terminals.is_empty() { return; }
+    fn update_control_special_and_clear_late(&self, buf: &mut [u32]) {
         // A data-only constructor's static byte DWA deliberately has no exact
         // token edges. Query the same complete parser relation for those IDs;
         // exact-only tokens must never be reinterpreted as their vocabulary bytes.
-        if !self.constraint.parser_has_controls()
-            && !self.constraint.uses_compact_segmented_parser_runtime()
-            && !self.constraint.has_template_parser()
-        {
-            return;
-        }
-        for special in &self.constraint.special_token_terminals {
-            if self.constraint.is_late_grammar_placeholder_terminal(special.terminal_id) { continue; }
-            if super::commit::advance_special_terminal_paths(
-                &self.constraint, &self.state, special.terminal_id,
-            ).is_some_and(|gss| !gss.is_empty()) {
-                special.or_mask(buf);
-            }
-        }
+        let control = !self.constraint.special_token_terminals.is_empty()
+            && (self.constraint.parser_has_controls()
+                || self.constraint.uses_compact_segmented_parser_runtime()
+                || self.constraint.has_template_parser());
+        self.finish_special_domain(buf, control);
+    }
+
+    /// ORs live exact-event IDs, then applies the late body domain; admits once.
+    pub(crate) fn or_live_special_and_clear_late(&self, buf: &mut [u32]) {
+        self.finish_special_domain(buf, true);
     }
 
     pub(crate) fn clear_late_grammar_placeholder_mask(&self, buf: &mut [u32]) {
-        for special in &self.constraint.special_token_terminals {
-            if !self
-                .constraint
-                .is_late_grammar_placeholder_terminal(special.terminal_id)
-            {
-                continue;
-            }
-            let word = special.token_id as usize / 32;
-            let bit = special.token_id % 32;
-            if let Some(slot) = buf.get_mut(word) {
-                *slot &= !(1u32 << bit);
+        self.finish_special_domain(buf, false);
+    }
+
+    fn finish_special_domain(&self, buf: &mut [u32], or_live: bool) {
+        let domain = &self.constraint.token_mask_domain;
+        let empty_domain = self.empty_byte_domain_active();
+        let admitted = ((or_live || (empty_domain && !domain.special_empty.is_empty()))
+            && !domain.special_candidates.is_empty())
+            .then(|| super::commit::admitted_special_terminals(&self.constraint, &self.state, &domain.special_candidates));
+        if or_live && let Some(admitted) = &admitted {
+            for terminal in admitted.iter() {
+                let _ops = domain.special_runs.or_into(terminal, buf);
+                #[cfg(test)]
+                DOMAIN_WORD_OPS.with(|n| n.set(n.get() + _ops));
             }
         }
-        self.enforce_empty_byte_token_domain(buf);
+        #[cfg(test)]
+        DOMAIN_WORD_OPS.with(|n| n.set(n.get() + domain.placeholder.len()));
+        for &(word, bits) in domain.placeholder.iter() {
+            if let Some(slot) = buf.get_mut(word) { *slot &= !bits; }
+        }
+        if empty_domain { self.enforce_empty_byte_token_domain(buf, admitted.as_ref()); }
+    }
+
+    fn empty_byte_domain_active(&self) -> bool {
+        !self.constraint.empty_byte_token_ids.is_empty()
+            && (self.constraint.has_template_parser()
+                || self.constraint.uses_dynamic_runtime()
+                || self.constraint.uses_compact_segmented_parser_runtime())
     }
 
     /// A zero-byte model ID is not an ordinary byte transition. Enforce the
     /// shared commit endpoint policy at final output, retaining an
     /// empty-spelled special ID only via its exact live action. Root end IDs
     /// are applied separately after this body-domain filter.
-    fn enforce_empty_byte_token_domain(&self, buf: &mut [u32]) {
-        if self.constraint.empty_byte_token_ids.is_empty()
-            || !(self.constraint.has_template_parser()
-                || self.constraint.uses_dynamic_runtime()
-                || self.constraint.uses_compact_segmented_parser_runtime())
-        { return; }
-        // Liveness belongs to a parser terminal, not to every token in its
-        // interval. In particular, an all-vocabulary empty-spelled binding must
-        // not perform one parser advance per model ID. This inventory is sorted
-        // and unique, whether prepared from Vocab or reconstructed during load.
-        let empty_ids = self.constraint.empty_byte_token_ids.as_ref();
-        let mut live_ranges = smallvec::SmallVec::<[(u32, u32); 8]>::new();
-        for special in &self.constraint.special_token_terminals {
-            if self.constraint.is_late_grammar_placeholder_terminal(special.terminal_id) {
-                continue;
-            }
-            let first_empty = empty_ids.partition_point(|&id| id < special.token_id);
-            if empty_ids.get(first_empty).is_none_or(|&id| id > special.token_id_end) {
-                continue;
-            }
-            if super::commit::advance_special_terminal_paths(
-                &self.constraint, &self.state, special.terminal_id,
-            ).is_some_and(|stack| !stack.is_empty()) {
-                live_ranges.push((special.token_id, special.token_id_end));
+    fn enforce_empty_byte_token_domain(&self, buf: &mut [u32], admitted: Option<&crate::ds::bitset::BitSet>) {
+        let domain = &self.constraint.token_mask_domain;
+        let mut allowed = SmallVec::<[u32; 16]>::from_elem(0, domain.empty_rows.len());
+        if let Some(admitted) = admitted {
+            for (terminal, rows) in domain.special_empty.iter() {
+                if !admitted.contains(*terminal as usize) { continue; }
+                for &(index, bits) in rows.iter() { allowed[index] |= bits; }
             }
         }
-        retain_live_empty_byte_ranges(buf, empty_ids, &mut live_ranges);
+        #[cfg(test)]
+        DOMAIN_WORD_OPS.with(|n| n.set(n.get() + domain.empty_rows.len()));
+        for (&(word, empty), &allowed) in domain.empty_rows.iter().zip(allowed.iter()) {
+            if let Some(slot) = buf.get_mut(word) { *slot &= !empty | allowed; }
+        }
     }
 
     fn fill_blocked_seed_dense(
@@ -6532,110 +6343,23 @@ impl ConstraintState {
         terminals_disallowed: &TerminalsDisallowed,
         blocked: &mut Vec<u64>,
     ) {
-        const MAX_FALLBACK_MASKS: usize = 512;
-
-        let profile = crate::env::var_os("GLRMASK_PROFILE_SEED_EXCLUSIONS").is_some();
-        let started = profile.then(Instant::now);
         blocked.clear();
         blocked.resize(self.constraint.seed_universe_dense.len(), 0);
         if terminals_disallowed.is_empty() {
             return;
         }
-
-        let mut missing_pairs = SmallVec::<[(u32, TerminalID); 4]>::new();
+        assert!(self.constraint.possible_matches_complete,
+            "static masking requires complete possible-match tables");
         for (&continuation_tokenizer_state, terminals) in terminals_disallowed.iter() {
             let exclusion_state = self.constraint.static_exclusion_state(continuation_tokenizer_state)
                 .expect("validated recursive lexer state must have a static observation");
             for &terminal_id in terminals.iter() {
-                if let Some(mask) = self
-                    .constraint
-                    .seed_terminal_dense
-                    .get(&(exclusion_state, terminal_id))
-                {
+                if let Some(mask) = self.constraint.seed_terminal_dense.get(&(exclusion_state, terminal_id)) {
                     for (blocked_word, mask_word) in blocked.iter_mut().zip(mask.iter()) {
                         *blocked_word |= mask_word;
                     }
-                } else if !self.constraint.possible_matches_complete {
-                    // IMPORTANT: this is a legacy-only escape hatch. The
-                    // dynamic possible-matches fallback is terrible and will
-                    // be removed. New compiler paths MUST provide complete
-                    // exact possible matches instead of reaching this branch.
-                    // DO NOT REMOVE OR WEAKEN THIS COMMENT.
-                    missing_pairs.push((continuation_tokenizer_state, terminal_id));
                 }
             }
-        }
-
-        let mut cache_hits = 0usize;
-        let mut uncached = SmallVec::<[(u32, TerminalID); 4]>::new();
-        if !missing_pairs.is_empty() {
-            let cache = self
-                .constraint
-                .seed_terminal_dense_fallback
-                .lock()
-                .expect("seed exclusion cache poisoned");
-            for &pair in &missing_pairs {
-                if let Some(mask) = cache.get(&pair) {
-                    cache_hits += 1;
-                    for (blocked_word, mask_word) in blocked.iter_mut().zip(mask.iter()) {
-                        *blocked_word |= mask_word;
-                    }
-                } else if !uncached.contains(&pair) {
-                    uncached.push(pair);
-                }
-            }
-        }
-
-        let dynamic_started = profile.then(Instant::now);
-        for (continuation_tokenizer_state, terminal_id) in uncached.iter().copied() {
-            let exclusions = TerminalsDisallowed::new()
-                .with_insert(continuation_tokenizer_state, terminal_id);
-            let mut computed = vec![0u64; blocked.len()];
-            super::dynamic_mask::or_blocked_internal_tokens_for_exclusions(
-                &self.constraint,
-                &exclusions,
-                &mut computed,
-            )
-            .expect("unbounded seed-exclusion scan cannot fail");
-            let computed: Arc<[u64]> = computed.into();
-
-            let selected = {
-                let mut cache = self
-                    .constraint
-                    .seed_terminal_dense_fallback
-                    .lock()
-                    .expect("seed exclusion cache poisoned");
-                if let Some(existing) = cache.get(&(continuation_tokenizer_state, terminal_id)) {
-                    Arc::clone(existing)
-                } else {
-                    if cache.len() < MAX_FALLBACK_MASKS {
-                        cache.insert(
-                            (continuation_tokenizer_state, terminal_id),
-                            Arc::clone(&computed),
-                        );
-                    }
-                    computed
-                }
-            };
-            for (blocked_word, mask_word) in blocked.iter_mut().zip(selected.iter()) {
-                *blocked_word |= mask_word;
-            }
-        }
-
-        if let Some(started) = started {
-            eprintln!(
-                "[glrmask/profile][seed_exclusions] total_ns={} dynamic_ns={} remembered_pairs={} fallback_pairs={} cache_hits={} computed_pairs={} missing={:?}",
-                elapsed_ns(started),
-                dynamic_started.map(elapsed_ns).unwrap_or(0),
-                terminals_disallowed
-                    .iter()
-                    .map(|(_, terminals)| terminals.len())
-                    .sum::<usize>(),
-                missing_pairs.len(),
-                cache_hits,
-                uncached.len(),
-                missing_pairs,
-            );
         }
     }
 
@@ -7307,23 +7031,21 @@ impl ConstraintState {
             .runtime_internal_tsids_for_tokenizer_state(tokenizer_state)?;
         let base = &self.constraint.seed_universe_dense;
         if base.is_empty() || internal_tsids.is_empty() {
-            return None;
+            return Some(DenseMaskAcc::default());
         }
         if terminals_disallowed.is_empty() {
-            return DenseMaskAcc::from_dense_arc_for_tsids(
-                &internal_tsids,
-                Arc::clone(base),
-            );
+            return Some(DenseMaskAcc::from_dense_arc_for_tsids(
+                &internal_tsids, Arc::clone(base),
+            ).unwrap_or_default());
         }
 
         let mut blocked_only = Vec::new();
         self.fill_blocked_seed_dense(terminals_disallowed, &mut blocked_only);
 
         if blocked_only.iter().all(|&word| word == 0) {
-            return DenseMaskAcc::from_dense_arc_for_tsids(
-                &internal_tsids,
-                Arc::clone(base),
-            );
+            return Some(DenseMaskAcc::from_dense_arc_for_tsids(
+                &internal_tsids, Arc::clone(base),
+            ).unwrap_or_default());
         }
 
         let mut dense = base.to_vec();
@@ -7331,7 +7053,7 @@ impl ConstraintState {
             *allowed_word &= !blocked_word;
         }
 
-        DenseMaskAcc::from_dense_arc_for_tsids(&internal_tsids, dense.into())
+        Some(DenseMaskAcc::from_dense_arc_for_tsids(&internal_tsids, dense.into()).unwrap_or_default())
     }
 
     fn merge_final_weight_to_internal(
@@ -8466,228 +8188,6 @@ impl ConstraintState {
     //
     // `buf` must contain at least `constraint.mask_bit_len().div_ceil(32)` words. Any extra
     // words are cleared.
-    fn static_mask_for_reset_branch(&self, gss: &ParserGSS, buf: &mut [u32]) {
-        let reset_state = self.constraint.runtime_commit_initial_state();
-        let mut shadow = self.clone();
-        shadow.state.clear();
-        shadow.state.insert_flat_alternative(reset_state, gss.clone());
-        if let Some(factored) = shadow.lookahead_factored_mask_shadow() {
-            factored.fill_mask_uncached(buf);
-        } else {
-            shadow.fill_mask_uncached(buf);
-        }
-        shadow.update_control_special_token_mask(buf);
-    }
-
-    fn add_admissible_scoped_ignore_tokens(&self, buf: &mut [u32]) {
-        if self.constraint.static_dynamic_overlay.is_none()
-            || crate::env::var_os("GLRMASK_EXPERIMENT_SCOPED_IGNORE_EXACT_OVERLAY").is_none()
-        {
-            return;
-        }
-        let reset_state = self.constraint.runtime_commit_initial_state();
-        let use_fusions = crate::env::var_os("GLRMASK_EXPERIMENT_SCOPED_IGNORE_FUSIONS").is_some();
-        let use_residual_possible_matches =
-            crate::env::var_os("GLRMASK_EXPERIMENT_SCOPED_IGNORE_RESIDUAL_PM").is_some();
-        let mut suffix_mask = use_fusions.then(|| vec![0u32; buf.len()]);
-        let mut candidate_mask = use_fusions.then(|| vec![0u32; buf.len()]);
-        for (&tokenizer_state, gss) in self.state.iter() {
-            if use_residual_possible_matches
-                && tokenizer_state != reset_state
-                && gss.all_accs_satisfy(|blocked: &TerminalsDisallowed| blocked.is_empty())
-            {
-                for &terminal in self.constraint.parser_skip_terminals() {
-                    if !super::commit::parser_may_advance_on(&self.constraint, gss, terminal) {
-                        continue;
-                    }
-                    self.constraint.visit_possible_match_original_tokens(
-                        tokenizer_state,
-                        terminal,
-                        |token| set_original_mask_bit(buf, token),
-                    );
-                }
-            }
-            if tokenizer_state != reset_state
-                || !gss.all_accs_satisfy(|blocked: &TerminalsDisallowed| blocked.is_empty())
-            {
-                continue;
-            }
-            for (terminal, tokens) in &self.constraint.scoped_ignore_only_tokens {
-                if !super::commit::parser_may_advance_on(&self.constraint, gss, *terminal) {
-                    continue;
-                }
-                for &token in tokens.iter() {
-                    set_original_mask_bit(buf, token);
-                }
-                if !use_fusions {
-                    continue;
-                }
-                let Some((_, fusions)) = self
-                    .constraint
-                    .scoped_ignore_prefix_fusions
-                    .iter()
-                    .find(|(candidate, _)| candidate == terminal)
-                else {
-                    continue;
-                };
-                let suffix_mask = suffix_mask
-                    .as_deref_mut()
-                    .expect("fusion suffix mask was requested");
-                suffix_mask.fill(0);
-                // A completed Skip inside one model token resets the lexer but
-                // leaves this exact parser GSS unchanged. Test the remaining
-                // suffix against *that branch-local reset state*, never against
-                // the global union mask: another residual tokenizer branch may
-                // admit the same suffix token for unrelated reasons.
-                self.static_mask_for_reset_branch(gss, suffix_mask);
-                for &(fused, suffix) in fusions.iter() {
-                    if original_mask_contains(suffix_mask, suffix) {
-                        set_original_mask_bit(
-                            candidate_mask
-                                .as_deref_mut()
-                                .expect("fusion candidate mask was requested"),
-                            fused,
-                        );
-                    }
-                }
-            }
-        }
-        if let Some(candidate_mask) = candidate_mask.as_deref()
-            && candidate_mask.iter().any(|&word| word != 0)
-        {
-            super::dynamic_mask::or_mask_dynamic_candidate_additions(self, buf, candidate_mask);
-        }
-    }
-
-    fn lookahead_factored_mask_shadow(&self) -> Option<Box<Self>> {
-        if self.constraint.has_template_parser() { return None; }
-        if self.constraint.static_dynamic_overlay.is_none()
-            || crate::env::var_os("GLRMASK_EXPERIMENT_MASK_LOOKAHEAD_FACTOR").is_none()
-        {
-            return None;
-        }
-
-        // Two factors are sufficient to expose the parent continuation for the
-        // nested-subgrammar return shape. Keep the experiment configurable for
-        // differential work, but do not accumulate every intermediate factor:
-        // only the deepest certified subset can add anything the shallower
-        // subset could add, while carrying at least the same lookahead guards.
-        let max_factor_depth = crate::env::var("GLRMASK_EXPERIMENT_MASK_LOOKAHEAD_FACTOR_MAX_DEPTH")
-            .ok()
-            .and_then(|value| value.parse::<usize>().ok())
-            .unwrap_or(2)
-            .min(8);
-        let mut additions = SmallVec::<[(u32, ParserGSS); 4]>::new();
-        for (&tokenizer_state, gss) in self.state.iter() {
-            let mut factor = gss.clone();
-            let mut blocked = SmallVec::<[TerminalID; 8]>::new();
-            let mut deepest = None::<ParserGSS>;
-            let use_fast_factor = crate::env::var_os(
-                "GLRMASK_EXPERIMENT_FAST_LOOKAHEAD_FACTOR",
-            )
-            .is_some();
-            let mut chain_forced = None::<BitSet>;
-            let mut final_after = None::<BitSet>;
-            let mut fast_guard_representable = true;
-            for _ in 0..max_factor_depth {
-                if use_fast_factor
-                    && let Some(overlay) = self.constraint.static_dynamic_overlay.as_ref()
-                    && !overlay.non_parent_only_parser_states.is_empty()
-                {
-                    let Some(top) = factor.single_exclusive_top_value() else {
-                        break;
-                    };
-                    if !overlay
-                        .non_parent_only_parser_states
-                        .get(top as usize)
-                        .copied()
-                        .unwrap_or(false)
-                    {
-                        break;
-                    }
-                }
-                let next = if use_fast_factor {
-                    let Some((next, forced, after)) =
-                        lookahead_reduction_factor_row_subset(&self.constraint.table, &factor)
-                    else {
-                        break;
-                    };
-                    chain_forced = Some(match chain_forced.take() {
-                        None => forced,
-                        Some(existing) => {
-                            let not_forced = existing.difference(&forced);
-                            existing.difference(&not_forced)
-                        }
-                    });
-                    final_after = Some(after);
-                    next
-                } else {
-                    let Some((next, newly_blocked)) =
-                        lookahead_reduction_factor(&self.constraint.table, &factor)
-                    else {
-                        break;
-                    };
-                    for terminal in newly_blocked {
-                        if !blocked.contains(&terminal) {
-                            blocked.push(terminal);
-                        }
-                    }
-                    next
-                };
-                factor = next;
-                deepest = Some(factor.clone());
-            }
-            let Some(deepest) = deepest else {
-                continue;
-            };
-            if use_fast_factor {
-                blocked.clear();
-                let Some(chain_forced) = chain_forced.as_ref() else {
-                    continue;
-                };
-                let Some(final_after) = final_after.as_ref() else {
-                    continue;
-                };
-                for bit in final_after.difference(chain_forced).iter_ones() {
-                    if bit >= self.constraint.parser_terminal_count() as usize {
-                        fast_guard_representable = false;
-                        break;
-                    }
-                    blocked.push(bit as TerminalID);
-                }
-                if !fast_guard_representable {
-                    continue;
-                }
-            }
-            let guarded = deepest.apply(|acc: &TerminalsDisallowed| {
-                let mut guarded = acc.clone();
-                for &terminal in &blocked {
-                    guarded = guarded.with_insert(tokenizer_state, terminal);
-                }
-                guarded
-            });
-            additions.push((tokenizer_state, guarded));
-        }
-        if additions.is_empty() {
-            return None;
-        }
-
-        // A mask-only speculative view clones only the live Arc-backed parser paths.
-        let mut shadow = Box::new(ConstraintState {
-            markers: None,
-            constraint: self.constraint.clone(),
-            state: self.state.clone(),
-            epoch: self.generation(),
-            mask_cache: StateMaskCache::new(),
-        });
-        for (tokenizer_state, factored) in additions {
-            shadow
-                .state
-                .insert_flat_alternative(tokenizer_state, factored);
-        }
-        Some(shadow)
-    }
-
     /// Like `mask()`, but writes the words into `bitmask`.
     ///
     /// # Panics
@@ -8700,16 +8200,23 @@ impl ConstraintState {
             return;
         }
         self.fill_body_mask(bitmask);
-        // Also finalize cached and ordinary dynamic masks: internal body paths
-        // may return before their composed-mask endpoint filter runs.
-        self.enforce_empty_byte_token_domain(bitmask);
+        // Mask sources never set an ID outside `known`; tests check every mask.
+        #[cfg(test)]
+        {
+            let known = &self.constraint.token_mask_domain.known;
+            for (index, (&word, &allowed)) in bitmask.iter().zip(known.iter()).enumerate() {
+                assert_eq!(word & !allowed, 0, "mask sets IDs outside the known domain in word {index}");
+            }
+        }
+        // Every body path ends in `finish_special_domain`, which already applied the empty-ID domain.
         if !self.constraint.end_tokens.is_empty() {
             let accepting = self.frontier_complete();
-            for &id in self.constraint.end_tokens.iter() {
-                let word = &mut bitmask[id as usize / 32];
-                let bit = 1u32 << (id % 32);
+            #[cfg(test)]
+            DOMAIN_WORD_OPS.with(|n| n.set(n.get() + self.constraint.end_token_words.len()));
+            for &(index, bits) in self.constraint.end_token_words.iter() {
+                let word = &mut bitmask[index];
                 // End IDs are reserved generation controls, not byte pieces.
-                if accepting { *word |= bit; } else { *word &= !bit; }
+                if accepting { *word |= bits; } else { *word &= !bits; }
             }
         }
     }
@@ -8742,7 +8249,7 @@ impl ConstraintState {
                     })
                 })
         });
-        let prepared_boundary_domain = crate::env::var_os("GLRMASK_DISABLE_BOUNDARY_VOCAB").is_none()
+        let prepared_boundary_domain = boundary_vocab_enabled()
             && overlay.is_some_and(|overlay| overlay.segmented_parser_components.iter().any(|component| {
                 component.boundary.as_ref().is_some_and(|shard| {
                     matches!(shard.backend, crate::runtime::SegmentedBoundaryShardBackend::DynamicDirect)
@@ -8776,39 +8283,20 @@ impl ConstraintState {
                 })
             } else { self.try_fill_mask_segmented_single_paths(mask) };
             if filled {
-                self.update_control_special_token_mask(mask);
-                self.clear_late_grammar_placeholder_mask(mask);
+                self.update_control_special_and_clear_late(mask);
                 self.store_mask_cache_reuse_dense(mask);
                 return;
             }
-            // Segmented projection is the common authoritative A/B path. A
-            // recursive exceptional GSS must stay in the same scoped provider
-            // coordinate, so dynamic evaluation selects a scoped provider for
-            // the same shared walker rather than the transitional outer
-            // parser/tokenizer. This fallback is a
-            // hidden dynamic mask on a claimed static path: trap loudly under
-            // the strict-static flag instead of silently contributing exact
-            // dynamic admissions.
-            if authoritative_dynamic_direct {
-                crate::compiler::boundary_transfer::permit_strict_static_dynamic(|| self.fill_mask_dynamic(mask));
-            } else {
-                crate::compiler::boundary_transfer::strict_static_trap_dynamic(
-                    "authoritative_segmented_projection_decline",
-                );
-                self.fill_mask_dynamic(mask);
-            }
-            self.clear_late_grammar_placeholder_mask(mask);
-            return;
+            // The linked plan is fixed before serving. A declined evaluator is
+            // an invariant failure, not permission to change masking engines.
+            panic!("compiled segmented mask evaluator declined its runtime frontier");
         }
         if self.constraint.uses_dynamic_runtime() {
             // Diagnostic escape hatch used by dynamic-mask performance tests:
             // bypass both the state-local last-mask cache and the lower-level
             // dynamic memo so repeated calls expose recomputation cost.
             let disable_dynamic_mask_cache = !super::dynamic_mask::dynamic_mask_cache_enabled();
-            let profile_dynamic_cache = crate::env::var("GLRMASK_PROFILE_DYNAMIC_STATE_CACHE_GENERATION")
-                .ok()
-                .and_then(|value| value.parse::<u64>().ok())
-                == Some(self.generation());
+            let profile_dynamic_cache = profile_dynamic_state_cache_generation() == Some(self.generation());
             let local_started = profile_dynamic_cache.then(Instant::now);
             let local_hit = !disable_dynamic_mask_cache && self.try_fill_mask_from_cache(mask);
             let local_us = local_started.map_or(0.0, |started| started.elapsed().as_secs_f64() * 1e6);
@@ -8848,81 +8336,13 @@ impl ConstraintState {
             }
             return;
         }
-        if crate::env::var_os("GLRMASK_EXPERIMENT_SEGMENTED_PARSER_MASK").is_some()
-            && self
-                .constraint
-                .static_dynamic_overlay
-                .as_ref()
-                .is_some_and(|overlay| !overlay.segmented_parser_components.is_empty())
-            && self.try_fill_mask_segmented_single_paths(mask) {
-                self.update_control_special_token_mask(mask);
-                if crate::env::var_os("GLRMASK_VALIDATE_SEGMENTED_PARSER_MASK").is_some() {
-                    let mut reference = vec![0u32; mask.len()];
-                    self.fill_mask_uncached(&mut reference);
-                    self.update_control_special_token_mask(&mut reference);
-                    if reference != mask {
-                        let reference_only = (0..mask.len() * 32)
-                            .filter(|&token| {
-                                let word = token / 32;
-                                let bit = token % 32;
-                                ((reference[word] >> bit) & 1) != 0
-                                    && ((mask[word] >> bit) & 1) == 0
-                            })
-                            .take(32)
-                            .collect::<Vec<_>>();
-                        let segmented_only = (0..mask.len() * 32)
-                            .filter(|&token| {
-                                let word = token / 32;
-                                let bit = token % 32;
-                                ((reference[word] >> bit) & 1) == 0
-                                    && ((mask[word] >> bit) & 1) != 0
-                            })
-                            .take(32)
-                            .collect::<Vec<_>>();
-                        panic!(
-                            "segmented component parser mask differs from flattened reference; reference_only={reference_only:?} segmented_only={segmented_only:?}"
-                        );
-                    }
-                }
-                self.store_mask_cache_reuse_dense(mask);
-                self.clear_late_grammar_placeholder_mask(mask);
-                return;
-            }
-        let cache_hit = self.try_fill_mask_from_cache(mask);
-        if !cache_hit {
-            let factor_profile = crate::env::var_os("GLRMASK_PROFILE_LOOKAHEAD_FACTOR").is_some();
-            let factor_started = factor_profile.then(Instant::now);
-            if let Some(shadow) = self.lookahead_factored_mask_shadow() {
-                let factor_ns = factor_started.map_or(0, elapsed_ns);
-                let fill_started = factor_profile.then(Instant::now);
-                shadow.fill_mask_uncached(mask);
-                if !shadow.or_two_dwa_boundary_parser_mask(mask) {
-                    mask.fill(0);
-                }
-                if let Some(fill_started) = fill_started {
-                    eprintln!(
-                        "[glrmask/profile][lookahead_factor] built_ns={} fill_ns={} original_branches={} shadow_branches={}",
-                        factor_ns,
-                        elapsed_ns(fill_started),
-                        self.state.len(),
-                        shadow.state.len(),
-                    );
-                }
-                self.store_mask_cache_reuse_dense(mask);
-            } else {
-                if let Some(factor_started) = factor_started {
-                    eprintln!(
-                        "[glrmask/profile][lookahead_factor] built_none_ns={} branches={}",
-                        elapsed_ns(factor_started),
-                        self.state.len(),
-                    );
-                }
-                self.fill_mask_uncached(mask);
-                if !self.or_two_dwa_boundary_parser_mask(mask) {
-                    mask.fill(0);
-                }
-            }
-            self.update_control_special_token_mask(mask);
+        if self.try_fill_mask_from_cache(mask) {
+            self.clear_late_grammar_placeholder_mask(mask);
+        } else {
+            self.fill_mask_uncached(mask);
+            assert!(self.or_two_dwa_boundary_parser_mask(mask),
+                "compiled boundary mask evaluator declined its runtime frontier");
+            self.update_control_special_and_clear_late(mask);
             // Template exact-token admissions are overlaid on the byte DWA.
             // Replace any pre-overlay cached mask before it can be reused.
             if self.constraint.parser_has_controls()
@@ -8932,11 +8352,7 @@ impl ConstraintState {
                 self.store_mask_cache_reuse_dense(mask);
             }
         }
-        self.add_admissible_scoped_ignore_tokens(mask);
-        if crate::env::var_os("GLRMASK_EXPERIMENT_STATIC_DYNAMIC_OVERLAY").is_some() {
-            super::dynamic_mask::or_mask_dynamic_additions(self, mask);
-        }
-        self.clear_late_grammar_placeholder_mask(mask);
+        #[cfg(test)]
         assert_dynamic_mask_equivalence(self, mask);
     }
 
@@ -9002,8 +8418,7 @@ impl ConstraintState {
                 total_ns: elapsed_ns(total_start),
                 ..MaskProfile::default()
             });
-        self.update_control_special_token_mask(buf);
-        self.clear_late_grammar_placeholder_mask(buf);
+        self.update_control_special_and_clear_late(buf);
         if self.constraint.parser_has_controls()
             || self.constraint.uses_compact_segmented_parser_runtime()
             || (self.constraint.has_template_parser() && !self.constraint.special_token_terminals.is_empty())
@@ -9447,6 +8862,7 @@ mod boundary_dag_exact_tests {
 /// Clear a sorted, unique empty-spelling inventory outside the live exact
 /// intervals. Allowed spans are skipped by binary search, including overlaps;
 /// this never introduces a bit that the body mask did not already contain.
+#[cfg(test)]
 fn retain_live_empty_byte_ranges(
     mask: &mut [u32],
     empty_ids: &[u32],

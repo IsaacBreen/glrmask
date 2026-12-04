@@ -115,6 +115,7 @@ impl Resolver<'_> {
         self.remaining_nodes = self.remaining_nodes.checked_sub(1)
             .ok_or_else(|| error("resolved parser grammar exceeds its expression-node budget"))?;
         let next = depth + 1;
+        if let Some(ranges) = expression.exact_token_choice_ranges() { return Ok(ParserExpr::Terminal(self.lexical.special_set_terminal_id(ranges))); }
         Ok(match expression {
             GrammarExpr::Ref(name) => {
                 if let Some(&(terminal, nullable)) = self.named_terminals.get(name) {
@@ -247,7 +248,7 @@ pub fn resolve_parser_grammar(grammar: &NamedGrammar) -> Result<(ParserGrammar, 
     let ignore_terminal = grammar.ignore.as_ref().map(|name| {
         let &(terminal, _) = resolver.named_terminals.get(name)
             .ok_or_else(|| error(format!("ignore rule {name:?} is not an emitting terminal")))?;
-        if matches!(resolver.lexical.terminals[terminal as usize], Terminal::SpecialToken { .. } | Terminal::SpecialTokenRange { .. }) {
+        if matches!(resolver.lexical.terminals[terminal as usize], Terminal::SpecialToken { .. } | Terminal::SpecialTokenRange { .. } | Terminal::SpecialTokenSet { .. }) {
             return Err(error("an exact token cannot be an ignore terminal"));
         }
         Ok(terminal)

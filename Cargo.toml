@@ -99,6 +99,10 @@ name = "bounded_string_array_close"
 harness = false
 
 [[example]]
+name = "large_extern_token_sets"
+path = "examples/dev/large_extern_token_sets.rs"
+
+[[example]]
 name = "profile_glr"
 path = "examples/dev/profile_glr.rs"
 

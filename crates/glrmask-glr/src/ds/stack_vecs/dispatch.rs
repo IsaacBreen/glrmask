@@ -14,6 +14,11 @@ enum Variant {
 
 static VARIANT: OnceLock<Variant> = OnceLock::new();
 
+/// Reads the stack representation flag now rather than on first use.
+pub(crate) fn initialize_runtime_flags() {
+    let _ = selected_variant();
+}
+
 fn selected_variant() -> Variant {
     *VARIANT.get_or_init(|| {
         match std::env::var("STACKVEC").as_deref() {

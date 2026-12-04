@@ -346,8 +346,22 @@ pub(crate) fn mask_scratch(constraint: &Constraint) -> ScratchLease<MaskScratch>
 }
 
 pub(crate) fn warm_scratch(constraint: &Constraint) {
-    drop(commit_scratch(constraint));
+    purge_dead_scratch(&COMMIT_SCRATCH);
+    purge_dead_scratch(&MASK_SCRATCH);
+    // Mask scratch first: its component masks may lease scratch that would evict this commit slot.
     drop(mask_scratch(constraint));
+    drop(commit_scratch(constraint));
+}
+
+/// Drops idle slots of freed constraints, so pool eviction never displaces live scratch.
+fn purge_dead_scratch<T: 'static>(pool: &'static LocalKey<ScratchPool<T>>) {
+    let dead = pool.try_with(|cell| {
+        let Ok(mut slots) = cell.try_borrow_mut() else { return Vec::new(); };
+        let (dead, live): (Vec<_>, Vec<_>) = std::mem::take(&mut *slots).into_iter().partition(|(key, _)| key.strong_count() == 0);
+        *slots = live;
+        dead
+    }).unwrap_or_default();
+    drop(dead);
 }
 
 /// Cached fill_mask result, keyed on generation counter.
@@ -371,12 +385,21 @@ impl StateMaskCache {
         Self { ptr: std::sync::atomic::AtomicPtr::new(std::ptr::null_mut()) }
     }
 
+    /// A cache that never stores, for transient shadow states dropped after one mask.
+    pub(crate) const fn scratch() -> Self {
+        Self { ptr: std::sync::atomic::AtomicPtr::new(Self::SCRATCH) }
+    }
+
+    const SCRATCH: *mut Mutex<MaskCacheData> = std::ptr::dangling_mut();
+
     #[inline]
     fn cell(&self) -> Option<&Mutex<MaskCacheData>> {
+        let ptr = self.ptr.load(std::sync::atomic::Ordering::Acquire);
+        if ptr == Self::SCRATCH { return None; }
         // SAFETY: only a fully initialized Box is published (Release CAS).
         // Through &self it cannot be removed, replaced, or freed. The returned
         // borrow prevents obtaining the &mut self required to clear/drop it.
-        unsafe { self.ptr.load(std::sync::atomic::Ordering::Acquire).as_ref() }
+        unsafe { ptr.as_ref() }
     }
 
     #[inline]
@@ -392,6 +415,7 @@ impl StateMaskCache {
     pub(crate) fn get_mut(&mut self) -> std::sync::LockResult<Option<&mut MaskCacheData>> {
         // SAFETY: the unique borrow excludes concurrent shared access; the
         // pointer, if non-null, owns a live boxed Mutex.
+        if *self.ptr.get_mut() == Self::SCRATCH { return Ok(None); }
         match unsafe { self.ptr.get_mut().as_mut() } {
             None => Ok(None),
             Some(cell) => cell.get_mut().map(Some)
@@ -401,6 +425,7 @@ impl StateMaskCache {
 
     pub(crate) fn store(&self, generation: u64, mask: &[u32], dense: &[u64]) {
         use std::sync::atomic::Ordering::{Acquire, AcqRel};
+        if self.ptr.load(Acquire) == Self::SCRATCH { return; }
         let cell = match self.cell() {
             Some(cell) => cell,
             None => {
@@ -431,6 +456,7 @@ impl StateMaskCache {
 
     #[inline]
     pub(crate) fn clear(&mut self) {
+        if *self.ptr.get_mut() == Self::SCRATCH { return; }
         let ptr = std::mem::replace(self.ptr.get_mut(), std::ptr::null_mut());
         if !ptr.is_null() {
             // SAFETY: &mut self excludes all outstanding borrows/guards.
@@ -488,7 +514,7 @@ impl MaskScratch {
                 for component in &overlay.segmented_parser_components {
                     let source = component.constraint.as_ref();
                     segmented_component_initial_states.push(source.initial_state_map());
-                    segmented_component_initial_masks.push(source.start().mask());
+                    segmented_component_initial_masks.push(source.start_unwarmed().mask());
                 }
             }
         }
@@ -997,6 +1023,16 @@ mod clone_and_scratch_tests {
     }
 
     #[test]
+    fn scratch_mask_cache_never_stores() {
+        let mut cache = StateMaskCache::scratch();
+        cache.store(1, &[1], &[2]);
+        assert!(cache.lock().unwrap().is_none());
+        assert!(cache.get_mut().unwrap().is_none());
+        cache.clear();
+        assert!(cache.lock().unwrap().is_none());
+    }
+
+    #[test]
     fn constraint_mask_length_cache_is_shared_and_cow_invalidated() {
         let original = constraint("start root; nt root = 'a'+;");
         assert_eq!(std::mem::size_of::<Constraint>(), std::mem::size_of::<*const ()>());
@@ -1004,6 +1040,7 @@ mod clone_and_scratch_tests {
         let mut changed = original.clone();
         assert_eq!(changed.cached_mask_bit_len.get(), Some(&old_len));
         changed.end_tokens = Arc::from([99u32]);
+        changed.rebuild_end_token_words();
         assert_eq!(changed.cached_mask_bit_len.get(), None);
         assert_eq!(changed.mask_bit_len(), 100);
         assert_eq!(original.mask_bit_len(), old_len);

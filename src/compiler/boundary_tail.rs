@@ -1833,7 +1833,7 @@ mod tests {
                 &vocabulary, &[("SUB", 999)], &[]).unwrap();
             summarize_flat_module_r1_reusing_proof(&modified, &vocabulary, None).unwrap();
             match variant {
-                0 => { modified.special_token_terminals.clear(); }
+                0 => { modified.special_token_terminals.clear(); modified.rebuild_token_mask_domain(); }
                 1 => { modified.ignore_terminal = Some(0); }
                 2 => { modified.unbound_grammar_placeholders.insert("another".into(), 0); }
                 3 => {

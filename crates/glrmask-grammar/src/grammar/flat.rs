@@ -107,6 +107,8 @@ pub enum Terminal {
         id: TerminalID,
         marker_id: u32,
     },
+    /// One exact event, with a possibly fragmented ID domain.
+    SpecialTokenSet { id: TerminalID, ranges: Vec<(u32, u32)> },
 }
 
 impl Rule {
@@ -124,7 +126,7 @@ impl Terminal {
                 crate::automata::lexer::regex::parse_regex(pattern, *utf8).is_nullable()
             }
             Self::Expr { expr, .. } => expr.is_nullable(),
-            Self::SpecialToken { .. } | Self::SpecialTokenRange { .. } | Self::MarkerProbe { .. } => false,
+            Self::SpecialToken { .. } | Self::SpecialTokenRange { .. } | Self::SpecialTokenSet { .. } | Self::MarkerProbe { .. } => false,
         }
     }
 
@@ -133,7 +135,7 @@ impl Terminal {
             Terminal::Literal { id, .. } => *id,
             Terminal::Pattern { id, .. } => *id,
             Terminal::Expr { id, .. } => *id,
-            Terminal::SpecialToken { id, .. } | Terminal::SpecialTokenRange { id, .. } | Terminal::MarkerProbe { id, .. } => *id,
+            Terminal::SpecialToken { id, .. } | Terminal::SpecialTokenRange { id, .. } | Terminal::SpecialTokenSet { id, .. } | Terminal::MarkerProbe { id, .. } => *id,
         }
     }
 
@@ -145,6 +147,7 @@ impl Terminal {
             Terminal::MarkerProbe { marker_id, .. } => format!("@mark({marker_id})"),
             Terminal::SpecialToken { token_id, .. } => format!("@token({token_id})"),
             Terminal::SpecialTokenRange { start, end, .. } => format!("@tokens({start}..={end})"),
+            Terminal::SpecialTokenSet { id, .. } => format!("@token_set({id})"),
         }
     }
 }
