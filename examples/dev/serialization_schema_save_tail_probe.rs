@@ -6,6 +6,10 @@ fn load_vocab(p:&Path)->Vocab{let r=std::fs::read_to_string(p).unwrap();let e:BT
 fn pct(x:&[u128],q:f64)->f64{x[((x.len()-1) as f64*q).round() as usize] as f64/1e6}
 fn main(){
  let a=std::env::args().collect::<Vec<_>>();
+ if a.len() < 3 {
+  eprintln!("usage: cargo run --release --example serialization_schema_save_tail_probe -- <schema_json> <vocab_json> [samples]");
+  std::process::exit(2);
+ }
  let schema=std::fs::read_to_string(&a[1]).unwrap(); let vocab=load_vocab(Path::new(&a[2])); vocab.prepare_for_compile();
  let t=Instant::now(); let c=Constraint::compile(Grammar::json_schema(&schema), &vocab).unwrap(); println!("compile_ms={:.3}",t.elapsed().as_secs_f64()*1000.0);
  let n=a.get(3).and_then(|s|s.parse().ok()).unwrap_or(31usize); let mut xs=Vec::with_capacity(n); let mut bytes=0;

@@ -10,8 +10,6 @@ use glrmask::{ConstraintInner as Constraint, Grammar, Vocab};
 use glrmask::__private::{ConstraintExt, ConstraintStateExt};
 use serde_json::Value;
 
-const DEFAULT_CFA_ROOT: &str = "/Users/isaacbreen/Projects2/constraint-framework-analysis";
-const DEFAULT_CACHE_DIR: &str = "/Users/isaacbreen/Projects2/temp/2026-09/glrmask-selected10-cache-v29";
 const JS_PLACEHOLDER_TOKEN: u32 = 128_300;
 const DISPATCH_PLACEHOLDER_BASE: u32 = 128_320;
 
@@ -1430,6 +1428,7 @@ fn cmd_trace_replay(
     traces_path: &str,
     only_trace: Option<&str>,
     samples_path: Option<&str>,
+    chunk_dir: &Path,
     trace_progress: bool,
     max_trace_commits: Option<usize>,
     prepare_out_dir: Option<&str>,
@@ -1669,7 +1668,8 @@ fn cmd_trace_replay(
             // Chunk JSON (distinct from full/partial samples): per-position
             // global indices + fresh-seed full-word hashes + per-op us.
             // Written whenever --samples-out is given (default chunk path).
-            let chunk_path = samples_path.unwrap_or("/tmp/mac-audit-20260919/chunk-last.json");
+            let default_chunk_path = chunk_dir.join("mac-audit-20260919").join("chunk-last.json");
+            let chunk_path = samples_path.map(Path::new).unwrap_or(default_chunk_path.as_path());
             let doc = serde_json::json!({
                 "trace": label,
                 "start": trace_start,
@@ -1680,7 +1680,7 @@ fn cmd_trace_replay(
                 "op_us": op_us,
             });
             fs::write(chunk_path, serde_json::to_string(&doc).expect("chunk JSON")).expect("write chunk");
-            println!("[trace-replay] chunk_written={chunk_path}");
+            println!("[trace-replay] chunk_written={}", chunk_path.display());
             continue;
         }
         // Full/partial legacy path below; chunk mode already returned above.
@@ -1847,8 +1847,9 @@ fn cmd_dump_schema(cfa_root: &Path, index: usize) {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let sub = args.first().map(String::as_str).unwrap_or("sizes");
-    let mut cache_dir = PathBuf::from(DEFAULT_CACHE_DIR);
-    let mut cfa_root = PathBuf::from(DEFAULT_CFA_ROOT);
+    let mut cache_dir: Option<PathBuf> = None;
+    let mut cfa_root: Option<PathBuf> = None;
+    let mut chunk_dir = std::env::temp_dir();
     let mut runs = 5usize;
     let mut steps = 24usize;
     let mut which = String::from("static");
@@ -1877,8 +1878,9 @@ fn main() {
     let mut i = 1usize;
     while i < args.len() {
         match args[i].as_str() {
-            "--cache-dir" => { i += 1; cache_dir = PathBuf::from(&args[i]); }
-            "--cfa-root" => { i += 1; cfa_root = PathBuf::from(&args[i]); }
+            "--cache-dir" => { i += 1; cache_dir = Some(PathBuf::from(&args[i])); }
+            "--cfa-root" => { i += 1; cfa_root = Some(PathBuf::from(&args[i])); }
+            "--chunk-dir" => { i += 1; chunk_dir = PathBuf::from(&args[i]); }
             "--runs" => { i += 1; runs = args[i].parse().expect("--runs integer"); }
             "--steps" => { i += 1; steps = args[i].parse().expect("--steps integer"); }
             "--which" => { i += 1; which = args[i].clone(); }
@@ -1907,6 +1909,10 @@ fn main() {
         }
         i += 1;
     }
+    let (Some(cache_dir), Some(cfa_root)) = (cache_dir, cfa_root) else {
+        eprintln!("usage: cargo run --release --example static_link_measure -- <subcommand> --cache-dir <dir> --cfa-root <dir> [--chunk-dir <dir>] [flags]");
+        std::process::exit(2);
+    };
     if sub == "dump-schema" && !positional.is_empty() {
         index = positional[0].parse().expect("index integer");
     }
@@ -1959,6 +1965,7 @@ fn main() {
                 &traces_path,
                 only_trace.as_deref(),
                 samples_path.as_deref(),
+                &chunk_dir,
                 trace_progress,
                 max_trace_commits,
                 prepare_out_dir.as_deref(),

@@ -16,6 +16,10 @@ fn load_vocab(path: &Path) -> Vocab {
 }
 fn main() {
     let args = std::env::args().collect::<Vec<_>>();
+    if args.len() < 4 {
+        eprintln!("usage: cargo run --release --example serialization_cfa1000_probe -- <input_jsonl> <vocab_json> <out_tsv> [load_iters]");
+        std::process::exit(2);
+    }
     let input = &args[1];
     let vocab_path = &args[2];
     let out_path = &args[3];

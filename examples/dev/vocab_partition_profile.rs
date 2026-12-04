@@ -15,6 +15,10 @@ fn decode_hex(value: &str) -> Vec<u8> {
 
 fn main() {
     let args = std::env::args().collect::<Vec<_>>();
+    if args.len() < 3 {
+        eprintln!("usage: cargo run --release --example vocab_partition_profile -- <schema_json> <vocab_json>");
+        std::process::exit(2);
+    }
     let schema = fs::read_to_string(&args[1]).unwrap();
     let raw: BTreeMap<String, String> =
         serde_json::from_slice(&fs::read(Path::new(&args[2])).unwrap()).unwrap();

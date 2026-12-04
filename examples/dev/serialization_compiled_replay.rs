@@ -42,6 +42,10 @@ fn print_samples(name: &str, mut samples: Vec<u128>) {
 
 fn main() {
     let args = std::env::args().collect::<Vec<_>>();
+    if args.len() < 4 {
+        eprintln!("usage: cargo run --release --example serialization_compiled_replay -- <grammar_glrm> <vocab_json> <token_sequences_json>");
+        std::process::exit(2);
+    }
     let grammar = std::fs::read_to_string(&args[1]).unwrap();
     let vocab = load_vocab(Path::new(&args[2]));
     vocab.prepare_for_compile();
