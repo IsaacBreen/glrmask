@@ -456,7 +456,7 @@ A `TokenSet` matches one of its token IDs, including special tokens with no byte
 
 ## Mask strategies
 
-`AUTO`, the default, chooses static or dynamic masking for each grammar and may try both. `FAST_MASKS` (static masking) and `FAST_COMPILE` (dynamic masking) are exact. They never switch: if that strategy can't handle the grammar, compile fails with `strategy_unsupported`. Previously compiled components keep their own masking engine. Pass the strategy when compiling or precompiling.
+`AUTO`, the default, uses `FAST_MASKS`. `FAST_MASKS` (static masking) and `FAST_COMPILE` (dynamic masking) never switch: if that strategy can't handle the grammar, compile fails with `strategy_unsupported`. Previously compiled components keep their own masking engine. Pass the strategy when compiling or precompiling.
 
 Every strategy gives the same masks. A token is allowed only if the output can still be completed.
 

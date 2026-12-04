@@ -40,7 +40,7 @@
   "ConstraintState.is_terminated": "Whether nothing more can be committed.",
   "ConstraintState.copy": "Creates an independent state at the same position.",
   "MaskStrategy": "How masks are computed. Every strategy gives the same masks.",
-  "MaskStrategy.AUTO": "The default. Chooses static or dynamic masking for each grammar.",
+  "MaskStrategy.AUTO": "The default; `FAST_MASKS`.",
   "MaskStrategy.FAST_COMPILE": "Dynamic masking: faster compiles. Never switches strategy; fails if it can't compile the grammar.",
   "MaskStrategy.FAST_MASKS": "Static masking: faster masks. Never switches strategy; fails if it can't compile the grammar.",
   "Externs": "A read-only mapping of extern names to `Extern`.",

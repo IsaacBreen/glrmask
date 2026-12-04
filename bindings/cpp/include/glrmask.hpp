@@ -32,7 +32,7 @@ class MaskStrategy {
     friend glrmask_compile_options detail::native_compile_options(const CompileOptions&) noexcept;
     friend struct std::hash<MaskStrategy>;
 public:
-    /// The default. Chooses static or dynamic masking for each grammar.
+    /// The default; `FastMasks`.
     static const MaskStrategy Auto;
     /// Dynamic masking: faster compiles. Never switches strategy; fails if it can't compile the grammar.
     static const MaskStrategy FastCompile;

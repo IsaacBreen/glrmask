@@ -58,7 +58,7 @@
     "ConstraintState.is_terminated": "Whether nothing more can be committed.",
     "ConstraintState.copy": "Creates an independent state at the same position.",
     "MaskStrategy": "How masks are computed. Every strategy gives the same masks.",
-    "MaskStrategy.AUTO": "The default. Chooses static or dynamic masking for each grammar.",
+    "MaskStrategy.AUTO": "The default; `FAST_MASKS`.",
     "MaskStrategy.FAST_COMPILE": "Dynamic masking: faster compiles. Never switches strategy; fails if it can't compile the grammar.",
     "MaskStrategy.FAST_MASKS": "Static masking: faster masks. Never switches strategy; fails if it can't compile the grammar.",
     "Externs": "A read-only mapping of extern names to `Extern`.",
@@ -271,8 +271,8 @@
     }
   },
   "native_guides": {
-    "bindings/cpp/README.md": "289d5eab52b9dcde1d88899c944d0ef233454b69c8add6006d24a97e251ed1ac",
-    "bindings/node/README.md": "03143d7f2345d7e8f0a2f73297e5ee5dc733e01b4f94a4f50cc764c777922d8b",
+    "bindings/cpp/README.md": "9b523e2301f450dd56b9b7212f8b9da5f2bb39fda472a79db64347d388464831",
+    "bindings/node/README.md": "130594e39ffe17c71e36bad41bbfa642d2ab6fce6937a3af7920e30b5ed3942a",
     "docs/content/releases/0.3/cpp.md": "be210c50b92906fe2a988af24d798b46585857275b1072d9ae874a918ec8be7c",
     "docs/content/releases/0.3/javascript.md": "4a8891a7013c9e1461b7818759705f1ca8d2a594838701f160aa556663c4cace"
   },
@@ -280,5 +280,5 @@
     "python": "https://glrmask.com/api/python/",
     "rust": "https://docs.rs/glrmask/latest/glrmask/"
   },
-  "content_sha256": "39064ae9af53cc3ea8f228a744fd996bb310d81f72205bc356ebf7fb39b186f2"
+  "content_sha256": "4df5b48d5bd98d17bf86f834d72b25306070b1b5344aeaff68ecd46fc1bef22e"
 }

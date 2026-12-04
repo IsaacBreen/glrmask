@@ -34,7 +34,7 @@ pub(crate) use stack::with_deep_stack;
 #[allow(unused_imports)]
 pub(crate) use stack::{DEEP_STACK_RED_ZONE, DEEP_STACK_SIZE};
 
-/// How masks are computed. `AUTO` chooses; the other two are exact. Every strategy gives the same masks.
+/// How masks are computed. Every strategy gives the same masks.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct MaskStrategy(MaskPreference);
 
@@ -42,7 +42,7 @@ pub struct MaskStrategy(MaskPreference);
 enum MaskPreference { Auto, FastCompile, FastMasks }
 
 impl MaskStrategy {
-    /// The default. Chooses static or dynamic masking for each grammar and may try both.
+    /// The default; `FAST_MASKS`.
     pub const AUTO: Self = Self(MaskPreference::Auto);
     /// Dynamic masking. Never switches; fails with `StrategyUnsupported` if it can't compile the grammar.
     pub const FAST_COMPILE: Self = Self(MaskPreference::FastCompile);
