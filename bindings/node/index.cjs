@@ -49,13 +49,13 @@ function checkedOptions(value, allowed) {
 }
 
 const MaskStrategy = Object.freeze({
-  Auto: 'auto', FastCompile: 'fast-compile', FastMasks: 'fast-masks',
+  Auto: 'auto', FastCompile: 'fast_compile', FastMasks: 'fast_masks',
 });
 function parseStrategy(value, field) {
   if (value === undefined || value === 'auto') return 0;
-  if (value === 'fast-compile') return 3;
-  if (value === 'fast-masks') return 4;
-  throw new TypeError(field + " must be 'auto', 'fast-compile' or 'fast-masks'");
+  if (value === 'fast_compile') return 3;
+  if (value === 'fast_masks') return 4;
+  throw new TypeError(field + " must be 'auto', 'fast_compile' or 'fast_masks'");
 }
 
 class ExternsMap {
@@ -137,7 +137,7 @@ class Grammar extends Owned {
   static fromJsonSchema(schema) {
     if (typeof schema !== 'string' && typeof schema !== 'boolean' && (schema === null || typeof schema !== 'object' || Array.isArray(schema))) throw new TypeError('JSON Schema must be a string, boolean or object');
     const source = typeof schema === 'string' ? schema : JSON.stringify(schema);
-    return wrap(Grammar, invoke(() => native.NativeGrammar.fromSource('json-schema', string(source, 'JSON Schema'))));
+    return wrap(Grammar, invoke(() => native.NativeGrammar.fromSource('json_schema', string(source, 'JSON Schema'))));
   }
   static fromLark(source) {
     return wrap(Grammar, invoke(() => native.NativeGrammar.fromSource('lark', string(source))));

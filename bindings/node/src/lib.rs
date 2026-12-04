@@ -147,7 +147,7 @@ impl NativeGrammar {
         call(|| {
             let grammar = match format.as_str() {
                 "glrm" => g::Grammar::from_glrm(&source)?,
-                "json-schema" => g::Grammar::from_json_schema(&source)?,
+                "json_schema" => g::Grammar::from_json_schema(&source)?,
                 "lark" => g::Grammar::from_lark(&source)?,
                 _ => return Err(core::Error::invalid("unknown grammar source format")),
             }; Ok(Self { inner: Handle::new(grammar) })

@@ -23,8 +23,6 @@ export declare class Vocab implements Disposable {
   clone(): Vocab;
   /** Frees the WebAssembly handle now instead of at garbage collection. */
   dispose(): void;
-  /** Alias for dispose(). */
-  free(): void;
   [Symbol.dispose](): void;
 }
 
@@ -55,8 +53,6 @@ export declare class Grammar implements Disposable {
   clone(): Grammar;
   /** Frees the WebAssembly handle now instead of at garbage collection. */
   dispose(): void;
-  /** Alias for dispose(). */
-  free(): void;
   [Symbol.dispose](): void;
 }
 
@@ -79,8 +75,6 @@ export declare class Expr implements Disposable {
   clone(): Expr;
   /** Frees the WebAssembly handle now instead of at garbage collection. */
   dispose(): void;
-  /** Alias for dispose(). */
-  free(): void;
   [Symbol.dispose](): void;
 }
 
@@ -103,8 +97,6 @@ export declare class TokenSet implements Disposable {
   clone(): TokenSet;
   /** Frees the WebAssembly handle now instead of at garbage collection. */
   dispose(): void;
-  /** Alias for dispose(). */
-  free(): void;
   [Symbol.dispose](): void;
 }
 
@@ -125,15 +117,13 @@ export declare class Module implements Disposable {
   compile(vocab: Vocab, options?: CompileOptions): Promise<Constraint>;
   /** Serializes the module, including any precompiled work. */
   save(): Promise<Uint8Array>;
-  /** May fail if saved by a different GLRMask version. */
+  /** Loads bytes saved by the same GLRMask version. Damaged bytes are rejected; bytes built by an attacker can crash the process. */
   static load(data: Uint8Array): Promise<Module>;
 
   /** Creates a snapshot with independent bindings. */
   clone(): Module;
   /** Frees the WebAssembly handle now instead of at garbage collection. */
   dispose(): void;
-  /** Alias for dispose(). */
-  free(): void;
   [Symbol.dispose](): void;
 }
 
@@ -148,13 +138,11 @@ export declare class Constraint implements Disposable {
   /** Serializes the compiled constraint for later loading. */
   save(): Promise<Uint8Array>;
 
-  /** May fail if saved by a different GLRMask version. Fails if `vocab` differs from the one it was compiled with. */
+  /** Loads bytes saved by the same GLRMask version and `vocab`. Damaged bytes are rejected; bytes built by an attacker can crash the process. */
   static load(data: Uint8Array, vocab: Vocab): Promise<Constraint>;
   clone(): Constraint;
   /** Frees the WebAssembly handle now instead of at garbage collection. */
   dispose(): void;
-  /** Alias for dispose(). */
-  free(): void;
   [Symbol.dispose](): void;
 }
 
@@ -162,7 +150,7 @@ export declare class ConstraintState implements Disposable {
   private constructor();
   private readonly __stateBrand: void;
 
-  /** Packed uint32 words: token i is bit i % 32 of word Math.floor(i / 32). */
+  /** A token is allowed only if the output can still be completed. Packed uint32 words: token i is bit i % 32 of word Math.floor(i / 32). */
   mask(): Uint32Array;
   /** Like `mask()`, but writes the words into `output`. Throws `GLRMaskError` with `kind === 'buffer_too_small'` if `output` has fewer than `Math.ceil(maskBitLength / 32)` elements. */
   fillMask(output: Uint32Array): void;
@@ -183,19 +171,17 @@ export declare class ConstraintState implements Disposable {
   clone(): ConstraintState;
   /** Frees the WebAssembly handle now instead of at garbage collection. */
   dispose(): void;
-  /** Alias for dispose(). */
-  free(): void;
   [Symbol.dispose](): void;
 }
 
-/** Controls how the constraint is compiled. */
+/** How masks are computed. Every strategy gives the same masks. */
 export declare const MaskStrategy: Readonly<{
-  /** The default; currently `FastMasks`. */
+  /** The default. Chooses static or dynamic masking for each grammar. */
   Auto: 'auto';
-  /** Faster compilation, slower masks. */
-  FastCompile: 'fast-compile';
-  /** Faster masks, slower compilation. */
-  FastMasks: 'fast-masks';
+  /** Dynamic masking: faster compiles. Never switches strategy; fails if it can't compile the grammar. */
+  FastCompile: 'fast_compile';
+  /** Static masking: faster masks. Never switches strategy; fails if it can't compile the grammar. */
+  FastMasks: 'fast_masks';
 }>;
 export type MaskStrategy = typeof MaskStrategy[keyof typeof MaskStrategy];
 
@@ -212,17 +198,17 @@ export interface Extern {
 }
 
 export type ErrorKind =
-  /** The grammar source (GLRM or Lark) or JSON Schema can't be parsed. */
+  /** The grammar source (GLRM or Lark) or JSON Schema is malformed. */
   | 'syntax'
   /** An invalid argument, binding or token ID. */
   | 'invalid_input'
-  /** A valid grammar that GLRMask can't compile. */
+  /** A valid grammar that GLRMask can't compile, including unsupported JSON Schema features and rules that can never finish. */
   | 'compilation'
   /** A resource limit, such as a size, memory or work budget, was exceeded. */
   | 'resource_limit'
-  /** The chosen mask strategy can't handle this grammar; another strategy may work. */
+  /** The chosen static or dynamic strategy can't handle this grammar; another strategy may work. */
   | 'strategy_unsupported'
-  /** Saved bytes are corrupt or from another GLRMask version. */
+  /** Saved bytes are damaged or from another GLRMask version. */
   | 'serialization'
   /** A compiled artifact or module belongs to another vocabulary. */
   | 'vocab_mismatch'

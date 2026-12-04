@@ -44,7 +44,7 @@ const MAX_INDIRECT_SYMBOL_GROWTH: usize = 1_000_000;
 const MAX_FLATTENED_RHS_LEN: usize = 4096;
 
 fn env_enabled(name: &str) -> bool {
-    std::env::var(name)
+    glrmask_invariant::env::var(name)
         .ok()
         .is_some_and(|value| {
             matches!(
@@ -61,8 +61,8 @@ fn reference_validation_enabled() -> bool {
 }
 
 fn profile_enabled() -> bool {
-    std::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
-        || std::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some()
+    glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
+        || glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some()
 }
 
 fn profile(

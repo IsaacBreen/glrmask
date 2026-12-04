@@ -92,7 +92,7 @@ impl RegularPartitionSpec {
                 build_regex(&expressions)
                     .into_tokenizer(rules.len() as u32, Some(expressions_for_tokenizer)),
             );
-            if std::env::var_os("GLRMASK_PROFILE_REGULAR_PARTITION_BUILD").is_some() {
+            if glrmask_invariant::env::var_os("GLRMASK_PROFILE_REGULAR_PARTITION_BUILD").is_some() {
                 eprintln!(
                     "[glrmask/profile][regular_partition_automaton] spec={} states={} compile_ms={:.3}",
                     self.name,
@@ -264,7 +264,7 @@ fn json_literal_collision_expr() -> Expr {
 }
 
 fn build_char_type_raw_languages(structural_boundary_enabled: bool) -> CharTypeRawLanguages {
-    let profile = std::env::var_os("GLRMASK_PROFILE_REGULAR_PARTITION_BUILD").is_some();
+    let profile = glrmask_invariant::env::var_os("GLRMASK_PROFILE_REGULAR_PARTITION_BUILD").is_some();
     let started = Instant::now();
     let any = shared(any_bytes());
     let any_scalar = dfa_expr(compile_terminal_expr_dfa(&utf8_scalar_range_expr('\0', '\u{10ffff}')));
@@ -357,7 +357,7 @@ struct CharTypeRawLanguages {
 }
 
 fn build_char_type_regular_rules(structural_boundary_enabled: bool) -> Vec<RegularPartitionRule> {
-    let profile = std::env::var_os("GLRMASK_PROFILE_REGULAR_PARTITION_BUILD").is_some();
+    let profile = glrmask_invariant::env::var_os("GLRMASK_PROFILE_REGULAR_PARTITION_BUILD").is_some();
     let started = Instant::now();
     let raw = build_char_type_raw_languages(structural_boundary_enabled);
     let rules = vec![

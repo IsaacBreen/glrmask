@@ -49,7 +49,7 @@ await module.precompile(v, {maskStrategy: api.MaskStrategy.FastCompile});
 const independent: api.Module = module.clone();
 const result: api.Constraint = await independent.compile(v, {maskStrategy: api.MaskStrategy.FastCompile});
 const savedModule: Uint8Array = await module.save(); await api.Module.load(savedModule);
-// @ts-expect-error Strings are not valid operands in Expr.choice.
+// @ts-expect-error Strings are not valid parts in Expr.choice.
 api.Expr.choice('invalid');
 // @ts-expect-error Token IDs must be wrapped in TokenSet.
 api.Expr.choice(5);

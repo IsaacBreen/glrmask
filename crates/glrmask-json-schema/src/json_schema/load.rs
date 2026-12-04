@@ -241,7 +241,7 @@ pub fn load_document_with_features(
     root: &Value,
     features: &DocumentFeatures,
 ) -> ImportResult<SchemaDocument> {
-    let profile = std::env::var_os("GLRMASK_PROFILE_COMPILE").is_some();
+    let profile = glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE").is_some();
     let total_started = profile.then(glrmask_invariant::Instant::now);
     let definitions_started = profile.then(glrmask_invariant::Instant::now);
     let mut definitions = Vec::new();
@@ -319,7 +319,7 @@ fn collect_definitions(
     for container_key in ["$defs", "definitions"] {
         if let Some(defs) = object.get(container_key).and_then(Value::as_object) {
             let parallel = defs.len() >= 16
-                && std::env::var("GLRMASK_JSON_SCHEMA_PARALLEL_DEFINITIONS")
+                && glrmask_invariant::env::var("GLRMASK_JSON_SCHEMA_PARALLEL_DEFINITIONS")
                     .map(|value| {
                         !matches!(
                             value.trim().to_ascii_lowercase().as_str(),

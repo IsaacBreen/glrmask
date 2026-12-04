@@ -233,7 +233,7 @@ fn minimize_acyclic_unchecked(dfa: &DFA) -> DFA {
         return dfa.clone();
     }
 
-    let profile = std::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
+    let profile = glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
         && dfa.states.len() >= 1024;
     let total_started = profile.then(glrmask_invariant::Instant::now);
     let topo_started = profile.then(glrmask_invariant::Instant::now);

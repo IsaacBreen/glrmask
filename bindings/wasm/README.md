@@ -45,7 +45,7 @@ await init(new URL('./glrmask_wasm_bg.wasm', import.meta.url));
 
 ## Memory management
 
-WebAssembly handles are automatically freed by `FinalizationRegistry` when JavaScript objects are garbage collected. For deterministic cleanup in tight loops, call `dispose()` (or `free()`) or use `using`:
+WebAssembly handles are automatically freed by `FinalizationRegistry` when JavaScript objects are garbage collected. For deterministic cleanup in tight loops, call `dispose()` or use `using`:
 
 ```js
 using anotherState = constraint.start();

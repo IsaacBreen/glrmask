@@ -39,17 +39,17 @@ pub struct Error {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum ErrorKind {
-    /// The grammar source (GLRM or Lark) or JSON Schema can't be parsed.
+    /// The grammar source (GLRM or Lark) or JSON Schema is malformed.
     Syntax,
     /// An invalid argument, binding or token ID.
     InvalidInput,
-    /// A valid grammar that GLRMask can't compile.
+    /// A valid grammar that GLRMask can't compile, including unsupported JSON Schema features and rules that can never finish.
     Compilation,
     /// A resource limit, such as a size, memory or work budget, was exceeded.
     ResourceLimit,
-    /// The chosen mask strategy can't handle this grammar; another strategy may work.
+    /// `FAST_MASKS` or `FAST_COMPILE` can't handle this grammar; another strategy may work.
     StrategyUnsupported,
-    /// Saved bytes are corrupt or from another GLRMask version.
+    /// Saved bytes are damaged or from another GLRMask version.
     Serialization,
     /// A compiled artifact or module belongs to another vocabulary.
     VocabMismatch,

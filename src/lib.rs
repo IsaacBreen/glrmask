@@ -203,7 +203,9 @@ pub(crate) fn isolate_environment_test(ignored: bool) -> bool {
     const CHILD: &str = "GLRMASK_ISOLATED_ENVIRONMENT_TEST";
     let current = std::thread::current();
     let name = current.name().expect("libtest names each test thread");
-    if crate::env::var(CHILD).as_deref() == Ok(name) {
+    // Read the marker live: GLRMask's gated env reads must not decide whether
+    // this process is the child, or every child would spawn another.
+    if std::env::var(CHILD).as_deref() == Ok(name) {
         return false;
     }
     let mut command = std::process::Command::new(std::env::current_exe().unwrap());
@@ -213,6 +215,7 @@ pub(crate) fn isolate_environment_test(ignored: bool) -> bool {
         .arg("--nocapture")
         .arg("--test-threads=1")
         .env(CHILD, name)
+        .env("GLRMASK_UNSTABLE_ENV", "1")
         .env_remove("GLRMASK_STRICT_STATIC_TRAP_DYNAMIC");
     if ignored {
         command.arg("--ignored");
@@ -440,6 +443,10 @@ pub mod __private {
     use crate::ErrorExt as _;
     pub use glrmask_vocab::__private::{MAX_TOKEN_ID, TokenSetExt, VocabExt as VocabAccess};
     pub use crate::error::compilation_error;
+    /// Empties every dynamic mask memo in the process. Benchmarks call it between timing passes.
+    pub fn clear_mask_memos() {
+        crate::runtime::clear_mask_memos()
+    }
     pub use crate::runtime::boundary_cpu_profile::{
         begin as begin_boundary_cpu_profile, take as take_boundary_cpu_profile, BoundaryCpuReport,
     };

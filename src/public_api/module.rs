@@ -296,6 +296,7 @@ fn own_local(grammar: &Grammar) -> Grammar {
         parsed_component: grammar.parsed_component.clone(),
         exact_value: grammar.exact_value.clone(),
         lark_document: grammar.lark_document.clone(),
+        finish_check: grammar.finish_check.clone(),
     }
 }
 
@@ -656,6 +657,14 @@ impl Module {
         Ok(out)
     }
 
+    /// Applies `Grammar::check_finishable` to every grammar in the composition.
+    fn check_finishable(&self, vocab: &Vocab) -> Result<()> {
+        for module in self.index()? {
+            module.node.source.check_finishable(vocab)?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn validate_targets(&self, supplied: Option<&Vocab>) -> Result<()> {
         let mut c = self.certificate()?.as_ref().clone();
         if let Some(v) = supplied { c.target(v)?; }
@@ -687,6 +696,7 @@ impl Module {
 
     /// Like `precompile()`, with `options`.
     pub fn precompile_with(&mut self, vocab: &Vocab, options: CompileOptions) -> Result<()> {
+        self.check_finishable(vocab)?;
         with_deep_stack(|| {
             let run = |opts: &CompileOptions| -> Result<Module> {
                 let mut candidate = self.clone();
@@ -1083,6 +1093,7 @@ impl Module {
     }
 
     pub(crate) fn compile_inner_with(&self, vocab: &Vocab, options: CompileOptions) -> Result<RuntimeConstraint> {
+        self.check_finishable(vocab)?;
         let strict_static = options.strict_public_static();
         let mut constraint = with_deep_stack(|| self.compile_with_on_stack(vocab, options, &[]))?;
         if strict_static && !constraint.has_local_static_mask_plan() {
@@ -1438,10 +1449,14 @@ impl Module {
     }
 
     /// Serializes the module, including any precompiled work.
-    pub fn save(&self) -> Vec<u8> { with_deep_stack(|| artifact::save(self)) }
-    /// May fail if saved by a different GLRMask version.
+    pub fn save(&self) -> Vec<u8> {
+        let body = with_deep_stack(|| artifact::save(self));
+        crate::artifact_load::seal(crate::artifact_load::ArtifactKind::Module, &body)
+    }
+    /// Loads bytes from `save()` by the same GLRMask version. Damaged bytes are rejected; bytes built by an attacker can crash the process.
     pub fn load(bytes: &[u8]) -> Result<Self> {
-        crate::artifact_load::guard(|| with_deep_stack(|| artifact::load(bytes, None)))
+        let body = crate::artifact_load::open(crate::artifact_load::ArtifactKind::Module, bytes)?;
+        crate::artifact_load::guard(|| with_deep_stack(|| artifact::load(body, None)))
     }
 }
 

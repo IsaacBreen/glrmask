@@ -10959,10 +10959,7 @@ nt start = item item? item?;
     }
 
     #[test]
-    #[cfg_attr(
-        not(feature = "slow-tests"),
-        ignore = "slow (~28s); run with --features slow-tests"
-    )]
+    #[ignore = "slow (~28s); run with --ignored"]
     fn initial_prune_matches_top_local_reference_on_generated_small_languages() {
         const WORDS: [&str; 4] = ["a", "b", "ab", "ba"];
         let vocab = Vocab::from_entries_unchecked(
@@ -11264,10 +11261,7 @@ nt start = item item? item?;
     }
 
     #[test]
-    #[cfg_attr(
-        not(feature = "slow-tests"),
-        ignore = "slow (~11s); run with --features slow-tests"
-    )]
+    #[ignore = "slow (~11s); run with --ignored"]
     fn monolithic_commit_fast_paths_match_general_queue_on_small_language_space() {
         const WORDS: [&str; 4] = ["a", "b", "ab", "ba"];
         let vocab = Vocab::from_entries_unchecked(
@@ -11413,10 +11407,7 @@ nt start = item item? item?;
     }
 
     #[test]
-    #[cfg_attr(
-        not(feature = "slow-tests"),
-        ignore = "slow (~15s); run with --features slow-tests"
-    )]
+    #[ignore = "slow (~15s); run with --ignored"]
     fn epsilon_commit_fast_paths_match_no_fast_path_reference() {
         let vocab = Vocab::from_entries_unchecked(
             vec![

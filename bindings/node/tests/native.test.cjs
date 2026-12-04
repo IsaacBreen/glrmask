@@ -6,8 +6,8 @@ const {Vocab,TokenSet,Grammar,Module,Expr,Constraint,ConstraintState,MaskStrateg
 const raw=require('../loader.cjs');
 const strategies=[
   {label:'auto',options:{maskStrategy:MaskStrategy.Auto}},
-  {label:'fast-compile',options:{maskStrategy:MaskStrategy.FastCompile}},
-  {label:'fast-masks',options:{maskStrategy:MaskStrategy.FastMasks}},
+  {label:'fast_compile',options:{maskStrategy:MaskStrategy.FastCompile}},
+  {label:'fast_masks',options:{maskStrategy:MaskStrategy.FastMasks}},
 ];
 const b=s=>Buffer.from(s);
 const vocab=()=>new Vocab([[0,b('a')],[1,b('b')],[31,b('ab')],[32,b('a')],[65,b('z')]]);

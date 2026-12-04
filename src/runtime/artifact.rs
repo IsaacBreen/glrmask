@@ -2600,6 +2600,28 @@ struct DynamicMaskCache {
     by_hash: FxHashMap<u64, SmallVec<[usize; 1]>>,
     next_slot: usize,
     values: super::mask_cache_values::MaskValueIndex,
+    /// The value of `MASK_MEMO_EPOCH` this cache was last filled under.
+    epoch: u64,
+}
+
+/// Bumped by [`clear_mask_memos`]; a cache from an older epoch empties itself
+/// the next time it is locked.
+static MASK_MEMO_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Empties every dynamic mask memo in the process, so repeated timing passes
+/// can't reuse masks from earlier passes.
+#[cfg_attr(not(feature = "internal-api"), allow(dead_code))]
+pub(crate) fn clear_mask_memos() {
+    MASK_MEMO_EPOCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+impl DynamicMaskCache {
+    fn sync_epoch(&mut self) {
+        let epoch = MASK_MEMO_EPOCH.load(std::sync::atomic::Ordering::Relaxed);
+        if self.epoch != epoch {
+            *self = Self { entry_cap: self.entry_cap, epoch, ..Self::default() };
+        }
+    }
 }
 
 #[inline]
@@ -8209,16 +8231,19 @@ impl DynamicMaskVocab {
         self.copy_cached_mask_with_predicate(hash, |candidate| candidate == state, buf)
     }
 
+    fn locked_mask_cache(&self) -> std::sync::MutexGuard<'_, DynamicMaskCache> {
+        let mut cache = self.mask_cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        cache.sync_epoch();
+        cache
+    }
+
     pub(crate) fn copy_cached_mask_with_predicate<F: Fn(&DynamicMaskStateKey) -> bool>(
         &self,
         hash: u64,
         matches: F,
         buf: &mut [u32],
     ) -> bool {
-        let cache = self
-            .mask_cache
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let cache = self.locked_mask_cache();
         let Some(slots) = cache.by_hash.get(&hash) else {
             return false;
         };
@@ -8241,10 +8266,7 @@ impl DynamicMaskVocab {
         hash: u64,
         matches: F,
     ) -> bool {
-        let cache = self
-            .mask_cache
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let cache = self.locked_mask_cache();
         let Some(slots) = cache.by_hash.get(&hash) else {
             return false;
         };
@@ -8351,10 +8373,7 @@ impl DynamicMaskVocab {
         let max_entries = ((budget_mib * 1024 * 1024) / mask_bytes)
             .clamp(MIN_MASK_CACHE_ENTRIES, MAX_MASK_CACHE_ENTRIES);
         let value_hash = super::mask_cache_values::mask_hash(mask);
-        let mut cache = self
-            .mask_cache
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut cache = self.locked_mask_cache();
         let max_entries = max_entries.min(cache.entry_cap.unwrap_or(usize::MAX));
         if let Some(slots) = cache.by_hash.get(&hash).cloned() {
             for slot in slots {

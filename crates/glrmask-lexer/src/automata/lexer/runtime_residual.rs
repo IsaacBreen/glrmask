@@ -1613,7 +1613,7 @@ impl BoundedCodeIntersectionOracle {
         expr: &Expr,
         canonicalize_coordinates: bool,
     ) -> Option<Self> {
-        let profile = std::env::var_os("GLRMASK_PROFILE_DYNAMIC_RESIDUAL").is_some();
+        let profile = glrmask_invariant::env::var_os("GLRMASK_PROFILE_DYNAMIC_RESIDUAL").is_some();
         let total_started = profile.then(glrmask_invariant::Instant::now);
         let mut operands = Vec::new();
         flatten_intersection_operands(expr, &mut operands);
@@ -1889,7 +1889,7 @@ impl BoundedCodeIntersectionOracle {
     fn completion_relation(&mut self, body_state: u32) -> &BoolRelation {
         let index = body_state as usize;
         if self.completion_relations[index].is_none() {
-            let profile = std::env::var_os("GLRMASK_PROFILE_DYNAMIC_RESIDUAL").is_some();
+            let profile = glrmask_invariant::env::var_os("GLRMASK_PROFILE_DYNAMIC_RESIDUAL").is_some();
             let started = profile.then(glrmask_invariant::Instant::now);
             let pattern_states = self.pattern.num_states();
             let rows = (0..pattern_states as u32)
@@ -2542,7 +2542,7 @@ impl PreparedBoundedCodeMaskComponent {
         max_token_len: usize,
         repeat_horizons: &VocabularyRepeatHorizonCache,
     ) -> Option<(DFA, u32)> {
-        let profile = std::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some();
+        let profile = glrmask_invariant::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some();
         let total_started = glrmask_invariant::Instant::now();
         let oracle = self.oracle;
         let horizon_started = glrmask_invariant::Instant::now();
@@ -2584,7 +2584,7 @@ impl PreparedBoundedCodeMaskComponent {
         horizon_ms: f64,
         total_started: glrmask_invariant::Instant,
     ) -> Option<(DFA, u32)> {
-        let profile = std::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some();
+        let profile = glrmask_invariant::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some();
         let crossed_boundaries = oracle.finite_mask_stencil_crossings(crossed_boundaries)?;
         // Preserve the complete lower-bound prefix when it is still small enough
         // for the finite mask coordinate. `finite_mask_dfa` enforces the global
@@ -2635,7 +2635,7 @@ impl PreparedBoundedCodeMaskComponent {
 pub(crate) fn prepare_bounded_code_mask_component(
     expr: &Expr,
 ) -> Option<PreparedBoundedCodeMaskComponent> {
-    let profile = std::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some();
+    let profile = glrmask_invariant::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some();
     let oracle_started = glrmask_invariant::Instant::now();
     let oracle = BoundedCodeIntersectionOracle::from_expr(expr)?;
     let oracle_ms = oracle_started.elapsed().as_secs_f64() * 1000.0;
@@ -3372,7 +3372,7 @@ impl BoundedCodeIntersectionOracle {
         &self,
         mask_max: usize,
     ) -> Option<(DFA, CompressedTransitionSegment, u32, Vec<u32>)> {
-        let profile = std::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some();
+        let profile = glrmask_invariant::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some();
         let total_started = glrmask_invariant::Instant::now();
         let pattern_states = self.pattern.num_states();
         let layout = FiniteMaskLayout::new(self, mask_max)?;
@@ -3732,7 +3732,7 @@ impl BoundedCodeIntersectionOracle {
         &self,
         mask_max: usize,
     ) -> Option<(DFA, CompressedTransitionSegment, u32, Vec<u32>)> {
-        let profile = std::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some();
+        let profile = glrmask_invariant::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some();
         let total_started = glrmask_invariant::Instant::now();
         let pattern_states = self.pattern.num_states();
         let layout = FiniteMaskLayout::new(self, mask_max)?;
@@ -4822,14 +4822,14 @@ impl VirtualResidualRuntime {
         {
             return None;
         }
-        let profile = std::env::var_os("GLRMASK_PROFILE_DYNAMIC_RESIDUAL").is_some();
+        let profile = glrmask_invariant::env::var_os("GLRMASK_PROFILE_DYNAMIC_RESIDUAL").is_some();
         let arena_started = profile.then(glrmask_invariant::Instant::now);
         let (mut arena, root) = ResidualArena::from_expr(expr)?;
         let arena_ms = arena_started
             .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
         let arena_states = arena.state_count();
         let build_dynamic_liveness_oracle = !suppress_dynamic_liveness_oracle
-            && std::env::var("GLRMASK_DYNAMIC_RESIDUAL_LIVENESS_ORACLE")
+            && glrmask_invariant::env::var("GLRMASK_DYNAMIC_RESIDUAL_LIVENESS_ORACLE")
                 .ok()
                 .is_none_or(|value| !matches!(value.trim(), "0" | "false" | "no" | "off"));
         let oracle_started = profile.then(glrmask_invariant::Instant::now);
@@ -5143,7 +5143,7 @@ impl VirtualResidualRuntime {
         }
         static PERSIST_TRANSITIONS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         let persist_transitions = *PERSIST_TRANSITIONS.get_or_init(|| {
-            std::env::var_os("GLRMASK_EXPERIMENT_PERSIST_VIRTUAL_RESIDUAL_TRANSITIONS")
+            glrmask_invariant::env::var_os("GLRMASK_EXPERIMENT_PERSIST_VIRTUAL_RESIDUAL_TRANSITIONS")
                 .is_some()
         });
         const TRANSITION_UNKNOWN: u32 = u32::MAX;
@@ -5896,7 +5896,7 @@ impl VirtualResidualRuntime {
         }
 
         if store.body_boundary_future_by_completed.is_none() {
-            let started = std::env::var_os("GLRMASK_PROFILE_DYNAMIC_PROOF_PHASES")
+            let started = glrmask_invariant::env::var_os("GLRMASK_PROFILE_DYNAMIC_PROOF_PHASES")
                 .is_some()
                 .then(glrmask_invariant::Instant::now);
             let built = store
@@ -6166,7 +6166,7 @@ impl VirtualResidualRuntime {
                 .insert(slice_atom_fingerprint, certified);
             certified
         };
-        if std::env::var_os("GLRMASK_PROFILE_DYNAMIC_PROOF_PHASES").is_some() {
+        if glrmask_invariant::env::var_os("GLRMASK_PROFILE_DYNAMIC_PROOF_PHASES").is_some() {
             eprintln!(
                 "[glrmask/profile][virtual_radius_fast] state={} terminal={} envelope={:?} atom_body={} max_repeat={}",
                 state,
@@ -6211,7 +6211,7 @@ impl VirtualResidualRuntime {
         };
         if zero_probe == Some(0) || (max_repetitions <= 1 && zero_probe.is_some()) {
             let radius = zero_probe.expect("checked Some above");
-            if std::env::var_os("GLRMASK_PROFILE_DYNAMIC_PROOF_PHASES").is_some() {
+            if glrmask_invariant::env::var_os("GLRMASK_PROFILE_DYNAMIC_PROOF_PHASES").is_some() {
                 eprintln!(
                     "[glrmask/profile][virtual_radius_fast] state={} terminal={} zero_probe_radius={}",
                     state,
@@ -6237,7 +6237,7 @@ impl VirtualResidualRuntime {
                 max_repetitions,
             )
         {
-            if std::env::var_os("GLRMASK_PROFILE_DYNAMIC_PROOF_PHASES").is_some() {
+            if glrmask_invariant::env::var_os("GLRMASK_PROFILE_DYNAMIC_PROOF_PHASES").is_some() {
                 eprintln!(
                     "[glrmask/profile][virtual_radius_fast] state={} terminal={} fast_radius={}",
                     state,
@@ -6249,7 +6249,7 @@ impl VirtualResidualRuntime {
         }
 
         if at_body_boundary && store.body_boundary_future_by_completed.is_none() {
-            let started = std::env::var_os("GLRMASK_PROFILE_DYNAMIC_PROOF_PHASES")
+            let started = glrmask_invariant::env::var_os("GLRMASK_PROFILE_DYNAMIC_PROOF_PHASES")
                 .is_some()
                 .then(glrmask_invariant::Instant::now);
             let built = store
@@ -6297,7 +6297,7 @@ impl VirtualResidualRuntime {
             )
         };
         if let Some(radius) = uniform_radius {
-            if std::env::var_os("GLRMASK_PROFILE_DYNAMIC_PROOF_PHASES").is_some() {
+            if glrmask_invariant::env::var_os("GLRMASK_PROFILE_DYNAMIC_PROOF_PHASES").is_some() {
                 eprintln!(
                     "[glrmask/profile][virtual_radius_fast] state={} terminal={} uniform_slice_radius={}",
                     state,
@@ -6777,7 +6777,7 @@ impl VirtualResidualRuntime {
         let oracle = store.liveness_oracle.as_mut()?;
         // Preserve token crossings and a complete future witness. Distinguish
         // distance to the real upper bound with the same extended stencil.
-        let conservative = std::env::var("GLRMASK_DISABLE_COMPACT_FINITE_FUTURE_WITNESS")
+        let conservative = glrmask_invariant::env::var("GLRMASK_DISABLE_COMPACT_FINITE_FUTURE_WITNESS")
             .ok().is_some_and(|value| matches!(value.trim(), "1" | "true" | "yes" | "on"));
         let conservative_crossings = oracle.finite_mask_stencil_crossings(crossed_boundaries)?;
         let crossed_boundaries = if conservative {

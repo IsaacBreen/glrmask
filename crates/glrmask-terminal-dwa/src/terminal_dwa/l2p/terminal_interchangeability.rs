@@ -54,7 +54,7 @@ fn ti_nfa_powerset_budget(
     global_state_quotient: Option<&GlobalScannerStateQuotient>,
 ) -> RelevantPowersetWorkBudget {
     fn env_limit(name: &str, computed: usize) -> usize {
-        std::env::var(name)
+        glrmask_invariant::env::var(name)
             .ok()
             .and_then(|value| value.trim().parse::<usize>().ok())
             .filter(|&value| value > 0)
@@ -1063,7 +1063,7 @@ impl TiTokenizerOutputData {
     fn new(tokenizer: &Tokenizer) -> Self {
         let state_count = tokenizer.num_states() as usize;
         let terminal_count = tokenizer.num_terminals() as usize;
-        let parallel_output_min_states = std::env::var(
+        let parallel_output_min_states = glrmask_invariant::env::var(
             "GLRMASK_TI_PARALLEL_OUTPUT_INDEX_MIN_STATES",
         )
         .ok()
@@ -1426,7 +1426,7 @@ impl TiDiscoveryContext {
         started_at: Instant,
         topology_finished_at: Instant,
     ) -> Self {
-        let profile = std::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some();
+        let profile = glrmask_invariant::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some();
         let topology = Arc::new(topology);
         let raw = Arc::new(TiRawDiscoveryData::new(
             tokenizer,
@@ -1492,7 +1492,7 @@ impl TiDiscoveryContext {
         relevant_bytes: &[bool; 256],
         shared_output_cache: Option<&SharedTiTokenizerOutputCache>,
     ) -> Result<Self, RelevantPowersetWork> {
-        let profile = std::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some();
+        let profile = glrmask_invariant::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some();
         let budget = ti_nfa_powerset_budget(tokenizer, relevant_bytes, None);
         let t0 = Instant::now();
         let topology = match RestrictedTopology::build_budgeted(
@@ -1574,7 +1574,7 @@ impl TiDiscoveryContext {
         global_state_quotient: &GlobalScannerStateQuotient,
         shared_output_cache: Option<&SharedTiTokenizerOutputCache>,
     ) -> Result<Self, RelevantPowersetWork> {
-        let profile = std::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some();
+        let profile = glrmask_invariant::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some();
         let budget = ti_nfa_powerset_budget(
             tokenizer,
             relevant_bytes,
@@ -2355,7 +2355,7 @@ fn ti_certification_pool() -> Option<&'static rayon::ThreadPool> {
     static POOL: OnceLock<Option<rayon::ThreadPool>> = OnceLock::new();
     let pool = POOL
         .get_or_init(|| {
-            let threads = std::env::var("GLRMASK_TI_PARALLEL_THREADS")
+            let threads = glrmask_invariant::env::var("GLRMASK_TI_PARALLEL_THREADS")
                 .ok()
                 .and_then(|value| value.trim().parse::<usize>().ok())
                 .unwrap_or(1);
@@ -2376,7 +2376,7 @@ fn ti_certification_pool() -> Option<&'static rayon::ThreadPool> {
     // env so it can be toggled for measurement; harmless on Linux.
     static KEEPALIVE: OnceLock<()> = OnceLock::new();
     KEEPALIVE.get_or_init(|| {
-        let enabled = std::env::var("GLRMASK_TI_PARALLEL_KEEPALIVE")
+        let enabled = glrmask_invariant::env::var("GLRMASK_TI_PARALLEL_KEEPALIVE")
             .ok()
             .map(|value| value.trim() != "0" && !value.trim().is_empty())
             .unwrap_or(false);
@@ -2434,7 +2434,7 @@ where
     F: FnOnce() -> R + Send,
     R: Send,
 {
-    let enabled = std::env::var("GLRMASK_TI_PARALLEL_WHOLE_COMPILE")
+    let enabled = glrmask_invariant::env::var("GLRMASK_TI_PARALLEL_WHOLE_COMPILE")
         .ok()
         .map(|value| value.trim() != "0" && !value.trim().is_empty())
         .unwrap_or(false);
@@ -2524,7 +2524,7 @@ impl InterchangeabilityDfa {
             let mut output_pairs = vec![empty_pair.clone()];
             let mut output_pair_lookup = FxHashMap::<OutputPair, u32>::default();
             output_pair_lookup.insert(empty_pair.clone(), 0);
-            let parallel_dfa_min_states = std::env::var(
+            let parallel_dfa_min_states = glrmask_invariant::env::var(
                 "GLRMASK_TI_PARALLEL_DFA_MIN_STATES",
             )
             .ok()
@@ -2581,7 +2581,7 @@ impl InterchangeabilityDfa {
                 Arc::from(output_pair_by_state),
             )
         } else {
-            let parallel_dfa_min_states = std::env::var(
+            let parallel_dfa_min_states = glrmask_invariant::env::var(
                 "GLRMASK_TI_PARALLEL_DFA_MIN_STATES",
             )
             .ok()
@@ -2713,7 +2713,7 @@ impl InterchangeabilityDfa {
         // Reusing it can only make the sufficient support certificate more
         // conservative; any missed certificate still falls through to the
         // ordinary exact checker.
-        let support_quotient = std::env::var_os(
+        let support_quotient = glrmask_invariant::env::var_os(
             "GLRMASK_TI_DISABLE_FINE_SUPPORT_QUOTIENT_REUSE",
         )
             .is_none()
@@ -3334,7 +3334,7 @@ impl InterchangeabilityDfa {
     }
 
     fn support_identity_stable_partition_inplace(&mut self) -> (Vec<u32>, Vec<u32>) {
-        let profile = std::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some();
+        let profile = glrmask_invariant::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some();
         let total_started_at = profile.then(Instant::now);
         self.ensure_canonical_identity_round(1);
         let round_one_finished_at = profile.then(Instant::now);
@@ -3558,7 +3558,7 @@ impl InterchangeabilityDfa {
             reduced
         } else {
             let inplace = self.support_identity_stable_partition_inplace();
-            if std::env::var_os("GLRMASK_TI_SPARSE_WORKLIST_QUOTIENT_VERIFY").is_some() {
+            if glrmask_invariant::env::var_os("GLRMASK_TI_SPARSE_WORKLIST_QUOTIENT_VERIFY").is_some() {
                 let full = self.support_identity_stable_partition_full();
                 assert!(same_equality_partition_u32(&inplace.0, &full.0));
             }
@@ -3571,7 +3571,7 @@ impl InterchangeabilityDfa {
             return;
         }
         let quotient_build_started_at =
-            std::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some().then(Instant::now);
+            glrmask_invariant::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some().then(Instant::now);
         let (class_for_state, representative_by_class) =
             self.support_identity_stable_partition();
         let class_count = representative_by_class.len();
@@ -3623,7 +3623,7 @@ impl InterchangeabilityDfa {
         {
             return;
         }
-        let profile_timing = std::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some();
+        let profile_timing = glrmask_invariant::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some();
         let started_at = profile_timing.then(Instant::now);
         self.ensure_support_quotient();
         let class_for_state = Arc::clone(
@@ -3692,7 +3692,7 @@ impl InterchangeabilityDfa {
             return;
         }
 
-        let profile_timing = std::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some();
+        let profile_timing = glrmask_invariant::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some();
         let started_at = profile_timing.then(Instant::now);
         let mut candidate_mask = vec![false; terminal_count];
         for &terminal in &missing {
@@ -3817,7 +3817,7 @@ impl InterchangeabilityDfa {
         left: TerminalID,
         right: TerminalID,
     ) -> Option<SupportDeviationMap> {
-        let profile_timing = std::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some();
+        let profile_timing = glrmask_invariant::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some();
         let started_at = profile_timing.then(Instant::now);
         self.ensure_terminal_quotient_output_support(left);
         self.ensure_terminal_quotient_output_support(right);
@@ -4221,7 +4221,7 @@ impl InterchangeabilityDfa {
         let right_support = supports[right as usize]
             .as_ref()
             .expect("right terminal support initialized");
-        let profile_timing = std::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some();
+        let profile_timing = glrmask_invariant::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some();
         let root_class = quotient.class_for_state[self.topology.initial_state] as usize;
         if Self::mapped_support_class(&deviations, root_class) != root_class as u32 {
             self.support_transposition_root_rejected += 1;
@@ -4846,7 +4846,7 @@ impl InterchangeabilityDfa {
                     "incremental identity representatives diverged from full recompute",
                 );
             }
-            if std::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some() {
+            if glrmask_invariant::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some() {
                 eprintln!(
                     "[glrmask/profile][terminal_interchangeability] canonical_identity_round={} classes={} elapsed_ms={:.3}",
                     self.canonical_rounds.len(),
@@ -6254,7 +6254,7 @@ impl InterchangeabilityDfa {
         // fingerprint rounds directly, without allocating an index, row table,
         // color vectors, or sorting a singleton. The exact batch certificate
         // remains the sole accepting proof.
-        if std::env::var_os("GLRMASK_TI_DISABLE_SINGLETON_CONE_FAST").is_none()
+        if glrmask_invariant::env::var_os("GLRMASK_TI_DISABLE_SINGLETON_CONE_FAST").is_none()
             && let [class] = cone
         {
             let state = quotient.representative_by_class[*class] as usize;
@@ -6964,7 +6964,7 @@ impl InterchangeabilityDfa {
         left: TerminalID,
         right: TerminalID,
     ) -> Option<InterchangeMap> {
-        let profile_timing = std::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some();
+        let profile_timing = glrmask_invariant::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some();
         let stable_round = self.ensure_canonical_identity_stable_round();
         self.ensure_canonical_quotient();
         let pair_started_at = profile_timing.then(Instant::now);
@@ -7602,7 +7602,7 @@ impl InterchangeabilityDfa {
         if let Some(map) = &self.canonical_identity_map {
             return map.clone();
         }
-        let use_support_identity = std::env::var("GLRMASK_TI_IDENTITY_FROM_SUPPORT_QUOTIENT")
+        let use_support_identity = glrmask_invariant::env::var("GLRMASK_TI_IDENTITY_FROM_SUPPORT_QUOTIENT")
             .map(|value| {
                 let value = value.trim();
                 value.is_empty() || (value != "0" && !value.eq_ignore_ascii_case("false"))
@@ -7611,7 +7611,7 @@ impl InterchangeabilityDfa {
         let map = if use_support_identity && self.support_partition_seed.is_none() {
             self.ensure_support_quotient();
             let support_map = self.identity_map_from_unseeded_support_quotient();
-            if std::env::var_os("GLRMASK_TI_VALIDATE_SUPPORT_IDENTITY_MAP").is_some() {
+            if glrmask_invariant::env::var_os("GLRMASK_TI_VALIDATE_SUPPORT_IDENTITY_MAP").is_some() {
                 let reference = self.canonical_identity_map_via_moore_history();
                 assert_eq!(
                     support_map.scanner_state_map.materialized(),
@@ -8316,7 +8316,7 @@ impl InterchangeabilityDfa {
     /// classes.  Keep production discovery bounded by a deterministic state
     /// threshold instead of a wall-clock budget.
     fn exact_pair_fallback_enabled(&self) -> bool {
-        if let Ok(value) = std::env::var("GLRMASK_TI_EXACT_PAIR_FALLBACK") {
+        if let Ok(value) = glrmask_invariant::env::var("GLRMASK_TI_EXACT_PAIR_FALLBACK") {
             let value = value.trim();
             return value.is_empty() || value == "1" || value.eq_ignore_ascii_case("true");
         }
@@ -8325,15 +8325,15 @@ impl InterchangeabilityDfa {
 
 
     fn support_quotient_fallback_enabled(&self) -> bool {
-        if let Ok(value) = std::env::var("GLRMASK_TI_SUPPORT_QUOTIENT_FALLBACK") {
+        if let Ok(value) = glrmask_invariant::env::var("GLRMASK_TI_SUPPORT_QUOTIENT_FALLBACK") {
             let value = value.trim();
             return value.is_empty() || value == "1" || value.eq_ignore_ascii_case("true");
         }
-        let max_states = std::env::var("GLRMASK_TI_SUPPORT_QUOTIENT_MAX_STATES")
+        let max_states = glrmask_invariant::env::var("GLRMASK_TI_SUPPORT_QUOTIENT_MAX_STATES")
             .ok()
             .and_then(|value| value.trim().parse::<usize>().ok())
             .unwrap_or(16_384);
-        let max_edges = std::env::var("GLRMASK_TI_SUPPORT_QUOTIENT_MAX_EDGES")
+        let max_edges = glrmask_invariant::env::var("GLRMASK_TI_SUPPORT_QUOTIENT_MAX_EDGES")
             .ok()
             .and_then(|value| value.trim().parse::<usize>().ok())
             .unwrap_or(300_000);
@@ -8355,7 +8355,7 @@ impl InterchangeabilityDfa {
 
         for rounds in 1..=state_count * 2 {
             self.ensure_identity_round(rounds);
-            if std::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some() && rounds % 256 == 0 {
+            if glrmask_invariant::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some() && rounds % 256 == 0 {
                 eprintln!(
                     "[glrmask/profile][terminal_interchangeability] exact_pair={}<> {} rounds={} identity_rounds={}",
                     left,
@@ -8706,7 +8706,7 @@ pub fn discover_one_round_with_transport_witnesses_in_context_permitted(
             *previous_active = Some(active_terminals.to_vec());
         }
 
-        let profile_timing = std::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some();
+        let profile_timing = glrmask_invariant::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some();
         let started_at = profile_timing.then(Instant::now);
         let topology = Arc::clone(&context.topology);
         let topology_ms = 0.0;
@@ -8793,7 +8793,7 @@ pub fn discover_one_round_with_transport_witnesses_in_context_permitted(
             .iter()
             .map(|group| group.len() * group.len().saturating_sub(1) / 2)
             .sum::<usize>();
-        let diagnostic_candidate_groups = std::env::var_os("GLRMASK_DUMP_TI_CONE_COMPONENTS")
+        let diagnostic_candidate_groups = glrmask_invariant::env::var_os("GLRMASK_DUMP_TI_CONE_COMPONENTS")
             .is_some()
             .then(|| candidate_groups.clone());
         let output_hypergraph_filter_ms = output_hypergraph_filter_started_at
@@ -8881,7 +8881,7 @@ pub fn discover_one_round_with_transport_witnesses_in_context_permitted(
             );
         }
 
-        let petal_batch_enabled = std::env::var("GLRMASK_TI_PETAL_BATCH")
+        let petal_batch_enabled = glrmask_invariant::env::var("GLRMASK_TI_PETAL_BATCH")
             .ok()
             .map(|value| {
                 let value = value.trim();
@@ -8899,12 +8899,12 @@ pub fn discover_one_round_with_transport_witnesses_in_context_permitted(
         // This path is exact: the common cone is fixed, the two disjoint petals
         // are exhaustively matched, and every selected-byte row/output is
         // verified under the terminal transposition.
-        let raw_small_cone_max_states = std::env::var("GLRMASK_TI_RAW_SMALL_CONE_MAX_STATES")
+        let raw_small_cone_max_states = glrmask_invariant::env::var("GLRMASK_TI_RAW_SMALL_CONE_MAX_STATES")
             .ok()
             .and_then(|value| value.trim().parse::<usize>().ok())
             .unwrap_or(8);
         let candidate_groups = if petal_batch_enabled
-            && std::env::var_os("GLRMASK_DISABLE_TI_RAW_SMALL_BATCH").is_none()
+            && glrmask_invariant::env::var_os("GLRMASK_DISABLE_TI_RAW_SMALL_BATCH").is_none()
         {
             let grouping_started_at = Instant::now();
             let mut cone_marks = Vec::<u32>::new();
@@ -9029,7 +9029,7 @@ pub fn discover_one_round_with_transport_witnesses_in_context_permitted(
         // pivot certification.  This is especially important for generic NFA
         // topologies, where literal families can contain hundreds of terminals
         // but each terminal moves only a tiny, disjoint quotient petal.
-        let direct_batch_min_terminals = std::env::var(
+        let direct_batch_min_terminals = glrmask_invariant::env::var(
             "GLRMASK_TI_DIRECT_BATCH_MIN_TERMINALS",
         )
         .ok()
@@ -9115,7 +9115,7 @@ pub fn discover_one_round_with_transport_witnesses_in_context_permitted(
                 vec![None::<SmallVec<[usize; 8]>>; active_terminals.len()];
             let mut order_by_terminal =
                 vec![None::<SmallVec<[usize; 8]>>; active_terminals.len()];
-            let parallel_petal_min_terminals = std::env::var(
+            let parallel_petal_min_terminals = glrmask_invariant::env::var(
                 "GLRMASK_TI_PARALLEL_PETAL_MIN_TERMINALS",
             )
             .ok()
@@ -9283,7 +9283,7 @@ pub fn discover_one_round_with_transport_witnesses_in_context_permitted(
             // fan out when a pivot has enough members to amortize that overhead;
             // otherwise certify sequentially reusing a single scratch (which
             // matches the sequential path's cost exactly, no pool involved).
-            let min_members = std::env::var("GLRMASK_TI_PARALLEL_MIN_MEMBERS")
+            let min_members = glrmask_invariant::env::var("GLRMASK_TI_PARALLEL_MIN_MEMBERS")
                 .ok()
                 .and_then(|value| value.trim().parse::<usize>().ok())
                 .unwrap_or(256);
@@ -9418,13 +9418,13 @@ pub fn discover_one_round_with_transport_witnesses_in_context_permitted(
                     // preserves the exact partition and the exact
                     // representative-to-member maps that sequential pivoting
                     // would retain; it only changes scheduling.
-                    let all_pairs_batch_min = std::env::var(
+                    let all_pairs_batch_min = glrmask_invariant::env::var(
                         "GLRMASK_TI_ALL_PAIRS_BATCH_MIN",
                     )
                     .ok()
                     .and_then(|value| value.trim().parse::<usize>().ok())
                     .unwrap_or(16);
-                    let all_pairs_batch_max = std::env::var(
+                    let all_pairs_batch_max = glrmask_invariant::env::var(
                         "GLRMASK_TI_ALL_PAIRS_BATCH_MAX",
                     )
                     .ok()
@@ -9699,7 +9699,7 @@ pub fn discover_one_round_with_transport_witnesses_in_context_permitted(
         }
         }
 
-        if std::env::var_os("GLRMASK_DUMP_TI_CONE_COMPONENTS").is_some() {
+        if glrmask_invariant::env::var_os("GLRMASK_DUMP_TI_CONE_COMPONENTS").is_some() {
             dfa.ensure_support_quotient();
             let quotient = dfa
                 .support_quotient
@@ -10302,7 +10302,7 @@ pub fn transport_coordinate_quotient(
     ordinary_state_map: &ManyToOneIdMap,
     modes: &[TerminalNwaTransportMode],
 ) -> ManyToOneIdMap {
-    let profile_timing = std::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some();
+    let profile_timing = glrmask_invariant::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some();
     let total_started_at = profile_timing.then(Instant::now);
     assert!(
         !modes.is_empty(),
@@ -10889,7 +10889,7 @@ impl PostDwaWeightLifter {
                 coordinate_runs.push((start as u32, (idx - 1) as u32, coordinate));
             }
         }
-        if std::env::var("GLRMASK_PROFILE_L2P_TIMING").is_ok() {
+        if glrmask_invariant::env::var("GLRMASK_PROFILE_L2P_TIMING").is_ok() {
             eprintln!(
                 "ti_post_dwa_lifter_setup final_sources={} coordinate_runs={}",
                 final_sources.len(),
@@ -10985,7 +10985,7 @@ impl PostDwaWeightLifter {
             }
         }
 
-        if std::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some() {
+        if glrmask_invariant::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some() {
             let mut nonempty_modes = 0usize;
             let mut total_deviations = 0usize;
             let mut max_deviations = 0usize;
@@ -11207,7 +11207,7 @@ impl PostDwaWeightLifter {
             return existing.clone();
         }
 
-        let profile_timing = std::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some();
+        let profile_timing = glrmask_invariant::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some();
         let started_at = profile_timing.then(Instant::now);
         let base = self.base_lift(weight);
         if let Some(started_at) = started_at {
@@ -11337,7 +11337,7 @@ pub fn expand_representative_dwa_after_minimization(
     final_state_map: &ManyToOneIdMap,
     modes: &[TerminalNwaTransportMode],
 ) -> DWA {
-    let profile_timing = std::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some();
+    let profile_timing = glrmask_invariant::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some();
     let coordinate_setup_started_at = profile_timing.then(Instant::now);
     assert!(
         !modes.is_empty(),
@@ -12042,7 +12042,7 @@ fn restore_raw_follow_constraints_impl(
         }
     }
 
-    if std::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some() {
+    if glrmask_invariant::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some() {
         eprintln!(
             "[glrmask/profile][ti_post_dwa_raw_follow] source_states={} follow_row_classes={} used_row_quotient={} result_states={}",
             expanded_dwa.states().len(),

@@ -380,7 +380,7 @@ impl Constraint {
         if !self.or_possible_match_original_words(tokenizer_state, terminal, &mut output) {
             return None;
         }
-        return Some(!output.iter().any(|&word| word != 0));
+        Some(!output.iter().any(|&word| word != 0))
 	}
 
 	fn ordinary_terminal_match_impossible_within(

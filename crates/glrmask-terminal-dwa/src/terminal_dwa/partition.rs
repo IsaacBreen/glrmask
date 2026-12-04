@@ -57,7 +57,7 @@ fn vocab_partition_exact_l2p_min_tokens() -> usize {
     // singleton is conservative and, on the representative p50 corpus, avoids
     // ~0.9ms median build time for only 2-4 additional final classes.  Larger
     // boundary sets retain the exact L2P quotient.
-    std::env::var("GLRMASK_VOCAB_PARTITION_EXACT_L2P_MIN_TOKENS")
+    glrmask_invariant::env::var("GLRMASK_VOCAB_PARTITION_EXACT_L2P_MIN_TOKENS")
         .ok()
         .and_then(|value| value.parse::<usize>().ok())
         .unwrap_or(16)
@@ -88,10 +88,10 @@ fn vocab_partition_exact_l2p_selected(
     boundary_tokens: usize,
     default_min_tokens: usize,
 ) -> bool {
-    if let Ok(value) = std::env::var("GLRMASK_VOCAB_PARTITION_EXACT_L2P") {
+    if let Ok(value) = glrmask_invariant::env::var("GLRMASK_VOCAB_PARTITION_EXACT_L2P") {
         return parse_vocab_partition_exact_l2p_override(&value, partition_label);
     }
-    let min_tokens = std::env::var("GLRMASK_VOCAB_PARTITION_EXACT_L2P_MIN_TOKENS")
+    let min_tokens = glrmask_invariant::env::var("GLRMASK_VOCAB_PARTITION_EXACT_L2P_MIN_TOKENS")
         .ok()
         .and_then(|value| value.parse::<usize>().ok())
         .unwrap_or(default_min_tokens);
@@ -141,12 +141,12 @@ fn structural_branch_tokenizer_selected(
     active_terminals: usize,
     source_states: usize,
 ) -> bool {
-    if let Ok(value) = std::env::var("GLRMASK_STRUCTURAL_BRANCH_TOKENIZER") {
+    if let Ok(value) = glrmask_invariant::env::var("GLRMASK_STRUCTURAL_BRANCH_TOKENIZER") {
         let value = value.trim();
         if value.is_empty() || value == "0" || value.eq_ignore_ascii_case("false") {
             return false;
         }
-        return std::env::var("GLRMASK_STRUCTURAL_BRANCH_TOKENIZER_FILTER")
+        return glrmask_invariant::env::var("GLRMASK_STRUCTURAL_BRANCH_TOKENIZER_FILTER")
             .map(|filter| {
                 filter
                     .split(',')
@@ -254,7 +254,7 @@ fn automatic_branch_active_state_map_selected(
 }
 
 fn inactive_component_branch_state_map_selected(branch_label: &str) -> bool {
-    let enabled = std::env::var("GLRMASK_INACTIVE_COMPONENT_BRANCH_STATE_MAP")
+    let enabled = glrmask_invariant::env::var("GLRMASK_INACTIVE_COMPONENT_BRANCH_STATE_MAP")
         .map(|value| {
             let value = value.trim();
             !value.is_empty() && value != "0" && !value.eq_ignore_ascii_case("false")
@@ -263,7 +263,7 @@ fn inactive_component_branch_state_map_selected(branch_label: &str) -> bool {
     if !enabled {
         return false;
     }
-    std::env::var("GLRMASK_INACTIVE_COMPONENT_BRANCH_STATE_MAP_FILTER")
+    glrmask_invariant::env::var("GLRMASK_INACTIVE_COMPONENT_BRANCH_STATE_MAP_FILTER")
         .map(|filter| {
             filter
                 .split(',')
@@ -313,7 +313,7 @@ fn inactive_component_branch_state_map(
 }
 
 fn materialize_branch_active_tokenizer_selected(branch_label: &str) -> bool {
-    let enabled = std::env::var("GLRMASK_MATERIALIZE_BRANCH_ACTIVE_TOKENIZER")
+    let enabled = glrmask_invariant::env::var("GLRMASK_MATERIALIZE_BRANCH_ACTIVE_TOKENIZER")
         .map(|value| {
             let value = value.trim();
             !value.is_empty() && value != "0" && !value.eq_ignore_ascii_case("false")
@@ -322,7 +322,7 @@ fn materialize_branch_active_tokenizer_selected(branch_label: &str) -> bool {
     if !enabled {
         return false;
     }
-    std::env::var("GLRMASK_MATERIALIZE_BRANCH_ACTIVE_TOKENIZER_FILTER")
+    glrmask_invariant::env::var("GLRMASK_MATERIALIZE_BRANCH_ACTIVE_TOKENIZER_FILTER")
         .map(|filter| {
             filter
                 .split(',')
@@ -336,7 +336,7 @@ fn materialize_branch_active_tokenizer_selected(branch_label: &str) -> bool {
 fn split_l2p_vocab_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ENABLED.get_or_init(|| {
-        std::env::var("GLRMASK_SPLIT_L2P_VOCAB")
+        glrmask_invariant::env::var("GLRMASK_SPLIT_L2P_VOCAB")
             .map(|value| {
                 let trimmed = value.trim();
                 trimmed.is_empty() || trimmed == "1" || trimmed.eq_ignore_ascii_case("true")
@@ -354,7 +354,7 @@ fn split_l2p_vocab_enabled() -> bool {
 ///
 /// Returns `None` if the vocab is empty.
 fn speculative_p2_pool_threads() -> Option<usize> {
-    std::env::var("GLRMASK_SPECULATIVE_P2_POOL_THREADS")
+    glrmask_invariant::env::var("GLRMASK_SPECULATIVE_P2_POOL_THREADS")
         .ok()
         .and_then(|value| value.parse::<usize>().ok())
         .filter(|&threads| threads > 0)
@@ -373,7 +373,7 @@ fn speculative_p2_pool() -> Option<&'static rayon::ThreadPool> {
 }
 
 pub(crate) fn prepare_speculative_p2_pool() {
-    if std::env::var_os("GLRMASK_SPECULATIVE_P2_L2P").is_some() {
+    if glrmask_invariant::env::var_os("GLRMASK_SPECULATIVE_P2_L2P").is_some() {
         let _ = speculative_p2_pool();
     }
 }
@@ -403,7 +403,7 @@ pub(crate) fn build_partition_id_map_and_terminal_dwa(
 ) -> Option<PartitionTerminalDwas> {
     glrmask_invariant::__private::charge_template_build_budget("split_terminal_dwa_wall", 1);
     let speculative = partition_label == "p2"
-        && std::env::var_os("GLRMASK_SPECULATIVE_P2_L2P").is_some();
+        && glrmask_invariant::env::var_os("GLRMASK_SPECULATIVE_P2_L2P").is_some();
     if !speculative {
         return build_partition_id_map_and_terminal_dwa_impl(
             partition_label,
@@ -555,7 +555,7 @@ pub(crate) fn build_partition_id_map_and_terminal_dwa(
         } else if compile_profile_enabled() {
             eprintln!("[glrmask/profile][speculative_p2_l2p] hit=false");
         }
-        if std::env::var_os("GLRMASK_SPECULATIVE_P2_STRICT_REFERENCE").is_some() {
+        if glrmask_invariant::env::var_os("GLRMASK_SPECULATIVE_P2_STRICT_REFERENCE").is_some() {
             let (baseline, _) = build_partition_id_map_and_terminal_dwa_impl(
                 partition_label,
                 tokenizer,
@@ -786,7 +786,7 @@ fn build_partition_id_map_and_terminal_dwa_impl(
     // after the first lexical commit it may reset into the whole current link,
     // so the ordinary L1 shortcut is not a proved replacement for L2P here.
     let force_all_l2p = boundary_scope.is_some()
-        || std::env::var("GLRMASK_FORCE_ALL_L2P").is_ok_and(|v| v == "1");
+        || glrmask_invariant::env::var("GLRMASK_FORCE_ALL_L2P").is_ok_and(|v| v == "1");
 
     let pre_classify_setup_ms =
         pre_classify_setup_started_at.elapsed().as_secs_f64() * 1000.0;
@@ -904,7 +904,7 @@ fn build_partition_id_map_and_terminal_dwa_impl(
         &l1_mask,
         &l2p_mask,
     );
-    if std::env::var_os("GLRMASK_DUMP_L2P_MASKS").is_some() {
+    if glrmask_invariant::env::var_os("GLRMASK_DUMP_L2P_MASKS").is_some() {
         let ids = l2p_mask
             .iter()
             .enumerate()
@@ -913,7 +913,7 @@ fn build_partition_id_map_and_terminal_dwa_impl(
         eprintln!("[glrmask/dump][l2p_mask] partition={} ids={:?}", partition_label, ids);
     }
 
-    let use_prebuilt_l1_token_trie = std::env::var("GLRMASK_USE_PREBUILT_L1_TOKEN_TRIE")
+    let use_prebuilt_l1_token_trie = glrmask_invariant::env::var("GLRMASK_USE_PREBUILT_L1_TOKEN_TRIE")
         .map(|value| {
             let trimmed = value.trim();
             trimmed.is_empty() || (trimmed != "0" && !trimmed.eq_ignore_ascii_case("false"))
@@ -974,7 +974,7 @@ fn build_partition_id_map_and_terminal_dwa_impl(
     let combine_l1_single = partition_label == "p1"
         && has_l1
         && has_split_l1
-        && std::env::var("GLRMASK_COMBINE_L1_SINGLE")
+        && glrmask_invariant::env::var("GLRMASK_COMBINE_L1_SINGLE")
             .map(|value| {
                 let trimmed = value.trim();
                 trimmed.is_empty() || (trimmed != "0" && !trimmed.eq_ignore_ascii_case("false"))
@@ -1008,7 +1008,7 @@ fn build_partition_id_map_and_terminal_dwa_impl(
             .map(|bytesets| bytesets.transitions_by_byte())
     }).flatten();
     let routing_ms = routing_started_at.elapsed().as_secs_f64() * 1000.0;
-    let derive_l1_subset_order = std::env::var("GLRMASK_DERIVE_L1_SUBSET_ORDER")
+    let derive_l1_subset_order = glrmask_invariant::env::var("GLRMASK_DERIVE_L1_SUBSET_ORDER")
         .map(|value| {
             let trimmed = value.trim();
             trimmed.is_empty() || (trimmed != "0" && !trimmed.eq_ignore_ascii_case("false"))
@@ -1026,7 +1026,7 @@ fn build_partition_id_map_and_terminal_dwa_impl(
         .flatten();
 
     let effective_l2p_initial_state_map = initial_state_map;
-    if boundary_scope.is_some() && std::env::var_os("GLRMASK_DEBUG_SCOPED_BOUNDARY").is_some()
+    if boundary_scope.is_some() && glrmask_invariant::env::var_os("GLRMASK_DEBUG_SCOPED_BOUNDARY").is_some()
         && let Some(map) = initial_state_map {
             eprintln!(
                 "SCOPED_PART_INPUT partition={} o2i={:?} classes={:?} reps={:?}",
@@ -1292,7 +1292,7 @@ fn build_partition_id_map_and_terminal_dwa_impl(
                                 );
                             }
                             let boundary_vocab = split.boundary_vocab(vocab);
-                            if std::env::var_os("GLRMASK_DUMP_L2P_BOUNDARY_VOCAB").is_some()
+                            if glrmask_invariant::env::var_os("GLRMASK_DUMP_L2P_BOUNDARY_VOCAB").is_some()
                                 && matches!(partition_label, "p7" | "p8")
                             {
                                 eprintln!(
@@ -1564,7 +1564,7 @@ fn build_partition_id_map_and_terminal_dwa_impl(
     };
 
     if compile_profile_enabled()
-        || std::env::var_os("GLRMASK_PROFILE_COMPILE_TOP").is_some()
+        || glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE_TOP").is_some()
     {
         eprintln!(
             "[glrmask/profile][partition] label={} vocab_tokens={} length0={} length1={} length2plus={} dominant_branch={} parallel_critical_path_ms={:.3} l2p_parallel_critical_path_ms={:.3} pre_classify_setup_ms={:.3} classify_ms={:.3} routing_ms={:.3} branch_build_wall_ms={:.3} l1_branch_wall_ms={:.3} l2p_branch_wall_ms={:.3} l2p_boundary_wall_ms={:.3} l2p_single_l1_wall_ms={:.3} post_branch_ms={:.3} profile_bookkeeping_ms={:.3} critical_path_id_map_ms={:.3} critical_path_terminal_dwa_ms={:.3} critical_path_compact_ms={:.3} critical_path_profile_ms={:.3} accounted_wall_ms={:.3} timing_residual_ms={:.3} total_ms={:.3}",
@@ -1947,7 +1947,7 @@ fn common_refine_partition_maps_impl(
             representative_original_ids,
         };
     }
-    let force_generic = std::env::var("GLRMASK_VOCAB_PARTITION_GENERIC_REFINE")
+    let force_generic = glrmask_invariant::env::var("GLRMASK_VOCAB_PARTITION_GENERIC_REFINE")
         .ok()
         .is_some_and(|value| {
             let value = value.trim();

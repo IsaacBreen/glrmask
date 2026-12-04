@@ -39,7 +39,7 @@ const EMBEDDED_NULLABLE_START_SUFFIX: &str = "\0glrmask:embedded-nullable-start"
 const EMBEDDED_END_TOKEN_IDS_PREFIX: &str = "\0glrmask:embedded-end-token-ids=";
 
 fn default_action_rows_enabled() -> bool {
-    !std::env::var(DISABLE_DEFAULT_ACTION_ROWS_ENV)
+    !glrmask_invariant::env::var(DISABLE_DEFAULT_ACTION_ROWS_ENV)
         .map(|value| {
             let normalized = value.trim().to_ascii_lowercase();
             matches!(normalized.as_str(), "1" | "true" | "yes" | "on")
@@ -1043,7 +1043,7 @@ pub mod artifact_serde {
         if input.starts_with(PARALLEL_TABLE_MAGIC)
             || input.starts_with(PARALLEL_TABLE_MAGIC_V2)
         {
-            let profile = std::env::var_os("GLRMASK_PROFILE_SERIALIZATION").is_some();
+            let profile = glrmask_invariant::env::var_os("GLRMASK_PROFILE_SERIALIZATION").is_some();
             if input.len() < PARALLEL_TABLE_HEADER_LEN {
                 return Err("truncated parallel GLR table header".to_owned());
             }

@@ -310,12 +310,12 @@ fn refine_layout_2opt_sparse_profiles(layout: &mut [usize], profiles: &[Vec<u32>
     if layout.len() < 4 {
         return;
     }
-    let window = std::env::var("GLRMASK_LOCAL_PROFILE_2OPT_WINDOW")
+    let window = glrmask_invariant::env::var("GLRMASK_LOCAL_PROFILE_2OPT_WINDOW")
         .ok()
         .and_then(|value| value.trim().parse::<usize>().ok())
         .filter(|&value| value >= 2)
         .unwrap_or(32);
-    let passes = std::env::var("GLRMASK_LOCAL_PROFILE_2OPT_PASSES")
+    let passes = glrmask_invariant::env::var("GLRMASK_LOCAL_PROFILE_2OPT_PASSES")
         .ok()
         .and_then(|value| value.trim().parse::<usize>().ok())
         .filter(|&value| value > 0)

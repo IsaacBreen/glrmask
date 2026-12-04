@@ -31,8 +31,8 @@ use crate::ds::bitset::BitSet;
 use crate::ds::weight::{ScopedWeightOpCache, Weight};
 
 fn compile_profile_enabled() -> bool {
-    std::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
-        || std::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some()
+    glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
+        || glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some()
 }
 
 type TerminalBundle = BTreeMap<TerminalID, Weight>;
@@ -112,8 +112,8 @@ struct ParallelSupportScanScratch {
 
 impl ParallelSupportScanScratch {
     fn new(dense_label_limit: usize) -> Self {
-        let sparse_only = std::env::var_os("GLRMASK_EXPERIMENT_PARSER_SUPPORT_SPARSE_SCAN").is_some();
-        let flat_scan = std::env::var_os("GLRMASK_EXPERIMENT_PARSER_SUPPORT_PARALLEL_FLAT_SCAN").is_some();
+        let sparse_only = glrmask_invariant::env::var_os("GLRMASK_EXPERIMENT_PARSER_SUPPORT_SPARSE_SCAN").is_some();
+        let flat_scan = glrmask_invariant::env::var_os("GLRMASK_EXPERIMENT_PARSER_SUPPORT_PARALLEL_FLAT_SCAN").is_some();
         Self {
             weight_ops: ScopedWeightOpCache::default(),
             sparse_only,
@@ -283,7 +283,7 @@ struct ParserDwaDeterminizeDetail {
 
 impl ParserDwaDeterminizeDetail {
     fn enabled() -> bool {
-        std::env::var(PROFILE_PARSER_DWA_DETERMINIZE_DETAIL_ENV)
+        glrmask_invariant::env::var(PROFILE_PARSER_DWA_DETERMINIZE_DETAIL_ENV)
             .map(|value| {
                 let normalized = value.trim().to_ascii_lowercase();
                 matches!(normalized.as_str(), "1" | "true" | "yes" | "on")
@@ -495,11 +495,11 @@ struct ParserSingletonSubsetCache {
 
 impl ParserSingletonSubsetCache {
     fn new(num_nwa_states: usize) -> Self {
-        let dense = num_nwa_states >= std::env::var("GLRMASK_PARSER_SINGLETON_DENSE_MIN_NWA_STATES")
+        let dense = num_nwa_states >= glrmask_invariant::env::var("GLRMASK_PARSER_SINGLETON_DENSE_MIN_NWA_STATES")
             .ok()
             .and_then(|value| value.trim().parse::<usize>().ok())
             .unwrap_or(16_384)
-            && std::env::var_os("GLRMASK_DISABLE_PARSER_SINGLETON_DENSE_CACHE").is_none();
+            && glrmask_invariant::env::var_os("GLRMASK_DISABLE_PARSER_SINGLETON_DENSE_CACHE").is_none();
         Self {
             primary: dense.then(|| vec![None; num_nwa_states]),
             overflow: FxHashMap::default(),
@@ -542,7 +542,7 @@ fn elapsed_ms(started_at: Instant) -> f64 {
 }
 
 fn skip_parser_dwa_minimization_env_override() -> Option<bool> {
-    std::env::var("GLRMASK_SKIP_PARSER_DWA_MINIMIZE")
+    glrmask_invariant::env::var("GLRMASK_SKIP_PARSER_DWA_MINIMIZE")
         .ok()
         .map(|value| {
             let trimmed = value.trim();
@@ -603,7 +603,7 @@ struct ParserDwaComposeDetailProfile {
 }
 
 fn parser_dwa_compose_detail_enabled() -> bool {
-    std::env::var("GLRMASK_PROFILE_PARSER_DWA_COMPOSE_DETAIL")
+    glrmask_invariant::env::var("GLRMASK_PROFILE_PARSER_DWA_COMPOSE_DETAIL")
         .map(|value| value == "1")
         .unwrap_or(false)
 }
@@ -942,7 +942,7 @@ fn immediate_acceptance_certificates(
 ) -> Vec<Weight> {
     let parts = immediate_acceptance_certificate_parts(terminal_automaton, grammar, table);
     let use_signature_cache =
-        std::env::var_os("GLRMASK_DISABLE_IMMEDIATE_ACCEPT_SIGNATURE_CACHE").is_none();
+        glrmask_invariant::env::var_os("GLRMASK_DISABLE_IMMEDIATE_ACCEPT_SIGNATURE_CACHE").is_none();
     if !use_signature_cache {
         return (0..table.num_states)
             .map(|parser_top| {
@@ -1650,11 +1650,11 @@ fn build_possible_outgoing_ids_by_state(
     let all_parser_states = BitSet::all(num_parser_states);
     let parallel = rayon::current_num_threads() > 1
         && parser_nwa.states().len()
-            >= std::env::var("GLRMASK_POSSIBLE_OUTGOING_PARALLEL_MIN_NWA_STATES")
+            >= glrmask_invariant::env::var("GLRMASK_POSSIBLE_OUTGOING_PARALLEL_MIN_NWA_STATES")
                 .ok()
                 .and_then(|value| value.trim().parse::<usize>().ok())
                 .unwrap_or(4_096)
-        && std::env::var_os("GLRMASK_DISABLE_PARALLEL_POSSIBLE_OUTGOING").is_none();
+        && glrmask_invariant::env::var_os("GLRMASK_DISABLE_PARALLEL_POSSIBLE_OUTGOING").is_none();
 
     let summarize_state = |state: &crate::automata::weighted::nwa::NWAState| {
         let mut ids = Vec::new();
@@ -1941,8 +1941,8 @@ fn determinize_with_supports_mode(
 
             self.misses += 1;
             let direct_union =
-                std::env::var_os("GLRMASK_DISABLE_PARSER_SUPPORT_DIRECT_UNION").is_none()
-                    && (std::env::var_os("GLRMASK_PARSER_SUPPORT_DIRECT_UNION").is_some()
+                glrmask_invariant::env::var_os("GLRMASK_DISABLE_PARSER_SUPPORT_DIRECT_UNION").is_none()
+                    && (glrmask_invariant::env::var_os("GLRMASK_PARSER_SUPPORT_DIRECT_UNION").is_some()
                         || meaningful.len() >= 5);
             let weight = if direct_union {
                 Weight::union_all_direct(meaningful)
@@ -2072,13 +2072,13 @@ fn determinize_with_supports_mode(
     supports[0] = canon_buf.iter().map(|(state_id, _)| *state_id).collect();
 
     let normalize_singletons = normalize_singletons_override.unwrap_or_else(|| {
-        if std::env::var_os("GLRMASK_DISABLE_PARSER_SUPPORT_NORMALIZE_SINGLETONS").is_some() {
+        if glrmask_invariant::env::var_os("GLRMASK_DISABLE_PARSER_SUPPORT_NORMALIZE_SINGLETONS").is_some() {
             return false;
         }
-        if std::env::var_os("GLRMASK_PARSER_SUPPORT_NORMALIZE_SINGLETONS").is_some() {
+        if glrmask_invariant::env::var_os("GLRMASK_PARSER_SUPPORT_NORMALIZE_SINGLETONS").is_some() {
             return true;
         }
-        let min_states = std::env::var("GLRMASK_PARSER_SUPPORT_NORMALIZE_SINGLETON_MIN_NWA_STATES")
+        let min_states = glrmask_invariant::env::var("GLRMASK_PARSER_SUPPORT_NORMALIZE_SINGLETON_MIN_NWA_STATES")
             .ok()
             .and_then(|value| value.trim().parse::<usize>().ok())
             .unwrap_or(4_096);
@@ -2087,8 +2087,8 @@ fn determinize_with_supports_mode(
     let normalized_singleton_weight = Weight::all();
     let normalized_singleton_key = normalized_singleton_weight.ptr_key();
     let normalize_subsets = normalize_subsets_override.unwrap_or_else(|| {
-        std::env::var_os("GLRMASK_PARSER_SUPPORT_NORMALIZE_SUBSETS").is_some()
-            && std::env::var_os("GLRMASK_DISABLE_PARSER_SUPPORT_NORMALIZE_SUBSETS").is_none()
+        glrmask_invariant::env::var_os("GLRMASK_PARSER_SUPPORT_NORMALIZE_SUBSETS").is_some()
+            && glrmask_invariant::env::var_os("GLRMASK_DISABLE_PARSER_SUPPORT_NORMALIZE_SUBSETS").is_none()
     });
 
     let mut subset_map: FxHashMap<Vec<(u32, usize)>, u32> = FxHashMap::default();
@@ -2111,14 +2111,14 @@ fn determinize_with_supports_mode(
     let mut default_touched = false;
     let mut intersection_cache = ScopedWeightOpCache::default();
     let use_epsilon_closure_weight_cache =
-        std::env::var_os("GLRMASK_DISABLE_PARSER_EPSILON_CLOSURE_WEIGHT_CACHE").is_none();
+        glrmask_invariant::env::var_os("GLRMASK_DISABLE_PARSER_EPSILON_CLOSURE_WEIGHT_CACHE").is_none();
     // Memoize local epsilon-closure outputs keyed by pre-closure weighted subsets.
     let mut closure_cache: FxHashMap<Vec<(u32, usize)>, CachedClosure> = FxHashMap::default();
     let mut singleton_closure_cache: FxHashMap<(u32, usize), CachedClosure> = FxHashMap::default();
     let mut key_buf: Vec<(u32, usize)> = Vec::new();
     let mut closure_touched_states: Vec<u32> = Vec::new();
     let mut closure_canon: Vec<(u32, Weight)> = Vec::new();
-    let use_flat_canonical_closure = std::env::var("GLRMASK_DISABLE_FLAT_CANONICAL_EPSILON_CLOSURE")
+    let use_flat_canonical_closure = glrmask_invariant::env::var("GLRMASK_DISABLE_FLAT_CANONICAL_EPSILON_CLOSURE")
         .map(|value| {
             let value = value.trim();
             value.is_empty() || value == "0" || value.eq_ignore_ascii_case("false")
@@ -2130,17 +2130,17 @@ fn determinize_with_supports_mode(
     let mut profiled_component_entries = 0usize;
     let mut profiled_unique_component_transition_scans = 0usize;
     let component_row_cache_enabled = detail.is_none()
-        && nwa.states().len() >= std::env::var("GLRMASK_PARSER_SUPPORT_COMPONENT_CACHE_MIN_NWA_STATES")
+        && nwa.states().len() >= glrmask_invariant::env::var("GLRMASK_PARSER_SUPPORT_COMPONENT_CACHE_MIN_NWA_STATES")
             .ok()
             .and_then(|value| value.trim().parse::<usize>().ok())
             .unwrap_or(16_384)
-        && std::env::var_os("GLRMASK_DISABLE_PARSER_SUPPORT_COMPONENT_CACHE").is_none();
+        && glrmask_invariant::env::var_os("GLRMASK_DISABLE_PARSER_SUPPORT_COMPONENT_CACHE").is_none();
     // Rows are exclusively inserted between parallel waves and immutably
     // borrowed within each wave. A second Arc allocation per row is unnecessary.
     let mut component_row_cache =
         FxHashMap::<(u32, usize), Vec<(i32, u32, Weight)>>::default();
     let mut union_cache = UnionAllCache {
-        ordered_keys: std::env::var_os("GLRMASK_DISABLE_ORDERED_UNION_CACHE_KEY").is_none(),
+        ordered_keys: glrmask_invariant::env::var_os("GLRMASK_DISABLE_ORDERED_UNION_CACHE_KEY").is_none(),
         profile_enabled: detail.is_some(),
         ..UnionAllCache::default()
     };
@@ -2171,17 +2171,17 @@ fn determinize_with_supports_mode(
     // millions of weight intersections can use the full compile pool.
     let parallel_frontier_scan = detail.is_none()
         && rayon::current_num_threads() > 1
-        && nwa.states().len() >= std::env::var("GLRMASK_PARSER_SUPPORT_PARALLEL_MIN_NWA_STATES")
+        && nwa.states().len() >= glrmask_invariant::env::var("GLRMASK_PARSER_SUPPORT_PARALLEL_MIN_NWA_STATES")
             .ok()
             .and_then(|value| value.trim().parse::<usize>().ok())
             .unwrap_or(8_192)
-        && std::env::var_os("GLRMASK_DISABLE_PARSER_SUPPORT_PARALLEL_FRONTIER").is_none();
-    let parallel_frontier_min = std::env::var("GLRMASK_PARSER_SUPPORT_PARALLEL_MIN_FRONTIER")
+        && glrmask_invariant::env::var_os("GLRMASK_DISABLE_PARSER_SUPPORT_PARALLEL_FRONTIER").is_none();
+    let parallel_frontier_min = glrmask_invariant::env::var("GLRMASK_PARSER_SUPPORT_PARALLEL_MIN_FRONTIER")
         .ok()
         .and_then(|value| value.trim().parse::<usize>().ok())
         .filter(|&value| value > 1)
         .unwrap_or(16);
-    let parallel_frontier_wave = std::env::var("GLRMASK_PARSER_SUPPORT_PARALLEL_WAVE")
+    let parallel_frontier_wave = glrmask_invariant::env::var("GLRMASK_PARSER_SUPPORT_PARALLEL_WAVE")
         .ok()
         .and_then(|value| value.trim().parse::<usize>().ok())
         .filter(|&value| value > 0)
@@ -3065,7 +3065,7 @@ fn determinize_with_supports_mode(
     let parallel_signature_grouping = detail.is_none()
         && rayon::current_num_threads() > 1
         && deferred_final_entries.len() >= 4_096
-        && std::env::var_os("GLRMASK_DISABLE_PARSER_FINAL_PARALLEL_SIGNATURES").is_none();
+        && glrmask_invariant::env::var_os("GLRMASK_DISABLE_PARSER_FINAL_PARALLEL_SIGNATURES").is_none();
     let mut prepared_signatures = if parallel_signature_grouping {
         use rayon::prelude::*;
         deferred_final_entries
@@ -3180,12 +3180,12 @@ fn determinize_with_supports_mode(
                 })
                 .collect::<Vec<_>>();
             let intern_ms = elapsed_ms(intern_started_at);
-            let parallel_min_components = std::env::var("GLRMASK_PARSER_FINAL_PARALLEL_MIN_COMPONENTS")
+            let parallel_min_components = glrmask_invariant::env::var("GLRMASK_PARSER_FINAL_PARALLEL_MIN_COMPONENTS")
                 .ok()
                 .and_then(|value| value.trim().parse::<usize>().ok())
                 .unwrap_or(512);
             let rayon_workers = rayon::current_num_threads();
-            let parallel_min_signatures = std::env::var("GLRMASK_PARSER_FINAL_PARALLEL_MIN_SIGNATURES")
+            let parallel_min_signatures = glrmask_invariant::env::var("GLRMASK_PARSER_FINAL_PARALLEL_MIN_SIGNATURES")
                 .ok()
                 .and_then(|value| value.trim().parse::<usize>().ok())
                 // Above 48 workers, continuing to scale the threshold makes
@@ -3236,8 +3236,8 @@ fn determinize_with_supports_mode(
                     .iter()
                     .filter_map(|&component_id| component_results[component_id].0.as_ref());
                 let direct_final_union =
-                    std::env::var_os("GLRMASK_DISABLE_PARSER_FINAL_DIRECT_UNION").is_none()
-                        && (std::env::var_os("GLRMASK_PARSER_FINAL_DIRECT_UNION").is_some()
+                    glrmask_invariant::env::var_os("GLRMASK_DISABLE_PARSER_FINAL_DIRECT_UNION").is_none()
+                        && (glrmask_invariant::env::var_os("GLRMASK_PARSER_FINAL_DIRECT_UNION").is_some()
                             || component_ids.len() >= 5);
                 let weight = if direct_final_union {
                     Weight::union_all_direct(weights)
@@ -3257,7 +3257,7 @@ fn determinize_with_supports_mode(
                     .map(compute_signature)
                     .collect::<Vec<_>>()
             };
-            if std::env::var_os("GLRMASK_VALIDATE_INTERNED_FINAL_GROUPS").is_some() {
+            if glrmask_invariant::env::var_os("GLRMASK_VALIDATE_INTERNED_FINAL_GROUPS").is_some() {
                 let reference = final_signature_groups
                     .iter()
                     .map(|final_groups| {
@@ -3449,8 +3449,8 @@ impl FastBoundaryWeightInterner {
             tsid_count,
             token_count,
             all_token_mask,
-            borrowed_intern: std::env::var_os("GLRMASK_BOUNDARY_BORROWED_WEIGHT_INTERN").is_some(),
-            source_last_cache_enabled: std::env::var_os(
+            borrowed_intern: glrmask_invariant::env::var_os("GLRMASK_BOUNDARY_BORROWED_WEIGHT_INTERN").is_some(),
+            source_last_cache_enabled: glrmask_invariant::env::var_os(
                 "GLRMASK_EXPERIMENT_SMALL_BOUNDARY_SOURCE_LAST_CACHE",
             )
             .is_some(),
@@ -4249,7 +4249,7 @@ fn fast_boundary_resolve_negative_codes_with_topology(
         let started = Instant::now();
         let (derived, stats) = finite_cancellation::compute_with_topology(states, interner, topology)?;
         let cancellation_ms = elapsed_ms(started);
-        if std::env::var_os("GLRMASK_VALIDATE_BOUNDARY_MEMO_CANCELLATIONS").is_some() {
+        if glrmask_invariant::env::var_os("GLRMASK_VALIDATE_BOUNDARY_MEMO_CANCELLATIONS").is_some() {
             let reference=fast_boundary_cancellations_worklist(states,interner)
                 .expect("native cancellation reference exhausted its budget; equality not established");
             for (source,(left,right)) in reference.derived.iter().zip(&derived).enumerate(){
@@ -4863,7 +4863,7 @@ fn fast_boundary_possible_outgoing_ids(
 )->Vec<FastPossibleOutgoingIds>{
     if crate::optimized_env_flag("GLRMASK_BOUNDARY_POSSIBLE_SET_CACHE"){
         let result=fast_boundary_possible_outgoing_ids_cached(nwa,supports,num_parser_states);
-        if std::env::var_os("GLRMASK_VALIDATE_BOUNDARY_GUARD_SET_CACHE").is_some(){
+        if glrmask_invariant::env::var_os("GLRMASK_VALIDATE_BOUNDARY_GUARD_SET_CACHE").is_some(){
             validate_guard_observer(nwa,supports,num_parser_states,&result);
         }
         result
@@ -5554,7 +5554,7 @@ mod packed_fallback_tests {
             *offset = end;
             value
         }
-        let bytes = std::fs::read(std::env::var_os("GLRMASK_FALLBACK_REPLAY_FILE").unwrap()).unwrap();
+        let bytes = std::fs::read(glrmask_invariant::env::var_os("GLRMASK_FALLBACK_REPLAY_FILE").unwrap()).unwrap();
         let mut offset = 0usize;
         assert_eq!(u32_at(&bytes, &mut offset), 0x46424b31);
         let alphabet = u32_at(&bytes, &mut offset);
@@ -5915,13 +5915,13 @@ fn determinize_preconverted_small_boundary_output_with_parallel_policy(
     }
     let compact_post_started_at = Instant::now();
     let compact_fallback = finite_output
-        || std::env::var_os("GLRMASK_EXPERIMENT_SMALL_BOUNDARY_COMPACT_FALLBACK").is_some();
+        || glrmask_invariant::env::var_os("GLRMASK_EXPERIMENT_SMALL_BOUNDARY_COMPACT_FALLBACK").is_some();
     if compact_fallback
-        || std::env::var_os("GLRMASK_EXPERIMENT_SMALL_BOUNDARY_COMPACT_POST").is_some()
+        || glrmask_invariant::env::var_os("GLRMASK_EXPERIMENT_SMALL_BOUNDARY_COMPACT_POST").is_some()
     {
         let possible_started_at = Instant::now();
         let possible = fast_boundary_possible_outgoing_ids(fast_nwa, &supports, dense_positive_label_limit);
-        if std::env::var_os("GLRMASK_VALIDATE_FAST_BOUNDARY_SPARSE_POSSIBLE").is_some() {
+        if glrmask_invariant::env::var_os("GLRMASK_VALIDATE_FAST_BOUNDARY_SPARSE_POSSIBLE").is_some() {
             let reference = build_possible_outgoing_ids_by_fast_boundary_state(
                 fast_nwa,
                 &supports,
@@ -5964,7 +5964,7 @@ fn determinize_preconverted_small_boundary_output_with_parallel_policy(
         }
         let possible_ms = elapsed_ms(possible_started_at);
         let default_started_at = Instant::now();
-        if !finite_output || std::env::var_os("GLRMASK_EXPERIMENT_LAZY_DIRECT_DISABLE_DEFAULT_OPT").is_none() {
+        if !finite_output || glrmask_invariant::env::var_os("GLRMASK_EXPERIMENT_LAZY_DIRECT_DISABLE_DEFAULT_OPT").is_none() {
             optimize_fast_boundary_defaults(&mut out_states, &possible, dense_positive_label_limit, interner);
         }
         let default_ms = elapsed_ms(default_started_at);
@@ -6019,7 +6019,7 @@ fn determinize_preconverted_small_boundary_output_with_parallel_policy(
     }
 
     let materialize_started_at = Instant::now();
-    let parallel_materialize = std::env::var_os(
+    let parallel_materialize = glrmask_invariant::env::var_os(
         "GLRMASK_EXPERIMENT_SMALL_BOUNDARY_PARALLEL_MATERIALIZE",
     )
     .is_some()
@@ -6481,8 +6481,8 @@ pub fn normalize_signed_weighted_parser_stack_nwa_small_boundary_for_parser_stat
     )?;
     let determinize_ms = elapsed_ms(determinize_started);
     let mut parser_dwa = determinized.dwa;
-    let compact_post = std::env::var_os("GLRMASK_EXPERIMENT_SMALL_BOUNDARY_COMPACT_FALLBACK").is_some()
-        || std::env::var_os("GLRMASK_EXPERIMENT_SMALL_BOUNDARY_COMPACT_POST").is_some();
+    let compact_post = glrmask_invariant::env::var_os("GLRMASK_EXPERIMENT_SMALL_BOUNDARY_COMPACT_FALLBACK").is_some()
+        || glrmask_invariant::env::var_os("GLRMASK_EXPERIMENT_SMALL_BOUNDARY_COMPACT_POST").is_some();
     if compact_post {
         if compile_profile_enabled() {
             eprintln!(
@@ -6541,15 +6541,15 @@ fn determinize_with_supports_small_boundary(
     token_count: usize,
     source_tsid_map: Option<&[u32]>,
 ) -> Option<DeterminizedDwaWithSupports> {
-    if std::env::var_os("GLRMASK_DISABLE_PARSER_SUPPORT_NORMALIZE_SINGLETONS").is_some()
-        || (std::env::var_os("GLRMASK_PARSER_SUPPORT_NORMALIZE_SINGLETONS").is_none()
+    if glrmask_invariant::env::var_os("GLRMASK_DISABLE_PARSER_SUPPORT_NORMALIZE_SINGLETONS").is_some()
+        || (glrmask_invariant::env::var_os("GLRMASK_PARSER_SUPPORT_NORMALIZE_SINGLETONS").is_none()
             && nwa.states().len()
-                < std::env::var("GLRMASK_PARSER_SUPPORT_NORMALIZE_SINGLETON_MIN_NWA_STATES")
+                < glrmask_invariant::env::var("GLRMASK_PARSER_SUPPORT_NORMALIZE_SINGLETON_MIN_NWA_STATES")
                     .ok()
                     .and_then(|value| value.trim().parse::<usize>().ok())
                     .unwrap_or(4_096))
-        || (std::env::var_os("GLRMASK_PARSER_SUPPORT_NORMALIZE_SUBSETS").is_some()
-            && std::env::var_os("GLRMASK_DISABLE_PARSER_SUPPORT_NORMALIZE_SUBSETS").is_none())
+        || (glrmask_invariant::env::var_os("GLRMASK_PARSER_SUPPORT_NORMALIZE_SUBSETS").is_some()
+            && glrmask_invariant::env::var_os("GLRMASK_DISABLE_PARSER_SUPPORT_NORMALIZE_SUBSETS").is_none())
     {
         return None;
     }
@@ -6611,15 +6611,15 @@ pub fn normalize_weighted_parser_stack_nwa_small_boundary_compact_for_parser_sta
     token_count: usize,
     source_tsid_map: Option<&[u32]>,
 ) -> Option<SmallBoundaryDwa> {
-    if std::env::var_os("GLRMASK_DISABLE_PARSER_SUPPORT_NORMALIZE_SINGLETONS").is_some()
-        || (std::env::var_os("GLRMASK_PARSER_SUPPORT_NORMALIZE_SINGLETONS").is_none()
+    if glrmask_invariant::env::var_os("GLRMASK_DISABLE_PARSER_SUPPORT_NORMALIZE_SINGLETONS").is_some()
+        || (glrmask_invariant::env::var_os("GLRMASK_PARSER_SUPPORT_NORMALIZE_SINGLETONS").is_none()
             && nwa.states().len()
-                < std::env::var("GLRMASK_PARSER_SUPPORT_NORMALIZE_SINGLETON_MIN_NWA_STATES")
+                < glrmask_invariant::env::var("GLRMASK_PARSER_SUPPORT_NORMALIZE_SINGLETON_MIN_NWA_STATES")
                     .ok()
                     .and_then(|value| value.trim().parse::<usize>().ok())
                     .unwrap_or(4_096))
-        || (std::env::var_os("GLRMASK_PARSER_SUPPORT_NORMALIZE_SUBSETS").is_some()
-            && std::env::var_os("GLRMASK_DISABLE_PARSER_SUPPORT_NORMALIZE_SUBSETS").is_none())
+        || (glrmask_invariant::env::var_os("GLRMASK_PARSER_SUPPORT_NORMALIZE_SUBSETS").is_some()
+            && glrmask_invariant::env::var_os("GLRMASK_DISABLE_PARSER_SUPPORT_NORMALIZE_SUBSETS").is_none())
     {
         return None;
     }
@@ -6711,15 +6711,15 @@ fn normalize_finite_with_read_context_impl(
     source_tsid_map: Option<&[u32]>, signed: bool, limits: FiniteCompileLimits,
     read_context: Option<&FiniteParserReadSupport>,
 ) -> Option<FiniteBoundaryDwa> {
-    if std::env::var_os("GLRMASK_DISABLE_PARSER_SUPPORT_NORMALIZE_SINGLETONS").is_some()
-        || (std::env::var_os("GLRMASK_PARSER_SUPPORT_NORMALIZE_SINGLETONS").is_none()
+    if glrmask_invariant::env::var_os("GLRMASK_DISABLE_PARSER_SUPPORT_NORMALIZE_SINGLETONS").is_some()
+        || (glrmask_invariant::env::var_os("GLRMASK_PARSER_SUPPORT_NORMALIZE_SINGLETONS").is_none()
             && nwa.states().len()
-                < std::env::var("GLRMASK_PARSER_SUPPORT_NORMALIZE_SINGLETON_MIN_NWA_STATES")
+                < glrmask_invariant::env::var("GLRMASK_PARSER_SUPPORT_NORMALIZE_SINGLETON_MIN_NWA_STATES")
                     .ok()
                     .and_then(|value| value.trim().parse::<usize>().ok())
                     .unwrap_or(4_096))
-        || (std::env::var_os("GLRMASK_PARSER_SUPPORT_NORMALIZE_SUBSETS").is_some()
-            && std::env::var_os("GLRMASK_DISABLE_PARSER_SUPPORT_NORMALIZE_SUBSETS").is_none())
+        || (glrmask_invariant::env::var_os("GLRMASK_PARSER_SUPPORT_NORMALIZE_SUBSETS").is_some()
+            && glrmask_invariant::env::var_os("GLRMASK_DISABLE_PARSER_SUPPORT_NORMALIZE_SUBSETS").is_none())
     {
         return None;
     }
@@ -6785,7 +6785,7 @@ fn normalize_finite_with_read_context_impl(
     if let Some(context)=read_context {
         let started=Instant::now();
         let profile=finite_read_support::restrict(&mut fast_nwa,nwa.start_states(),context)?;
-        if compile_profile_enabled() || std::env::var_os("GLRMASK_PROFILE_COMPOSE").is_some(){
+        if compile_profile_enabled() || glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPOSE").is_some(){
             eprintln!("[glrmask/profile][native_predecessor_support] ms={:.3} profile={profile:?}",elapsed_ms(started));
         }
     }
@@ -6795,7 +6795,7 @@ fn normalize_finite_with_read_context_impl(
     // alone is NOT an acceptance certificate for this experimental path.
     let canonical_starts;
     let start_states = if signed
-        && std::env::var_os("GLRMASK_BOUNDARY_NATIVE_GUARD_HASHCONS").is_some()
+        && glrmask_invariant::env::var_os("GLRMASK_BOUNDARY_NATIVE_GUARD_HASHCONS").is_some()
     {
         let (canonical, starts) = fast_boundary_reverse_hashcons_positive(
             fast_nwa, nwa.start_states(),
@@ -6818,9 +6818,9 @@ fn normalize_finite_with_read_context_impl(
 }
 
 fn parser_support_defer_edge_unions_enabled(nwa_states: usize) -> bool {
-    std::env::var_os("GLRMASK_DISABLE_PARSER_SUPPORT_DEFER_EDGE_UNIONS").is_none()
+    glrmask_invariant::env::var_os("GLRMASK_DISABLE_PARSER_SUPPORT_DEFER_EDGE_UNIONS").is_none()
         && rayon::current_num_threads() > 1
-        && (std::env::var_os("GLRMASK_PARSER_SUPPORT_DEFER_EDGE_UNIONS").is_some()
+        && (glrmask_invariant::env::var_os("GLRMASK_PARSER_SUPPORT_DEFER_EDGE_UNIONS").is_some()
             || nwa_states >= 512)
 }
 
@@ -6932,11 +6932,11 @@ fn determinize_parser_dwa_with_fallbacks_and_classes_publication(
 
     let dense_label_limit = num_parser_states as usize;
     let fixed_singleton_ids = pop_classes.is_none() && normalize_singletons
-        && dwa.states().len() >= std::env::var("GLRMASK_FALLBACK_FIXED_SINGLETON_MIN_STATES")
+        && dwa.states().len() >= glrmask_invariant::env::var("GLRMASK_FALLBACK_FIXED_SINGLETON_MIN_STATES")
             .ok()
             .and_then(|value| value.trim().parse::<usize>().ok())
             .unwrap_or(16_384)
-        && std::env::var_os("GLRMASK_DISABLE_FALLBACK_FIXED_SINGLETON_IDS").is_none();
+        && glrmask_invariant::env::var_os("GLRMASK_DISABLE_FALLBACK_FIXED_SINGLETON_IDS").is_none();
     let mut result = if fixed_singleton_ids {
         DWA::from_parts(vec![DWAState::default(); dwa.states().len()], dwa.start_state())
     } else {
@@ -7033,13 +7033,13 @@ fn determinize_parser_dwa_with_fallbacks_and_classes_publication(
     let parallel_fixed_singletons = fixed_singleton_ids
         && detail.is_none()
         && rayon::current_num_threads() > 1
-        && std::env::var_os("GLRMASK_DISABLE_FALLBACK_PARALLEL_SINGLETON_ROWS").is_none();
-    let fallback_parallel_min = std::env::var("GLRMASK_FALLBACK_PARALLEL_MIN_FRONTIER")
+        && glrmask_invariant::env::var_os("GLRMASK_DISABLE_FALLBACK_PARALLEL_SINGLETON_ROWS").is_none();
+    let fallback_parallel_min = glrmask_invariant::env::var("GLRMASK_FALLBACK_PARALLEL_MIN_FRONTIER")
         .ok()
         .and_then(|value| value.trim().parse::<usize>().ok())
         .filter(|&value| value > 1)
         .unwrap_or(16);
-    let fallback_parallel_wave = std::env::var("GLRMASK_FALLBACK_PARALLEL_WAVE")
+    let fallback_parallel_wave = glrmask_invariant::env::var("GLRMASK_FALLBACK_PARALLEL_WAVE")
         .ok()
         .and_then(|value| value.trim().parse::<usize>().ok())
         .filter(|&value| value > 0)
@@ -7930,7 +7930,7 @@ fn optimize_parser_dwa_defaults_mode(
 }
 
 fn subtract_final_weights_from_outgoing_dwa_impl(dwa: &mut DWA, parallel: bool) {
-    if std::env::var_os("GLRMASK_PROFILE_FINAL_SUBTRACTION_DETAIL").is_some() {
+    if glrmask_invariant::env::var_os("GLRMASK_PROFILE_FINAL_SUBTRACTION_DETAIL").is_some() {
         let mut pairs = FxHashSet::<(usize, usize)>::default();
         let mut calls = 0usize;
         let mut states_with_final = 0usize;
@@ -7966,11 +7966,11 @@ fn subtract_final_weights_from_outgoing_dwa_impl(dwa: &mut DWA, parallel: bool) 
         use rayon::prelude::*;
 
         let global_pair_cache = dwa.states().len()
-            >= std::env::var("GLRMASK_FINAL_SUBTRACTION_GLOBAL_CACHE_MIN_STATES")
+            >= glrmask_invariant::env::var("GLRMASK_FINAL_SUBTRACTION_GLOBAL_CACHE_MIN_STATES")
                 .ok()
                 .and_then(|value| value.trim().parse::<usize>().ok())
                 .unwrap_or(16_384)
-            && std::env::var_os("GLRMASK_DISABLE_FINAL_SUBTRACTION_GLOBAL_CACHE").is_none();
+            && glrmask_invariant::env::var_os("GLRMASK_DISABLE_FINAL_SUBTRACTION_GLOBAL_CACHE").is_none();
         if global_pair_cache {
             // The same edge/final weight pair recurs across many states. Build
             // the exact difference once per live pointer pair, in parallel, then
@@ -8144,7 +8144,7 @@ fn append_weighted_template_redirecting_finals(
     weight: &Weight,
     continuation_state: u32,
 ) -> NwaBody {
-    if std::env::var_os("GLRMASK_EXPERIMENT_BULK_FRAGMENT_APPEND").is_some() {
+    if glrmask_invariant::env::var_os("GLRMASK_EXPERIMENT_BULK_FRAGMENT_APPEND").is_some() {
         let offset = arena.states().len() as u32;
         let starts = template
             .start_states()
@@ -8205,7 +8205,7 @@ pub fn append_bundle_redirecting_finals(
     bundle: &NWA,
     continuation_state: u32,
 ) -> NwaBody {
-    if std::env::var_os("GLRMASK_EXPERIMENT_BULK_FRAGMENT_APPEND").is_some() {
+    if glrmask_invariant::env::var_os("GLRMASK_EXPERIMENT_BULK_FRAGMENT_APPEND").is_some() {
         let offset = arena.states().len() as u32;
         let starts = bundle
             .start_states()
@@ -8419,7 +8419,7 @@ fn build_parser_nwa_from_terminal_dwa_for_terminal_count(
     let productive = compute_productive_terminal_states(&summaries);
     let state_prep_ms = elapsed_ms(state_prep_started_at);
     let states = &summaries.states;
-    if std::env::var_os("GLRMASK_PROFILE_FUTURE_TEMPLATE_PRUNE").is_some()
+    if glrmask_invariant::env::var_os("GLRMASK_PROFILE_FUTURE_TEMPLATE_PRUNE").is_some()
         && let Some(table) = table
     {
         let mut contexts = 0usize;
@@ -8514,7 +8514,7 @@ fn build_parser_nwa_from_terminal_dwa_for_terminal_count(
         );
     }
     let compose_detail_enabled = parser_dwa_compose_detail_enabled();
-    let hybrid_nondeterministic_min_terminals = std::env::var(
+    let hybrid_nondeterministic_min_terminals = glrmask_invariant::env::var(
         "GLRMASK_COMPILE_NONDETERMINISTIC_BUNDLE_MIN_TERMINALS",
     )
     .ok()
@@ -8645,7 +8645,7 @@ fn build_parser_nwa_from_terminal_dwa_for_terminal_count(
         let repeated_group_cache = (!skip_low_reuse_large_group_cache)
             .then(|| templates.build_bundle_group_dfa_cache_from_plan(cache_plan));
         repeated_group_cache_ms = elapsed_ms(repeated_group_cache_started_at);
-        let coarse_parallel_bundle = if std::env::var_os(
+        let coarse_parallel_bundle = if glrmask_invariant::env::var_os(
             "GLRMASK_EXPERIMENT_PARALLEL_BUNDLE_DETERMINIZE",
         )
         .is_some()
@@ -8682,7 +8682,7 @@ fn build_parser_nwa_from_terminal_dwa_for_terminal_count(
         };
         let coarse_parallel_bundle_id = coarse_parallel_bundle.as_ref().map(|(id, _)| *id);
         let profile_bundle_prebuild =
-            std::env::var_os("GLRMASK_PROFILE_BUNDLE_PREBUILD_DETAIL").is_some();
+            glrmask_invariant::env::var_os("GLRMASK_PROFILE_BUNDLE_PREBUILD_DETAIL").is_some();
         let build_bundle = |(bundle_id, bundle): (usize, &BTreeMap<TerminalID, Weight>)| {
             if !(used_multi_bundle[bundle_id]
                 && built_bundle_cache[bundle_id].is_none()
@@ -8756,7 +8756,7 @@ fn build_parser_nwa_from_terminal_dwa_for_terminal_count(
     let bundle_prebuild_ms = elapsed_ms(bundle_prebuild_started_at);
 
     let branch_walk_started_at = Instant::now();
-    let parallel_fragment_assembly = std::env::var_os(
+    let parallel_fragment_assembly = glrmask_invariant::env::var_os(
         "GLRMASK_EXPERIMENT_PARALLEL_FRAGMENT_ASSEMBLY",
     )
     .is_some()
@@ -9299,7 +9299,7 @@ pub fn determinize_boolean_parser_stack_domain_nwa(
         &determinized.supports,
         table.num_states,
     );
-    if std::env::var_os("GLRMASK_EXPERIMENT_DISABLE_BOOLEAN_DOMAIN_DEFAULT_OPT").is_none() {
+    if glrmask_invariant::env::var_os("GLRMASK_EXPERIMENT_DISABLE_BOOLEAN_DOMAIN_DEFAULT_OPT").is_none() {
         optimize_parser_dwa_defaults(&mut result, &possible_by_state, table.num_states);
     }
     subtract_final_weights_from_outgoing_dwa_impl(&mut result, false);
@@ -9361,8 +9361,8 @@ fn normalize_weighted_parser_stack_nwa_mode(
     source_tsid_map: Option<&[u32]>,
     lift_default_acceptance: bool,
 ) -> DWA {
-    let profile = std::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
-        || std::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some();
+    let profile = glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
+        || glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some();
     let total_started_at = profile.then(Instant::now);
     let determinize_started_at = Instant::now();
     let determinized = small_boundary_coordinate
@@ -9379,7 +9379,7 @@ fn normalize_weighted_parser_stack_nwa_mode(
     let determinize_ms = elapsed_ms(determinize_started_at);
     let mut parser_dwa = determinized.dwa;
     let compact_fallback = small_boundary_coordinate.is_some()
-        && std::env::var_os("GLRMASK_EXPERIMENT_SMALL_BOUNDARY_COMPACT_FALLBACK").is_some();
+        && glrmask_invariant::env::var_os("GLRMASK_EXPERIMENT_SMALL_BOUNDARY_COMPACT_FALLBACK").is_some();
     let possible_started_at = Instant::now();
     let possible_by_state = if !lift_default_acceptance {
         // Exact general predicates cannot assume that an input symbol belongs
@@ -9396,10 +9396,10 @@ fn normalize_weighted_parser_stack_nwa_mode(
     let possible_ms = elapsed_ms(possible_started_at);
     let compact_post = small_boundary_coordinate.is_some()
         && (compact_fallback
-            || std::env::var_os("GLRMASK_EXPERIMENT_SMALL_BOUNDARY_COMPACT_POST").is_some());
+            || glrmask_invariant::env::var_os("GLRMASK_EXPERIMENT_SMALL_BOUNDARY_COMPACT_POST").is_some());
     let default_started_at = Instant::now();
     if !compact_post
-        && std::env::var_os("GLRMASK_EXPERIMENT_LAZY_DIRECT_DISABLE_DEFAULT_OPT").is_none()
+        && glrmask_invariant::env::var_os("GLRMASK_EXPERIMENT_LAZY_DIRECT_DISABLE_DEFAULT_OPT").is_none()
     {
         optimize_parser_dwa_defaults_mode(
             &mut parser_dwa, &possible_by_state, num_parser_states, lift_default_acceptance,
@@ -9489,7 +9489,7 @@ pub fn normalize_weighted_parser_stack_nwa_small_boundary(
         Some((num_tsids, num_tokens)),
         None,
     );
-    if std::env::var_os("GLRMASK_VALIDATE_SMALL_BOUNDARY_WEIGHT_DETERMINIZER").is_some() {
+    if glrmask_invariant::env::var_os("GLRMASK_VALIDATE_SMALL_BOUNDARY_WEIGHT_DETERMINIZER").is_some() {
         let reference = normalize_weighted_parser_stack_nwa_impl(
             table.num_states,
             parser_nwa,
@@ -10278,7 +10278,7 @@ impl LazyBooleanParserDomains {
             )?;
             result = self.union(result, root);
         }
-        if std::env::var_os("GLRMASK_EXPERIMENT_FINALIZE_LAZY_PREIMAGE").is_some() {
+        if glrmask_invariant::env::var_os("GLRMASK_EXPERIMENT_FINALIZE_LAZY_PREIMAGE").is_some() {
             self.finalize_prefix_domain(result);
         }
         Some(result)
@@ -10503,7 +10503,7 @@ impl SharedBooleanParserDomains {
         // normalization.  Prefix finality still projects backward through a
         // DEFAULT edge.
         if default == Some(Self::UNIVERSAL)
-            && std::env::var_os("GLRMASK_EXPERIMENT_DEFER_SHARED_DOMAIN_DEFAULT_FINALITY").is_none()
+            && glrmask_invariant::env::var_os("GLRMASK_EXPERIMENT_DEFER_SHARED_DOMAIN_DEFAULT_FINALITY").is_none()
         {
             return Self::UNIVERSAL;
         }
@@ -10845,7 +10845,7 @@ impl SharedBooleanParserDomains {
             )?;
             result = self.union(result, root);
         }
-        if std::env::var_os("GLRMASK_EXPERIMENT_FINALIZE_SHARED_PREIMAGE").is_some() {
+        if glrmask_invariant::env::var_os("GLRMASK_EXPERIMENT_FINALIZE_SHARED_PREIMAGE").is_some() {
             result = self.finalize_prefix_domain(result);
         }
         Some(result)
@@ -10988,8 +10988,8 @@ pub fn build_parser_dwa_from_terminal_dwa_with_precomputed_templates(
     let support_determinize_started_at = Instant::now();
     let determinized = determinize_with_supports(&parser_nwa, Some(num_parser_states));
     let support_determinize_ms = elapsed_ms(support_determinize_started_at);
-    if std::env::var_os("GLRMASK_VALIDATE_PARSER_SUPPORT_NORMALIZE_SINGLETONS").is_some()
-        && std::env::var_os("GLRMASK_PARSER_SUPPORT_NORMALIZE_SINGLETONS").is_some()
+    if glrmask_invariant::env::var_os("GLRMASK_VALIDATE_PARSER_SUPPORT_NORMALIZE_SINGLETONS").is_some()
+        && glrmask_invariant::env::var_os("GLRMASK_PARSER_SUPPORT_NORMALIZE_SINGLETONS").is_some()
     {
         let reference = determinize_with_supports_mode(
             &parser_nwa,
@@ -11010,8 +11010,8 @@ pub fn build_parser_dwa_from_terminal_dwa_with_precomputed_templates(
             reference.dwa.num_states(),
         );
     }
-    if std::env::var_os("GLRMASK_VALIDATE_PARSER_SUPPORT_NORMALIZE_SUBSETS").is_some()
-        && std::env::var_os("GLRMASK_PARSER_SUPPORT_NORMALIZE_SUBSETS").is_some()
+    if glrmask_invariant::env::var_os("GLRMASK_VALIDATE_PARSER_SUPPORT_NORMALIZE_SUBSETS").is_some()
+        && glrmask_invariant::env::var_os("GLRMASK_PARSER_SUPPORT_NORMALIZE_SUBSETS").is_some()
     {
         let reference = determinize_with_supports_mode(
             &parser_nwa,
@@ -11032,7 +11032,7 @@ pub fn build_parser_dwa_from_terminal_dwa_with_precomputed_templates(
             reference.dwa.num_states(),
         );
     }
-    if std::env::var_os("GLRMASK_VALIDATE_PARSER_SUPPORT_DEFER_EDGE_UNIONS").is_some()
+    if glrmask_invariant::env::var_os("GLRMASK_VALIDATE_PARSER_SUPPORT_DEFER_EDGE_UNIONS").is_some()
         && parser_support_defer_edge_unions_enabled(parser_nwa.states().len())
     {
         let reference = determinize_with_supports_mode(
@@ -11090,7 +11090,7 @@ pub fn build_parser_dwa_from_terminal_dwa_with_precomputed_templates(
 
     let subtract_final_started_at = Instant::now();
     let validate_parallel_subtraction =
-        std::env::var_os("GLRMASK_VALIDATE_PARALLEL_FINAL_SUBTRACTION").is_some();
+        glrmask_invariant::env::var_os("GLRMASK_VALIDATE_PARALLEL_FINAL_SUBTRACTION").is_some();
     let serial_reference = validate_parallel_subtraction.then(|| parser_dwa_pre_minimize.clone());
     subtract_final_weights_from_outgoing_dwa(&mut parser_dwa_pre_minimize);
     if let Some(mut serial_reference) = serial_reference {
@@ -11130,7 +11130,7 @@ pub fn build_parser_dwa_from_terminal_dwa_with_precomputed_templates(
         num_parser_states,
     );
     let normalized_fallback_ms = elapsed_ms(normalized_fallback_started_at);
-    if std::env::var_os("GLRMASK_VALIDATE_FALLBACK_SINGLETON_NORMALIZATION").is_some() {
+    if glrmask_invariant::env::var_os("GLRMASK_VALIDATE_FALLBACK_SINGLETON_NORMALIZATION").is_some() {
         let reference_started_at = Instant::now();
         let reference = determinize_parser_dwa_with_fallbacks_impl(
             &parser_dwa_pre_minimize,
@@ -11256,10 +11256,7 @@ mod tests {
     };
 
     #[test]
-    #[cfg_attr(
-        not(feature = "slow-tests"),
-        ignore = "slow (~13s); run with --features slow-tests"
-    )]
+    #[ignore = "slow (~13s); run with --ignored"]
     fn extended_boundary_weight_rows_preserve_exact_finite_algebra() {
         for rows in [1usize, 16, 17, 64] {
             let mut interner = super::FastBoundaryWeightInterner::new(rows, 64).unwrap();
@@ -11879,10 +11876,7 @@ mod checked_topology_reuse_tests {
 
 #[cfg(test)]
 #[test]
-#[cfg_attr(
-    not(feature = "slow-tests"),
-    ignore = "slow (~20s); run with --features slow-tests"
-)]
+#[ignore = "slow (~20s); run with --ignored"]
 fn exact_guard_class_union_preserves_empty_rows_full_explicit_and_wildcards(){
     fn observe(v:&FastPossibleOutgoingIds,n:u32)->(bool,bool,usize,Vec<u32>){
         let mut out=Vec::new();v.for_each(n,|q|out.push(q));
@@ -11928,10 +11922,7 @@ mod empty_stack_domain_tests;
 
 #[cfg(test)]
 #[test]
-#[cfg_attr(
-    not(feature = "slow-tests"),
-    ignore = "slow (~80s); run with --features slow-tests"
-)]
+#[ignore = "slow (~80s); run with --ignored"]
 fn consecutive_pop_derivative_reuse_matches_predecessor_rows_and_budgets() {
     use crate::pop_classes::PopLabelClasses;
     use range_set_blaze::RangeSetBlaze;

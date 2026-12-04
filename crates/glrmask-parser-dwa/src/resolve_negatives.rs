@@ -745,7 +745,7 @@ fn compute_cancellations_range_grouped_inner(
         }
     }
 
-    let profile_detail = std::env::var_os("GLRMASK_PROFILE_CANCELLATION_DETAIL").is_some();
+    let profile_detail = glrmask_invariant::env::var_os("GLRMASK_PROFILE_CANCELLATION_DETAIL").is_some();
     let initial_tasks = worklist.len();
     let initial_groups = if profile_detail {
         let mut groups = FxHashSet::<(u32, i32, usize)>::default();
@@ -986,7 +986,7 @@ fn compute_cancellations_reverse_topological_parallel(
         let workers = rayon::current_num_threads().max(1).min(layer.len().max(1));
         let chunk_size = layer.len().div_ceil(workers).max(1);
         let grouped_requested = allow_grouped
-            && std::env::var("GLRMASK_ENABLE_GROUPED_CANCELLATION")
+            && glrmask_invariant::env::var("GLRMASK_ENABLE_GROUPED_CANCELLATION")
                 .map(|value| {
                     let value = value.trim();
                     !value.is_empty() && value != "0" && !value.eq_ignore_ascii_case("false")
@@ -1027,8 +1027,8 @@ fn compute_cancellations_reverse_topological_parallel(
     }
     let solve_ms = solve_started.elapsed().as_secs_f64() * 1000.0;
     let result = collect_non_empty_derived_epsilons(completed);
-    if std::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
-        || std::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some()
+    if glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
+        || glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some()
     {
         eprintln!(
             "[glrmask/profile][parallel_reverse_topo_cancellation] states={} layers={} max_width={} sources={} contiguous_runs={} max_runs_per_layer={} derived_edges={} layer_ms={layer_ms:.3} solve_ms={solve_ms:.3} total_ms={:.3}",
@@ -1050,12 +1050,12 @@ pub fn compute_cancellations_range(
     range: std::ops::Range<u32>,
     allow_grouped: bool,
 ) -> Vec<(u32, u32, Weight)> {
-    let solver_override = std::env::var("GLRMASK_CANCELLATION_SOLVER").ok();
+    let solver_override = glrmask_invariant::env::var("GLRMASK_CANCELLATION_SOLVER").ok();
     let use_grouped = match solver_override.as_deref().map(str::trim) {
         Some(value) if value.eq_ignore_ascii_case("grouped") => true,
         Some(value) if value.eq_ignore_ascii_case("serial") => false,
         _ => {
-            let explicitly_enabled = std::env::var("GLRMASK_ENABLE_GROUPED_CANCELLATION")
+            let explicitly_enabled = glrmask_invariant::env::var("GLRMASK_ENABLE_GROUPED_CANCELLATION")
                 .map(|value| {
                     let value = value.trim();
                     !value.is_empty() && value != "0" && !value.eq_ignore_ascii_case("false")
@@ -1537,7 +1537,7 @@ fn apply_finality_fixpoint_acyclic_direct(
     reverse_topo_order: &[usize],
     weight_ops: &mut ScopedWeightOpCache,
 ) {
-    let profile_pairs = std::env::var_os("GLRMASK_PROFILE_FINALITY_PAIR_REUSE").is_some();
+    let profile_pairs = glrmask_invariant::env::var_os("GLRMASK_PROFILE_FINALITY_PAIR_REUSE").is_some();
     let mut intersection_pairs = profile_pairs.then(FxHashSet::<(usize, usize)>::default);
     let mut propagated_edges = 0usize;
     let mut guarded_edges = 0usize;
@@ -1660,7 +1660,7 @@ fn apply_finality_fixpoint_acyclic_parallel_waves_chunked(
     reachable_final_weights: &mut [Option<GuardedFinalWeight>],
     reverse_topo_order: &[usize],
 ) {
-    let profile_detail = std::env::var("GLRMASK_PROFILE_FINALITY_WAVES_DETAIL")
+    let profile_detail = glrmask_invariant::env::var("GLRMASK_PROFILE_FINALITY_WAVES_DETAIL")
         .map(|value| value == "1")
         .unwrap_or(false);
     let worker_count = rayon::current_num_threads().max(1);
@@ -1792,7 +1792,7 @@ fn apply_finality_fixpoint_acyclic_parallel_dedup_waves(
     reachable_final_weights: &mut [Option<GuardedFinalWeight>],
     reverse_topo_order: &[usize],
 ) {
-    let profile_detail = std::env::var_os("GLRMASK_PROFILE_FINALITY_WAVES_DETAIL").is_some();
+    let profile_detail = glrmask_invariant::env::var_os("GLRMASK_PROFILE_FINALITY_WAVES_DETAIL").is_some();
     let mut pending_by_state: Vec<SmallVec<[GuardedFinalWeight; 4]>> =
         (0..preds.len()).map(|_| SmallVec::new()).collect();
     for (state_id, final_weight) in reachable_final_weights.iter_mut().enumerate() {
@@ -1899,8 +1899,8 @@ pub fn apply_finality_fixpoint(nwa: &mut NWA) {
     if n == 0 {
         return;
     }
-    let profile_enabled = std::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
-        || std::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some();
+    let profile_enabled = glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
+        || glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some();
     let preds_started_at = profile_enabled.then(glrmask_invariant::Instant::now);
     let (preds, outdegree) = build_finality_preds_and_outdegree(nwa);
     let finality_edge_count = preds.iter().map(Vec::len).sum::<usize>();
@@ -1976,11 +1976,11 @@ pub fn apply_finality_fixpoint(nwa: &mut NWA) {
     // cache. On the large parser NWAs this consistently beats the chunked Rayon
     // wave solver, whose uncached intersections dominate despite parallelism.
     // Keep the parallel path available for targeted experiments.
-    let force_parallel_finality = std::env::var("GLRMASK_FORCE_PARALLEL_FINALITY")
+    let force_parallel_finality = glrmask_invariant::env::var("GLRMASK_FORCE_PARALLEL_FINALITY")
         .map(|value| value == "1")
         .unwrap_or(false);
     let use_dedup_parallel_waves =
-        std::env::var_os("GLRMASK_DISABLE_DEDUP_PARALLEL_FINALITY").is_none()
+        glrmask_invariant::env::var_os("GLRMASK_DISABLE_DEDUP_PARALLEL_FINALITY").is_none()
             && acyclic
             && n >= DIRECT_ACYCLIC_FINALITY_MIN_STATES
             && rayon_workers > 1
@@ -1991,13 +1991,13 @@ pub fn apply_finality_fixpoint(nwa: &mut NWA) {
         && rayon_workers > 1
         && finality_edge_count >= MIN_PARALLEL_FINALITY_EDGES_PER_WORKER * rayon_workers;
     let direct_acyclic_finality_disabled =
-        std::env::var_os("GLRMASK_DISABLE_DIRECT_ACYCLIC_FINALITY").is_some();
+        glrmask_invariant::env::var_os("GLRMASK_DISABLE_DIRECT_ACYCLIC_FINALITY").is_some();
     let use_direct_acyclic_finality = !use_dedup_parallel_waves
         && !use_chunked_parallel_waves
         && acyclic
         && !direct_acyclic_finality_disabled
         && (n >= DIRECT_ACYCLIC_FINALITY_MIN_STATES
-            || std::env::var_os("GLRMASK_FORCE_DIRECT_ACYCLIC_FINALITY").is_some());
+            || glrmask_invariant::env::var_os("GLRMASK_FORCE_DIRECT_ACYCLIC_FINALITY").is_some());
     let solve_started_at = profile_enabled.then(glrmask_invariant::Instant::now);
     if let Some(reverse_topo_order) = reverse_topo_order.as_deref() {
         if use_dedup_parallel_waves {
@@ -2314,20 +2314,20 @@ fn resolve_negative_codes_in_nwa_impl(
     allow_grouped_cancellation: bool,
     pop_classes: Option<&crate::pop_classes::PopLabelClasses>,
 ) -> Option<Vec<u32>> {
-    let profile_enabled = std::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
-        || std::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some();
+    let profile_enabled = glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
+        || glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some();
     let precompute_finality = rayon::current_num_threads() > 1
         && nwa.states().len() >= PRECOMPUTED_FINALITY_MIN_STATES
         // Larger graphs may select the deduplicated parallel finality solver;
         // leave those on the established path until the owned-plan variant has
         // an equally exact parallel implementation.
         && nwa.states().len() < DIRECT_ACYCLIC_FINALITY_MIN_STATES
-        && std::env::var_os("GLRMASK_DISABLE_PRECOMPUTED_FINALITY").is_none();
+        && glrmask_invariant::env::var_os("GLRMASK_DISABLE_PRECOMPUTED_FINALITY").is_none();
 
     let cancellation_started_at = profile_enabled.then(glrmask_invariant::Instant::now);
     let state_count = nwa.states().len() as u32;
     let use_parallel_reverse_topo =
-        std::env::var_os("GLRMASK_EXPERIMENT_PARALLEL_REVERSE_TOPO_CANCELLATION").is_some()
+        glrmask_invariant::env::var_os("GLRMASK_EXPERIMENT_PARALLEL_REVERSE_TOPO_CANCELLATION").is_some()
             && rayon::current_num_threads() > 1
             && state_count >= 4_096;
     let compute_cancellations = || {
@@ -2381,7 +2381,7 @@ fn resolve_negative_codes_in_nwa_impl(
     let finality_ms = finality_started_at
         .map(|started_at| started_at.elapsed().as_secs_f64() * 1000.0);
     let remove_negative_started_at = profile_enabled.then(glrmask_invariant::Instant::now);
-    let fused_cleanup = std::env::var_os(
+    let fused_cleanup = glrmask_invariant::env::var_os(
         "GLRMASK_EXPERIMENT_FUSED_NEGATIVE_DEFAULT_CLEANUP",
     )
     .is_some();

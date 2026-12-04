@@ -1053,7 +1053,7 @@ mod clone_and_scratch_tests {
     #[test]
     #[ignore = "developer profile; set GLRMASK_FRONTIER_PROFILE_VOCAB to a token-hex file"]
     fn frontier_width_profile() {
-        let path = std::env::var_os("GLRMASK_FRONTIER_PROFILE_VOCAB").expect("token-hex path");
+        let path = crate::env::var_os("GLRMASK_FRONTIER_PROFILE_VOCAB").expect("token-hex path");
         let text = std::fs::read_to_string(path).unwrap();
         let entries: Vec<_> = text.lines().enumerate().map(|(id,line)| {
             let bytes = line.as_bytes().as_chunks::<2>().0.iter()

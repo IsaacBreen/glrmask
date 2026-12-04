@@ -21,7 +21,7 @@ const INCREMENTAL_ROW_MERGE_ENV: &str = "GLRMASK_INCREMENTAL_ROW_MERGE";
 const DEFAULT_SAME_CORE_MAX_PRE_MERGE_STATES: u32 = 4_096;
 
 fn glr_table_construction_override() -> Option<GlrTableConstruction> {
-    match std::env::var(GLR_TABLE_CONSTRUCTION_ENV) {
+    match glrmask_invariant::env::var(GLR_TABLE_CONSTRUCTION_ENV) {
         Ok(value) if value.trim().eq_ignore_ascii_case("legacy")
             || value.trim().eq_ignore_ascii_case("legacy-row-bisim")
             || value.trim().eq_ignore_ascii_case("row-bisim") =>
@@ -95,7 +95,7 @@ fn selected_glr_table_construction(
 }
 
 fn env_flag_enabled(name: &str) -> bool {
-    std::env::var(name)
+    glrmask_invariant::env::var(name)
         .map(|value| {
             let normalized = value.trim().to_ascii_lowercase();
             matches!(normalized.as_str(), "1" | "true" | "yes" | "on")
@@ -111,7 +111,7 @@ fn incremental_row_merge_enabled() -> bool {
     // The incremental path is exact after the preceding full quotient and
     // avoids re-refining unaffected rows. Keep it on by default; callers can
     // explicitly set 0/false/no/off to force the full second quotient.
-    std::env::var(INCREMENTAL_ROW_MERGE_ENV)
+    glrmask_invariant::env::var(INCREMENTAL_ROW_MERGE_ENV)
         .map(|value| {
             let normalized = value.trim().to_ascii_lowercase();
             !matches!(normalized.as_str(), "0" | "false" | "no" | "off")
@@ -121,7 +121,7 @@ fn incremental_row_merge_enabled() -> bool {
 
 
 fn unit_reduction_inlining_max_pre_merge_states() -> Option<u32> {
-    match std::env::var(UNIT_REDUCTION_INLINING_MAX_PRE_MERGE_STATES_ENV) {
+    match glrmask_invariant::env::var(UNIT_REDUCTION_INLINING_MAX_PRE_MERGE_STATES_ENV) {
         Ok(value) => match value.trim().parse::<u32>() {
             Ok(0) => None,
             Ok(parsed) => Some(parsed),
@@ -132,7 +132,7 @@ fn unit_reduction_inlining_max_pre_merge_states() -> Option<u32> {
 }
 
 fn row_bisim_max_pre_merge_states() -> Option<u32> {
-    match std::env::var(ROW_BISIM_MAX_PRE_MERGE_STATES_ENV) {
+    match glrmask_invariant::env::var(ROW_BISIM_MAX_PRE_MERGE_STATES_ENV) {
         Ok(value) => match value.trim().parse::<u32>() {
             Ok(0) => None,
             Ok(parsed) => Some(parsed),
@@ -149,7 +149,7 @@ fn row_bisim_quotient_enabled(pre_merge_states: u32) -> bool {
 
 
 fn same_core_max_pre_merge_states() -> Option<u32> {
-    match std::env::var(SAME_CORE_MAX_PRE_MERGE_STATES_ENV) {
+    match glrmask_invariant::env::var(SAME_CORE_MAX_PRE_MERGE_STATES_ENV) {
         Ok(value) => match value.trim().parse::<u32>() {
             Ok(0) => None,
             Ok(parsed) => Some(parsed),
@@ -814,7 +814,7 @@ fn direct_regular_dag_rows(
 }
 
 fn direct_regular_dag_rows_enabled() -> bool {
-    std::env::var_os("GLRMASK_DISABLE_DIRECT_REGULAR_DAG_ROWS").is_none()
+    glrmask_invariant::env::var_os("GLRMASK_DISABLE_DIRECT_REGULAR_DAG_ROWS").is_none()
 }
 
 fn direct_regular_wide_frontier_descriptor(
@@ -854,7 +854,7 @@ fn direct_regular_action_row_for_roots(
 
 
 fn direct_regular_compact_table_enabled() -> bool {
-    std::env::var("GLRMASK_DISABLE_STATIC_DIRECT_REGULAR_COMPACT_TABLE")
+    glrmask_invariant::env::var("GLRMASK_DISABLE_STATIC_DIRECT_REGULAR_COMPACT_TABLE")
         .map(|value| {
             !matches!(
                 value.trim().to_ascii_lowercase().as_str(),
@@ -1035,8 +1035,8 @@ fn try_build_compact_direct_regular_table(grammar: &AnalyzedGrammar) -> Option<G
         guarded_shift_index: Vec::new(),
         direct_regular_wide_frontiers,
     };
-    if std::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
-        || std::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some()
+    if glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
+        || glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some()
     {
         eprintln!(
             "[glrmask/profile][direct_regular_compact_table] states={} support_words={} wide_candidate_terminals={} maximum_frontier={} wide_frontiers={} persistent_nodes={} union_memo={} total_ms={:.3}",
@@ -1063,7 +1063,7 @@ fn try_build_direct_regular_table(grammar: &AnalyzedGrammar) -> Option<GLRTable>
     // maps to parser state N+1. Each row is built directly from the epsilon
     // closure of its corresponding root, reusing one generation-marked DFS
     // workspace rather than allocating and retaining every closure.
-    let profile = std::env::var_os("GLRMASK_PROFILE_COMPILE").is_some();
+    let profile = glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE").is_some();
     let total_started_at = profile.then(glrmask_invariant::Instant::now);
     if profile {
         let mut epsilon_edges = 0usize;
@@ -1381,8 +1381,8 @@ fn build_table_with_direct_regular_policy(
         && direct_regular_compact_table_enabled()
         && let Some(table) = try_build_compact_direct_regular_table(grammar)
     {
-        if std::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
-            || std::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some()
+        if glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
+            || glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some()
         {
             eprintln!(
                 "[glrmask/profile][glr_table] construction=DirectRegularCompact construction_ms={:.3} pre_merge_states={} post_merge_states={} direct_regular=true",
@@ -1396,8 +1396,8 @@ fn build_table_with_direct_regular_policy(
     if construction_override.is_none()
         && let Some(table) = try_build_direct_regular_table(grammar)
     {
-        if std::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
-            || std::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some()
+        if glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
+            || glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some()
         {
             eprintln!(
                 "[glrmask/profile][glr_table] construction=DirectRegular construction_ms={:.3} pre_merge_states={} post_merge_states={} direct_regular=true",
@@ -1552,8 +1552,8 @@ fn build_table_with_direct_regular_policy(
 
     table.rebuild_guarded_shift_index();
 
-    if std::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
-        || std::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some()
+    if glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
+        || glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some()
     {
         eprintln!(
             "[glrmask/profile][glr_table] construction={:?} lr1_item_sets_ms={:.3} construction_ms={:.3} pre_merge_states={} post_merge_states={} row_bisim_quotient={} row_bisim_quotient_skip_reason={} unit_collapse={} unit_collapse_aborted={} unit_collapse_reason={} unit_collapse_skip_reason={} merge_ms={:.3} merge_identical1_ms={:.3} unit_collapse_ms={:.3} prune_ms={:.3} merge_identical2_needed={} merge_identical2_ms={:.3} stack_shift_canon_ms={:.3} suffix_quotient_ms={:.3}",
@@ -2031,9 +2031,9 @@ fn lr0_closure_fast(
 fn build_lr0_item_sets(
     grammar: &AnalyzedGrammar,
 ) -> (Vec<Lr0State>, Vec<BTreeMap<Symbol, (u32, bool, bool)>>) {
-    if std::env::var_os("GLRMASK_DISABLE_FLAT_LR0_KERNELS").is_none() {
+    if glrmask_invariant::env::var_os("GLRMASK_DISABLE_FLAT_LR0_KERNELS").is_none() {
         let result = build_lr0_item_sets_flat(grammar);
-        if std::env::var_os("GLRMASK_ASSERT_FLAT_LR0_KERNELS").is_some() {
+        if glrmask_invariant::env::var_os("GLRMASK_ASSERT_FLAT_LR0_KERNELS").is_some() {
             let reference = build_lr0_item_sets_tree(grammar);
             assert_eq!(result.1, reference.1);
             assert_eq!(result.0.len(), reference.0.len());
@@ -2215,8 +2215,8 @@ fn compute_lalr_item_lookaheads(
     states: &[Lr0State],
     transitions: &[BTreeMap<Symbol, (u32, bool, bool)>],
 ) -> Vec<Vec<BitSet>> {
-    let profile = std::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
-        || std::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some();
+    let profile = glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
+        || glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some();
     let total_started = profile.then(glrmask_invariant::Instant::now);
     let lookahead_len = grammar.num_terminals as usize + 1;
     let suffix_started = profile.then(glrmask_invariant::Instant::now);
@@ -2502,7 +2502,7 @@ fn build_lalr_table(grammar: &AnalyzedGrammar) -> GLRTable {
 }
 
 fn lalr_early_identity_quotient_enabled() -> bool {
-    std::env::var("GLRMASK_LALR_EARLY_IDENTITY_QUOTIENT")
+    glrmask_invariant::env::var("GLRMASK_LALR_EARLY_IDENTITY_QUOTIENT")
         .map(|value| {
             matches!(
                 value.trim().to_ascii_lowercase().as_str(),
@@ -2517,14 +2517,14 @@ fn build_lalr_table_impl(
     early_identity_quotient: bool,
     early_identity_fixed_point: bool,
 ) -> GLRTable {
-    let profile = std::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
-        || std::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some();
+    let profile = glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
+        || glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some();
     let total_started = profile.then(glrmask_invariant::Instant::now);
     let started = profile.then(glrmask_invariant::Instant::now);
     let (states, transitions) = build_lr0_item_sets(grammar);
     let lr0_ms = started.map_or(0.0, |s| s.elapsed().as_secs_f64() * 1000.0);
 
-    let try_slr_fast_path = std::env::var("GLRMASK_LALR_TRY_SLR_FAST_PATH")
+    let try_slr_fast_path = glrmask_invariant::env::var("GLRMASK_LALR_TRY_SLR_FAST_PATH")
         .map(|value| {
             !matches!(
                 value.trim().to_ascii_lowercase().as_str(),
@@ -3081,7 +3081,7 @@ fn build_lr1_item_sets(
     grammar: &AnalyzedGrammar,
 ) -> (Vec<LR1ItemSet>, Vec<BTreeMap<Symbol, (u32, bool, bool)>>) {
     let preclosure_reuse_enabled =
-        std::env::var_os("GLRMASK_DISABLE_LR1_PRECLOSURE_REUSE").is_none();
+        glrmask_invariant::env::var_os("GLRMASK_DISABLE_LR1_PRECLOSURE_REUSE").is_none();
     build_lr1_item_sets_with_preclosure_reuse(grammar, preclosure_reuse_enabled)
 }
 
@@ -3097,7 +3097,7 @@ fn build_lr1_item_sets_with_preclosure_reuse(
     grammar: &AnalyzedGrammar,
     preclosure_reuse_enabled: bool,
 ) -> (Vec<LR1ItemSet>, Vec<BTreeMap<Symbol, (u32, bool, bool)>>) {
-    let disabled = std::env::var("GLRMASK_DISABLE_LR1_EMISSION_CACHE").ok();
+    let disabled = glrmask_invariant::env::var("GLRMASK_DISABLE_LR1_EMISSION_CACHE").ok();
     if lr1_emission_cache_enabled_for_override(disabled.as_deref()) {
         build_lr1_item_sets_impl::<true>(grammar, preclosure_reuse_enabled)
     } else {
@@ -3138,8 +3138,8 @@ fn build_lr1_item_sets_impl<const CACHE_EMISSIONS: bool>(
     drop(initial);
 
     let mut frontier = vec![0u32];
-    let profile_enabled = std::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
-        || std::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some();
+    let profile_enabled = glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
+        || glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some();
     let mut expand_ms = 0.0f64;
     let mut intern_ms = 0.0f64;
     let mut successor_count = 0usize;
@@ -3539,8 +3539,8 @@ fn build_lr1_table(
     item_sets: &[LR1ItemSet],
     transitions: &[BTreeMap<Symbol, (u32, bool, bool)>],
 ) -> GLRTable {
-    let profile_enabled = std::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
-        || std::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some();
+    let profile_enabled = glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
+        || glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some();
     let init_started_at = profile_enabled.then(glrmask_invariant::Instant::now);
     let (mut pending, goto, forwarded_shifts) = initialize_pending_and_goto(transitions);
     let init_ms = init_started_at
@@ -3634,7 +3634,7 @@ fn build_experimental_core_merged_table(
 ) -> Option<GLRTable> {
     // Both paths produce the same core partition and execution rows. Keep the
     // materialized path as an explicit diagnostic reference, not the default.
-    let disabled = std::env::var("GLRMASK_DISABLE_DIRECT_CORE_TABLE").ok();
+    let disabled = glrmask_invariant::env::var("GLRMASK_DISABLE_DIRECT_CORE_TABLE").ok();
     if direct_core_table_enabled_for_override(disabled.as_deref()) {
         return build_core_merged_table_from_items(grammar, item_sets, transitions);
     }
@@ -4019,8 +4019,8 @@ fn build_legacy_row_bisim_table(
     item_sets: &[LR1ItemSet],
     transitions: &[BTreeMap<Symbol, (u32, bool, bool)>],
 ) -> GLRTable {
-    let profile_enabled = std::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
-        || std::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some();
+    let profile_enabled = glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
+        || glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some();
     let canonical_started_at = profile_enabled.then(glrmask_invariant::Instant::now);
     let canonical = build_lr1_table(grammar, item_sets, transitions);
     let canonical_ms = canonical_started_at

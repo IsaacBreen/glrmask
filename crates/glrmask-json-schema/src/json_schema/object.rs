@@ -46,7 +46,7 @@ const ANYOF_FIXED_OBJECT_EXPR_NFA_MAX_STATES: usize = 4096;
 const PROPERTY_DEPENDENCY_MAX_FIXED_PROPERTIES: usize = 12;
 
 fn discriminator_anyof_fastpath_disabled() -> bool {
-    std::env::var_os("GLRMASK_DISABLE_DISCRIMINATOR_ANYOF_FASTPATH").is_some()
+    glrmask_invariant::env::var_os("GLRMASK_DISABLE_DISCRIMINATOR_ANYOF_FASTPATH").is_some()
 }
 
 struct AnyOfFixedObjectItem {
@@ -298,8 +298,8 @@ impl<'a> Lowerer<'a> {
         suppress_untyped_non_object_alts: bool,
     ) -> ImportResult<Option<GrammarExpr>> {
         let profile_enabled = branches.len() >= 32
-            && (std::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
-                || std::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some());
+            && (glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
+                || glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some());
         let profile_started_at = profile_enabled.then(glrmask_invariant::Instant::now);
         if branches.len() < 2 {
             return Ok(None);
@@ -365,8 +365,8 @@ impl<'a> Lowerer<'a> {
         branches: &[Schema],
     ) -> ImportResult<Option<GrammarExpr>> {
         let profile_enabled = branches.len() >= 32
-            && (std::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
-                || std::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some());
+            && (glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
+                || glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some());
         let profile_started_at = profile_enabled.then(glrmask_invariant::Instant::now);
         if branches.len() < 2 {
             return Ok(None);
@@ -604,7 +604,7 @@ impl<'a> Lowerer<'a> {
         &mut self,
         branches: &[Schema],
     ) -> ImportResult<Option<GrammarExpr>> {
-        let profile = std::env::var_os("GLRMASK_PROFILE_COMPILE").is_some();
+        let profile = glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE").is_some();
         let total_started = profile.then(glrmask_invariant::Instant::now);
         if branches.len() < 2 {
             return Ok(None);
@@ -2427,7 +2427,7 @@ impl<'a> Lowerer<'a> {
             .collect::<Vec<_>>();
         let mut state_ids = BTreeMap::<AnyOfObjectState, u32>::new();
         let mut queue = VecDeque::<AnyOfObjectState>::new();
-        let profile_open = std::env::var_os("GLRMASK_PROFILE_COMPILE").is_some();
+        let profile_open = glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE").is_some();
         let graph_started = profile_open.then(glrmask_invariant::Instant::now);
         for (variant_idx, _) in variants.iter().enumerate() {
             let shadow_owner = shadow_owners[variant_idx]
@@ -3187,7 +3187,7 @@ impl<'a> Lowerer<'a> {
         let total_ms = profile_started_at
             .map(|started_at| started_at.elapsed().as_secs_f64() * 1000.0)
             .unwrap_or(0.0);
-        if std::env::var("GLRMASK_PROFILE_FIXED_OBJECT_DETAIL")
+        if glrmask_invariant::env::var("GLRMASK_PROFILE_FIXED_OBJECT_DETAIL")
             .map(|value| value == "1")
             .unwrap_or(false)
             && total_ms >= 0.5

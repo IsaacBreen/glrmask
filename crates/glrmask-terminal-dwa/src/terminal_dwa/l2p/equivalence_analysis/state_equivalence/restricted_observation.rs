@@ -432,7 +432,7 @@ fn raw_target_label_ids(tokenizer: &Tokenizer, active_groups: &[bool]) -> RawObs
             next_id += 1;
         }
     }
-    if std::env::var_os("GLRMASK_PROFILE_L2P_DETAIL").is_some() {
+    if glrmask_invariant::env::var_os("GLRMASK_PROFILE_L2P_DETAIL").is_some() {
         let mut final_bits = 0u64;
         let mut future_bits = 0u64;
         let mut nonempty_final_states = 0usize;
@@ -867,7 +867,7 @@ pub fn compute_state_map_raw(
     );
     // Hopcroft is the default for the large raw-coordinate case. The
     // signature fixed point remains available as a diagnostic reference.
-    if std::env::var_os("GLRMASK_RAW_RESTRICTED_SIGNATURE_REFINE").is_none() {
+    if glrmask_invariant::env::var_os("GLRMASK_RAW_RESTRICTED_SIGNATURE_REFINE").is_none() {
         let classes = hopcroft_refine_sparse(target_labels, &edges);
         let refine_ms = refine_started_at.elapsed().as_secs_f64() * 1000.0;
         let state_map = map_from_raw_classes(&classes);
@@ -934,7 +934,7 @@ pub fn compute_state_map_raw(
             };
             next_classes[state] = class;
         }
-        if std::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some() {
+        if glrmask_invariant::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some() {
             eprintln!(
                 "[glrmask/profile][raw_restricted_round] round={} classes={}",
                 round + 1,

@@ -512,7 +512,7 @@ fn vocabulary_repeat_boundary_horizon_for_dfa_uncached(
     body: &DFA,
     vocab: &Vocab,
 ) -> Option<usize> {
-    let profile = std::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some();
+    let profile = glrmask_invariant::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some();
     let started_at = profile.then(Instant::now);
     let relevant_bytes = vocab.relevant_bytes();
     let automaton = build_repeat_translation_automaton(body, &relevant_bytes)?;
@@ -2012,7 +2012,7 @@ fn materialize_repeated_subexpression_dfas_with_limits(
     let compile_ms = compile_started_at.elapsed().as_secs_f64() * 1000.0;
     let mut compiled = FxHashMap::<Expr, Arc<DFA>>::default();
     for (expr, dfa, expr_size, occurrence_count, entry_compile_ms) in compiled_entries {
-        if std::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some() {
+        if glrmask_invariant::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some() {
             eprintln!(
                 "[glrmask/profile][tokenizer] shared_subexpr_dfa_entry size={} occurrences={} states={} transitions={} compile_ms={:.3}",
                 expr_size,
@@ -2029,7 +2029,7 @@ fn materialize_repeated_subexpression_dfas_with_limits(
         .cloned()
         .map(|expr| replace_compiled_subexpressions(expr, &compiled, true))
         .collect::<Vec<_>>();
-    if std::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some() {
+    if glrmask_invariant::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some() {
         eprintln!(
             "[glrmask/profile][tokenizer] shared_subexpr_dfas entries={} compile_ms={:.3} total_ms={:.3}",
             compiled.len(),
@@ -2041,11 +2041,11 @@ fn materialize_repeated_subexpression_dfas_with_limits(
 }
 
 fn materialize_repeated_subexpression_dfas(exprs: &[Expr]) -> Option<Vec<Expr>> {
-    if std::env::var_os("GLRMASK_DISABLE_SHARED_SUBEXPR_DFA_CACHE").is_some() {
+    if glrmask_invariant::env::var_os("GLRMASK_DISABLE_SHARED_SUBEXPR_DFA_CACHE").is_some() {
         return None;
     }
-    let forced = std::env::var_os("GLRMASK_FORCE_SHARED_SUBEXPR_DFA_CACHE").is_some();
-    let min_total_size = std::env::var("GLRMASK_SHARED_SUBEXPR_MIN_TOTAL_SIZE")
+    let forced = glrmask_invariant::env::var_os("GLRMASK_FORCE_SHARED_SUBEXPR_DFA_CACHE").is_some();
+    let min_total_size = glrmask_invariant::env::var("GLRMASK_SHARED_SUBEXPR_MIN_TOTAL_SIZE")
         .ok()
         .and_then(|value| value.parse::<usize>().ok())
         .filter(|&value| value > 1)
@@ -2054,17 +2054,17 @@ fn materialize_repeated_subexpression_dfas(exprs: &[Expr]) -> Option<Vec<Expr>> 
     if !forced && total_size < min_total_size {
         return None;
     }
-    let min_size = std::env::var("GLRMASK_SHARED_SUBEXPR_MIN_SIZE")
+    let min_size = glrmask_invariant::env::var("GLRMASK_SHARED_SUBEXPR_MIN_SIZE")
         .ok()
         .and_then(|value| value.parse::<usize>().ok())
         .filter(|&value| value > 1)
         .unwrap_or(80);
-    let min_occurrences = std::env::var("GLRMASK_SHARED_SUBEXPR_MIN_OCCURRENCES")
+    let min_occurrences = glrmask_invariant::env::var("GLRMASK_SHARED_SUBEXPR_MIN_OCCURRENCES")
         .ok()
         .and_then(|value| value.parse::<usize>().ok())
         .filter(|&value| value > 1)
         .unwrap_or(12);
-    if std::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some() {
+    if glrmask_invariant::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some() {
         eprintln!(
             "[glrmask/profile][tokenizer] shared_subexpr_scan forced={} total_size={} min_total_size={} min_size={} min_occurrences={}",
             forced, total_size, min_total_size, min_size, min_occurrences,
@@ -2077,7 +2077,7 @@ fn shared_duplicate_nested_group_op_cache(
     exprs: &[Expr],
     grouped: &BTreeMap<u32, Vec<usize>>,
 ) -> Option<Arc<SharedDuplicateNestedGroupOpCache>> {
-    let profile = std::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some();
+    let profile = glrmask_invariant::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some();
     let started_at = profile.then(Instant::now);
     let singleton_partitions = grouped
         .values()
@@ -2100,7 +2100,7 @@ fn shared_duplicate_nested_group_op_cache(
                 .sum::<usize>()
                 >= PARALLEL_NESTED_GROUP_PLAN_MIN_GROUP_OPS
     });
-    let force = std::env::var_os(
+    let force = glrmask_invariant::env::var_os(
         "GLRMASK_EXPERIMENT_PRODUCT_TRACE_SHARED_NESTED_GROUP_OPS",
     )
     .is_some();
@@ -2243,7 +2243,7 @@ fn prewarm_shared_duplicate_nested_group_ops(
         }
     }
 
-    let profile = std::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some();
+    let profile = glrmask_invariant::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some();
     let started_at = profile.then(Instant::now);
     let mut pending = shared
         .duplicated
@@ -2421,7 +2421,7 @@ fn build_exclusion_compile_plan_with_labels(
         visible_labels,
         &mut nested_group_op_cache,
     );
-    if std::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some()
+    if glrmask_invariant::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some()
         && nested_group_op_cache.cache_misses > 0
     {
         eprintln!(
@@ -2470,7 +2470,7 @@ fn build_exclusion_compile_plan_with_labels_and_cache(
     let parallel_materialize = visible_groups >= PARALLEL_NESTED_GROUP_PLAN_MIN_VISIBLE_GROUPS
         && nested_group_ops >= PARALLEL_NESTED_GROUP_PLAN_MIN_GROUP_OPS
         && shared_is_prewarmed
-        && std::env::var_os("GLRMASK_DISABLE_PARALLEL_NESTED_GROUP_PLAN").is_none();
+        && glrmask_invariant::env::var_os("GLRMASK_DISABLE_PARALLEL_NESTED_GROUP_PLAN").is_none();
     if parallel_materialize {
         let shared_duplicates = nested_group_op_cache.shared_duplicates.clone();
         let materialized = exprs
@@ -3469,7 +3469,7 @@ fn try_compile_expression_labeled_nfa_direct(
         return Ok(None);
     }
 
-    let profile = std::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some();
+    let profile = glrmask_invariant::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some();
     let total_started = profile.then(Instant::now);
     let local_started = profile.then(Instant::now);
     let local_dfas = symbols
@@ -4618,7 +4618,7 @@ fn build_bounded_repeat_with_regex_suffix_with_options_and_cache(
     preserve_coordinates: bool,
     cache: Option<&RepeatBaseDfaCache>,
 ) -> Option<(DFA, bool)> {
-    let profile_timing = std::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some();
+    let profile_timing = glrmask_invariant::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some();
     let total_started_at = profile_timing.then(Instant::now);
     if parts.len() < 2 {
         return None;
@@ -5261,7 +5261,7 @@ impl Expr {
 ///
 /// Each expression's index becomes its group ID in the resulting DFA.
 fn compile_single_expr_dfa(expr: &Expr) -> DFA {
-    let profile_timing = std::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some();
+    let profile_timing = glrmask_invariant::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some();
     let direct_started_at = profile_timing.then(Instant::now);
     if let Some((mut dfa, needs_future_recompute)) = compile_product_component_dfa_direct(expr) {
         let direct_ms = direct_started_at.map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
@@ -5328,11 +5328,11 @@ fn compile_with_plan_internal_options(
     virtual_fixed_sequences: bool,
     collapse_traced_duplicate_coordinates: bool,
 ) -> (DFA, Option<ProductBuildTrace>) {
-    let profile_trace = std::env::var_os("GLRMASK_PROFILE_TOKENIZER_TRACE").is_some();
+    let profile_trace = glrmask_invariant::env::var_os("GLRMASK_PROFILE_TOKENIZER_TRACE").is_some();
     let profile_detail = profile_trace
-        || std::env::var_os("GLRMASK_PROFILE_TOKENIZER_DETAIL").is_some();
+        || glrmask_invariant::env::var_os("GLRMASK_PROFILE_TOKENIZER_DETAIL").is_some();
     let profile_timing = profile_detail
-        || std::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some();
+        || glrmask_invariant::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some();
     // Product construction compiles many one-group component DFAs internally.
     // Timing/detail mode should describe the enclosing lexer build, not emit a
     // line (and take timestamps) for every nested leaf compile. Exhaustive trace
@@ -5395,7 +5395,7 @@ fn compile_with_plan_internal_options(
     }
     let project_in_place = !product_group_ops_applied
         && plan.visible_groups < plan.compiled_exprs.len()
-        && std::env::var_os("GLRMASK_DISABLE_IN_PLACE_GROUP_PROJECTION").is_none();
+        && glrmask_invariant::env::var_os("GLRMASK_DISABLE_IN_PLACE_GROUP_PROJECTION").is_none();
     if group_ops_changed && !project_in_place {
         dfa.recompute_possible_futures();
     }
@@ -5423,7 +5423,7 @@ fn compile_with_plan_internal_options(
 
     let pre_minimize_states = profile_plan.then(|| dfa.num_states());
     let pre_minimize_transitions = profile_plan.then(|| dfa_transition_count(&dfa));
-    let force_tokenizer_minimize = std::env::var_os("GLRMASK_FORCE_TOKENIZER_MINIMIZE").is_some();
+    let force_tokenizer_minimize = glrmask_invariant::env::var_os("GLRMASK_FORCE_TOKENIZER_MINIMIZE").is_some();
     let minimize_started_at = Instant::now();
     let final_dfa = if used_product_dfa && !force_tokenizer_minimize {
         dfa
@@ -5687,7 +5687,7 @@ pub fn build_partitioned_tokenizer_from_precompiled_terminal_dfas(
                 };
                 unique_members[unique].push((local_group, terminal));
             }
-            if std::env::var_os("GLRMASK_PROFILE_L1_IMPLEMENTATIONS").is_some() {
+            if glrmask_invariant::env::var_os("GLRMASK_PROFILE_L1_IMPLEMENTATIONS").is_some() {
                 eprintln!(
                     "[glrmask/profile][precompiled_terminal_dfa_dedup] terminals={} unique={} saved={}",
                     terminal_ids.len(),
@@ -6199,7 +6199,7 @@ pub fn build_partitioned_tokenizer_with_product_trace_terminal_residuals(
                     )?))
                 })();
 
-                if std::env::var_os("GLRMASK_PROFILE_L1_IMPLEMENTATIONS").is_some() {
+                if glrmask_invariant::env::var_os("GLRMASK_PROFILE_L1_IMPLEMENTATIONS").is_some() {
                     eprintln!(
                         "[glrmask/profile][product_trace_exceptional_terminal] local_group={} exclusions={} intersections={} source_states={} source_transitions={} source_compile_ms={:.3} mapping_ms={:.3}",
                         local_group,
@@ -6327,7 +6327,7 @@ pub fn build_partitioned_tokenizer_with_product_trace_terminal_residuals(
     )
     .with_exclusion_certificates(exclusion_certificates)?;
     tokenizer.set_terminal_residual_coordinates(coordinates);
-    if std::env::var_os("GLRMASK_PROFILE_L1_IMPLEMENTATIONS").is_some() {
+    if glrmask_invariant::env::var_os("GLRMASK_PROFILE_L1_IMPLEMENTATIONS").is_some() {
         eprintln!(
             "[glrmask/profile][product_trace_terminal_residual_coordinates] terminals={} states={} elapsed_ms={:.3}",
             exprs.len(),
@@ -6475,7 +6475,7 @@ pub fn build_exact_partitioned_runtime_tokenizer(
 }
 
 fn env_flag(name: &str, default: bool) -> bool {
-    match std::env::var(name) {
+    match glrmask_invariant::env::var(name) {
         Ok(value) => match value.trim().to_ascii_lowercase().as_str() {
             "1" | "true" | "yes" | "on" => true,
             "0" | "false" | "no" | "off" => false,
@@ -6488,17 +6488,17 @@ fn env_flag(name: &str, default: bool) -> bool {
 }
 
 fn adaptive_lexer_enabled() -> bool {
-    match std::env::var("GLRMASK_LEXER_ADAPTIVE") {
+    match glrmask_invariant::env::var("GLRMASK_LEXER_ADAPTIVE") {
         Ok(_) => env_flag("GLRMASK_LEXER_ADAPTIVE", false),
         // Keep the long-standing depth override useful as a one-variable
         // diagnostic opt-in even though adaptive determinization is no longer
         // enabled by default.
-        Err(_) => std::env::var_os("GLRMASK_ADAPTIVE_LEXER_MAX_DEPTH").is_some(),
+        Err(_) => glrmask_invariant::env::var_os("GLRMASK_ADAPTIVE_LEXER_MAX_DEPTH").is_some(),
     }
 }
 
 fn adaptive_lexer_state_limit() -> usize {
-    std::env::var("GLRMASK_ADAPTIVE_LEXER_MAX_STATES")
+    glrmask_invariant::env::var("GLRMASK_ADAPTIVE_LEXER_MAX_STATES")
         .ok()
         .and_then(|value| value.trim().parse::<usize>().ok())
         .filter(|&value| value > 0)
@@ -6506,7 +6506,7 @@ fn adaptive_lexer_state_limit() -> usize {
 }
 
 fn adaptive_lexer_max_depth() -> Option<usize> {
-    let Ok(value) = std::env::var("GLRMASK_ADAPTIVE_LEXER_MAX_DEPTH") else {
+    let Ok(value) = glrmask_invariant::env::var("GLRMASK_ADAPTIVE_LEXER_MAX_DEPTH") else {
         return Some(1);
     };
     let value = value.trim();
@@ -6529,14 +6529,14 @@ fn adaptive_lexer_max_depth() -> Option<usize> {
 /// untouched epsilon union), making 256 a tight representation-independent
 /// default overhead cap. Deeper explicit experiments can raise this budget.
 fn adaptive_lexer_bounded_overhead_states() -> usize {
-    std::env::var("GLRMASK_ADAPTIVE_LEXER_MAX_BOUNDED_OVERHEAD_STATES")
+    glrmask_invariant::env::var("GLRMASK_ADAPTIVE_LEXER_MAX_BOUNDED_OVERHEAD_STATES")
         .ok()
         .and_then(|value| value.trim().parse::<usize>().ok())
         .unwrap_or(256)
 }
 
 fn adaptive_lexer_growth_percent() -> usize {
-    std::env::var("GLRMASK_ADAPTIVE_LEXER_MAX_GROWTH_PERCENT")
+    glrmask_invariant::env::var("GLRMASK_ADAPTIVE_LEXER_MAX_GROWTH_PERCENT")
         .ok()
         .and_then(|value| value.trim().parse::<usize>().ok())
         .filter(|&value| value > 0)
@@ -6544,7 +6544,7 @@ fn adaptive_lexer_growth_percent() -> usize {
 }
 
 fn adaptive_lexer_transition_growth_percent() -> usize {
-    std::env::var("GLRMASK_ADAPTIVE_LEXER_MAX_TRANSITION_GROWTH_PERCENT")
+    glrmask_invariant::env::var("GLRMASK_ADAPTIVE_LEXER_MAX_TRANSITION_GROWTH_PERCENT")
         .ok()
         .and_then(|value| value.trim().parse::<usize>().ok())
         .filter(|&value| value > 0)
@@ -6574,7 +6574,7 @@ fn compile_terminal_ids_with_shared_duplicate_cache(
     terminal_ids: &[usize],
     shared_duplicates: Option<&Arc<SharedDuplicateNestedGroupOpCache>>,
 ) -> DFA {
-    let profile = std::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some();
+    let profile = glrmask_invariant::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some();
     let total_started_at = profile.then(Instant::now);
     let clone_started_at = profile.then(Instant::now);
     let local_exprs = terminal_ids
@@ -6842,9 +6842,9 @@ fn compile_partition_components(
     partitions: &[u32],
     residual_isolation_classes: Option<&[Option<u32>]>,
 ) -> Vec<LexerComponent> {
-    let profile = std::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some();
+    let profile = glrmask_invariant::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some();
     let profile_top = profile
-        || std::env::var_os("GLRMASK_PROFILE_DYNAMIC_TOKENIZER_TOP").is_some();
+        || glrmask_invariant::env::var_os("GLRMASK_PROFILE_DYNAMIC_TOKENIZER_TOP").is_some();
     let rewrite_started_at = Instant::now();
     let rewritten_exprs = materialize_repeated_subexpression_dfas(exprs);
     let rewrite_ms = rewrite_started_at.elapsed().as_secs_f64() * 1000.0;
@@ -7066,8 +7066,8 @@ fn try_product_union_components(
     }
     let product_transition_limit = transition_limit.checked_sub(copied_transitions)?;
 
-    let profile = std::env::var_os("GLRMASK_PROFILE_TOKENIZER_DETAIL").is_some()
-        || std::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some();
+    let profile = glrmask_invariant::env::var_os("GLRMASK_PROFILE_TOKENIZER_DETAIL").is_some()
+        || glrmask_invariant::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some();
     let setup_started_at = Instant::now();
     let total_groups = components
         .iter()
@@ -7378,8 +7378,8 @@ fn adaptively_determinize_components_with_limits(
         return output;
     }
 
-    let profile = std::env::var_os("GLRMASK_PROFILE_TOKENIZER_DETAIL").is_some()
-        || std::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some();
+    let profile = glrmask_invariant::env::var_os("GLRMASK_PROFILE_TOKENIZER_DETAIL").is_some()
+        || glrmask_invariant::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some();
     let started_at = Instant::now();
     let input_states = inputs.iter().map(|batch| batch.dfa.num_states()).sum::<usize>();
     let input_transitions = inputs
@@ -7521,8 +7521,8 @@ fn compile_terminal_partitions(
     residual_isolation_classes: Option<&[Option<u32>]>,
     adaptive: bool,
 ) -> DFA {
-    let profile = std::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some()
-        || std::env::var_os("GLRMASK_PROFILE_DYNAMIC_TOKENIZER_TOP").is_some();
+    let profile = glrmask_invariant::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some()
+        || glrmask_invariant::env::var_os("GLRMASK_PROFILE_DYNAMIC_TOKENIZER_TOP").is_some();
     let total_started_at = Instant::now();
     assert_eq!(exprs.len(), partitions.len(), "one lexer partition id is required per terminal");
     if let Some(classes) = residual_isolation_classes {
@@ -7907,7 +7907,7 @@ pub fn extract_dispatch_components(
 pub fn extract_augmented_singleton_dispatch_components(
     tokenizer: &Tokenizer,
 ) -> Option<Vec<ExtractedDispatchComponent>> {
-    let profile = std::env::var_os("GLRMASK_DEFINITION_PHYSICAL_REPORT").is_some();
+    let profile = glrmask_invariant::env::var_os("GLRMASK_DEFINITION_PHYSICAL_REPORT").is_some();
     let roots = tokenizer.deterministic_dispatch_roots()?.to_vec();
     let components = tokenizer.disjoint_dispatch_components()?;
     if roots.len() != components.len() {
@@ -8171,8 +8171,8 @@ pub fn compile_further_synthesized_tokenizer_with_structural_map(
     relevant_bytes: &[u8],
     precompiled_pairs: Option<&PrecompiledFurtherSynthesisPairs>,
 ) -> Option<(Tokenizer, Vec<u32>)> {
-    let profile = std::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some()
-        || std::env::var_os("GLRMASK_PROFILE_COMPILE").is_some();
+    let profile = glrmask_invariant::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some()
+        || glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE").is_some();
     let started_at = profile.then(Instant::now);
     let reject = |stage: &str| {
         if profile {
@@ -8385,7 +8385,7 @@ fn prepare_partitioned_expression_pair_with_proof(
     relevant_bytes: &[u8],
     proof: StructuralPairProof,
 ) -> Option<PreparedPartitionedExpressionPair> {
-    let profile = std::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some();
+    let profile = glrmask_invariant::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some();
     if full_exprs.len() != synthesized_exprs.len()
         || full_exprs.len() != partitions.len()
         || full_exprs.len() != residual_isolation_classes.len()
@@ -8493,7 +8493,7 @@ fn prepare_partitioned_expression_pair_with_proof(
             }
 
             if changed_terminals.len() != 1 || terminal_ids.len() != 1 {
-                if std::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some() {
+                if glrmask_invariant::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some() {
                     eprintln!(
                         "[glrmask/profile][tokenizer] structural_partition_pair_rejected reason=non_singleton_partition terminals={:?} changed={:?}",
                         terminal_ids,
@@ -8515,7 +8515,7 @@ fn prepare_partitioned_expression_pair_with_proof(
                 proof,
             );
             let Some(pair) = pair else {
-                if std::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some() {
+                if glrmask_invariant::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some() {
                     eprintln!(
                         "[glrmask/profile][tokenizer] structural_partition_pair_rejected reason=local_pair_failed terminal={} full_expr={:?} synthesized_expr={:?}",
                         terminal,
@@ -8537,7 +8537,7 @@ fn prepare_partitioned_expression_pair_with_proof(
                 nullable
             };
             if !synthesized_nullable.is_empty() || !full_nullable.is_empty() {
-                if std::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some() {
+                if glrmask_invariant::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some() {
                     eprintln!(
                         "[glrmask/profile][tokenizer] structural_partition_pair_rejected reason=nullable_protected_terminal terminal={} synthesized_nullable={:?} full_nullable={:?}",
                         terminal, synthesized_nullable, full_nullable,
@@ -9187,10 +9187,10 @@ fn collect_finite_literal_language(expr: &Expr) -> Option<Vec<Vec<u8>>> {
 }
 
 fn build_finite_literal_language_dfa(expr: &Expr) -> Option<DFA> {
-    if std::env::var_os("GLRMASK_DISABLE_FINITE_LITERAL_TRIE_DIRECT").is_some() {
+    if glrmask_invariant::env::var_os("GLRMASK_DISABLE_FINITE_LITERAL_TRIE_DIRECT").is_some() {
         return None;
     }
-    let profile_timing = std::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some();
+    let profile_timing = glrmask_invariant::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some();
     let started_at = profile_timing.then(Instant::now);
     let literals = collect_finite_literal_language(expr)?;
     if literals.len() <= 1 {
@@ -9469,9 +9469,9 @@ fn build_sparse_dfas_with_fixed_sequence_choice(
 /// carries only the DFA arms still live after each prefix. Bare literal choices
 /// retain the historical direct product path below.
 fn build_dfas_with_literal_choice(expr: &Expr) -> Option<DFA> {
-    let profile_timing = std::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some();
+    let profile_timing = glrmask_invariant::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some();
     let total_started_at = profile_timing.then(Instant::now);
-    if std::env::var_os("GLRMASK_DISABLE_DFA_LITERAL_CHOICE_DIRECT").is_some() {
+    if glrmask_invariant::env::var_os("GLRMASK_DISABLE_DFA_LITERAL_CHOICE_DIRECT").is_some() {
         return None;
     }
     let Expr::Choice(options) = unwrap_shared(expr) else {
@@ -9793,7 +9793,7 @@ fn compile_product_component_materialized_dfa_with_options_and_cache(
     preserve_coordinates: bool,
     cache: Option<&RepeatBaseDfaCache>,
 ) -> DFA {
-    let profile_timing = std::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some();
+    let profile_timing = glrmask_invariant::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some();
     let direct_started_at = profile_timing.then(Instant::now);
     
     if let Some((mut dfa, needs_future_recompute)) =
@@ -10610,7 +10610,7 @@ fn zero_min_repeat_suffix_state_map(
     vocab: Option<&Vocab>,
     repeat_horizons: Option<&VocabularyRepeatHorizonCache>,
 ) -> Option<ZeroMinRepeatSuffixStateMap> {
-    let profile = std::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some();
+    let profile = glrmask_invariant::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some();
     let full_trace = full_trace
         .or_else(|| zero_min_repeat_suffix_component_trace(full_expr).map(Arc::new))?;
     let synthesized_trace = if let Some(trace) = synthesized_trace {
@@ -11045,7 +11045,7 @@ fn direct_bounded_suffix_state_map(
     vocab: Option<&Vocab>,
     repeat_horizons: Option<&VocabularyRepeatHorizonCache>,
 ) -> Option<DirectBoundedSuffixStateMap> {
-    let profile = std::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some();
+    let profile = glrmask_invariant::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some();
     let Some(full_shape) = direct_bounded_suffix_shape(full_expr)
     else {
         if profile {
@@ -11466,7 +11466,7 @@ fn prepare_terminal_expression_pair_with_structural_map_inner(
     allow_component_identity_fallback: bool,
     proof: StructuralPairProof,
 ) -> Option<PreparedTerminalExpressionPair> {
-    let profile = std::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some();
+    let profile = glrmask_invariant::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some();
     let total_started_at = profile.then(Instant::now);
     let normalized_full = lift_single_nested_intersection(full_expression);
     let normalized_synthesized = lift_single_nested_intersection(synthesized_expression);
@@ -11728,7 +11728,7 @@ fn prepare_terminal_expression_pair_with_structural_map_inner(
                     Some(repeat_horizons),
                 )
             };
-            let unsafe_override_horizon = std::env::var(
+            let unsafe_override_horizon = glrmask_invariant::env::var(
                 "GLRMASK_UNSAFE_STRUCTURAL_MAP_HORIZON",
             )
             .ok()
@@ -11776,7 +11776,7 @@ fn prepare_terminal_expression_pair_with_structural_map_inner(
                     )
                 })
             };
-            let structural_component_vocab_map_enabled = std::env::var("GLRMASK_DISABLE_STRUCTURAL_COMPONENT_VOCABULARY_MAP")
+            let structural_component_vocab_map_enabled = glrmask_invariant::env::var("GLRMASK_DISABLE_STRUCTURAL_COMPONENT_VOCABULARY_MAP")
                 .ok()
                 .is_none_or(|value| {
                     let value = value.trim();
@@ -11911,7 +11911,7 @@ fn prepare_terminal_expression_pair_with_structural_map_inner(
                 synthesized_dfa.num_states(),
                 full_trace.components.len(),
             );
-            if std::env::var_os("GLRMASK_PROFILE_FAILED_COMPONENT_EXPR").is_some() {
+            if glrmask_invariant::env::var_os("GLRMASK_PROFILE_FAILED_COMPONENT_EXPR").is_some() {
                 for &component in &failed_components {
                     eprintln!(
                         "[glrmask/profile][tokenizer] structural_component_identity_fallback_expr component={} full={:#?} synthesized={:#?}",
@@ -12156,7 +12156,7 @@ fn prepare_terminal_expression_pair_with_structural_map_inner(
                 missing_before,
             );
         }
-        if std::env::var_os("GLRMASK_PROFILE_SYNTH_CERT").is_some() {
+        if glrmask_invariant::env::var_os("GLRMASK_PROFILE_SYNTH_CERT").is_some() {
             let mut materialized = full_dfa.clone();
             if let Some(segment) = full_compressed.as_ref() {
                 segment.materialize_into_dfa(&mut materialized);
@@ -12183,7 +12183,7 @@ fn prepare_terminal_expression_pair_with_structural_map_inner(
     let augmented_state_count = synthesized_dfa
         .num_states()
         .saturating_sub(states_before_augment);
-    if std::env::var_os("GLRMASK_MINIMIZE_SYNTHETIC_PRODUCT").is_some()
+    if glrmask_invariant::env::var_os("GLRMASK_MINIMIZE_SYNTHETIC_PRODUCT").is_some()
         && augmented_state_count == 0
     {
         let minimize_started_at = Instant::now();
@@ -12206,7 +12206,7 @@ fn prepare_terminal_expression_pair_with_structural_map_inner(
             );
         }
     } else if profile
-        && std::env::var_os("GLRMASK_MINIMIZE_SYNTHETIC_PRODUCT").is_some()
+        && glrmask_invariant::env::var_os("GLRMASK_MINIMIZE_SYNTHETIC_PRODUCT").is_some()
     {
         eprintln!(
             "[glrmask/profile][tokenizer] structural_pair_minimize_skipped reason=augmented_residual_roots augmented_states={}",
@@ -12478,7 +12478,7 @@ fn certify_supplied_dfa_state_homomorphism(
         return false;
     }
 
-    let diagnostics = std::env::var_os("GLRMASK_PROFILE_SYNTH_CERT").is_some();
+    let diagnostics = glrmask_invariant::env::var_os("GLRMASK_PROFILE_SYNTH_CERT").is_some();
     let mut metadata_mismatch_states = 0usize;
     let mut epsilon_mismatch_states = 0usize;
     let mut transition_mismatch_states = 0usize;
@@ -12841,11 +12841,11 @@ fn build_product_dfa(
     local_small_product: bool,
     collapse_traced_duplicate_coordinates: bool,
 ) -> (DFA, bool, Option<ProductBuildTrace>) {
-    let profile_trace = std::env::var_os("GLRMASK_PROFILE_TOKENIZER_TRACE").is_some();
+    let profile_trace = glrmask_invariant::env::var_os("GLRMASK_PROFILE_TOKENIZER_TRACE").is_some();
     let profile_detail = profile_trace
-        || std::env::var_os("GLRMASK_PROFILE_TOKENIZER_DETAIL").is_some();
+        || glrmask_invariant::env::var_os("GLRMASK_PROFILE_TOKENIZER_DETAIL").is_some();
     let profile_timing = profile_detail
-        || std::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some();
+        || glrmask_invariant::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some();
     let profile_started_at = Instant::now();
     let component_compile_started_at = Instant::now();
     let preserve_component_coordinates = capture_trace && !collapse_traced_duplicate_coordinates;
@@ -13007,8 +13007,8 @@ fn build_product_dfa(
 
     const PRODUCT_STATE_FINGERPRINT_MIN_CLASS_TRANSITIONS: usize = 20_000;
     let fingerprint_state_lookup = capture_trace
-        && std::env::var_os("GLRMASK_DISABLE_PRODUCT_STATE_FINGERPRINT").is_none()
-        && (std::env::var_os("GLRMASK_EXPERIMENT_PRODUCT_STATE_FINGERPRINT").is_some()
+        && glrmask_invariant::env::var_os("GLRMASK_DISABLE_PRODUCT_STATE_FINGERPRINT").is_none()
+        && (glrmask_invariant::env::var_os("GLRMASK_EXPERIMENT_PRODUCT_STATE_FINGERPRINT").is_some()
             || product_class_transition_entry_count(&component_class_transitions)
                 >= PRODUCT_STATE_FINGERPRINT_MIN_CLASS_TRANSITIONS);
     let mut state_map = FxHashMap::<ProductStateTuple, u32>::default();
@@ -13748,7 +13748,7 @@ fn build_dense_binary_exclusion_dfa(left: &DFA, right: &DFA, support: U8Set) -> 
         return None;
     }
 
-    let profile = std::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some();
+    let profile = glrmask_invariant::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some();
     let started_at = profile.then(Instant::now);
     let class_started_at = profile.then(Instant::now);
     let (class_map, class_members) = compute_dfa_byte_equivalence_classes(&[left, right]);
@@ -14133,13 +14133,13 @@ impl DeferredDenseBinaryIntersectionProduct {
             .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
 
         let expansion_started_at = profile_timing.then(Instant::now);
-        let parallel_expansion = std::env::var("GLRMASK_PARALLEL_DEFERRED_BYTE_EXPANSION")
+        let parallel_expansion = glrmask_invariant::env::var("GLRMASK_PARALLEL_DEFERRED_BYTE_EXPANSION")
             .map(|value| {
                 let value = value.trim();
                 !value.is_empty() && value != "0" && !value.eq_ignore_ascii_case("false")
             })
             .unwrap_or(false);
-        let dense_expansion_threshold = std::env::var(
+        let dense_expansion_threshold = glrmask_invariant::env::var(
             "GLRMASK_DEFERRED_DENSE_BYTE_EXPANSION_THRESHOLD",
         )
         .ok()
@@ -14345,7 +14345,7 @@ fn try_discover_dense_binary_intersection_product(
     }
     let num_classes = class_members.len();
     let cooperative_yield_interval = if defer_transition_rows || defer_metadata { {
-            std::env::var("GLRMASK_DEFERRED_DENSE_YIELD_INTERVAL")
+            glrmask_invariant::env::var("GLRMASK_DEFERRED_DENSE_YIELD_INTERVAL")
                 .ok()
                 .and_then(|value| value.parse::<usize>().ok())
                 .unwrap_or(0)
@@ -15021,10 +15021,10 @@ fn try_compile_with_plan_deferred_dense_min_pair_cells(
         return Err(plan);
     }
 
-    let profile_detail = std::env::var_os("GLRMASK_PROFILE_TOKENIZER_TRACE").is_some()
-        || std::env::var_os("GLRMASK_PROFILE_TOKENIZER_DETAIL").is_some();
+    let profile_detail = glrmask_invariant::env::var_os("GLRMASK_PROFILE_TOKENIZER_TRACE").is_some()
+        || glrmask_invariant::env::var_os("GLRMASK_PROFILE_TOKENIZER_DETAIL").is_some();
     let profile_timing = profile_detail
-        || std::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some();
+        || glrmask_invariant::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some();
     // For giant nested repeats this is a correctness/safety lane, not merely a
     // performance optimization. A debug override must not route an expression
     // that validation accepted back into eager repeat materialization.
@@ -15033,7 +15033,7 @@ fn try_compile_with_plan_deferred_dense_min_pair_cells(
         .iter()
         .any(expression_contains_large_bounded_repeat);
     let lazy_zero_min_repeat_product = requires_lazy_giant
-        || std::env::var_os("GLRMASK_DISABLE_LAZY_ZERO_MIN_REPEAT_PRODUCT").is_none();
+        || glrmask_invariant::env::var_os("GLRMASK_DISABLE_LAZY_ZERO_MIN_REPEAT_PRODUCT").is_none();
     if retain_transition_rows_during_discovery
         && lazy_zero_min_repeat_product
         && let Some(runtime) =
@@ -15078,7 +15078,7 @@ fn try_compile_with_plan_deferred_dense_min_pair_cells(
     let (class_map, class_members) = compute_product_equivalence_classes(&components);
     let component_class_transitions = build_product_class_transitions(&components, &class_map);
     let defer_runtime_materialization =
-        std::env::var("GLRMASK_DEFER_DENSE_RUNTIME_MATERIALIZATION")
+        glrmask_invariant::env::var("GLRMASK_DEFER_DENSE_RUNTIME_MATERIALIZATION")
             .map(|value| {
                 let value = value.trim();
                 !value.is_empty() && value != "0" && !value.eq_ignore_ascii_case("false")
@@ -16102,7 +16102,7 @@ mod tests {
     #[test]
     #[ignore = "requires the exact model vocabulary diagnostic byte fixture"]
     fn vocabulary_repeat_horizon_model_diagnostic() {
-        let bytes = std::fs::read(std::env::var("GLRMASK_P90_DIAG_VOCAB_BYTES").unwrap()).unwrap();
+        let bytes = std::fs::read(glrmask_invariant::env::var("GLRMASK_P90_DIAG_VOCAB_BYTES").unwrap()).unwrap();
         let mut offset = 0usize;
         let next_u32 = |bytes: &[u8], offset: &mut usize| {
             let value = u32::from_le_bytes(bytes[*offset..*offset + 4].try_into().unwrap());
@@ -17653,10 +17653,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(
-        not(feature = "slow-tests"),
-        ignore = "slow (~240s); run with --features slow-tests"
-    )]
+    #[ignore = "slow (~240s); run with --ignored"]
     fn sparse_virtual_repeat_finite_product_does_not_flatten_repeat_state_ids() {
         const LONG: usize = 65_536;
         let mut base_dfa = DFA::new(LONG + 1);

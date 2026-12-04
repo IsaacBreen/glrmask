@@ -202,7 +202,7 @@ impl JsonSchemaConfig {
 }
 
 fn read_usize(name: &str) -> Option<usize> {
-    std::env::var(name).ok()?.trim().parse().ok()
+    glrmask_invariant::env::var(name).ok()?.trim().parse().ok()
 }
 
 fn read_quote_merge(open_name: &str, close_name: &str, default: QuoteMerge) -> QuoteMerge {
@@ -213,7 +213,7 @@ fn read_quote_merge(open_name: &str, close_name: &str, default: QuoteMerge) -> Q
 }
 
 fn read_bool(name: &str) -> Option<bool> {
-    let value = std::env::var(name).ok()?;
+    let value = glrmask_invariant::env::var(name).ok()?;
     match value.trim().to_ascii_lowercase().as_str() {
         "1" | "true" | "yes" | "on" => Some(true),
         "0" | "false" | "no" | "off" => Some(false),

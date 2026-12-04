@@ -32,6 +32,7 @@ impl fmt::Debug for TokenSet {
 }
 
 impl TokenSet {
+    /// Builds a set from token IDs. Panics on an ID of 2^24 or more.
     pub fn new(ids: impl IntoIterator<Item = u32>) -> Self {
         Self::from_pairs(ids.into_iter().map(|id| {
             assert!(id <= MAX_TOKEN_ID, "token ID {id} is outside the supported range");
@@ -118,8 +119,9 @@ impl fmt::Debug for VocabCompilerCache {
 impl fmt::Debug for Vocab {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Vocab")
-            .field("entries", &self.entries)
-            .finish()
+            .field("tokens", &self.entries.len())
+            .field("max_token_id", &self.entries.keys().next_back())
+            .finish_non_exhaustive()
     }
 }
 

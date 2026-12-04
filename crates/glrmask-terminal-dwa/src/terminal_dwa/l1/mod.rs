@@ -264,7 +264,7 @@ fn l1_identity_vocab_order(vocab: &Vocab) -> Arc<L1IdentityVocabOrder> {
 
     let buckets_started_at = profiling.then(Instant::now);
     let token_buckets = build_l1_sorted_token_buckets(&token_entries_sorted);
-    let eager_subset_tries = std::env::var("GLRMASK_EAGER_SUBSET_PACKED_TRIES")
+    let eager_subset_tries = glrmask_invariant::env::var("GLRMASK_EAGER_SUBSET_PACKED_TRIES")
         .map(|value| {
             let trimmed = value.trim();
             trimmed.is_empty() || (trimmed != "0" && !trimmed.eq_ignore_ascii_case("false"))
@@ -451,7 +451,7 @@ fn skip_max_length_for_partition(partition_label: &str) -> bool {
     static SKIPPED_PARTITIONS: OnceLock<Vec<String>> = OnceLock::new();
     SKIPPED_PARTITIONS
         .get_or_init(|| {
-            std::env::var("GLRMASK_SKIP_MAX_LENGTH_PARTITIONS")
+            glrmask_invariant::env::var("GLRMASK_SKIP_MAX_LENGTH_PARTITIONS")
                 .ok()
                 .map(|value| {
                     value
@@ -474,7 +474,7 @@ fn skip_l1_max_length_for_partition(partition_label: &str) -> bool {
     static SKIPPED_L1_PARTITIONS: OnceLock<Vec<String>> = OnceLock::new();
     SKIPPED_L1_PARTITIONS
         .get_or_init(|| {
-            std::env::var("GLRMASK_SKIP_L1_MAX_LENGTH_PARTITIONS")
+            glrmask_invariant::env::var("GLRMASK_SKIP_L1_MAX_LENGTH_PARTITIONS")
                 .ok()
                 .map(|value| {
                     value
@@ -493,7 +493,7 @@ fn skip_l1_max_length_for_partition(partition_label: &str) -> bool {
 fn l1_max_length_min_states() -> usize {
     static MIN_STATES: OnceLock<usize> = OnceLock::new();
     *MIN_STATES.get_or_init(|| {
-        std::env::var("GLRMASK_L1_MAX_LENGTH_MIN_STATES")
+        glrmask_invariant::env::var("GLRMASK_L1_MAX_LENGTH_MIN_STATES")
             .ok()
             .and_then(|value| value.trim().parse::<usize>().ok())
             .unwrap_or(128)
@@ -506,7 +506,7 @@ fn l1_max_length_min_states() -> usize {
 fn l1_max_length_large_state_skip_threshold() -> usize {
     static THRESHOLD: OnceLock<usize> = OnceLock::new();
     *THRESHOLD.get_or_init(|| {
-        std::env::var("GLRMASK_L1_MAX_LENGTH_LARGE_STATE_SKIP_THRESHOLD")
+        glrmask_invariant::env::var("GLRMASK_L1_MAX_LENGTH_LARGE_STATE_SKIP_THRESHOLD")
             .ok()
             .and_then(|value| value.trim().parse::<usize>().ok())
             .unwrap_or(16_384)
@@ -529,7 +529,7 @@ fn should_skip_max_length_for_partition(
 fn fast_projected_l1_id_map_override() -> Option<bool> {
     static OVERRIDE: OnceLock<Option<bool>> = OnceLock::new();
     *OVERRIDE.get_or_init(|| {
-        std::env::var("GLRMASK_L1_FAST_PROJECTED_ID_MAP")
+        glrmask_invariant::env::var("GLRMASK_L1_FAST_PROJECTED_ID_MAP")
             .ok()
             .map(|value| {
                 let trimmed = value.trim();
@@ -549,7 +549,7 @@ fn fast_projected_l1_id_map_enabled() -> bool {
 pub fn fast_projected_l1_id_map_max_tsids() -> usize {
     static MAX_TSID: OnceLock<usize> = OnceLock::new();
     *MAX_TSID.get_or_init(|| {
-        std::env::var("GLRMASK_L1_FAST_PROJECTED_ID_MAP_MAX_TSIDS")
+        glrmask_invariant::env::var("GLRMASK_L1_FAST_PROJECTED_ID_MAP_MAX_TSIDS")
             .ok()
             .and_then(|value| value.trim().parse::<usize>().ok())
             .unwrap_or(16_384)
@@ -897,7 +897,7 @@ use super::types::{compile_profile_enabled, TerminalColoring, TerminalDwaPhasePr
 fn l1_exact_profile_reuse_enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
     *ENABLED.get_or_init(|| {
-        std::env::var("GLRMASK_L1_EXACT_PROFILE_REUSE")
+        glrmask_invariant::env::var("GLRMASK_L1_EXACT_PROFILE_REUSE")
             .map(|value| {
                 let trimmed = value.trim();
                 trimmed.is_empty() || (trimmed != "0" && !trimmed.eq_ignore_ascii_case("false"))
@@ -916,7 +916,7 @@ fn l1_remaining_horizon_quotients_enabled(state_count: usize, vocab_count: usize
     let structural_candidate = (4_000..=100_000).contains(&state_count)
         && vocab_count >= 50_000
         && state_count.saturating_mul(vocab_count) >= 100_000_000;
-    let explicitly_enabled = std::env::var("GLRMASK_ENABLE_L1_REMAINING_HORIZON_QUOTIENTS")
+    let explicitly_enabled = glrmask_invariant::env::var("GLRMASK_ENABLE_L1_REMAINING_HORIZON_QUOTIENTS")
         .map(|value| {
             let value = value.trim();
             !value.is_empty() && value != "0" && !value.eq_ignore_ascii_case("false")
@@ -925,7 +925,7 @@ fn l1_remaining_horizon_quotients_enabled(state_count: usize, vocab_count: usize
     (structural_candidate || explicitly_enabled)
         && (4_000..=100_000).contains(&state_count)
         && vocab_count >= 50_000
-        && std::env::var_os("GLRMASK_DISABLE_L1_REMAINING_HORIZON_QUOTIENTS").is_none()
+        && glrmask_invariant::env::var_os("GLRMASK_DISABLE_L1_REMAINING_HORIZON_QUOTIENTS").is_none()
 }
 
 fn l1_remaining_horizon_target_probe_supports_quotients(raw_unique_targets: usize) -> bool {
@@ -938,7 +938,7 @@ fn l1_remaining_horizon_target_probe_supports_quotients(raw_unique_targets: usiz
 fn l1_sequential_group_assembly_override() -> Option<bool> {
     static OVERRIDE: OnceLock<Option<bool>> = OnceLock::new();
     *OVERRIDE.get_or_init(|| {
-        std::env::var("GLRMASK_L1_SEQUENTIAL_GROUP_ASSEMBLY")
+        glrmask_invariant::env::var("GLRMASK_L1_SEQUENTIAL_GROUP_ASSEMBLY")
             .ok()
             .map(|value| {
                 let trimmed = value.trim();
@@ -975,7 +975,7 @@ fn l1_prefers_flat_utf8_lead_bucket(
 fn compact_l1_terminal_dwa_enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
     *ENABLED.get_or_init(|| {
-        std::env::var("GLRMASK_COMPACT_L1_TERMINAL_DWA")
+        glrmask_invariant::env::var("GLRMASK_COMPACT_L1_TERMINAL_DWA")
             .map(|value| {
                 let trimmed = value.trim();
                 !trimmed.is_empty() && trimmed != "0" && !trimmed.eq_ignore_ascii_case("false")
@@ -1234,7 +1234,7 @@ fn build_l1_id_map_and_terminal_dwa_production_impl(
     let terminal_build_ms = dwa_started_at.elapsed().as_secs_f64() * 1000.0;
 
     let profiling = compile_profile_enabled();
-    let top_profiling = std::env::var_os("GLRMASK_PROFILE_COMPILE_TOP").is_some();
+    let top_profiling = glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE_TOP").is_some();
     let tsids_before_compact = id_map.num_tsids();
     let tokens_before_compact = id_map.num_internal_tokens();
 
@@ -1263,7 +1263,7 @@ fn build_l1_id_map_and_terminal_dwa_production_impl(
     let tokens_after_compact = mapped_dwa.id_map().num_internal_tokens();
     let (dwa, id_map) = mapped_dwa.into_parts();
     if initial_state_map_is_sparse(initial_state_map)
-        && std::env::var_os("GLRMASK_DEBUG_SCOPED_BOUNDARY").is_some()
+        && glrmask_invariant::env::var_os("GLRMASK_DEBUG_SCOPED_BOUNDARY").is_some()
     {
         eprintln!(
             "SCOPED_L1_OUT partition={} o2i={:?} classes={:?} reps={:?}",
@@ -1441,7 +1441,7 @@ pub(super) fn try_build_l1_id_map_and_terminal_dwa_production(
 }
 
 fn l1_generic_nfa_exact_profiles_enabled() -> bool {
-    std::env::var("GLRMASK_L1_GENERIC_NFA_EXACT_PROFILES")
+    glrmask_invariant::env::var("GLRMASK_L1_GENERIC_NFA_EXACT_PROFILES")
         .map(|value| {
             let trimmed = value.trim();
             trimmed.is_empty() || (trimmed != "0" && !trimmed.eq_ignore_ascii_case("false"))
@@ -1471,7 +1471,7 @@ fn l1_generic_nfa_token_bounded_large_work_budget_with_override(
 fn l1_generic_nfa_token_bounded_large_work_budget(
 ) -> super::l2p::equivalence_analysis::state_equivalence::nfa::TokenBoundedAnalysisWorkBudget {
     l1_generic_nfa_token_bounded_large_work_budget_with_override(
-        std::env::var("GLRMASK_L1_TOKEN_BOUNDED_MAX_TRIE_VISITS")
+        glrmask_invariant::env::var("GLRMASK_L1_TOKEN_BOUNDED_MAX_TRIE_VISITS")
             .ok()
             .and_then(|value| value.trim().parse::<usize>().ok()),
     )
@@ -1825,7 +1825,7 @@ fn build_l1_generic_nfa_exact_id_map_impl(
     let state_equiv_started_at = Instant::now();
     let view_started_at = Instant::now();
     let analysis_budget = if decline_on_budget_abort {
-        let max_trie_visits = std::env::var("GLRMASK_L1_QUOTIENT_TRY_MAX_TRIE_VISITS")
+        let max_trie_visits = glrmask_invariant::env::var("GLRMASK_L1_QUOTIENT_TRY_MAX_TRIE_VISITS")
             .ok()
             .and_then(|value| value.trim().parse::<usize>().ok())
             .unwrap_or(500_000);
@@ -3285,7 +3285,7 @@ fn find_l1_exact_state_equivalence_by_components_with_first_target_cache(
             );
         let parallel_bucket = token_ids.len() >= 10_000
             || estimated_work >= LARGE_BUCKET_WORK_PRODUCT;
-        let requested = std::env::var("GLRMASK_L1_PROFILE_BUILDER")
+        let requested = glrmask_invariant::env::var("GLRMASK_L1_PROFILE_BUILDER")
             .unwrap_or_else(|_| "auto".to_owned());
         let flat_supported = transitions_by_byte.is_none() && horizon_maps.is_none();
         // Large vocabulary partitions already expose ample parallelism across
@@ -3684,7 +3684,7 @@ fn find_l1_exact_state_equivalence_by_components_with_first_target_cache(
     let mut next_profile_id = 1u32;
     let mut profile_id_by_bucket_and_ptr = FxHashMap::<(u8, usize), u32>::default();
     let assert_profile_pointer_partition =
-        std::env::var_os("GLRMASK_ASSERT_L1_PROFILE_POINTER_PARTITION").is_some();
+        glrmask_invariant::env::var_os("GLRMASK_ASSERT_L1_PROFILE_POINTER_PARTITION").is_some();
     let mut profile_content_to_bucket_and_ptr = assert_profile_pointer_partition
         .then(FxHashMap::<Arc<[(u32, u32, u32)]>, (u8, usize)>::default);
     let mut target_to_profile_id = Vec::<((u8, u32), u32)>::with_capacity(target_profiles.len());
@@ -3978,7 +3978,7 @@ fn find_l1_exact_state_equivalence_by_components_with_first_target_cache(
     // lengthens the build tail. Ordinary exact-profile rows do not have that
     // prior quotient cost and retain the profitable parallel fill.
     let parallel_key_fill = horizon_maps.is_none()
-        && std::env::var_os("GLRMASK_DISABLE_PARALLEL_L1_STATE_KEYS").is_none()
+        && glrmask_invariant::env::var_os("GLRMASK_DISABLE_PARALLEL_L1_STATE_KEYS").is_none()
         && rayon::current_num_threads() > 1
         && row_width > 0
         && num_states_in.saturating_mul(row_width) >= 1_000_000;

@@ -80,7 +80,7 @@ impl<'tok> NfaTrieScanCache<'tok> {
             match_end_states: (0..terminal_count).map(|_| SmallVec::new()).collect(),
             touched_terminals: Vec::new(),
             match_stamp: 0,
-            strict_reference: std::env::var_os(
+            strict_reference: glrmask_invariant::env::var_os(
                 "GLRMASK_L2P_NWA_NFA_SCAN_STRICT_REFERENCE",
             )
             .is_some(),
@@ -447,7 +447,7 @@ impl<'tok, 'pm, 'nwa> TerminalNwaBuilder<'tok, 'pm, 'nwa> {
             leaf_token_ids_buffer: Vec::new(),
             future_leaf_buffer: FxHashMap::default(),
             deferred_uncolored_future_leaf_buffer: Vec::new(),
-            defer_uncolored_future_leaves: std::env::var_os(
+            defer_uncolored_future_leaves: glrmask_invariant::env::var_os(
                 "GLRMASK_DISABLE_L2P_DEFER_UNCOLORED_FUTURE_LEAVES",
             )
             .is_none(),
@@ -461,14 +461,14 @@ impl<'tok, 'pm, 'nwa> TerminalNwaBuilder<'tok, 'pm, 'nwa> {
             nfa_scan_cache,
             shared_flat_transitions: shared_flat_transitions
                 .filter(|transitions| transitions.len() == num_tokenizer_states * 256),
-            self_loop_subtree_skip_enabled: std::env::var_os(
+            self_loop_subtree_skip_enabled: glrmask_invariant::env::var_os(
                 "GLRMASK_ENABLE_L2P_SELF_LOOP_SUBTREE_SKIP",
             )
             .is_some(),
-            profile_timing: std::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some(),
+            profile_timing: glrmask_invariant::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some(),
             has_epsilon_transitions,
             scalar_deterministic_dispatch,
-            dfa_scan_strict_reference: std::env::var_os(
+            dfa_scan_strict_reference: glrmask_invariant::env::var_os(
                 "GLRMASK_L2P_NWA_DFA_SCAN_STRICT_REFERENCE",
             )
             .is_some(),
@@ -1752,11 +1752,11 @@ pub fn build_nwa_via_trie_walk<'a>(
         }
     }
     let parallel_root_trie_forced =
-        std::env::var_os("GLRMASK_L2P_PARALLEL_ROOT_TRIE").is_some();
+        glrmask_invariant::env::var_os("GLRMASK_L2P_PARALLEL_ROOT_TRIE").is_some();
     let parallel_root_trie_disabled =
-        std::env::var_os("GLRMASK_DISABLE_L2P_PARALLEL_ROOT_TRIE").is_some();
+        glrmask_invariant::env::var_os("GLRMASK_DISABLE_L2P_PARALLEL_ROOT_TRIE").is_some();
     let parallel_root_trie = !parallel_root_trie_disabled
-        && std::env::var_os("GLRMASK_ENABLE_L2P_SELF_LOOP_SUBTREE_SKIP").is_none()
+        && glrmask_invariant::env::var_os("GLRMASK_ENABLE_L2P_SELF_LOOP_SUBTREE_SKIP").is_none()
         && vocab_tree_root.children().len() >= 2
         && rayon::current_num_threads() > 1
         && (parallel_root_trie_forced || vocab_tree_root.reachable_token_ids().len() >= 512);
@@ -1769,7 +1769,7 @@ pub fn build_nwa_via_trie_walk<'a>(
         children.sort_unstable_by_key(|(_, child)| {
             std::cmp::Reverse(child.reachable_token_ids().len())
         });
-        let task_count = std::env::var("GLRMASK_L2P_ROOT_TRIE_TASKS")
+        let task_count = glrmask_invariant::env::var("GLRMASK_L2P_ROOT_TRIE_TASKS")
             .ok()
             .and_then(|value| value.trim().parse::<usize>().ok())
             .filter(|&value| value > 0)
@@ -3116,7 +3116,7 @@ struct TransportNwaTiming {
 impl TransportNwaTiming {
     fn new() -> Self {
         Self {
-            enabled: std::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some(),
+            enabled: glrmask_invariant::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some(),
             ..Self::default()
         }
     }

@@ -626,7 +626,7 @@ fn elapsed_ms(started_at: Instant) -> f64 {
 }
 
 fn env_flag_enabled(name: &str) -> bool {
-    std::env::var(name)
+    glrmask_invariant::env::var(name)
         .map(|value| {
             let normalized = value.trim().to_ascii_lowercase();
             !matches!(normalized.as_str(), "" | "0" | "false" | "no" | "off")
@@ -1788,7 +1788,7 @@ pub fn try_characterize_selected_terminals_for_terminal_count(
             "selected template mask must cover the terminal domain".to_owned(),
         ));
     }
-    let profile = std::env::var_os("GLRMASK_PROFILE_COMPOSE").is_some();
+    let profile = glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPOSE").is_some();
     let total_started = profile.then(Instant::now);
     let index_started = profile.then(Instant::now);
     let index = build_characterization_index_for_terminal_count(table, num_terminals);
@@ -1957,7 +1957,7 @@ pub fn try_characterize_terminal_action_state_seeds_for_terminal_count(
         ));
     }
     let sparse_seeded =
-        std::env::var_os("GLRMASK_EXPERIMENT_SPARSE_SEEDED_CHARACTERIZATION_INDEX").is_some();
+        glrmask_invariant::env::var_os("GLRMASK_EXPERIMENT_SPARSE_SEEDED_CHARACTERIZATION_INDEX").is_some();
     let index = if sparse_seeded {
         build_seeded_characterization_index_for_terminal_count(
             table,
@@ -2002,7 +2002,7 @@ pub fn try_characterize_terminal_action_state_seeds_for_terminal_count(
     .into_iter()
     .collect::<BTreeMap<_, _>>();
     if sparse_seeded
-        && std::env::var_os("GLRMASK_VALIDATE_SPARSE_SEEDED_CHARACTERIZATION_INDEX").is_some()
+        && glrmask_invariant::env::var_os("GLRMASK_VALIDATE_SPARSE_SEEDED_CHARACTERIZATION_INDEX").is_some()
     {
         let mut reference_index =
             build_characterization_index_for_terminal_count(table, num_terminals);

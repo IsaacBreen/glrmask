@@ -10,7 +10,6 @@
 //! terminal labels. It measures scanner-topology sharing only.
 
 use glrmask_vocab::__private::VocabExt as _;
-use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -279,31 +278,30 @@ fn canonical_class_ids<T: Ord + Clone>(values: &[T]) -> Vec<u32> {
         .collect()
 }
 
-type SingletonDfaCell = Arc<OnceLock<Arc<DFA>>>;
-
-fn singleton_dfa_cache() -> &'static Mutex<HashMap<Expr, SingletonDfaCell>> {
-    static CACHE: OnceLock<Mutex<HashMap<Expr, SingletonDfaCell>>> = OnceLock::new();
+/// Shared DFAs, held weakly: an entry lives only while some compiled grammar uses it.
+fn singleton_dfa_cache() -> &'static Mutex<HashMap<Expr, std::sync::Weak<DFA>>> {
+    static CACHE: OnceLock<Mutex<HashMap<Expr, std::sync::Weak<DFA>>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 fn cached_singleton_dfa(expr: &Expr) -> (Arc<DFA>, bool, Duration) {
-    let cell = {
-        let mut cache = singleton_dfa_cache()
-            .lock()
-            .expect("definition singleton-DFA cache poisoned");
-        Arc::clone(
-            cache
-                .entry(expr.clone())
-                .or_insert_with(|| Arc::new(OnceLock::new())),
-        )
-    };
-    let compiled_here = Cell::new(false);
     let started_at = Instant::now();
-    let dfa = Arc::clone(cell.get_or_init(|| {
-        compiled_here.set(true);
-        Arc::new(compile_terminal_expr_dfa(expr))
-    }));
-    (dfa, compiled_here.get(), started_at.elapsed())
+    let cache = singleton_dfa_cache();
+    let lock = || cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(dfa) = lock().get(expr).and_then(std::sync::Weak::upgrade) {
+        return (dfa, false, started_at.elapsed());
+    }
+    // Compile outside the lock; a concurrent duplicate compile gives an equal DFA.
+    let compiled = Arc::new(compile_terminal_expr_dfa(expr));
+    let mut cache = lock();
+    if let Some(dfa) = cache.get(expr).and_then(std::sync::Weak::upgrade) {
+        return (dfa, false, started_at.elapsed());
+    }
+    if cache.len() >= 64 && cache.len().is_power_of_two() {
+        cache.retain(|_, dfa| dfa.strong_count() > 0);
+    }
+    cache.insert(expr.clone(), Arc::downgrade(&compiled));
+    (compiled, true, started_at.elapsed())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -667,7 +665,7 @@ fn renumber_start_class_first(classes: &[u32], start_state: usize) -> (Vec<u32>,
 }
 
 fn definition_physical_report_enabled(partition_label: &str, scope: &str) -> bool {
-    let enabled = std::env::var("GLRMASK_DEFINITION_PHYSICAL_REPORT")
+    let enabled = glrmask_invariant::env::var("GLRMASK_DEFINITION_PHYSICAL_REPORT")
         .ok()
         .is_some_and(|value| {
             let value = value.trim();
@@ -676,7 +674,7 @@ fn definition_physical_report_enabled(partition_label: &str, scope: &str) -> boo
     if !enabled {
         return false;
     }
-    std::env::var("GLRMASK_DEFINITION_PHYSICAL_REPORT_FILTER")
+    glrmask_invariant::env::var("GLRMASK_DEFINITION_PHYSICAL_REPORT_FILTER")
         .map(|filter| {
             let branch = format!("{partition_label}.{scope}");
             filter
@@ -1410,7 +1408,7 @@ impl PartitionAnalysis {
 }
 
 fn report_enabled(partition_label: &str) -> bool {
-    let enabled = std::env::var("GLRMASK_DEFINITION_SKELETON_REPORT")
+    let enabled = glrmask_invariant::env::var("GLRMASK_DEFINITION_SKELETON_REPORT")
         .map(|value| {
             let value = value.trim();
             !value.is_empty() && value != "0" && !value.eq_ignore_ascii_case("false")
@@ -1420,7 +1418,7 @@ fn report_enabled(partition_label: &str) -> bool {
         return false;
     }
 
-    std::env::var("GLRMASK_DEFINITION_SKELETON_REPORT_FILTER")
+    glrmask_invariant::env::var("GLRMASK_DEFINITION_SKELETON_REPORT_FILTER")
         .map(|filter| {
             filter
                 .split(',')

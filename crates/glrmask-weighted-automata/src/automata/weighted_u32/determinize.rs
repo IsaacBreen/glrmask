@@ -586,7 +586,7 @@ fn intern_determinized_singleton(
 }
 
 fn determinize_profile_enabled() -> bool {
-    std::env::var("GLRMASK_PROFILE_DETERMINIZE")
+    glrmask_invariant::env::var("GLRMASK_PROFILE_DETERMINIZE")
         .map(|value| value == "1")
         .unwrap_or(false)
 }
@@ -596,13 +596,13 @@ fn determinize_profile_enabled() -> bool {
 /// structural DEFAULT_LABEL fallback can distinguish the resulting rows.
 #[doc(hidden)]
 pub fn normalize_direct_singletons_enabled(nwa_states: usize) -> bool {
-    if std::env::var_os("GLRMASK_DISABLE_DETERMINIZE_NORMALIZE_SINGLETONS").is_some() {
+    if glrmask_invariant::env::var_os("GLRMASK_DISABLE_DETERMINIZE_NORMALIZE_SINGLETONS").is_some() {
         return false;
     }
-    if std::env::var_os("GLRMASK_DETERMINIZE_NORMALIZE_SINGLETONS").is_some() {
+    if glrmask_invariant::env::var_os("GLRMASK_DETERMINIZE_NORMALIZE_SINGLETONS").is_some() {
         return true;
     }
-    let min_states = std::env::var("GLRMASK_DETERMINIZE_NORMALIZE_SINGLETON_MIN_STATES")
+    let min_states = glrmask_invariant::env::var("GLRMASK_DETERMINIZE_NORMALIZE_SINGLETON_MIN_STATES")
         .ok()
         .and_then(|value| value.trim().parse::<usize>().ok())
         .unwrap_or(16_384);
@@ -621,7 +621,7 @@ pub fn determinize(nwa: &NWA) -> Result<DWA, GlrMaskError> {
     )?;
 
     if normalize_direct_singletons
-        && std::env::var_os("GLRMASK_VALIDATE_DETERMINIZE_NORMALIZE_SINGLETONS").is_some()
+        && glrmask_invariant::env::var_os("GLRMASK_VALIDATE_DETERMINIZE_NORMALIZE_SINGLETONS").is_some()
     {
         let reference = determinize_impl_with_options(nwa, true, true, false, false)?;
         if let Some(word) = find_difference(&dwa, &reference)? {
@@ -634,7 +634,7 @@ pub fn determinize(nwa: &NWA) -> Result<DWA, GlrMaskError> {
         }
     }
 
-    if std::env::var_os("GLRMASK_ASSERT_GROUPED_DETERMINIZE_EQUIVALENCE").is_some() {
+    if glrmask_invariant::env::var_os("GLRMASK_ASSERT_GROUPED_DETERMINIZE_EQUIVALENCE").is_some() {
         let reference = determinize_impl_with_options(
             nwa,
             true,
@@ -799,13 +799,13 @@ fn determinize_impl_with_options(
     // automatic while retaining the historical force-on knob and an explicit
     // production kill switch.
     let parallel_direct_waves_forced =
-        std::env::var_os("GLRMASK_DETERMINIZE_PARALLEL_DIRECT_WAVES").is_some();
+        glrmask_invariant::env::var_os("GLRMASK_DETERMINIZE_PARALLEL_DIRECT_WAVES").is_some();
     let parallel_direct_waves_disabled =
-        std::env::var_os("GLRMASK_DISABLE_DETERMINIZE_PARALLEL_DIRECT_WAVES").is_some();
+        glrmask_invariant::env::var_os("GLRMASK_DISABLE_DETERMINIZE_PARALLEL_DIRECT_WAVES").is_some();
     let parallel_direct_waves = !parallel_direct_waves_disabled
         && rayon::current_num_threads() > 1
         && (parallel_direct_waves_forced || nwa.states().len() >= 128);
-    let wave_max = std::env::var("GLRMASK_DETERMINIZE_WAVE_MAX")
+    let wave_max = glrmask_invariant::env::var("GLRMASK_DETERMINIZE_WAVE_MAX")
         .ok()
         .and_then(|value| value.trim().parse::<usize>().ok())
         .filter(|&value| value > 0)
@@ -952,7 +952,7 @@ fn determinize_impl_with_options(
 
         let parallel_direct_labels =
             (parallel_direct_waves
-                || std::env::var_os("GLRMASK_DETERMINIZE_PARALLEL_DIRECT_LABELS").is_some())
+                || glrmask_invariant::env::var_os("GLRMASK_DETERMINIZE_PARALLEL_DIRECT_LABELS").is_some())
                 && raw_target_batches.len() >= 2
                 && rayon::current_num_threads() > 1;
         let prepared_labels = if parallel_direct_labels {

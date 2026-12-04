@@ -80,11 +80,11 @@ fn resolve_pipeline_config(
     scoped_env: &str,
     default_passes: &[StateEquivalencePassKind],
 ) -> StateEquivalencePipelineConfig {
-    let passes = std::env::var(scoped_env)
+    let passes = glrmask_invariant::env::var(scoped_env)
         .ok()
         .map(|value| parse_passes(&value))
         .or_else(|| {
-            std::env::var("GLRMASK_STATE_EQUIV_PASSES")
+            glrmask_invariant::env::var("GLRMASK_STATE_EQUIV_PASSES")
                 .ok()
                 .map(|value| parse_passes(&value))
         })

@@ -1002,7 +1002,7 @@ impl DFA {
 
     pub(super) fn minimize_with_state_mapping_preserve_unreachable(mut self) -> (DFA, Vec<u32>) {
         let orig_n = self.states().len();
-        let profile = std::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some();
+        let profile = glrmask_invariant::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some();
         let total_started = glrmask_invariant::Instant::now();
         if self.has_epsilon_transitions() {
             return (self, (0..orig_n as u32).collect());
@@ -1025,7 +1025,7 @@ impl DFA {
         // edges and running repeated Hopcroft splitters in that case. General
         // cyclic or multi-terminal automata retain the established path.
         let acyclic_started = glrmask_invariant::Instant::now();
-        if std::env::var_os("GLRMASK_DISABLE_FINITE_MASK_ACYCLIC_MINIMIZE").is_none()
+        if glrmask_invariant::env::var_os("GLRMASK_DISABLE_FINITE_MASK_ACYCLIC_MINIMIZE").is_none()
             && let Some(partition) = acyclic_single_group_flat_partition_impl::<{ u64::MAX }>(&self)
         {
             let partition_ms = acyclic_started.elapsed().as_secs_f64() * 1000.0;

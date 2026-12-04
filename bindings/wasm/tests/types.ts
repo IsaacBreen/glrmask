@@ -11,7 +11,7 @@ async function example() {
   using state = constraint.start();
   const mask: Uint32Array = state.mask();
   state.fillMask(mask);
-  state.free();
+  state.dispose();
   try { state.commitToken(0); } catch (error) {
     if (error instanceof GLRMaskError) {
       const kind: ErrorKind = error.kind;

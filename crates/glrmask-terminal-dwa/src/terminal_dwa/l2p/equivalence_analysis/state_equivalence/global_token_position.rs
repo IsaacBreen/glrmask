@@ -51,7 +51,7 @@ const DEFAULT_TAIL_START_POSITION: usize = 3;
 const MIN_TAIL_START_POSITION: usize = 3;
 
 fn configured_tail_start_position() -> usize {
-    match std::env::var("GLRMASK_GLOBAL_TOKEN_POSITION_TAIL_START") {
+    match glrmask_invariant::env::var("GLRMASK_GLOBAL_TOKEN_POSITION_TAIL_START") {
         Ok(value) => value
             .parse::<usize>()
             .ok()
@@ -968,7 +968,7 @@ fn pack_partial_partitions_impl(
     tail_active: &[bool],
     enable_packed_signatures: bool,
 ) -> ManyToOneIdMap {
-    let profile = std::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some();
+    let profile = glrmask_invariant::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some();
     let total_started_at = profile.then(Instant::now);
     let first = partitions
         .first()
@@ -1369,7 +1369,7 @@ fn compute_global_token_position_map_with_tail_start_and_flat_trans(
     });
     let mut active_states = vec![true; state_count];
     let mut partitions = Vec::with_capacity(byte_sets.position_bytes.len());
-    let profile_phases = std::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some();
+    let profile_phases = glrmask_invariant::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some();
     let nfa_view_started_at = profile_phases.then(Instant::now);
     let mut nfa_view = tokenizer
         .has_epsilon_transitions()
@@ -1542,7 +1542,7 @@ pub fn compute_global_token_position_state_views(
     let partition = GlobalTokenPositionStatePartition { map: map.clone() };
     let quotient = GlobalScannerStateQuotient::from_total_raw_state_map(map, state_count);
     profile.total_ms = started_at.elapsed().as_secs_f64() * 1000.0;
-    if std::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some() {
+    if glrmask_invariant::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some() {
         eprintln!(
             "[glrmask/profile][global_token_position_quotient] raw_states={} tail_start={} position_bytes={:?} position_active_states={:?} position_classes={:?} tail_bytes={} tail_active_states={} classes={} build_ms={:.3} total_ms={:.3}",
             state_count,
@@ -1575,7 +1575,7 @@ pub fn compute_global_token_position_state_quotient(
     .expect("global token-position quotient requires nonempty vocabulary tokens");
     let quotient = GlobalScannerStateQuotient::from_total_raw_state_map(map, state_count);
     profile.total_ms = started_at.elapsed().as_secs_f64() * 1000.0;
-    if std::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some() {
+    if glrmask_invariant::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some() {
         eprintln!(
             "[glrmask/profile][global_token_position_quotient] raw_states={} tail_start={} position_bytes={:?} position_active_states={:?} position_classes={:?} tail_bytes={} tail_active_states={} classes={} build_ms={:.3} total_ms={:.3}",
             state_count,

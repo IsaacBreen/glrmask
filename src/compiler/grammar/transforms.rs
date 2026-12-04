@@ -1198,6 +1198,7 @@ fn discard_reflexive_unit_rules(rules: &mut Vec<Rule>) {
 /// Run only the grammar transforms without building the tokenizer.
 /// The caller is responsible for calling `build_tokenizer` on the result.
 pub(crate) fn prepare_grammar_transforms_only(mut grammar: GrammarDef) -> GrammarDef {
+    prune_unproductive_rules(&mut grammar);
     if epsfree_prepass_enabled() {
         grammar = apply_epsfree_prepass(grammar);
     }
@@ -1228,6 +1229,7 @@ pub(crate) fn prepare_grammar_transforms_only(mut grammar: GrammarDef) -> Gramma
 pub(crate) fn prepare_dynamic_grammar_transforms_only(grammar: GrammarDef) -> GrammarDef {
     let profiling = compile_profile_enabled();
     let mut normalized = grammar;
+    prune_unproductive_rules(&mut normalized);
     let rules_before = normalized.rules.len();
     let prune_started_at = profiling.then(Instant::now);
     normalized.rules = prune_unreachable_rules(&normalized.rules, normalized.start);
@@ -1274,6 +1276,7 @@ pub(crate) fn prepare_dynamic_glr_transforms_only_lr(grammar: GrammarDef) -> Gra
 }
 
 fn prepare_dynamic_glr_transforms_impl(mut grammar: GrammarDef, use_lr_normalizer: bool) -> GrammarDef {
+    prune_unproductive_rules(&mut grammar);
     discard_reflexive_unit_rules(&mut grammar.rules);
     let profiling = compile_profile_enabled();
     let nullable_terminals = nullable_terminals_for_grammar(&grammar);
@@ -1328,6 +1331,7 @@ fn prepare_dynamic_glr_transforms_impl(mut grammar: GrammarDef, use_lr_normalize
 /// stable terminal domain before parser-only normalization. This lets tokenizer
 /// construction overlap the parser normalization/analysis/table lane.
 pub(crate) fn prepare_dynamic_shared_terminal_domain(mut grammar: GrammarDef) -> GrammarDef {
+    prune_unproductive_rules(&mut grammar);
     discard_reflexive_unit_rules(&mut grammar.rules);
     let nullable_terminals = nullable_terminals_for_grammar(&grammar);
     expand_nullable_terminals(&mut grammar.rules, grammar.start, &nullable_terminals);
@@ -1436,6 +1440,64 @@ pub(crate) fn prepare_terminal_ended_grammar(
     grammar.rules = prune_unreachable_rules(&grammar.rules, grammar.start);
     compact_unused_terminals(&mut grammar);
     grammar
+}
+
+/// Removes rules that can never finish (no finite derivation), so no strategy
+/// allows output that can't be completed. A grammar whose start can't finish is
+/// left as is; compile reports it before this point.
+pub(crate) fn prune_unproductive_rules(grammar: &mut GrammarDef) {
+    let rules = &grammar.rules;
+    let max_nonterminal = rules
+        .iter()
+        .flat_map(|rule| {
+            std::iter::once(rule.lhs).chain(rule.rhs.iter().filter_map(|symbol| match symbol {
+                Symbol::Nonterminal(nonterminal) => Some(*nonterminal),
+                Symbol::Terminal(_) => None,
+            }))
+        })
+        .max()
+        .unwrap_or(grammar.start)
+        .max(grammar.start) as usize;
+    // pending[i]: nonterminal occurrences in rule i not yet known to finish.
+    let mut pending = Vec::with_capacity(rules.len());
+    let mut uses = vec![Vec::<usize>::new(); max_nonterminal + 1];
+    for (index, rule) in rules.iter().enumerate() {
+        let mut count = 0usize;
+        for symbol in &rule.rhs {
+            if let Symbol::Nonterminal(nonterminal) = symbol {
+                uses[*nonterminal as usize].push(index);
+                count += 1;
+            }
+        }
+        pending.push(count);
+    }
+    let mut productive = vec![false; max_nonterminal + 1];
+    let mut worklist = Vec::new();
+    for (index, rule) in rules.iter().enumerate() {
+        if pending[index] == 0 && !productive[rule.lhs as usize] {
+            productive[rule.lhs as usize] = true;
+            worklist.push(rule.lhs as usize);
+        }
+    }
+    while let Some(nonterminal) = worklist.pop() {
+        for &index in &uses[nonterminal] {
+            pending[index] -= 1;
+            let lhs = rules[index].lhs as usize;
+            if pending[index] == 0 && !productive[lhs] {
+                productive[lhs] = true;
+                worklist.push(lhs);
+            }
+        }
+    }
+    if !productive[grammar.start as usize] || pending.iter().all(|&count| count == 0) {
+        return;
+    }
+    grammar.rules.retain(|rule| {
+        rule.rhs.iter().all(|symbol| match symbol {
+            Symbol::Nonterminal(nonterminal) => productive[*nonterminal as usize],
+            Symbol::Terminal(_) => true,
+        })
+    });
 }
 
 fn prune_unreachable_rules(rules: &[Rule], start: NonterminalID) -> Vec<Rule> {

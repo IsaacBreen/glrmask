@@ -825,7 +825,7 @@ const ADVANCE_ASSERT_DISTRIBUTIVITY: u8 = 1 << 0;
 const ADVANCE_ASSERT_FAST_PATH_EQUIVALENCE: u8 = 1 << 1;
 
 fn env_flag_enabled(name: &str) -> bool {
-    std::env::var(name)
+    glrmask_invariant::env::var(name)
         .map(|value| {
             let normalized = value.trim().to_ascii_lowercase();
             matches!(normalized.as_str(), "1" | "true" | "yes" | "on")
@@ -874,27 +874,27 @@ fn nondet_wave_specializations_enabled() -> bool {
 
 fn provider_reduction_prefix_enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| provider_reduction_policy_value(std::env::var("GLRMASK_PROVIDER_REDUCTION_PREFIX").ok().as_deref()))
+    *ENABLED.get_or_init(|| provider_reduction_policy_value(glrmask_invariant::env::var("GLRMASK_PROVIDER_REDUCTION_PREFIX").ok().as_deref()))
 }
 
 fn provider_resume_reductions_enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| provider_reduction_policy_value(std::env::var("GLRMASK_PROVIDER_RESUME_REDUCTIONS").ok().as_deref()))
+    *ENABLED.get_or_init(|| provider_reduction_policy_value(glrmask_invariant::env::var("GLRMASK_PROVIDER_RESUME_REDUCTIONS").ok().as_deref()))
 }
 
 fn provider_light_start_enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| provider_light_start_policy(std::env::var("GLRMASK_PROVIDER_LIGHT_START").ok().as_deref()))
+    *ENABLED.get_or_init(|| provider_light_start_policy(glrmask_invariant::env::var("GLRMASK_PROVIDER_LIGHT_START").ok().as_deref()))
 }
 
 fn debug_lookahead_factor_enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| std::env::var_os("GLRMASK_DEBUG_LOOKAHEAD_FACTOR").is_some())
+    *ENABLED.get_or_init(|| glrmask_invariant::env::var_os("GLRMASK_DEBUG_LOOKAHEAD_FACTOR").is_some())
 }
 
 fn validate_fast_lookahead_factor_enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| std::env::var_os("GLRMASK_VALIDATE_FAST_LOOKAHEAD_FACTOR").is_some())
+    *ENABLED.get_or_init(|| glrmask_invariant::env::var_os("GLRMASK_VALIDATE_FAST_LOOKAHEAD_FACTOR").is_some())
 }
 
 /// Reads every runtime parser flag now, so the first commit or mask pays no environment lookup.

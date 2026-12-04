@@ -766,7 +766,7 @@ fn intersect_disallowed(current: &mut BitSet, incoming: &BitSet) {
 }
 
 fn env_flag_enabled(name: &str) -> bool {
-    std::env::var(name)
+    glrmask_invariant::env::var(name)
         .map(|value| {
             let trimmed = value.trim();
             !trimmed.is_empty() && trimmed != "0" && !trimmed.eq_ignore_ascii_case("false")
@@ -775,14 +775,14 @@ fn env_flag_enabled(name: &str) -> bool {
 }
 
 fn env_flag_override(name: &str) -> Option<bool> {
-    std::env::var(name).ok().map(|value| {
+    glrmask_invariant::env::var(name).ok().map(|value| {
         let normalized = value.trim().to_ascii_lowercase();
         !matches!(normalized.as_str(), "" | "0" | "false" | "no" | "off")
     })
 }
 
 fn vocab_batch_size_override() -> Option<usize> {
-    std::env::var("GLRMASK_VOCAB_EQUIV_BATCH_SIZE")
+    glrmask_invariant::env::var("GLRMASK_VOCAB_EQUIV_BATCH_SIZE")
         .ok()
         .and_then(|value| value.trim().parse::<usize>().ok())
         .filter(|&value| value > 0)
@@ -797,7 +797,7 @@ fn vocab_parallel_state_batch_size(num_states: usize, num_tokens: usize) -> Opti
     // 48-core build (notably the large p2 vocabulary). The explicit override is
     // retained for experiments and callers that know they have an isolated
     // vocabulary-proof workload.
-    std::env::var("GLRMASK_VOCAB_EQUIV_PARALLEL_STATE_BATCH_SIZE")
+    glrmask_invariant::env::var("GLRMASK_VOCAB_EQUIV_PARALLEL_STATE_BATCH_SIZE")
         .ok()
         .and_then(|value| value.trim().parse::<usize>().ok())
         .filter(|&batch_size| batch_size > 0)
@@ -812,7 +812,7 @@ fn vocab_sequential_trie_work_max_for_threads(threads: usize) -> usize {
 }
 
 fn vocab_sequential_trie_work_max() -> usize {
-    if let Some(value) = std::env::var("GLRMASK_VOCAB_SEQUENTIAL_TRIE_WORK_MAX")
+    if let Some(value) = glrmask_invariant::env::var("GLRMASK_VOCAB_SEQUENTIAL_TRIE_WORK_MAX")
         .ok()
         .and_then(|value| value.trim().parse::<usize>().ok())
     {
@@ -837,14 +837,14 @@ fn first_transition_literal_row_quotient_max_work() -> usize {
     // The quotient scans every DFA state across every active suffix-byte class.
     // Keep that dense preprocessing bounded so it cannot dominate a factor pass
     // that already removed most token×state coordinates.
-    std::env::var("GLRMASK_VOCAB_LITERAL_ROW_QUOTIENT_MAX_WORK")
+    glrmask_invariant::env::var("GLRMASK_VOCAB_LITERAL_ROW_QUOTIENT_MAX_WORK")
         .ok()
         .and_then(|value| value.trim().parse::<usize>().ok())
         .unwrap_or(8_000_000)
 }
 
 fn literal_row_quotient_coarsening_rounds() -> usize {
-    std::env::var("GLRMASK_VOCAB_LITERAL_ROW_COARSENING_ROUNDS")
+    glrmask_invariant::env::var("GLRMASK_VOCAB_LITERAL_ROW_COARSENING_ROUNDS")
         .ok()
         .and_then(|value| value.trim().parse::<usize>().ok())
         .unwrap_or(1)
@@ -852,7 +852,7 @@ fn literal_row_quotient_coarsening_rounds() -> usize {
 }
 
 fn first_transition_factor_min_bucket_tokens() -> usize {
-    std::env::var("GLRMASK_VOCAB_FIRST_TRANSITION_FACTOR_MIN_BUCKET_TOKENS")
+    glrmask_invariant::env::var("GLRMASK_VOCAB_FIRST_TRANSITION_FACTOR_MIN_BUCKET_TOKENS")
         .ok()
         .and_then(|value| value.trim().parse::<usize>().ok())
         .filter(|&value| value >= 2)
@@ -860,7 +860,7 @@ fn first_transition_factor_min_bucket_tokens() -> usize {
 }
 
 fn first_transition_factor_max_work_ratio_override() -> Option<f64> {
-    std::env::var("GLRMASK_VOCAB_FIRST_TRANSITION_FACTOR_MAX_WORK_RATIO")
+    glrmask_invariant::env::var("GLRMASK_VOCAB_FIRST_TRANSITION_FACTOR_MAX_WORK_RATIO")
         .ok()
         .and_then(|value| value.trim().parse::<f64>().ok())
         .filter(|value| value.is_finite() && *value > 0.0)
@@ -906,14 +906,14 @@ fn first_transition_factor_parallel_buckets_override() -> Option<bool> {
 }
 
 fn first_transition_factor_token_chunk_size() -> usize {
-    std::env::var("GLRMASK_VOCAB_FIRST_TRANSITION_FACTOR_TOKEN_CHUNK_SIZE")
+    glrmask_invariant::env::var("GLRMASK_VOCAB_FIRST_TRANSITION_FACTOR_TOKEN_CHUNK_SIZE")
         .ok()
         .and_then(|value| value.trim().parse::<usize>().ok())
         .unwrap_or(1_024)
 }
 
 fn first_transition_factor_token_chunk_min_work() -> usize {
-    std::env::var("GLRMASK_VOCAB_FIRST_TRANSITION_FACTOR_TOKEN_CHUNK_MIN_WORK")
+    glrmask_invariant::env::var("GLRMASK_VOCAB_FIRST_TRANSITION_FACTOR_TOKEN_CHUNK_MIN_WORK")
         .ok()
         .and_then(|value| value.trim().parse::<usize>().ok())
         .unwrap_or(8_000_000)
@@ -958,7 +958,7 @@ fn default_vocab_batch_size(
 }
 
 fn vocab_verify_token_pair_override() -> Option<(usize, usize)> {
-    let value = std::env::var("GLRMASK_VOCAB_VERIFY_TOKEN_PAIR").ok()?;
+    let value = glrmask_invariant::env::var("GLRMASK_VOCAB_VERIFY_TOKEN_PAIR").ok()?;
     let mut parts = value.split(',').map(str::trim);
     let left = parts.next()?.parse::<usize>().ok()?;
     let right = parts.next()?.parse::<usize>().ok()?;

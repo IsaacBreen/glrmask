@@ -1,5 +1,5 @@
 fn env_flag(name: &str) -> Option<bool> {
-    std::env::var(name).ok().map(|value| {
+    glrmask_invariant::env::var(name).ok().map(|value| {
         let normalized = value.trim().to_ascii_lowercase();
         !matches!(normalized.as_str(), "" | "0" | "false" | "no" | "off")
     })
@@ -11,9 +11,9 @@ pub(crate) fn macro_parallelism_disabled() -> bool {
 
 pub(crate) fn macro_profile_enabled() -> bool {
     macro_parallelism_disabled()
-        && (std::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
-            || std::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some()
-            || std::env::var_os("GLRMASK_PROFILE_COMPOSE").is_some())
+        && (glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
+            || glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some()
+            || glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPOSE").is_some())
 }
 
 pub(crate) fn report_macro_item_timings(label: &str, timings_ms: &[f64]) {

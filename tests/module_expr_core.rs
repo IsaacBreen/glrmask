@@ -124,13 +124,12 @@ fn empty_operators_have_explicit_behavior() {
     let eps_constraint = host_eps.compile(&v).unwrap();
     assert!(eps_constraint.start().is_accepting());
 
-    // Empty choice matches nothing
+    // Empty choice matches nothing, which is a compilation error
     let mut host_choice = Module::new(&Grammar::from_glrm("extern grammar E start s nt s = E;").unwrap());
     host_choice.bind("E", Expr::choice(Vec::<Expr>::new())).unwrap();
-    let choice_constraint = host_choice.compile(&v).unwrap();
-    assert!(!choice_constraint.start().is_accepting());
-    assert!(choice_constraint.start().mask().iter().all(|&w| w == 0));
-    assert!(!choice_constraint.start().commit_token(0));
+    let error = host_choice.compile(&v).unwrap_err();
+    assert_eq!(error.kind(), glrmask::ErrorKind::Compilation);
+    assert!(error.to_string().contains("the grammar matches nothing"), "{error}");
 }
 
 #[test]

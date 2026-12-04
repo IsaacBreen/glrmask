@@ -25,18 +25,18 @@ namespace detail {
 inline glrmask_compile_options native_compile_options(const CompileOptions& options) noexcept;
 } // namespace detail
 
-/// Controls how the constraint is compiled.
+/// How masks are computed. Every strategy gives the same masks.
 class MaskStrategy {
     std::uint32_t value_;
     explicit constexpr MaskStrategy(std::uint32_t value) noexcept : value_(value) {}
     friend glrmask_compile_options detail::native_compile_options(const CompileOptions&) noexcept;
     friend struct std::hash<MaskStrategy>;
 public:
-    /// The default; currently `FastMasks`.
+    /// The default. Chooses static or dynamic masking for each grammar.
     static const MaskStrategy Auto;
-    /// Faster compilation, slower masks.
+    /// Dynamic masking: faster compiles. Never switches strategy; fails if it can't compile the grammar.
     static const MaskStrategy FastCompile;
-    /// Faster masks, slower compilation.
+    /// Static masking: faster masks. Never switches strategy; fails if it can't compile the grammar.
     static const MaskStrategy FastMasks;
     constexpr bool operator==(const MaskStrategy& other) const noexcept { return value_ == other.value_; }
     constexpr bool operator!=(const MaskStrategy& other) const noexcept { return !(*this == other); }
@@ -66,17 +66,17 @@ enum class ExternKind : std::uint32_t {
 
 /// The category of an error.
 enum class ErrorKind : std::int32_t {
-    /// The grammar source (GLRM or Lark) or JSON Schema can't be parsed.
+    /// The grammar source (GLRM or Lark) or JSON Schema is malformed.
     Syntax = GLRMASK_ERROR_SYNTAX,
     /// An invalid argument, binding or token ID.
     InvalidInput = GLRMASK_ERROR_INVALID_INPUT,
-    /// A valid grammar that GLRMask can't compile.
+    /// A valid grammar that GLRMask can't compile, including unsupported JSON Schema features and rules that can never finish.
     Compilation = GLRMASK_ERROR_COMPILATION,
     /// A resource limit, such as a size, memory or work budget, was exceeded.
     ResourceLimit = GLRMASK_ERROR_RESOURCE_LIMIT,
-    /// The chosen mask strategy can't handle this grammar; another strategy may work.
+    /// The chosen static or dynamic strategy can't handle this grammar; another strategy may work.
     StrategyUnsupported = GLRMASK_ERROR_STRATEGY_UNSUPPORTED,
-    /// Saved bytes are corrupt or from another GLRMask version.
+    /// Saved bytes are damaged or from another GLRMask version.
     Serialization = GLRMASK_ERROR_SERIALIZATION,
     /// A compiled artifact or module belongs to another vocabulary.
     VocabMismatch = GLRMASK_ERROR_VOCAB_MISMATCH,
@@ -298,11 +298,8 @@ public:
         glrmask_externs* p_all = nullptr;
         detail::check(glrmask_grammar_externs(native_handle(), &p_all));
         auto all_items = detail::take_externs(p_all);
-
-        glrmask_externs* p_unbound = nullptr;
-        detail::check(glrmask_grammar_unbound_externs(native_handle(), &p_unbound));
-        auto unbound_items = detail::take_externs(p_unbound);
-
+        // A grammar binds nothing, so every extern is unbound.
+        auto unbound_items = all_items;
         return Externs(std::move(all_items), std::move(unbound_items));
     }
     /// Compiles the grammar into a constraint.
@@ -310,17 +307,17 @@ public:
 };
 
 /// One part of an expression: a grammar, module, constraint, expression or token set.
-class ExprOperand {
+class ExprPart {
     std::shared_ptr<const void> owner_;
     std::uint32_t kind_;
-    glrmask_expr_operand native() const;
+    glrmask_expr_part native() const;
     friend class Expr;
 public:
-    ExprOperand(const Grammar&);
-    ExprOperand(const Module&);
-    ExprOperand(const Constraint&);
-    ExprOperand(const Expr&);
-    ExprOperand(const TokenSet&);
+    ExprPart(const Grammar&);
+    ExprPart(const Module&);
+    ExprPart(const Constraint&);
+    ExprPart(const Expr&);
+    ExprPart(const TokenSet&);
 };
 
 /// A grammar expression.
@@ -329,14 +326,14 @@ class Expr : public detail::Owned<glrmask_expr, glrmask_expr_free, glrmask_expr_
     explicit Expr(glrmask_expr* p) : Base(p) {}
 public:
     /// Matches any one of `values`.
-    static Expr choice(const std::vector<ExprOperand>& values) {
-        std::vector<glrmask_expr_operand> items; items.reserve(values.size());
+    static Expr choice(const std::vector<ExprPart>& values) {
+        std::vector<glrmask_expr_part> items; items.reserve(values.size());
         for (const auto& value : values) items.push_back(value.native());
         glrmask_expr* p = nullptr; detail::check(glrmask_expr_choice(items.data(), items.size(), &p)); return Expr(p);
     }
     /// Matches `values` in order.
-    static Expr sequence(const std::vector<ExprOperand>& values) {
-        std::vector<glrmask_expr_operand> items; items.reserve(values.size());
+    static Expr sequence(const std::vector<ExprPart>& values) {
+        std::vector<glrmask_expr_part> items; items.reserve(values.size());
         for (const auto& value : values) items.push_back(value.native());
         glrmask_expr* p = nullptr; detail::check(glrmask_expr_sequence(items.data(), items.size(), &p)); return Expr(p);
     }
@@ -399,7 +396,7 @@ public:
     }
     /// Binds an extern by name.
     void bind(std::string_view name, const TokenSet& value) {
-        detail::check(glrmask_module_bind_tokens(native_handle(), name.data(), name.size(), value.native_handle()));
+        detail::check(glrmask_module_bind_token_set(native_handle(), name.data(), name.size(), value.native_handle()));
     }
 
     /// Compiles what it can now, even with externs unbound. Further compilation must use the same `vocab`.
@@ -416,18 +413,18 @@ public:
         glrmask_bytes* p = nullptr; detail::check(glrmask_module_save(native_handle(), &p)); return detail::take_bytes(p);
     }
 
-    /// May fail if saved by a different GLRMask version.
+    /// Loads bytes saved by the same GLRMask version. Damaged bytes are rejected; bytes built by an attacker can crash the process.
     static Module load(const Bytes& bytes) { return load(bytes.data(), bytes.size()); }
-    /// May fail if saved by a different GLRMask version.
+    /// Loads bytes saved by the same GLRMask version. Damaged bytes are rejected; bytes built by an attacker can crash the process.
     static Module load(const std::uint8_t* bytes, std::size_t size) {
         glrmask_module* p = nullptr; detail::check(glrmask_module_load(bytes, size, &p)); return Module(p);
     }
 };
 
-inline ExprOperand::ExprOperand(const Grammar& value) : owner_(std::make_shared<Grammar>(value)), kind_(GLRMASK_OPERAND_GRAMMAR) {}
-inline ExprOperand::ExprOperand(const Module& value) : owner_(std::make_shared<Module>(value)), kind_(GLRMASK_OPERAND_MODULE) {}
-inline ExprOperand::ExprOperand(const Expr& value) : owner_(std::make_shared<Expr>(value)), kind_(GLRMASK_OPERAND_EXPR) {}
-inline ExprOperand::ExprOperand(const TokenSet& value) : owner_(std::make_shared<TokenSet>(value)), kind_(GLRMASK_OPERAND_TOKEN_SET) {}
+inline ExprPart::ExprPart(const Grammar& value) : owner_(std::make_shared<Grammar>(value)), kind_(GLRMASK_PART_GRAMMAR) {}
+inline ExprPart::ExprPart(const Module& value) : owner_(std::make_shared<Module>(value)), kind_(GLRMASK_PART_MODULE) {}
+inline ExprPart::ExprPart(const Expr& value) : owner_(std::make_shared<Expr>(value)), kind_(GLRMASK_PART_EXPR) {}
+inline ExprPart::ExprPart(const TokenSet& value) : owner_(std::make_shared<TokenSet>(value)), kind_(GLRMASK_PART_TOKEN_SET) {}
 
 class Constraint : public detail::Owned<glrmask_constraint, glrmask_constraint_free, glrmask_constraint_clone> {
     using Base = detail::Owned<glrmask_constraint, glrmask_constraint_free, glrmask_constraint_clone>;
@@ -441,24 +438,24 @@ public:
 
     /// Serializes the compiled constraint for later loading.
     Bytes save() const { glrmask_bytes* p = nullptr; detail::check(glrmask_constraint_save(native_handle(), &p)); return detail::take_bytes(p); }
-    /// May fail if saved by a different GLRMask version. Fails if `vocab` differs from the one it was compiled with.
+    /// Loads bytes saved by the same GLRMask version and `vocab`. Damaged bytes are rejected; bytes built by an attacker can crash the process.
     static Constraint load(const Bytes& bytes, const Vocab& vocab) { return load(bytes.data(), bytes.size(), vocab); }
     static Constraint load(const std::uint8_t* bytes, std::size_t size, const Vocab& vocab) {
         glrmask_constraint* p = nullptr; detail::check(glrmask_constraint_load(bytes, size, vocab.native_handle(), &p)); return Constraint(p);
     }
 };
 
-inline ExprOperand::ExprOperand(const Constraint& value) : owner_(std::make_shared<Constraint>(value)), kind_(GLRMASK_OPERAND_CONSTRAINT) {}
+inline ExprPart::ExprPart(const Constraint& value) : owner_(std::make_shared<Constraint>(value)), kind_(GLRMASK_PART_CONSTRAINT) {}
 
-inline glrmask_expr_operand ExprOperand::native() const {
+inline glrmask_expr_part ExprPart::native() const {
     if (!owner_) throw Error(ErrorKind::InvalidInput, "object has been moved from");
     switch (kind_) {
-        case GLRMASK_OPERAND_GRAMMAR: return {kind_, static_cast<const Grammar*>(owner_.get())->native_handle()};
-        case GLRMASK_OPERAND_MODULE: return {kind_, static_cast<const Module*>(owner_.get())->native_handle()};
-        case GLRMASK_OPERAND_EXPR: return {kind_, static_cast<const Expr*>(owner_.get())->native_handle()};
-        case GLRMASK_OPERAND_TOKEN_SET: return {kind_, static_cast<const TokenSet*>(owner_.get())->native_handle()};
-        case GLRMASK_OPERAND_CONSTRAINT: return {kind_, static_cast<const Constraint*>(owner_.get())->native_handle()};
-        default: throw Error(ErrorKind::InvalidInput, "invalid expression operand");
+        case GLRMASK_PART_GRAMMAR: return {kind_, static_cast<const Grammar*>(owner_.get())->native_handle()};
+        case GLRMASK_PART_MODULE: return {kind_, static_cast<const Module*>(owner_.get())->native_handle()};
+        case GLRMASK_PART_EXPR: return {kind_, static_cast<const Expr*>(owner_.get())->native_handle()};
+        case GLRMASK_PART_TOKEN_SET: return {kind_, static_cast<const TokenSet*>(owner_.get())->native_handle()};
+        case GLRMASK_PART_CONSTRAINT: return {kind_, static_cast<const Constraint*>(owner_.get())->native_handle()};
+        default: throw Error(ErrorKind::InvalidInput, "invalid expression part");
     }
 }
 
@@ -471,7 +468,7 @@ class ConstraintState : public detail::Owned<glrmask_state, glrmask_state_free, 
     explicit ConstraintState(glrmask_state* p) : Base(p) {}
     friend class Constraint;
 public:
-    /// Packed uint32 words: token i is bit i % 32 of word i / 32.
+    /// A token is allowed only if the output can still be completed. Packed uint32 words: token i is bit i % 32 of word i / 32.
     std::vector<std::uint32_t> mask() const { std::vector<std::uint32_t> out((mask_bit_len() + 31) / 32); fill_mask(out); return out; }
     /// Like `mask()`, but writes the words into `output`.
     ///

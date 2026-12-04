@@ -218,7 +218,7 @@ fn build_identity_common(
             disallowed_follows,Some(&flat_trans),scope,&shared.id_map)}).flatten();
     let (mut output, fixed_point)=match direct {
         Some(candidate)=>{
-            if borrowed.is_none() && std::env::var_os("GLRMASK_VALIDATE_BOUNDARY_DIRECT_IDENTITY").is_some(){
+            if borrowed.is_none() && glrmask_invariant::env::var_os("GLRMASK_VALIDATE_BOUNDARY_DIRECT_IDENTITY").is_some(){
                 let reference=ordinary()?;
                 l2p::native_identity::validate(&candidate,&reference);
                 eprintln!("[glrmask/validate][boundary_direct_identity] exact_graph=true exact_maps=true tokens={}",vocab.len());
@@ -229,7 +229,7 @@ fn build_identity_common(
             // induction a second identical-policy minimization changes neither
             // weights nor groups. Ignore erasure could invalidate that proof.
             let proof=NativeMinimizationFixedPoint::from_native(&candidate.dwa,ignore_terminal);
-            if std::env::var_os("GLRMASK_VALIDATE_BOUNDARY_CERTIFIED_ROOT_SUPPORT").is_some()
+            if glrmask_invariant::env::var_os("GLRMASK_VALIDATE_BOUNDARY_CERTIFIED_ROOT_SUPPORT").is_some()
                 && let Some(accepted)=proof.as_ref().and_then(|p|p.accepted_weight()){
                     let reference=native_support_reference(&candidate.dwa);
                     assert_eq!(accepted,&reference,"native root support is not backward-pushed");

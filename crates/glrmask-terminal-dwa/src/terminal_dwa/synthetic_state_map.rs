@@ -153,7 +153,7 @@ pub fn profile_dispatch_component_activity(
     active_terminals: &[bool],
     branch_label: &str,
 ) {
-    if std::env::var_os("GLRMASK_PROFILE_INACTIVE_COMPONENTS").is_none() {
+    if glrmask_invariant::env::var_os("GLRMASK_PROFILE_INACTIVE_COMPONENTS").is_none() {
         return;
     }
     let Some(components) = tokenizer.disjoint_dispatch_components() else {
@@ -215,7 +215,7 @@ pub fn inactive_dispatch_component_state_map(
     tokenizer: &Tokenizer,
     active_terminals: &[bool],
 ) -> Option<ManyToOneIdMap> {
-    if std::env::var_os("GLRMASK_DISABLE_INACTIVE_COMPONENT_STATE_MAP").is_some() {
+    if glrmask_invariant::env::var_os("GLRMASK_DISABLE_INACTIVE_COMPONENT_STATE_MAP").is_some() {
         return None;
     }
     let components = tokenizer.disjoint_dispatch_components()?;
@@ -425,7 +425,7 @@ fn map_deterministic_component_states(
     relevant_bytes: &[u8],
     active_terminals: Option<&[bool]>,
 ) -> Option<Vec<u32>> {
-    let profile = std::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some();
+    let profile = glrmask_invariant::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some();
     let started_at = profile.then(glrmask_invariant::Instant::now);
     let mut label_intern = FxHashMap::<(Vec<u32>, Vec<u32>), u32>::default();
     let synthesized_labels = synthesized_states
@@ -592,7 +592,7 @@ fn certify_deterministic_dispatch_state_map(
     vocab: &Vocab,
     active_terminals: Option<&[bool]>,
 ) -> Option<CertifiedFullToSynthesizedStateMap> {
-    let profile = std::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some();
+    let profile = glrmask_invariant::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some();
     let max_token_len = vocab.max_token_byte_len();
     let vocabulary_bytes = vocab.relevant_bytes();
     let raw_relevant_byte_count = vocabulary_bytes.len();
@@ -695,7 +695,7 @@ fn certify_deterministic_dispatch_state_map(
         .filter(|&&state| state == u32::MAX)
         .count();
     if unmapped_full != 0 {
-        if std::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some() {
+        if glrmask_invariant::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some() {
             eprintln!(
                 "[glrmask/profile][tokenizer] deterministic_dispatch_certification_fallback unmapped_full={} full_states={} synthesized_states={}",
                 unmapped_full,
@@ -1533,7 +1533,7 @@ pub fn synthesize_bounded_terminal_expressions(
 ) -> SynthesizedTerminalExpressions {
     let max_token_len = vocab.max_token_byte_len();
     let allow_vocab_only_candidates =
-        std::env::var_os("GLRMASK_SYNTHETIC_VOCAB_ONLY_CANDIDATES").is_some();
+        glrmask_invariant::env::var_os("GLRMASK_SYNTHETIC_VOCAB_ONLY_CANDIDATES").is_some();
     let mut analysis = BoundedTerminalAnalysisCache::new(max_token_len);
     let candidates = expressions
         .iter()
@@ -1606,7 +1606,7 @@ pub fn synthesize_bounded_terminal_expressions(
                 && vocabulary_shape_supported
                 && conservative_reduction_is_strong
                 && estimated_synthesis_reduction_is_profitable(expression, &candidate);
-            if std::env::var_os("GLRMASK_PROFILE_SYNTHETIC_PLAN").is_some() {
+            if glrmask_invariant::env::var_os("GLRMASK_PROFILE_SYNTHETIC_PLAN").is_some() {
                 eprintln!(
                     "[glrmask/profile][synthetic_candidate] terminal={} changed={} selected={} conservative_pathological={} guarded_large_candidate={} used_vocab={} vocabulary_shape_supported={} conservative_reduction_is_strong={} full_estimate={} synthesized_estimate={}",
                     terminal,
@@ -1681,7 +1681,7 @@ pub fn certify_vocabulary_exact_state_candidates(
         return None;
     }
 
-    let profile = std::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some();
+    let profile = glrmask_invariant::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some();
     let started_at = profile.then(glrmask_invariant::Instant::now);
     let union = Tokenizer::disjoint_union_for_analysis(full, synthesized);
     let active = active_terminals
@@ -1830,7 +1830,7 @@ pub fn certify_full_to_synthesized_state_map(
         let certified =
             certify_vocabulary_exact_state_map(full, synthesized, vocab, active_terminals);
         if certified.is_some()
-            && std::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some()
+            && glrmask_invariant::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some()
         {
             eprintln!(
                 "[glrmask/profile][tokenizer] synthetic_certification_path path=vocabulary_exact full_states={} synthesized_states={}",
@@ -1843,7 +1843,7 @@ pub fn certify_full_to_synthesized_state_map(
     if let Some(certified) =
         certify_deterministic_dispatch_state_map(full, synthesized, vocab, active_terminals)
     {
-        if std::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some() {
+        if glrmask_invariant::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some() {
             eprintln!(
                 "[glrmask/profile][tokenizer] synthetic_certification_path path=deterministic_dispatch full_states={} synthesized_states={}",
                 full.num_states(),

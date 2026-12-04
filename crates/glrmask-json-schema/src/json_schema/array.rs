@@ -37,7 +37,7 @@ impl<'a> Lowerer<'a> {
                             schema.min_items,
                             schema.max_items,
                         )))
-                    } else if std::env::var_os(
+                    } else if glrmask_invariant::env::var_os(
                         "GLRMASK_DISABLE_CONTEXTUAL_ARRAY_TERMINALS",
                     )
                     .is_some()

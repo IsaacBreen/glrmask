@@ -856,8 +856,8 @@ fn compress_lark_terminal_graphs(grammar: &mut NamedGrammar,additional_ignores:&
     });
 
     if (!compiled.is_empty())
-        && (std::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
-            || std::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some())
+        && (glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
+            || glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some())
     {
         let states = compiled.values().map(|dfa| dfa.num_states()).sum::<usize>();
         eprintln!(
@@ -1338,7 +1338,7 @@ fn optimize_lark_grammar(named:&mut NamedGrammar) {
     // static backend. Keep an explicit falsey escape hatch for diagnosis and
     // rollback, but use the compressed representation by default for matching
     // large right-linear grammars.
-    if std::env::var("GLRMASK_ENABLE_RIGHT_LINEAR_COMPRESSION")
+    if glrmask_invariant::env::var("GLRMASK_ENABLE_RIGHT_LINEAR_COMPRESSION")
         .map(|value| {
             !matches!(
                 value.trim().to_ascii_lowercase().as_str(),
@@ -1597,7 +1597,7 @@ mod standard_dialect_corpus {
     #[test]
     fn standard_lark_corpus_matches_its_recorded_results() {
         let actual = corpus();
-        if std::env::var_os("GLRMASK_WRITE_LARK_CORPUS").is_some() {
+        if glrmask_invariant::env::var_os("GLRMASK_WRITE_LARK_CORPUS").is_some() {
             std::fs::write("/tmp/lark-standard-corpus.golden", &actual).unwrap();
         }
         assert_eq!(actual, include_str!("../../tests/data/lark-standard-corpus.golden"));

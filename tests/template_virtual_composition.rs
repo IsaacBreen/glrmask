@@ -8,6 +8,7 @@ fn isolated(name: &str) -> bool {
     if std::env::var(MARKER).is_ok_and(|active| active == name) { return false; }
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .arg("--exact").arg(name).arg("--nocapture").arg("--test-threads=1")
+        .env("GLRMASK_UNSTABLE_ENV", "1")
         .env(MARKER, name).env("GLRMASK_STRICT_STATIC_TRAP_DYNAMIC", "1").output().unwrap();
     assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
     true
@@ -65,6 +66,7 @@ fn strict_static_virtual_uri_child_crossings_and_reloads() {
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .arg("--exact").arg("strict_static_virtual_uri_child_crossings_and_reloads")
             .arg("--nocapture").arg("--test-threads=1")
+            .env("GLRMASK_UNSTABLE_ENV", "1")
             .env(CHILD, "1").env("GLRMASK_STRICT_STATIC_TRAP_DYNAMIC", "1")
             .output().unwrap();
         assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
@@ -287,10 +289,7 @@ fn virtual_repeat_observations_preserve_literal_lower_and_upper_bounds() {
 }
 
 #[test]
-#[cfg_attr(
-    not(feature = "slow-tests"),
-    ignore = "slow (~15s); run with --features slow-tests"
-)]
+#[ignore = "slow (~15s); run with --ignored"]
 fn unsupported_general_virtual_projection_fails_without_changing_dynamic_language() {
     if isolated("unsupported_general_virtual_projection_fails_without_changing_dynamic_language") { return; }
     // This non-prefix-free general residual has no certified finite projector.

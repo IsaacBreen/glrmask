@@ -64,7 +64,7 @@ use types::{
 fn dedicated_p0_pool() -> Option<&'static rayon::ThreadPool> {
     static POOL: OnceLock<Option<rayon::ThreadPool>> = OnceLock::new();
     POOL.get_or_init(|| {
-        let threads = match std::env::var("GLRMASK_P0_DEDICATED_THREADS") {
+        let threads = match glrmask_invariant::env::var("GLRMASK_P0_DEDICATED_THREADS") {
             Ok(value) => value.trim().parse::<usize>().ok().filter(|&value| value > 0)?,
             Err(_) => {
                 #[cfg(target_os = "macos")]
@@ -91,14 +91,14 @@ fn dedicated_p0_pool() -> Option<&'static rayon::ThreadPool> {
 }
 
 fn dedicated_p0_max_tokenizer_states() -> u32 {
-    std::env::var("GLRMASK_P0_DEDICATED_MAX_TOKENIZER_STATES")
+    glrmask_invariant::env::var("GLRMASK_P0_DEDICATED_MAX_TOKENIZER_STATES")
         .ok()
         .and_then(|value| value.trim().parse::<u32>().ok())
         .unwrap_or(384)
 }
 
 fn proven_disjoint_immediate_merge_max_tokenizer_states() -> u32 {
-    std::env::var("GLRMASK_PROVEN_DISJOINT_IMMEDIATE_MERGE_MAX_TOKENIZER_STATES")
+    glrmask_invariant::env::var("GLRMASK_PROVEN_DISJOINT_IMMEDIATE_MERGE_MAX_TOKENIZER_STATES")
         .ok()
         .and_then(|value| value.trim().parse::<u32>().ok())
         .unwrap_or(512)
@@ -338,7 +338,7 @@ impl PreparedPartitionLocalTokenizers {
 }
 
 fn partition_local_synthesis_enabled() -> bool {
-    std::env::var("GLRMASK_PARTITION_LOCAL_SYNTHESIS")
+    glrmask_invariant::env::var("GLRMASK_PARTITION_LOCAL_SYNTHESIS")
         .map(|value| {
             let value = value.trim();
             !value.is_empty() && value != "0" && !value.eq_ignore_ascii_case("false")
@@ -347,7 +347,7 @@ fn partition_local_synthesis_enabled() -> bool {
 }
 
 pub fn prebuild_partition_local_synthesis_enabled() -> bool {
-    std::env::var("GLRMASK_PREBUILD_PARTITION_LOCAL_SYNTHESIS")
+    glrmask_invariant::env::var("GLRMASK_PREBUILD_PARTITION_LOCAL_SYNTHESIS")
         .map(|value| {
             let value = value.trim();
             !value.is_empty() && value != "0" && !value.eq_ignore_ascii_case("false")
@@ -356,7 +356,7 @@ pub fn prebuild_partition_local_synthesis_enabled() -> bool {
 }
 
 fn fast_partition_local_synthesis_enabled() -> bool {
-    std::env::var("GLRMASK_FAST_PARTITION_LOCAL_SYNTHESIS")
+    glrmask_invariant::env::var("GLRMASK_FAST_PARTITION_LOCAL_SYNTHESIS")
         .map(|value| {
             let value = value.trim();
             !value.is_empty() && value != "0" && !value.eq_ignore_ascii_case("false")
@@ -365,7 +365,7 @@ fn fast_partition_local_synthesis_enabled() -> bool {
 }
 
 fn partition_local_synthesis_selected(partition_label: &str) -> bool {
-    let Ok(filter) = std::env::var("GLRMASK_PARTITION_LOCAL_SYNTHESIS_FILTER") else {
+    let Ok(filter) = glrmask_invariant::env::var("GLRMASK_PARTITION_LOCAL_SYNTHESIS_FILTER") else {
         return true;
     };
     filter
@@ -376,7 +376,7 @@ fn partition_local_synthesis_selected(partition_label: &str) -> bool {
 }
 
 fn branch_active_state_map_enabled() -> bool {
-    std::env::var("GLRMASK_BRANCH_ACTIVE_STATE_MAP")
+    glrmask_invariant::env::var("GLRMASK_BRANCH_ACTIVE_STATE_MAP")
         .map(|value| {
             let value = value.trim();
             !value.is_empty() && value != "0" && !value.eq_ignore_ascii_case("false")
@@ -442,7 +442,7 @@ pub fn build_branch_active_state_map(
         return None;
     }
     let mut automatic_requires_fast_projection = false;
-    if let Ok(filter) = std::env::var("GLRMASK_BRANCH_ACTIVE_STATE_MAP_FILTER") {
+    if let Ok(filter) = glrmask_invariant::env::var("GLRMASK_BRANCH_ACTIVE_STATE_MAP_FILTER") {
         if !filter
             .split(',')
             .map(str::trim)
@@ -501,7 +501,7 @@ pub fn build_branch_active_state_map(
     let statistic =
         l2p::equivalence_analysis::state_equivalence::max_length::cached_statistic(vocab);
     let requested_mode =
-        std::env::var("GLRMASK_BRANCH_ACTIVE_STATE_MAP_MODE").unwrap_or_else(|_| "stable".into());
+        glrmask_invariant::env::var("GLRMASK_BRANCH_ACTIVE_STATE_MAP_MODE").unwrap_or_else(|_| "stable".into());
     let (state_map, mode_label) = match requested_mode.as_str() {
         "structural" => {
             if initial_state_map.is_some() {
@@ -616,7 +616,7 @@ fn build_partition_local_tokenizer(
     if max_token_len == 0 || max_token_len >= plan.global_max_token_len {
         return None;
     }
-    let allow_half_horizon = std::env::var("GLRMASK_PARTITION_LOCAL_SYNTHESIS_ALLOW_HALF_HORIZON")
+    let allow_half_horizon = glrmask_invariant::env::var("GLRMASK_PARTITION_LOCAL_SYNTHESIS_ALLOW_HALF_HORIZON")
         .map(|value| {
             let value = value.trim();
             !value.is_empty() && value != "0" && !value.eq_ignore_ascii_case("false")
@@ -629,11 +629,11 @@ fn build_partition_local_tokenizer(
     // reduction below must then be large before any tokenizer is constructed.
     // This chooses an optimization strategy only; the ordinary global tokenizer
     // remains the exact fallback.
-    let min_local_horizon = std::env::var("GLRMASK_PARTITION_LOCAL_SYNTHESIS_MIN_HORIZON")
+    let min_local_horizon = glrmask_invariant::env::var("GLRMASK_PARTITION_LOCAL_SYNTHESIS_MIN_HORIZON")
         .ok()
         .and_then(|value| value.trim().parse::<usize>().ok())
         .unwrap_or(8);
-    let min_local_vocab = std::env::var("GLRMASK_PARTITION_LOCAL_SYNTHESIS_MIN_VOCAB")
+    let min_local_vocab = glrmask_invariant::env::var("GLRMASK_PARTITION_LOCAL_SYNTHESIS_MIN_VOCAB")
         .ok()
         .and_then(|value| value.trim().parse::<usize>().ok())
         .unwrap_or(2_000);
@@ -850,17 +850,17 @@ fn prepare_partition_local_tokenizer(
     if max_token_len == 0 || max_token_len >= plan.global_max_token_len {
         return None;
     }
-    let allow_half_horizon = std::env::var("GLRMASK_PARTITION_LOCAL_SYNTHESIS_ALLOW_HALF_HORIZON")
+    let allow_half_horizon = glrmask_invariant::env::var("GLRMASK_PARTITION_LOCAL_SYNTHESIS_ALLOW_HALF_HORIZON")
         .map(|value| {
             let value = value.trim();
             !value.is_empty() && value != "0" && !value.eq_ignore_ascii_case("false")
         })
         .unwrap_or(true);
-    let min_local_horizon = std::env::var("GLRMASK_PARTITION_LOCAL_SYNTHESIS_MIN_HORIZON")
+    let min_local_horizon = glrmask_invariant::env::var("GLRMASK_PARTITION_LOCAL_SYNTHESIS_MIN_HORIZON")
         .ok()
         .and_then(|value| value.trim().parse::<usize>().ok())
         .unwrap_or(16);
-    let min_local_vocab = std::env::var("GLRMASK_PARTITION_LOCAL_SYNTHESIS_MIN_VOCAB")
+    let min_local_vocab = glrmask_invariant::env::var("GLRMASK_PARTITION_LOCAL_SYNTHESIS_MIN_VOCAB")
         .ok()
         .and_then(|value| value.trim().parse::<usize>().ok())
         .unwrap_or(2_000);
@@ -968,7 +968,7 @@ fn finish_prepared_partition_local_tokenizer(
     }
     let local_states = local_tokenizer.num_states() as usize;
     let global_states = global_tokenizer.num_states() as usize;
-    let allow_half_horizon = std::env::var("GLRMASK_PARTITION_LOCAL_SYNTHESIS_ALLOW_HALF_HORIZON")
+    let allow_half_horizon = glrmask_invariant::env::var("GLRMASK_PARTITION_LOCAL_SYNTHESIS_ALLOW_HALF_HORIZON")
         .map(|value| {
             let value = value.trim();
             !value.is_empty() && value != "0" && !value.eq_ignore_ascii_case("false")
@@ -1011,7 +1011,7 @@ pub fn prepare_partition_local_tokenizers(
     plan: &PartitionLocalSynthesisPlan,
 ) -> Option<Arc<PreparedPartitionLocalTokenizers>> {
     if !prebuild_partition_local_synthesis_enabled()
-        || std::env::var("GLRMASK_PARTITION_SCHEME")
+        || glrmask_invariant::env::var("GLRMASK_PARTITION_SCHEME")
             .as_deref()
             .unwrap_or("char_type")
             != "char_type"
@@ -1025,7 +1025,7 @@ pub fn prepare_partition_local_tokenizers(
         .enumerate()
         .map(|(partition, sub_vocab)| {
             let label = classify::vocab_partition_label(partition);
-            let selected = std::env::var("GLRMASK_PREBUILD_PARTITION_LOCAL_SYNTHESIS_FILTER")
+            let selected = glrmask_invariant::env::var("GLRMASK_PREBUILD_PARTITION_LOCAL_SYNTHESIS_FILTER")
                 .map(|filter| {
                     filter
                         .split(',')
@@ -1065,7 +1065,7 @@ fn lift_partition_terminal_dwas_to_global(
 }
 
 fn l2p_partition_cost_fn_from_env() -> classify::L2pPartitionCostFn {
-    match std::env::var("GLRMASK_L2P_COST_FN").as_deref() {
+    match glrmask_invariant::env::var("GLRMASK_L2P_COST_FN").as_deref() {
         Ok("size") | Err(_) => classify::L2pPartitionCostFn::Size,
         Ok("size_log") => classify::L2pPartitionCostFn::SizeLog,
         Ok("log_log") => classify::L2pPartitionCostFn::LogLog,
@@ -1077,7 +1077,7 @@ fn l2p_partition_cost_fn_from_env() -> classify::L2pPartitionCostFn {
 }
 
 fn l2p_partition_objective_from_env() -> classify::L2pPartitionObjective {
-    match std::env::var("GLRMASK_L2P_COST_OBJECTIVE").as_deref() {
+    match glrmask_invariant::env::var("GLRMASK_L2P_COST_OBJECTIVE").as_deref() {
         Ok("max") | Err(_) => classify::L2pPartitionObjective::Max,
         Ok("sum") => classify::L2pPartitionObjective::Sum,
         Ok(other) => panic!(
@@ -1087,7 +1087,7 @@ fn l2p_partition_objective_from_env() -> classify::L2pPartitionObjective {
 }
 
 fn l2p_partition_count_from_env() -> usize {
-    std::env::var("GLRMASK_L2P_COST_PARTITIONS")
+    glrmask_invariant::env::var("GLRMASK_L2P_COST_PARTITIONS")
         .ok()
         .and_then(|value| value.parse::<usize>().ok())
         .filter(|&count| count > 0)
@@ -1095,7 +1095,7 @@ fn l2p_partition_count_from_env() -> usize {
 }
 
 fn l2p_auto_second_largest_limit_from_env() -> usize {
-    std::env::var("GLRMASK_L2P_AUTO_SECOND_LARGEST_LIMIT")
+    glrmask_invariant::env::var("GLRMASK_L2P_AUTO_SECOND_LARGEST_LIMIT")
         .ok()
         .and_then(|value| value.parse::<usize>().ok())
         .filter(|&count| count > 0)
@@ -1103,7 +1103,7 @@ fn l2p_auto_second_largest_limit_from_env() -> usize {
 }
 
 fn l2p_auto_max_estimated_l2p_terminals_from_env() -> usize {
-    std::env::var("GLRMASK_L2P_AUTO_MAX_ESTIMATED_L2P_TERMINALS")
+    glrmask_invariant::env::var("GLRMASK_L2P_AUTO_MAX_ESTIMATED_L2P_TERMINALS")
         .ok()
         .and_then(|value| value.parse::<usize>().ok())
         .filter(|&count| count > 0)
@@ -1111,25 +1111,25 @@ fn l2p_auto_max_estimated_l2p_terminals_from_env() -> usize {
 }
 
 fn l2p_auto_min_estimated_l2p_terminals_from_env() -> usize {
-    std::env::var("GLRMASK_L2P_AUTO_MIN_ESTIMATED_L2P_TERMINALS")
+    glrmask_invariant::env::var("GLRMASK_L2P_AUTO_MIN_ESTIMATED_L2P_TERMINALS")
         .ok()
         .and_then(|value| value.parse::<usize>().ok())
         .unwrap_or(6)
 }
 
 fn l2p_auto_min_grammar_terminals_from_env() -> usize {
-    std::env::var("GLRMASK_L2P_AUTO_MIN_GRAMMAR_TERMINALS")
+    glrmask_invariant::env::var("GLRMASK_L2P_AUTO_MIN_GRAMMAR_TERMINALS")
         .ok()
         .and_then(|value| value.parse::<usize>().ok())
         .unwrap_or(12)
 }
 
 fn automatic_p2_overflow_threshold(tokenizer_states: u32) -> Option<usize> {
-    let min_states = std::env::var("GLRMASK_P2_OVERFLOW_MIN_TOKENIZER_STATES")
+    let min_states = glrmask_invariant::env::var("GLRMASK_P2_OVERFLOW_MIN_TOKENIZER_STATES")
         .ok()
         .and_then(|value| value.trim().parse::<u32>().ok())
         .unwrap_or(5_000);
-    let max_states = std::env::var("GLRMASK_P2_OVERFLOW_MAX_TOKENIZER_STATES")
+    let max_states = glrmask_invariant::env::var("GLRMASK_P2_OVERFLOW_MAX_TOKENIZER_STATES")
         .ok()
         .and_then(|value| value.trim().parse::<u32>().ok())
         .unwrap_or(8_192);
@@ -1204,7 +1204,7 @@ fn long_token_overflow_threshold(
     name: &str,
     automatic: Option<usize>,
 ) -> Option<usize> {
-    match std::env::var(name) {
+    match glrmask_invariant::env::var(name) {
         Ok(value) => value
             .parse::<usize>()
             .ok()
@@ -1454,7 +1454,7 @@ pub fn prepare_vocab_for_terminal_dwa(vocab: &Vocab) {
     l1::prepare_l1_identity_vocab_order(vocab);
     l1::prepare_l1_token_bounded_analysis_trie(vocab);
 
-    if std::env::var("GLRMASK_PARTITION_SCHEME").as_deref().unwrap_or("char_type") == "char_type" {
+    if glrmask_invariant::env::var("GLRMASK_PARTITION_SCHEME").as_deref().unwrap_or("char_type") == "char_type" {
         // A grammar may or may not activate partition-local bounded-string
         // synthesis, and that changes the long-token overflow partitions.  Both
         // layouts are pure vocabulary artifacts, so prepare both once and keep
@@ -1499,7 +1499,7 @@ pub fn prepare_vocab_for_terminal_dwa(vocab: &Vocab) {
 fn global_max_length_env_override() -> Option<bool> {
     static OVERRIDE: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
     *OVERRIDE.get_or_init(|| {
-        std::env::var("GLRMASK_USE_GLOBAL_MAX_LENGTH")
+        glrmask_invariant::env::var("GLRMASK_USE_GLOBAL_MAX_LENGTH")
             .ok()
             .map(|value| {
                 let trimmed = value.trim();
@@ -1513,7 +1513,7 @@ const DEFAULT_GLOBAL_MAX_LENGTH_STABLE_SIGNATURE_CELL_LIMIT: usize = 2_000_000;
 fn global_max_length_stable_signature_cell_limit() -> usize {
     static LIMIT: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *LIMIT.get_or_init(|| {
-        std::env::var("GLRMASK_GLOBAL_MAX_LENGTH_STABLE_SIGNATURE_CELL_LIMIT")
+        glrmask_invariant::env::var("GLRMASK_GLOBAL_MAX_LENGTH_STABLE_SIGNATURE_CELL_LIMIT")
             .ok()
             .and_then(|value| value.parse::<usize>().ok())
             .unwrap_or(DEFAULT_GLOBAL_MAX_LENGTH_STABLE_SIGNATURE_CELL_LIMIT)
@@ -1588,7 +1588,7 @@ pub fn build_global_max_length_state_map_with_initial(
     // otherwise prepares eagerly.
     let small_default_pipeline_fast_path = num_states <= 50_000
         && global_max_length_env_override() != Some(true)
-        && std::env::var_os("GLRMASK_DISABLE_SMALL_GLOBAL_EQUIV_FAST_PATH").is_none();
+        && glrmask_invariant::env::var_os("GLRMASK_DISABLE_SMALL_GLOBAL_EQUIV_FAST_PATH").is_none();
     if small_default_pipeline_fast_path {
         let config = resolve_global_pipeline_config(false);
         if config.passes.is_empty() {
@@ -2080,9 +2080,9 @@ pub fn build_terminal_dwa_families_with_precomputed_global_max_length_filtered(
     }
 
     let partition_vocab_started_at = Instant::now();
-    if compile_profile_enabled() { eprintln!("[glrmask/profile][partition_vocab_start] scheme={}", std::env::var("GLRMASK_PARTITION_SCHEME").unwrap_or_else(|_| "char_type".to_string())); }
+    if compile_profile_enabled() { eprintln!("[glrmask/profile][partition_vocab_start] scheme={}", glrmask_invariant::env::var("GLRMASK_PARTITION_SCHEME").unwrap_or_else(|_| "char_type".to_string())); }
     let requested_partition_scheme =
-        std::env::var("GLRMASK_PARTITION_SCHEME").unwrap_or_else(|_| "char_type".to_string());
+        glrmask_invariant::env::var("GLRMASK_PARTITION_SCHEME").unwrap_or_else(|_| "char_type".to_string());
     let partition_scheme = requested_partition_scheme.as_str();
     let char_type_relevant_bytes = (partition_scheme == "char_type").then(|| {
         shared_classify_cache
@@ -2099,7 +2099,7 @@ pub fn build_terminal_dwa_families_with_precomputed_global_max_length_filtered(
     // Keep a diagnostic full-vocabulary switch for that reference and future
     // regressions without making it the production critical path.
     let scoped_full_vocab = boundary_scope.is_some()
-        && std::env::var_os("GLRMASK_DEBUG_SCOPED_FORCE_FULL_VOCAB").is_some();
+        && glrmask_invariant::env::var_os("GLRMASK_DEBUG_SCOPED_FORCE_FULL_VOCAB").is_some();
     let sub_vocabs: Arc<[Vocab]> = match (scoped_full_vocab, partition_scheme) {
         (true, _) => Arc::from(vec![vocab.clone()].into_boxed_slice()),
         (false, "char_type") => build_char_type_sub_vocabs(
@@ -2442,8 +2442,8 @@ pub fn build_terminal_dwa_families_with_precomputed_global_max_length_filtered(
         if !sub_vocab.is_empty()
             && let Some(scope) = boundary_scope.filter(|scope|
                 scope.require_crossing() && scope.automatic_prefix_support_enabled())
-            && std::env::var_os("GLRMASK_DISABLE_BOUNDARY_PREFIX_SEEDS").is_none()
-            && std::env::var_os("GLRMASK_DISABLE_BOUNDARY_PARTITION_PREFIX_SEEDS").is_none()
+            && glrmask_invariant::env::var_os("GLRMASK_DISABLE_BOUNDARY_PREFIX_SEEDS").is_none()
+            && glrmask_invariant::env::var_os("GLRMASK_DISABLE_BOUNDARY_PARTITION_PREFIX_SEEDS").is_none()
         {
             let started = Instant::now();
             if let Some((support, observation_states)) = scope::crossing_prefix_seed_support(
@@ -2691,7 +2691,7 @@ pub fn build_terminal_dwa_families_with_precomputed_global_max_length_filtered(
     for (result, idx) in partition_results {
         if let Some((parts, _)) = result {
             if boundary_scope.is_some()
-                && std::env::var_os("GLRMASK_DEBUG_SCOPED_BOUNDARY").is_some()
+                && glrmask_invariant::env::var_os("GLRMASK_DEBUG_SCOPED_BOUNDARY").is_some()
             {
                 for (name, part) in [
                     ("part_l1", parts.l1.as_ref()),
@@ -3177,7 +3177,7 @@ pub fn build_scoped_boundary_id_map_and_terminal_dwa_with_filter(
     terminal_filter: Option<&[bool]>,
 ) -> (MappedArtifact<TerminalAutomaton>, TerminalDwaPhaseProfile) {
     if let Some(shared) = shared { shared.validate(tokenizer, grammar); }
-    if std::env::var_os("GLRMASK_DEBUG_SCOPED_BOUNDARY").is_some() {
+    if glrmask_invariant::env::var_os("GLRMASK_DEBUG_SCOPED_BOUNDARY").is_some() {
         eprintln!(
             "SCOPED_INPUT o2i={:?} classes={:?} reps={:?}",
             scope.initial_states().exact_singleton_map().original_to_internal,
@@ -3218,7 +3218,7 @@ pub fn build_scoped_boundary_id_map_and_terminal_dwa_with_filter(
             false,
         );
 
-    if std::env::var_os("GLRMASK_DEBUG_SCOPED_BOUNDARY").is_some() {
+    if glrmask_invariant::env::var_os("GLRMASK_DEBUG_SCOPED_BOUNDARY").is_some() {
         for (name, family) in [("l1", families.l1.as_ref()), ("l2p", families.l2p.as_ref())] {
             if let Some(family) = family {
                 eprintln!(

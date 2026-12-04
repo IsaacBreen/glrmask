@@ -2937,7 +2937,7 @@ enum UnanchoredPatternSplitMode {
 fn unanchored_pattern_split_mode() -> UnanchoredPatternSplitMode {
     static VALUE: std::sync::OnceLock<UnanchoredPatternSplitMode> = std::sync::OnceLock::new();
     *VALUE.get_or_init(|| {
-        if let Some(mode) = std::env::var("GLRMASK_JSON_SCHEMA_UNANCHORED_PATTERN_SPLIT_MODE")
+        if let Some(mode) = glrmask_invariant::env::var("GLRMASK_JSON_SCHEMA_UNANCHORED_PATTERN_SPLIT_MODE")
             .ok()
             .and_then(|value| parse_unanchored_pattern_split_mode(&value))
         {
@@ -2947,7 +2947,7 @@ fn unanchored_pattern_split_mode() -> UnanchoredPatternSplitMode {
         // Backwards-compatible spelling from the original two-mode experiment.
         // Preserve the original default: unset means legacy open-middle split.
         // Set this variable to 1/true/yes/on to force chunked prefix/middle.
-        std::env::var("GLRMASK_JSON_SCHEMA_UNANCHORED_PATTERN_CHUNK_PREFIX_MIDDLE")
+        glrmask_invariant::env::var("GLRMASK_JSON_SCHEMA_UNANCHORED_PATTERN_CHUNK_PREFIX_MIDDLE")
             .ok()
             .and_then(|value| parse_env_bool(&value))
             .map(|enabled| {
@@ -2988,7 +2988,7 @@ fn parse_env_bool(value: &str) -> Option<bool> {
 fn unanchored_pattern_prefix_chunk_size() -> usize {
     static VALUE: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *VALUE.get_or_init(|| {
-        std::env::var("GLRMASK_JSON_SCHEMA_UNANCHORED_PATTERN_PREFIX_CHUNK_SIZE")
+        glrmask_invariant::env::var("GLRMASK_JSON_SCHEMA_UNANCHORED_PATTERN_PREFIX_CHUNK_SIZE")
             .ok()
             .and_then(|value| value.trim().parse::<usize>().ok())
             .filter(|value| *value > 0)
@@ -4612,7 +4612,7 @@ fn llguidance_compat_enabled_from_env() -> bool {
     //
     // Set GLRMASK_LLGUIDANCE_COMPAT=0 to opt into the historical full JSON
     // lexical language when alternate spellings are required.
-    std::env::var_os(GLRMASK_LLGUIDANCE_COMPAT_ENV).is_none_or(|value| {
+    glrmask_invariant::env::var_os(GLRMASK_LLGUIDANCE_COMPAT_ENV).is_none_or(|value| {
         let value = value.to_string_lossy();
         !value.is_empty() && value != "0"
     })
@@ -4649,7 +4649,7 @@ fn explicit_compat_mode_from_value(value: Option<&str>) -> Option<JsonStringComp
 }
 
 fn explicit_compat_mode_from_env() -> Option<JsonStringCompatMode> {
-    let value = std::env::var_os(GLRMASK_LLGUIDANCE_COMPAT_ENV)?;
+    let value = glrmask_invariant::env::var_os(GLRMASK_LLGUIDANCE_COMPAT_ENV)?;
     explicit_compat_mode_from_value(Some(value.to_string_lossy().as_ref()))
 }
 

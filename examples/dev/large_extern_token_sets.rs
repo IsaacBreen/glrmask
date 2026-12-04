@@ -20,7 +20,7 @@ fn main() {
     let think_start = size;
     let think_end = size + 1;
     let end_turn = size + 2;
-    let present = |id: u32| !sparse || id < 256 || id % 4096 != 0;
+    let present = |id: u32| !sparse || id < 256 || !id.is_multiple_of(4096);
     for cap in [0, 16, 256] {
         if selected_cap.is_some_and(|n| n != cap) { continue; }
         for set_size in [16, size] {

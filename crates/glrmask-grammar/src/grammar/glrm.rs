@@ -207,6 +207,7 @@ fn validate_scope_for_v1_format(
 ) -> Result<(), GlrMaskError> {
     scope_symbol_kinds(scope, scope_label)?;
     validate_scope_ignores(scope,scope_label)?;
+    validate_scope_refs(scope, scope_label)?;
     for subgrammar in &scope.subgrammars {
         if matches!(subgrammar.body, ParsedSubgrammarBody::External(_)) && subgrammar.name.contains("::") {
             return Err(err("'::' is not valid in extern names"));
@@ -223,6 +224,26 @@ fn validate_scope_for_v1_format(
     for terminal in &scope.external_terminals {
         if terminal.name.contains("::") {
             return Err(err("'::' is not valid in extern names"));
+        }
+    }
+    Ok(())
+}
+
+/// Every plain reference names a rule, extern or subgrammar of its own scope.
+/// Qualified references (`a::b`) are resolved when the component is lowered.
+fn validate_scope_refs(scope: &ParsedGlrmScope, scope_label: &str) -> Result<(), GlrMaskError> {
+    let defined: std::collections::HashSet<&str> = scope.rules.iter().map(|rule| rule.name.as_str())
+        .chain(scope.external_terminals.iter().map(|terminal| terminal.name.as_str()))
+        .chain(scope.subgrammars.iter().map(|subgrammar| subgrammar.name.as_str()))
+        .collect();
+    for rule in &scope.rules {
+        let mut refs = Vec::new();
+        crate::grammar::ast::collect_expr_refs(&rule.expr, &mut refs);
+        if let Some(missing) = refs.into_iter().find(|name| !name.contains("::") && !defined.contains(name)) {
+            return Err(err(&format!(
+                "rule `{}` uses `{missing}`, which is not defined in {scope_label}",
+                rule.name
+            )));
         }
     }
     Ok(())

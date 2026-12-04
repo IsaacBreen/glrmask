@@ -13,7 +13,7 @@ pub(crate) fn is_soft_strategy_decline(error: &Error) -> bool {
             let m = error.message();
             m.ends_with(" build budget exhausted")
                 || m == "the grammar is too large to normalize"
-                || (m.starts_with("projected L1 partition ") && m.contains("exceeding GLRMASK_L1_SINGLE_MAX_STATES="))
+                || (m.starts_with("projected L1 partition ") && m.contains("exceeding the single-partition state limit"))
         }
         _ => false,
     }
@@ -154,10 +154,22 @@ impl ErrorExt for Error {
 /// crate's error type never becomes part of the public API.
 pub(crate) fn from_grammar(error: glrmask_grammar::Error) -> Error {
     match error {
-        glrmask_grammar::Error::GrammarParse(message) => Error::Syntax(message),
+        glrmask_grammar::Error::GrammarParse(message) => syntax_or_unsupported(message),
         glrmask_grammar::Error::GrammarParseAt { message, span } => {
-            Error::Syntax(message).with_source_span(Some(span))
+            syntax_or_unsupported(message).with_source_span(Some(span))
         }
+    }
+}
+
+/// Valid input that GLRMask doesn't support is `Compilation`; malformed input is
+/// `Syntax`. The front ends word every unsupported-feature error with "unsupported"
+/// or "not supported".
+fn syntax_or_unsupported(message: String) -> Error {
+    let lower = message.to_ascii_lowercase();
+    if lower.contains("unsupported") || lower.contains("not supported") {
+        Error::Compilation(message)
+    } else {
+        Error::Syntax(message)
     }
 }
 

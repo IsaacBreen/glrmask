@@ -63,7 +63,7 @@ fn recognizer_suffix_quotient_enabled() -> bool {
 }
 
 fn env_usize(name: &str, default: usize) -> usize {
-    std::env::var(name)
+    glrmask_invariant::env::var(name)
         .ok()
         .and_then(|value| value.parse::<usize>().ok())
         .filter(|&value| value > 0)
@@ -71,7 +71,7 @@ fn env_usize(name: &str, default: usize) -> usize {
 }
 
 fn env_u128(name: &str, default: u128) -> u128 {
-    std::env::var(name)
+    glrmask_invariant::env::var(name)
         .ok()
         .and_then(|value| value.parse::<u128>().ok())
         .filter(|&value| value > 0)
@@ -79,7 +79,7 @@ fn env_u128(name: &str, default: u128) -> u128 {
 }
 
 fn env_flag_enabled(name: &str, default: bool) -> bool {
-    std::env::var(name)
+    glrmask_invariant::env::var(name)
         .map(|value| {
             let normalized = value.trim().to_ascii_lowercase();
             !matches!(normalized.as_str(), "" | "0" | "false" | "no" | "off")
@@ -95,7 +95,7 @@ fn unit_inline_state_max_stack_effect_visits() -> usize {
 }
 
 fn max_guarded_stack_effects() -> Option<usize> {
-    std::env::var(MAX_GUARDED_STACK_EFFECTS_ENV)
+    glrmask_invariant::env::var(MAX_GUARDED_STACK_EFFECTS_ENV)
         .ok()
         .and_then(|value| value.parse::<usize>().ok())
         .filter(|&value| value > 0)
@@ -661,7 +661,7 @@ impl GLRTable {
     /// Iterates until no more merges are possible, since remapping targets
     /// can reveal new equivalences.
     pub(super) fn merge_identical_rows(&mut self) {
-        let profile_detail = std::env::var("GLRMASK_PROFILE_GLR_ROW_MERGE_DETAIL")
+        let profile_detail = glrmask_invariant::env::var("GLRMASK_PROFILE_GLR_ROW_MERGE_DETAIL")
             .map(|value| value == "1")
             .unwrap_or(false);
         if !env_flag_enabled("GLRMASK_FORCE_ITERATIVE_ROW_MERGE", false) {
@@ -1048,7 +1048,7 @@ impl GLRTable {
         if dirty.is_empty() || nstates <= 1 || dirty.iter().any(|&state| state as usize >= nstates) {
             return false;
         }
-        let profile_detail = std::env::var("GLRMASK_PROFILE_GLR_ROW_MERGE_DETAIL")
+        let profile_detail = glrmask_invariant::env::var("GLRMASK_PROFILE_GLR_ROW_MERGE_DETAIL")
             .map(|value| value == "1")
             .unwrap_or(false);
         let has_advance_rows = self.advance.len() == nstates;
@@ -1434,7 +1434,7 @@ impl GLRTable {
         groups: &[Vec<u32>],
     ) -> Vec<u32> {
         let debug_context_share =
-            std::env::var_os("GLRMASK_DEBUG_CONTEXT_STATE_SHARING").is_some();
+            glrmask_invariant::env::var_os("GLRMASK_DEBUG_CONTEXT_STATE_SHARING").is_some();
         let original_num_states = self.num_states;
         if original_num_states <= 1
             || groups.is_empty()
@@ -1963,7 +1963,7 @@ impl GLRTable {
         let predecessor_free = control_elimination_has_known_tops(&source, &controls);
         let predecessors = if predecessor_free {
             Vec::new()
-        } else if std::env::var_os("GLRMASK_DISABLE_CONTROL_PREDECESSOR_DEMAND").is_none() {
+        } else if glrmask_invariant::env::var_os("GLRMASK_DISABLE_CONTROL_PREDECESSOR_DEMAND").is_none() {
             let origins = (0..source.num_states)
                 .filter(|&state| controls.iter().any(|control| source.action[state as usize].contains_key(control)))
                 .collect::<Vec<_>>();
@@ -1980,7 +1980,7 @@ impl GLRTable {
         let mut symbolic_row_count = 0usize;
         let mut changed_terminals = BTreeSet::<TerminalID>::new();
         let mut slowest_rows = Vec::<(u64, u32, usize, usize)>::new();
-        let profile_control = std::env::var_os("GLRMASK_PROFILE_CONTROL_ELIMINATION").is_some();
+        let profile_control = glrmask_invariant::env::var_os("GLRMASK_PROFILE_CONTROL_ELIMINATION").is_some();
 
         for origin_state in 0..source.num_states {
             let row_started_at = profile_control.then(glrmask_invariant::Instant::now);
@@ -2233,8 +2233,8 @@ impl GLRTable {
         protected_terminals: &BitSet,
     ) -> UnitReductionInliningReport {
         debug_assert_eq!(protected_terminals.len(), self.num_terminals as usize);
-        let profile_enabled = std::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
-            || std::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some();
+        let profile_enabled = glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
+            || glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some();
         let journal_started_at = profile_enabled.then(glrmask_invariant::Instant::now);
         let mut undo = UnitInlineUndo::new(self);
         let journal_ms = journal_started_at
@@ -2298,8 +2298,8 @@ impl GLRTable {
         protected_terminals: &BitSet,
         stop_proven_abort_work: bool,
     ) {
-        let profile_enabled = std::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
-            || std::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some();
+        let profile_enabled = glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
+            || glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some();
         let original_num_states = self.num_states;
         let mut constituent_sets: Vec<StateSubset> = (0..self.num_states)
             .map(|state| smallvec![state])
@@ -5252,7 +5252,7 @@ fn build_control_elimination_predecessors_demand(
             }
             let materialize_ms = materialize_started_at.elapsed().as_secs_f64() * 1000.0;
 
-            if std::env::var_os("GLRMASK_VALIDATE_CONTROL_PREDECESSOR_DEMAND").is_some() {
+            if glrmask_invariant::env::var_os("GLRMASK_VALIDATE_CONTROL_PREDECESSOR_DEMAND").is_some() {
                 let reference = build_control_elimination_predecessors(table)?;
                 for &state in &needed_states {
                     assert_eq!(
@@ -5267,7 +5267,7 @@ fn build_control_elimination_predecessors_demand(
                     needed_states.len(),
                 );
             }
-            if std::env::var_os("GLRMASK_PROFILE_CONTROL_ELIMINATION").is_some() {
+            if glrmask_invariant::env::var_os("GLRMASK_PROFILE_CONTROL_ELIMINATION").is_some() {
                 eprintln!(
                     "[glrmask/profile][control_predecessors_demand] states={} origins={} needed_states={} rewrites={} rounds={} dynamic_dependencies={} changed_unions={} predecessor_edges={} max_predecessors={} extraction_ms={extraction_ms:.3} materialize_ms={materialize_ms:.3} total_ms={:.3}",
                     state_count,
@@ -5453,7 +5453,7 @@ fn build_control_elimination_predecessors(
                 result.push(row);
             }
             let materialize_ms = materialize_started_at.elapsed().as_secs_f64() * 1000.0;
-            if std::env::var_os("GLRMASK_PROFILE_CONTROL_ELIMINATION").is_some() {
+            if glrmask_invariant::env::var_os("GLRMASK_PROFILE_CONTROL_ELIMINATION").is_some() {
                 let pop_one_rules = pop_one_destinations.iter().map(|row| row.len()).sum::<usize>();
                 let component_edge_count = component_edges.iter().map(|row| row.len()).sum::<usize>();
                 eprintln!(
@@ -7208,23 +7208,15 @@ mod tests {
 
     impl EnvVarGuard {
         fn set(name: &'static str, value: &str) -> Self {
-            let previous = std::env::var(name).ok();
-            unsafe {
-                std::env::set_var(name, value);
-            }
+            let previous = glrmask_invariant::env::var(name).ok();
+            glrmask_invariant::env::record_override(name.as_ref(), Some(value.into()));
             Self { name, previous }
         }
     }
 
     impl Drop for EnvVarGuard {
         fn drop(&mut self) {
-            unsafe {
-                if let Some(previous) = &self.previous {
-                    std::env::set_var(self.name, previous);
-                } else {
-                    std::env::remove_var(self.name);
-                }
-            }
+            glrmask_invariant::env::record_override(self.name.as_ref(), self.previous.take().map(Into::into));
         }
     }
 
@@ -9542,7 +9534,7 @@ fn nontrivial_partition_members(partition: &[u32]) -> FxHashMap<u32, Vec<usize>>
 }
 
 fn refine_same_core_partition(table: &GLRTable, core_keys: &[Vec<Item>]) -> Vec<u32> {
-    let profile_detail = std::env::var("GLRMASK_PROFILE_GLR_CORE_MERGE_DETAIL")
+    let profile_detail = glrmask_invariant::env::var("GLRMASK_PROFILE_GLR_CORE_MERGE_DETAIL")
         .map(|value| value == "1")
         .unwrap_or(false);
     let core_classes_started_at = profile_detail.then(glrmask_invariant::Instant::now);

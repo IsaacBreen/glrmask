@@ -414,7 +414,7 @@ fn build_direct_terminal_residual_machine_with_coordinates<'a>(
     bytes: &[u8],
     coordinates: &TerminalResidualCoordinates,
 ) -> Option<(Projected<'a>, SparseRoots)> {
-    let profile = std::env::var_os("GLRMASK_PROFILE_L1_IMPLEMENTATIONS").is_some();
+    let profile = glrmask_invariant::env::var_os("GLRMASK_PROFILE_L1_IMPLEMENTATIONS").is_some();
     let total_started = profile.then(Instant::now);
     if coordinates.len() != input.tokenizer.num_states() as usize
         || coordinates.terminal_dfa_count() < input.active_terminals.len()
@@ -503,7 +503,7 @@ fn build_direct_terminal_residual_machine_with_coordinates<'a>(
                 );
             }
         }
-        if std::env::var_os("GLRMASK_PROFILE_L1_DIRECT_LOCALS").is_some() {
+        if glrmask_invariant::env::var_os("GLRMASK_PROFILE_L1_DIRECT_LOCALS").is_some() {
             for (index, local) in locals.iter().enumerate() {
                 let terminal = terminals[index];
                 let Some((dfa, _)) = coordinates.terminal_dfa_and_group(terminal) else {
@@ -669,7 +669,7 @@ fn minimize_direct_residual_union(
     transitions: &[Vec<(u8, u32)>],
     alphabet: &[u8],
 ) -> Minimized {
-    let profile = std::env::var_os("GLRMASK_PROFILE_L1_IMPLEMENTATIONS").is_some();
+    let profile = glrmask_invariant::env::var_os("GLRMASK_PROFILE_L1_IMPLEMENTATIONS").is_some();
     let seed_started = profile.then(Instant::now);
     const ROUNDS: usize = 2;
     // Safe finite-depth fingerprints. Start with one hash for every live state
@@ -748,7 +748,7 @@ fn minimize_seeded(
     alphabet: &[u8],
     initial_classes: Option<&[u32]>,
 ) -> Minimized {
-    let profile = std::env::var_os("GLRMASK_PROFILE_L1_IMPLEMENTATIONS").is_some();
+    let profile = glrmask_invariant::env::var_os("GLRMASK_PROFILE_L1_IMPLEMENTATIONS").is_some();
     let total_started = profile.then(Instant::now);
     // The input alphabet is already quotiented by exact raw tokenizer columns.
     // That equality is preserved by epsilon closure and terminal projection,
@@ -965,7 +965,7 @@ fn minimize_seeded_symbol_target_csr(
     alphabet: &[u8],
     initial_classes: &[u32],
 ) -> Minimized {
-    let profile = std::env::var_os("GLRMASK_PROFILE_L1_IMPLEMENTATIONS").is_some();
+    let profile = glrmask_invariant::env::var_os("GLRMASK_PROFILE_L1_IMPLEMENTATIONS").is_some();
     let total_started = profile.then(Instant::now);
     let live = transitions.len();
     debug_assert_eq!(initial_classes.len(), live);
@@ -1436,7 +1436,7 @@ fn minimize_scc_dag(transitions: &FlatLocalTransitions) -> (Vec<u32>, Vec<u32>, 
     if n == 0 {
         return (Vec::new(), Vec::new(), 0, 0);
     }
-    let profiling = std::env::var_os("GLRMASK_PROFILE_L1_IMPLEMENTATIONS").is_some();
+    let profiling = glrmask_invariant::env::var_os("GLRMASK_PROFILE_L1_IMPLEMENTATIONS").is_some();
     let phase_started = profiling.then(Instant::now);
 
     // Kosaraju, ignoring literal self-loops (they do not affect SCC membership).
@@ -1801,14 +1801,14 @@ fn minimize_grouped_local(
     let mut hopcroft_groups = 0usize;
     let mut hopcroft_states = 0usize;
     let mut local_max_group_ms = 0.0f64;
-    let dag_enabled = std::env::var("GLRMASK_L1_PROJECTED_DAG_MINIMIZE")
+    let dag_enabled = glrmask_invariant::env::var("GLRMASK_L1_PROJECTED_DAG_MINIMIZE")
         .map(|value| {
             let value = value.trim();
             value.is_empty() || (value != "0" && !value.eq_ignore_ascii_case("false"))
         })
         .unwrap_or(true);
     let projected_edge_count = transitions.iter().map(Vec::len).sum::<usize>();
-    let use_scc = std::env::var("GLRMASK_L1_PROJECTED_SCC_MINIMIZE")
+    let use_scc = glrmask_invariant::env::var("GLRMASK_L1_PROJECTED_SCC_MINIMIZE")
         .map(|value| {
             let value = value.trim();
             value.is_empty() || (value != "0" && !value.eq_ignore_ascii_case("false"))
@@ -1868,7 +1868,7 @@ fn minimize_grouped_local(
                 let local_transitions = FlatLocalTransitions { offsets, edges };
                 let (classes, _representatives, cyclic_components, cyclic_states) =
                     minimize_scc_dag(&local_transitions);
-                if std::env::var_os("GLRMASK_PROFILE_L1_IMPLEMENTATIONS").is_some() {
+                if glrmask_invariant::env::var_os("GLRMASK_PROFILE_L1_IMPLEMENTATIONS").is_some() {
                     eprintln!(
                         "[glrmask/profile][l1_projected_group_scc] group={} states={} edges={} cyclic_sccs={} cyclic_states={} mode=scc_dag",
                         group_id,
@@ -1966,7 +1966,7 @@ fn minimize_grouped(
     groups: &[u32],
     alphabet: &[u8],
 ) -> (Minimized, GroupedMinimizeStats) {
-    let seeded = std::env::var("GLRMASK_L1_PROJECTED_GROUPED_SEEDED")
+    let seeded = glrmask_invariant::env::var("GLRMASK_L1_PROJECTED_GROUPED_SEEDED")
         .ok()
         .is_some_and(|value| {
             let value = value.trim();
@@ -2190,7 +2190,7 @@ fn build_one_byte(
         scan_ms,
         || total.elapsed().as_secs_f64() * 1000.0,
     )?;
-    if std::env::var_os("GLRMASK_PROFILE_L1_IMPLEMENTATIONS").is_some() {
+    if glrmask_invariant::env::var_os("GLRMASK_PROFILE_L1_IMPLEMENTATIONS").is_some() {
         eprintln!(
             "[glrmask/profile][l1_single_one_byte] partition={} raw_states={} tokens={} byte_classes={} configs={} signatures={} state_classes={} token_classes={} scan_ms={:.3} compact_ms={:.3} build_ms={:.3} total_ms={:.3}",
             input.partition_label,
@@ -2539,7 +2539,7 @@ fn projected_cell_budget(input: BuildInput<'_>) -> usize {
             PROJECTED_CELL_BUDGET,
         )
     };
-    std::env::var(env_name)
+    glrmask_invariant::env::var(env_name)
         .ok()
         .and_then(|value| value.parse().ok())
         .unwrap_or(default)
@@ -2585,7 +2585,7 @@ enum ProjectedKernel {
 }
 
 fn projected_kernel(input: BuildInput<'_>) -> ProjectedKernel {
-    if std::env::var("GLRMASK_L1_PROJECTED_RESIDUAL_PARTITIONS")
+    if glrmask_invariant::env::var("GLRMASK_L1_PROJECTED_RESIDUAL_PARTITIONS")
         .ok()
         .is_some_and(|scope| {
             scope
@@ -2596,7 +2596,7 @@ fn projected_kernel(input: BuildInput<'_>) -> ProjectedKernel {
     {
         return ProjectedKernel::Residual;
     }
-    if std::env::var("GLRMASK_L1_PROJECTED_FINITE_PARTITIONS")
+    if glrmask_invariant::env::var("GLRMASK_L1_PROJECTED_FINITE_PARTITIONS")
         .ok()
         .is_some_and(|scope| {
             scope
@@ -2607,7 +2607,7 @@ fn projected_kernel(input: BuildInput<'_>) -> ProjectedKernel {
     {
         return ProjectedKernel::Finite;
     }
-    let p2_finite_state_limit = std::env::var("GLRMASK_P2_FINITE_MAX_TOKENIZER_STATES")
+    let p2_finite_state_limit = glrmask_invariant::env::var("GLRMASK_P2_FINITE_MAX_TOKENIZER_STATES")
         .ok()
         .and_then(|value| value.parse::<u32>().ok())
         // Residual p2 became substantially cheaper after the dense-reverse,
@@ -2620,7 +2620,7 @@ fn projected_kernel(input: BuildInput<'_>) -> ProjectedKernel {
     let p2_finite = input.partition_label == "p2"
         && input.subset_parent_order.is_none()
         && input.tokenizer.num_states() <= p2_finite_state_limit
-        && std::env::var("GLRMASK_P2_FINITE_PROJECTED")
+        && glrmask_invariant::env::var("GLRMASK_P2_FINITE_PROJECTED")
             .map(|value| {
                 let value = value.trim();
                 value.is_empty() || (value != "0" && !value.eq_ignore_ascii_case("false"))
@@ -2629,7 +2629,7 @@ fn projected_kernel(input: BuildInput<'_>) -> ProjectedKernel {
     if p2_finite {
         return ProjectedKernel::Finite;
     }
-    if let Ok(value) = std::env::var("GLRMASK_L1_PROJECTED_KERNEL") {
+    if let Ok(value) = glrmask_invariant::env::var("GLRMASK_L1_PROJECTED_KERNEL") {
         return match value.trim().to_ascii_lowercase().as_str() {
             "finite" | "vocab" | "trie" => ProjectedKernel::Finite,
             "residual" | "dfa" => ProjectedKernel::Residual,
@@ -2644,7 +2644,7 @@ fn projected_kernel(input: BuildInput<'_>) -> ProjectedKernel {
 
 
 fn profile_vector_projection_shape(input: BuildInput<'_>) {
-    let Ok(scope) = std::env::var("GLRMASK_L1_PROJECTED_VECTOR_PROFILE") else {
+    let Ok(scope) = glrmask_invariant::env::var("GLRMASK_L1_PROJECTED_VECTOR_PROFILE") else {
         return;
     };
     let scope = scope.trim();
@@ -2747,7 +2747,7 @@ fn projected_kernel_auto(input: BuildInput<'_>) -> ProjectedKernel {
 pub(super) fn build(input: BuildInput<'_>) -> Option<LocalIdMapTerminalDwa> {
     profile_vector_projection_shape(input);
     let kernel = projected_kernel(input);
-    if std::env::var_os("GLRMASK_PROFILE_L1_IMPLEMENTATIONS").is_some() {
+    if glrmask_invariant::env::var_os("GLRMASK_PROFILE_L1_IMPLEMENTATIONS").is_some() {
         eprintln!(
             "[glrmask/profile][l1_projected_plan] partition={} active_terminals={} vocab_tokens={} vocab_bytes={} kernel={:?}",
             input.partition_label,
@@ -2823,7 +2823,7 @@ fn collect_vocab_bytes(tokens: &[Arc<[u8]>]) -> Box<[u8]> {
 
 
 fn small_prepared_vocab_enabled(input: BuildInput<'_>) -> bool {
-    let max_tokenizer_states = std::env::var(
+    let max_tokenizer_states = glrmask_invariant::env::var(
         "GLRMASK_L1_SMALL_PREPARED_VOCAB_MAX_TOKENIZER_STATES",
     )
     .ok()
@@ -2834,7 +2834,7 @@ fn small_prepared_vocab_enabled(input: BuildInput<'_>) -> bool {
 }
 
 fn preordered_vocab_map_enabled(input: BuildInput<'_>) -> bool {
-    std::env::var("GLRMASK_L1_PREORDERED_VOCAB_MAP")
+    glrmask_invariant::env::var("GLRMASK_L1_PREORDERED_VOCAB_MAP")
         .map(|value| {
             let value = value.trim();
             value.is_empty() || (value != "0" && !value.eq_ignore_ascii_case("false"))
@@ -2843,7 +2843,7 @@ fn preordered_vocab_map_enabled(input: BuildInput<'_>) -> bool {
 }
 
 fn residual_prepared_vocab_min_tokens(input: BuildInput<'_>) -> usize {
-    std::env::var("GLRMASK_L1_RESIDUAL_PREPARED_VOCAB_MIN_TOKENS")
+    glrmask_invariant::env::var("GLRMASK_L1_RESIDUAL_PREPARED_VOCAB_MIN_TOKENS")
         .ok()
         .and_then(|value| value.parse::<usize>().ok())
         .unwrap_or_else(|| {
@@ -2946,7 +2946,7 @@ fn build_reverse_vocab_trie(tokens: &[Arc<[u8]>]) -> ReverseVocabTrie {
 }
 
 fn reverse_vocab_trie_min_tokens() -> usize {
-    std::env::var("GLRMASK_L1_REVERSE_TRIE_MIN_TOKENS")
+    glrmask_invariant::env::var("GLRMASK_L1_REVERSE_TRIE_MIN_TOKENS")
         .ok()
         .and_then(|value| value.parse::<usize>().ok())
         // Prepared p1/p4 vocabulary shards are already large enough for their
@@ -3482,12 +3482,12 @@ fn finite_compact_runs(
     // p6/p10 hard-schema shapes are only O(10^6) cells, while the run sweep was
     // written for 80k-token p2 and pays hashing/tree-update overhead per event.
     let dense_cells = rows.len().saturating_mul(token_count);
-    let dense_limit = std::env::var("GLRMASK_L1_FINITE_DENSE_COMPACT_MAX_CELLS")
+    let dense_limit = glrmask_invariant::env::var("GLRMASK_L1_FINITE_DENSE_COMPACT_MAX_CELLS")
         .ok()
         .and_then(|value| value.parse::<usize>().ok())
         .unwrap_or(2_000_000);
     if dense_cells <= dense_limit
-        && std::env::var_os("GLRMASK_DISABLE_L1_FINITE_DENSE_COMPACT").is_none()
+        && glrmask_invariant::env::var_os("GLRMASK_DISABLE_L1_FINITE_DENSE_COMPACT").is_none()
     {
         let mut columns = (0..token_count)
             .map(|_| vec![0u32; rows.len()])
@@ -3546,7 +3546,7 @@ fn finite_compact_runs(
         }
     }
 
-    let use_exact_fingerprint_sweep = std::env::var("GLRMASK_L1_FINITE_EXACT_FINGERPRINT_SWEEP")
+    let use_exact_fingerprint_sweep = glrmask_invariant::env::var("GLRMASK_L1_FINITE_EXACT_FINGERPRINT_SWEEP")
         .map(|value| {
             let value = value.trim();
             value.is_empty() || (value != "0" && !value.eq_ignore_ascii_case("false"))
@@ -3854,11 +3854,11 @@ fn build_finite_projected_impl(
             )
         };
         (
-            std::env::var(runs_env)
+            glrmask_invariant::env::var(runs_env)
                 .ok()
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(2_048),
-            std::env::var(pairs_env)
+            glrmask_invariant::env::var(pairs_env)
                 .ok()
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(default_pairs),
@@ -3868,7 +3868,7 @@ fn build_finite_projected_impl(
     };
     let mut profile_run_count = 0usize;
 
-    let parallel_profile_override = std::env::var("GLRMASK_L1_FINITE_PARALLEL_PROFILES").ok();
+    let parallel_profile_override = glrmask_invariant::env::var("GLRMASK_L1_FINITE_PARALLEL_PROFILES").ok();
     let force_parallel_profiles = parallel_profile_override
         .as_deref()
         .is_some_and(|value| value.trim().eq_ignore_ascii_case("force"));
@@ -3951,7 +3951,7 @@ fn build_finite_projected_impl(
             })
             .collect::<Vec<_>>();
 
-        if std::env::var_os("GLRMASK_PROFILE_L1_IMPLEMENTATIONS").is_some() {
+        if glrmask_invariant::env::var_os("GLRMASK_PROFILE_L1_IMPLEMENTATIONS").is_some() {
             let mut visit_counts = results.iter().map(|(_, visits, _, _)| *visits).collect::<Vec<_>>();
             visit_counts.sort_unstable();
             let quantile = |num: usize, den: usize| -> usize {
@@ -4016,7 +4016,7 @@ fn build_finite_projected_impl(
                 state_class[raw as usize] = class;
             }
         }
-        if std::env::var_os("GLRMASK_PROFILE_L1_IMPLEMENTATIONS").is_some() {
+        if glrmask_invariant::env::var_os("GLRMASK_PROFILE_L1_IMPLEMENTATIONS").is_some() {
             eprintln!(
                 "[glrmask/profile][l1_finite_parallel_profiles] partition={} configs={} byte_classes={} jobs={} cache_hits={} freeze_ms={:.3}",
                 input.partition_label,
@@ -4061,7 +4061,7 @@ fn build_finite_projected_impl(
                         remaining_runs,
                         pair_visit_budget,
                     ) {
-                        if std::env::var_os("GLRMASK_PROFILE_L1_IMPLEMENTATIONS").is_some() {
+                        if glrmask_invariant::env::var_os("GLRMASK_PROFILE_L1_IMPLEMENTATIONS").is_some() {
                             eprintln!(
                                 "[glrmask/profile][l1_finite_budget_abort] partition={} profile_runs={} pair_visits={} max_profile_runs={} max_pair_visits={} action=residual",
                                 input.partition_label, profile_run_count + values.len(), pair_visits,
@@ -4107,7 +4107,7 @@ fn build_finite_projected_impl(
     let scan_ms = scan_started.elapsed().as_secs_f64() * 1000.0;
 
     let materialize_started = Instant::now();
-    let use_run_sweep = std::env::var_os("GLRMASK_DISABLE_L1_FINITE_RUN_SWEEP").is_none();
+    let use_run_sweep = glrmask_invariant::env::var_os("GLRMASK_DISABLE_L1_FINITE_RUN_SWEEP").is_none();
     let (finished, run_sweep_events, referenced_runs) = if use_run_sweep {
         let compact_started = Instant::now();
         let (token_class, _token_reps, compact_rows, events, referenced_runs) =
@@ -4164,7 +4164,7 @@ fn build_finite_projected_impl(
         (finished, 0, 0)
     };
     let materialize_ms = materialize_started.elapsed().as_secs_f64() * 1000.0;
-    if std::env::var_os("GLRMASK_PROFILE_L1_IMPLEMENTATIONS").is_some() {
+    if glrmask_invariant::env::var_os("GLRMASK_PROFILE_L1_IMPLEMENTATIONS").is_some() {
         eprintln!(
             "[glrmask/profile][l1_projected] partition={} raw_states={} tokens={} trie_nodes={} configs={} signatures={} bucket_cache={} cache_hits={} pair_visits={} uniform_subtrees={} uniform_tokens={} profile_runs={} profiles={} state_classes={} token_classes={} run_sweep={} run_events={} referenced_runs={} vocab_cache_hit={} prep_ms={:.3} scan_ms={:.3} materialize_ms={:.3} compact_ms={:.3} build_ms={:.3} total_ms={:.3}",
             input.partition_label,
@@ -4201,7 +4201,7 @@ fn projected_limit_exceeded(input: BuildInput<'_>, states: usize, limit: usize) 
     if states <= limit {
         return false;
     }
-    if std::env::var_os("GLRMASK_PROFILE_L1_IMPLEMENTATIONS").is_some() {
+    if glrmask_invariant::env::var_os("GLRMASK_PROFILE_L1_IMPLEMENTATIONS").is_some() {
         eprintln!(
             "[glrmask/profile][l1_single_projected_abort] partition={} projected_states={} limit={} action=reject",
             input.partition_label, states, limit,
@@ -4276,7 +4276,7 @@ fn residual_finite_switch_states(input: BuildInput<'_>) -> usize {
     } else {
         return usize::MAX;
     };
-    std::env::var(env_name)
+    glrmask_invariant::env::var(env_name)
         .ok()
         .and_then(|value| value.parse().ok())
         .unwrap_or(default)
@@ -4335,7 +4335,7 @@ fn vocab_only_residual_finite_switch_states(input: BuildInput<'_>) -> usize {
     } else {
         return residual_finite_switch_states(input);
     };
-    std::env::var(env_name)
+    glrmask_invariant::env::var(env_name)
         .ok()
         .and_then(|value| value.parse().ok())
         .unwrap_or(default)
@@ -4356,14 +4356,14 @@ fn build_binary_impl(input: BuildInput<'_>, allow_finite_switch: bool) -> Option
     let total = Instant::now();
     let finite_switch_states = if allow_finite_switch { residual_finite_switch_states(input) } else { usize::MAX };
     let setup_started = Instant::now();
-    let use_finite_precheck = allow_finite_switch && std::env::var("GLRMASK_L1_RESIDUAL_FINITE_PRECHECK")
+    let use_finite_precheck = allow_finite_switch && glrmask_invariant::env::var("GLRMASK_L1_RESIDUAL_FINITE_PRECHECK")
         .map(|value| {
             let value = value.trim();
             value.is_empty() || value == "1" || value.eq_ignore_ascii_case("true")
         })
         .unwrap_or(true);
     if use_finite_precheck && finite_switch_states != usize::MAX {
-        let p2_unbounded_max_tokenizer_states = std::env::var(
+        let p2_unbounded_max_tokenizer_states = glrmask_invariant::env::var(
             "GLRMASK_P2_RESIDUAL_FINITE_UNBOUNDED_MAX_TOKENIZER_STATES",
         )
         .ok()
@@ -4380,7 +4380,7 @@ fn build_binary_impl(input: BuildInput<'_>, allow_finite_switch: bool) -> Option
             && input.subset_parent_order.is_none()
             && input.tokenizer.num_states() > p2_unbounded_max_tokenizer_states
         {
-            if std::env::var_os("GLRMASK_PROFILE_L1_IMPLEMENTATIONS").is_some() {
+            if glrmask_invariant::env::var_os("GLRMASK_PROFILE_L1_IMPLEMENTATIONS").is_some() {
                 eprintln!(
                     "[glrmask/profile][l1_residual_finite_precheck] partition=p2 tokenizer_states={} max_unbounded_tokenizer_states={} selected=false reason=large_tokenizer_residual",
                     input.tokenizer.num_states(),
@@ -4389,7 +4389,7 @@ fn build_binary_impl(input: BuildInput<'_>, allow_finite_switch: bool) -> Option
             }
         } else {
         let unbounded_p2_memberships = (input.partition_label == "p2").then(|| {
-            std::env::var("GLRMASK_P2_RESIDUAL_FINITE_UNBOUNDED_MEMBERSHIPS")
+            glrmask_invariant::env::var("GLRMASK_P2_RESIDUAL_FINITE_UNBOUNDED_MEMBERSHIPS")
                 .ok()
                 .and_then(|value| value.parse::<usize>().ok())
                 .unwrap_or(50_000)
@@ -4408,7 +4408,7 @@ fn build_binary_impl(input: BuildInput<'_>, allow_finite_switch: bool) -> Option
         let exceeds_unbounded_p2 = unbounded_p2_memberships
             .is_some_and(|threshold| exceeds_probe_threshold || memberships > threshold);
         let precheck_ms = precheck_started.elapsed().as_secs_f64() * 1000.0;
-        if std::env::var_os("GLRMASK_PROFILE_L1_IMPLEMENTATIONS").is_some() {
+        if glrmask_invariant::env::var_os("GLRMASK_PROFILE_L1_IMPLEMENTATIONS").is_some() {
             eprintln!(
                 "[glrmask/profile][l1_residual_finite_precheck] partition={} memberships={} threshold={} probe_threshold={} selected={} unbounded={} precheck_ms={:.3}",
                 input.partition_label,
@@ -4433,7 +4433,7 @@ fn build_binary_impl(input: BuildInput<'_>, allow_finite_switch: bool) -> Option
     // compilation. Reuse that immutable artifact rather than rebuilding the
     // same vectors on every residual compile. Split-L1 keeps its subset-specific
     // filtered order.
-    let reuse_prepared_vocab = std::env::var("GLRMASK_L1_RESIDUAL_REUSE_PREPARED_VOCAB")
+    let reuse_prepared_vocab = glrmask_invariant::env::var("GLRMASK_L1_RESIDUAL_REUSE_PREPARED_VOCAB")
         .map(|value| {
             let value = value.trim();
             value.is_empty() || (value != "0" && !value.eq_ignore_ascii_case("false"))
@@ -4482,7 +4482,7 @@ fn build_binary_impl(input: BuildInput<'_>, allow_finite_switch: bool) -> Option
     let broad_id_map_p2_direct = input.id_map_only
         && input.partition_label == "p2"
         && input.active_terminals.iter().filter(|&&active| active).count() >= 64;
-    let direct_terminal_residuals = std::env::var("GLRMASK_L1_DIRECT_TERMINAL_RESIDUALS")
+    let direct_terminal_residuals = glrmask_invariant::env::var("GLRMASK_L1_DIRECT_TERMINAL_RESIDUALS")
         .map(|value| {
             let value = value.trim();
             value.is_empty() || (value != "0" && !value.eq_ignore_ascii_case("false"))
@@ -4491,7 +4491,7 @@ fn build_binary_impl(input: BuildInput<'_>, allow_finite_switch: bool) -> Option
             input.id_map_only
                 && (input.partition_label == "p1" || broad_id_map_p2_direct),
         )
-        || std::env::var("GLRMASK_L1_DIRECT_TERMINAL_RESIDUALS_PARTITIONS")
+        || glrmask_invariant::env::var("GLRMASK_L1_DIRECT_TERMINAL_RESIDUALS_PARTITIONS")
             .ok()
             .is_some_and(|scope| {
                 scope
@@ -4556,7 +4556,7 @@ fn build_binary_impl(input: BuildInput<'_>, allow_finite_switch: bool) -> Option
     let projected_roots_ms = projected_roots_started.elapsed().as_secs_f64() * 1000.0;
     let projected_expand_started = Instant::now();
     if !direct_selected && projected.configs.len() > finite_switch_states {
-        if std::env::var_os("GLRMASK_PROFILE_L1_IMPLEMENTATIONS").is_some() {
+        if glrmask_invariant::env::var_os("GLRMASK_PROFILE_L1_IMPLEMENTATIONS").is_some() {
             eprintln!(
                 "[glrmask/profile][l1_residual_finite_switch] partition={} projected_states={} threshold={} phase=roots action=finite",
                 input.partition_label,
@@ -4566,7 +4566,7 @@ fn build_binary_impl(input: BuildInput<'_>, allow_finite_switch: bool) -> Option
         }
         return build_finite_projected(input);
     }
-    let limit = std::env::var("GLRMASK_L1_SINGLE_MAX_STATES")
+    let limit = glrmask_invariant::env::var("GLRMASK_L1_SINGLE_MAX_STATES")
         .ok()
         .and_then(|value| value.parse().ok())
         .unwrap_or(2_000_000usize);
@@ -4575,7 +4575,7 @@ fn build_binary_impl(input: BuildInput<'_>, allow_finite_switch: bool) -> Option
         // may already have sent us here after its own budget was exhausted.
         // Report a typed failure rather than retrying or returning partial data.
         glrmask_invariant::__private::fail_compilation_resource_limit(format!(
-            "projected L1 partition {:?} has {} states, exceeding GLRMASK_L1_SINGLE_MAX_STATES={}",
+            "projected L1 partition {:?} has {} states, exceeding the single-partition state limit ({})",
             input.partition_label, projected.configs.len(), limit,
         ));
     }
@@ -4595,7 +4595,7 @@ fn build_binary_impl(input: BuildInput<'_>, allow_finite_switch: bool) -> Option
                 if projected.configs.len() > before {
                     queue.extend(before as u32..projected.configs.len() as u32);
                     if projected.configs.len() > finite_switch_states {
-                        if std::env::var_os("GLRMASK_PROFILE_L1_IMPLEMENTATIONS").is_some() {
+                        if glrmask_invariant::env::var_os("GLRMASK_PROFILE_L1_IMPLEMENTATIONS").is_some() {
                             eprintln!(
                                 "[glrmask/profile][l1_residual_finite_switch] partition={} projected_states={} threshold={} action=finite",
                                 input.partition_label,
@@ -4617,7 +4617,7 @@ fn build_binary_impl(input: BuildInput<'_>, allow_finite_switch: bool) -> Option
     };
     let projected_expand_ms = projected_expand_started.elapsed().as_secs_f64() * 1000.0;
     let projected_ms = projected_started.elapsed().as_secs_f64() * 1000.0;
-    if std::env::var_os("GLRMASK_PROFILE_L1_IMPLEMENTATIONS").is_some() {
+    if glrmask_invariant::env::var_os("GLRMASK_PROFILE_L1_IMPLEMENTATIONS").is_some() {
         eprintln!(
             "[glrmask/profile][l1_projected_residual_breakdown] partition={} direct_terminal_residuals={} new_ms={:.3} roots_ms={:.3} expand_ms={:.3} total_project_ms={:.3}",
             input.partition_label,
@@ -4635,7 +4635,7 @@ fn build_binary_impl(input: BuildInput<'_>, allow_finite_switch: bool) -> Option
         .iter()
         .map(|(group, _)| *group)
         .collect::<Vec<_>>();
-    let use_grouped_minimize = std::env::var("GLRMASK_L1_PROJECTED_GROUPED_MINIMIZE")
+    let use_grouped_minimize = glrmask_invariant::env::var("GLRMASK_L1_PROJECTED_GROUPED_MINIMIZE")
         .map(|value| {
             let value = value.trim();
             value.is_empty() || (value != "0" && !value.eq_ignore_ascii_case("false"))
@@ -4687,7 +4687,7 @@ fn build_binary_impl(input: BuildInput<'_>, allow_finite_switch: bool) -> Option
     let root_vectors_ms = root_vectors_started.elapsed().as_secs_f64() * 1000.0;
 
     let reverse_started = Instant::now();
-    let force_reverse_source_scan = std::env::var("GLRMASK_L1_RESIDUAL_REVERSE_SOURCE_SCAN")
+    let force_reverse_source_scan = glrmask_invariant::env::var("GLRMASK_L1_RESIDUAL_REVERSE_SOURCE_SCAN")
         .ok()
         .is_some_and(|scope| {
             let scope = scope.trim();
@@ -4705,13 +4705,13 @@ fn build_binary_impl(input: BuildInput<'_>, allow_finite_switch: bool) -> Option
     let mut class_subsets = Vec::<u32>::new();
     let mut token_class = vec![0u32; aliases.len()];
     let token_bytes = tokens.iter().map(|token| token.len()).sum::<usize>();
-    let dense_reverse_enabled = std::env::var("GLRMASK_L1_RESIDUAL_DENSE_REVERSE")
+    let dense_reverse_enabled = glrmask_invariant::env::var("GLRMASK_L1_RESIDUAL_DENSE_REVERSE")
         .map(|value| {
             let value = value.trim();
             value.is_empty() || (value != "0" && !value.eq_ignore_ascii_case("false"))
         })
         .unwrap_or(input.partition_label == "p2" && input.subset_parent_order.is_none());
-    let use_reverse_trie = std::env::var("GLRMASK_L1_RESIDUAL_REVERSE_TRIE")
+    let use_reverse_trie = glrmask_invariant::env::var("GLRMASK_L1_RESIDUAL_REVERSE_TRIE")
         .map(|value| {
             let value = value.trim();
             value.is_empty() || (value != "0" && !value.eq_ignore_ascii_case("false"))
@@ -4724,7 +4724,7 @@ fn build_binary_impl(input: BuildInput<'_>, allow_finite_switch: bool) -> Option
     } else {
         None
     };
-    let dense_reverse_max_states = std::env::var("GLRMASK_L1_RESIDUAL_DENSE_REVERSE_MAX_STATES")
+    let dense_reverse_max_states = glrmask_invariant::env::var("GLRMASK_L1_RESIDUAL_DENSE_REVERSE_MAX_STATES")
         .ok()
         .and_then(|value| value.parse().ok())
         // Dense completion is a speculative acceleration for the lazy exact reverse
@@ -4921,7 +4921,7 @@ fn build_binary_impl(input: BuildInput<'_>, allow_finite_switch: bool) -> Option
         || total.elapsed().as_secs_f64() * 1000.0,
     )?;
     let finish_ms = finish_started.elapsed().as_secs_f64() * 1000.0;
-    if std::env::var_os("GLRMASK_PROFILE_L1_IMPLEMENTATIONS").is_some() {
+    if glrmask_invariant::env::var_os("GLRMASK_PROFILE_L1_IMPLEMENTATIONS").is_some() {
         let live_edges = projected.transitions.iter().map(Vec::len).sum::<usize>();
         let max_live_edges = projected.transitions.iter().map(Vec::len).max().unwrap_or(0);
         let singleton_configs = projected
@@ -5073,7 +5073,7 @@ pub fn build_projected_vocab_equivalence(input: BuildInput<'_>) -> Option<L1Voca
         .tokenizer
         .terminal_residual_coordinates()
         .is_some()
-        && std::env::var("GLRMASK_L1_DIRECT_TERMINAL_RESIDUALS")
+        && glrmask_invariant::env::var("GLRMASK_L1_DIRECT_TERMINAL_RESIDUALS")
             .map(|value| {
                 let value = value.trim();
                 value.is_empty() || (value != "0" && !value.eq_ignore_ascii_case("false"))
@@ -5081,7 +5081,7 @@ pub fn build_projected_vocab_equivalence(input: BuildInput<'_>) -> Option<L1Voca
             .unwrap_or(true);
     let force_p5_residual = input.partition_label == "p5"
         && (direct_terminal_residuals_available
-            || std::env::var("GLRMASK_VOCAB_P5_FORCE_RESIDUAL")
+            || glrmask_invariant::env::var("GLRMASK_VOCAB_P5_FORCE_RESIDUAL")
                 .map(|value| {
                     let value = value.trim();
                     value.is_empty() || (value != "0" && !value.eq_ignore_ascii_case("false"))
@@ -5105,7 +5105,7 @@ fn build_finite_projected_vocab_only(
     if input.vocab.is_empty() {
         return None;
     }
-    let profile = std::env::var_os("GLRMASK_PROFILE_L1_IMPLEMENTATIONS").is_some();
+    let profile = glrmask_invariant::env::var_os("GLRMASK_PROFILE_L1_IMPLEMENTATIONS").is_some();
     let total_timer = Instant::now();
     let prep_timer = Instant::now();
     let (finite_vocab, _finite_vocab_cache_hit, _prep_ms) = finite_vocab_projection(input);
@@ -5169,15 +5169,15 @@ fn build_finite_projected_vocab_only(
             ("GLRMASK_P2_FINITE_MAX_PROFILE_RUNS", "GLRMASK_P2_FINITE_MAX_PAIR_VISITS", 150_000)
         };
         (
-            std::env::var(runs_env).ok().and_then(|v| v.parse().ok()).unwrap_or(2_048),
-            std::env::var(pairs_env).ok().and_then(|v| v.parse().ok()).unwrap_or(default_pairs),
+            glrmask_invariant::env::var(runs_env).ok().and_then(|v| v.parse().ok()).unwrap_or(2_048),
+            glrmask_invariant::env::var(pairs_env).ok().and_then(|v| v.parse().ok()).unwrap_or(default_pairs),
         )
     } else {
         (usize::MAX, usize::MAX)
     };
     let mut profile_run_count = 0usize;
 
-    let parallel_profile_override = std::env::var("GLRMASK_L1_FINITE_PARALLEL_PROFILES").ok();
+    let parallel_profile_override = glrmask_invariant::env::var("GLRMASK_L1_FINITE_PARALLEL_PROFILES").ok();
     let force_parallel_profiles = parallel_profile_override
         .as_deref()
         .is_some_and(|value| value.trim().eq_ignore_ascii_case("force"));
@@ -5428,7 +5428,7 @@ fn build_binary_vocab_only_with_switch(
     if input.vocab.is_empty() {
         return None;
     }
-    let profile = std::env::var_os("GLRMASK_PROFILE_L1_IMPLEMENTATIONS").is_some();
+    let profile = glrmask_invariant::env::var_os("GLRMASK_PROFILE_L1_IMPLEMENTATIONS").is_some();
     let total_timer = Instant::now();
     let setup_timer = Instant::now();
     let (prepared_vocab, _, _) =
@@ -5464,7 +5464,7 @@ fn build_binary_vocab_only_with_switch(
         .tokenizer
         .terminal_residual_coordinates()
         .is_some()
-        && std::env::var("GLRMASK_L1_DIRECT_TERMINAL_RESIDUALS")
+        && glrmask_invariant::env::var("GLRMASK_L1_DIRECT_TERMINAL_RESIDUALS")
             .map(|value| {
                 let value = value.trim();
                 value.is_empty() || (value != "0" && !value.eq_ignore_ascii_case("false"))
@@ -5522,7 +5522,7 @@ fn build_binary_vocab_only_with_switch(
     if projected.configs.len() > finite_switch_states {
         return build_finite_projected_vocab_only(input, true);
     }
-    let limit = std::env::var("GLRMASK_L1_SINGLE_MAX_STATES")
+    let limit = glrmask_invariant::env::var("GLRMASK_L1_SINGLE_MAX_STATES")
         .ok()
         .and_then(|value| value.parse().ok())
         .unwrap_or(2_000_000usize);
@@ -5559,7 +5559,7 @@ fn build_binary_vocab_only_with_switch(
         .iter()
         .map(|(group, _)| *group)
         .collect::<Vec<_>>();
-    let use_grouped_minimize = std::env::var("GLRMASK_L1_PROJECTED_GROUPED_MINIMIZE")
+    let use_grouped_minimize = glrmask_invariant::env::var("GLRMASK_L1_PROJECTED_GROUPED_MINIMIZE")
         .map(|value| {
             let value = value.trim();
             value.is_empty() || (value != "0" && !value.eq_ignore_ascii_case("false"))
@@ -5586,13 +5586,13 @@ fn build_binary_vocab_only_with_switch(
     let mut final_subset_to_class = Vec::<u32>::new();
     let mut class_subsets = Vec::<u32>::new();
     let mut token_class = vec![0u32; aliases.len()];
-    let dense_reverse_enabled = std::env::var("GLRMASK_L1_RESIDUAL_DENSE_REVERSE")
+    let dense_reverse_enabled = glrmask_invariant::env::var("GLRMASK_L1_RESIDUAL_DENSE_REVERSE")
         .map(|value| {
             let value = value.trim();
             value.is_empty() || (value != "0" && !value.eq_ignore_ascii_case("false"))
         })
         .unwrap_or(input.partition_label == "p2" && input.subset_parent_order.is_none());
-    let use_reverse_trie = std::env::var("GLRMASK_L1_RESIDUAL_REVERSE_TRIE")
+    let use_reverse_trie = glrmask_invariant::env::var("GLRMASK_L1_RESIDUAL_REVERSE_TRIE")
         .map(|value| {
             let value = value.trim();
             value.is_empty() || (value != "0" && !value.eq_ignore_ascii_case("false"))
@@ -5605,7 +5605,7 @@ fn build_binary_vocab_only_with_switch(
     } else {
         None
     };
-    let dense_reverse_max_states = std::env::var("GLRMASK_L1_RESIDUAL_DENSE_REVERSE_MAX_STATES")
+    let dense_reverse_max_states = glrmask_invariant::env::var("GLRMASK_L1_RESIDUAL_DENSE_REVERSE_MAX_STATES")
         .ok()
         .and_then(|value| value.parse().ok())
         .unwrap_or(192usize);

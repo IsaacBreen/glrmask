@@ -15,7 +15,6 @@ pub(crate) mod string;
 
 
 use std::collections::{BTreeMap, HashMap};
-use std::env;
 
 use serde_json::Value;
 
@@ -141,7 +140,7 @@ pub struct JsonSchemaNamedGrammar {
 const JSON_PATTERN_SINGLETONS_DEFAULT: bool = true;
 
 fn json_pattern_singletons_enabled() -> bool {
-    match env::var("GLRMASK_JSON_PATTERN_SINGLETONS") {
+    match glrmask_invariant::env::var("GLRMASK_JSON_PATTERN_SINGLETONS") {
         Ok(value) => match value.trim().to_ascii_lowercase().as_str() {
             "1" | "true" | "yes" | "on" => true,
             "0" | "false" | "no" | "off" => false,
@@ -271,8 +270,8 @@ pub fn finalize_lexer_partitions(grammar: &mut NamedGrammar) -> crate::Result<()
 fn prepare_named_grammar_impl(
     grammar: &mut NamedGrammar,
 ) -> crate::Result<BTreeMap<String, Expr>> {
-    let profile = std::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
-        || std::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some();
+    let profile = glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
+        || glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some();
     let total_started = profile.then(glrmask_invariant::Instant::now);
     let mut simplify_ms = 0.0;
     let mut exact_subtractions_ms = 0.0;
@@ -314,7 +313,7 @@ fn prepare_named_grammar_impl(
 }
 
 pub fn prepare_named_grammar(grammar: &mut NamedGrammar) -> crate::Result<()> {
-    let reuse_imported_partitions = std::env::var("GLRMASK_JSON_SCHEMA_REUSE_IMPORTED_PARTITIONS")
+    let reuse_imported_partitions = glrmask_invariant::env::var("GLRMASK_JSON_SCHEMA_REUSE_IMPORTED_PARTITIONS")
         .map(|value| {
             matches!(
                 value.trim().to_ascii_lowercase().as_str(),
@@ -530,7 +529,7 @@ pub fn schema_to_named_grammar_for_runtime_dynamic(
     config.lazy_ordinary_bounded_strings = true;
     config.split_pattern_property_prefix = true;
     config.sparse_large_optional_objects = !vocab_partition;
-    let prune = std::env::var_os("GLRMASK_DISABLE_EARLY_JSON_RULE_PRUNE").is_none();
+    let prune = glrmask_invariant::env::var_os("GLRMASK_DISABLE_EARLY_JSON_RULE_PRUNE").is_none();
     Ok(schema_to_named_grammar_with_config_runtime_impl(schema, config, false, prune)?.grammar)
 }
 
@@ -805,8 +804,8 @@ fn schema_to_named_grammar_with_config_runtime_impl(
     collect_name_provenance: bool,
     early_prune: bool,
 ) -> Result<JsonSchemaNamedGrammar, GlrMaskError> {
-    let profile_enabled = std::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
-        || std::env::var_os("GLRMASK_PROFILE_DYNAMIC_TOP").is_some();
+    let profile_enabled = glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
+        || glrmask_invariant::env::var_os("GLRMASK_PROFILE_DYNAMIC_TOP").is_some();
     let total_started_at = profile_enabled.then(glrmask_invariant::Instant::now);
     // Enforce policy before typed loading and optimizer shortcuts. Never rewrite
     // assertions inside annotation/instance payloads.
@@ -863,7 +862,7 @@ pub fn simplify_grammar_enabled() -> bool {
 /// Note: JSON Schema GLRM dumps preserve exact subtraction syntax and do not
 /// apply this lowering pass.
 pub fn lower_exact_subtractions_enabled() -> bool {
-    match env::var("GLRMASK_JSON_SCHEMA_LOWER_EXACT_SUBTRACTIONS") {
+    match glrmask_invariant::env::var("GLRMASK_JSON_SCHEMA_LOWER_EXACT_SUBTRACTIONS") {
         Ok(value) => {
             let trimmed = value.trim();
             !trimmed.is_empty()
@@ -905,7 +904,7 @@ pub fn split_literal_terminals_enabled() -> bool {
     // `unanchored_pattern_split_mode`). Cache it so the per-string-terminal call
     // sites in object/string/lower do not re-read the environment.
     static VALUE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *VALUE.get_or_init(|| match env::var(GLRMASK_JSON_SCHEMA_SPLIT_LITERAL_TERMINALS_ENV) {
+    *VALUE.get_or_init(|| match glrmask_invariant::env::var(GLRMASK_JSON_SCHEMA_SPLIT_LITERAL_TERMINALS_ENV) {
         Ok(value) => {
             let trimmed = value.trim();
             !trimmed.is_empty()
@@ -922,7 +921,7 @@ pub fn split_literal_terminals_enabled() -> bool {
 /// instead of emitting one parser alternative per excluded key. Default ON.
 /// Disable with GLRMASK_JSON_SCHEMA_SHARE_AP_ADDBACK=0 (or false/no/off/empty).
 pub fn share_additional_addback_choices_enabled() -> bool {
-    match env::var("GLRMASK_JSON_SCHEMA_SHARE_AP_ADDBACK") {
+    match glrmask_invariant::env::var("GLRMASK_JSON_SCHEMA_SHARE_AP_ADDBACK") {
         Ok(value) => {
             let trimmed = value.trim();
             !trimmed.is_empty()

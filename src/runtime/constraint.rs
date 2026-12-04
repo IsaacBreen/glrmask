@@ -14695,7 +14695,7 @@ mod dense_internal_token_mask_tests {
         for round in 0..64 {
             let tokens = Arc::new(RangeSetBlaze::from_iter((0..521u32).filter(|_| {
                 seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17;
-                round == 0 || (round != 1 && seed % 3 != 0)
+                round == 0 || (round != 1 && !seed.is_multiple_of(3))
             })));
             for limit in [0usize, 1, 31, 63, 64, 65, 127, 128, 519, 521, 800] {
                 let mut expected = vec![0u64; limit.div_ceil(64)];
@@ -14725,7 +14725,7 @@ mod dense_internal_token_mask_tests {
             assert!(count > 1);
             for phase in 0..16 {
                 let set = Arc::new(RangeSetBlaze::from_iter((0..count as u32)
-                    .filter(|id| phase % 3 == 0 || (*id as usize + phase) % 3 != 0)));
+                    .filter(|id| phase % 3 == 0 || !(*id as usize + phase).is_multiple_of(3))));
                 let mut dense = vec![0u64; count.div_ceil(64)];
                 for (i, word) in dense.iter_mut().enumerate() {
                     *word = if phase % 4 == 0 { u64::MAX } else if phase % 4 == 1 { 0 }

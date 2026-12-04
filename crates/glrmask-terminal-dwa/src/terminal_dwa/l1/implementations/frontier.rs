@@ -78,7 +78,7 @@ pub(super) fn build(input: BuildInput<'_>) -> Option<LocalIdMapTerminalDwa> {
         starts.entry(scanner.start(state)).or_default().push(state);
     }
     let starts = starts.into_iter().collect::<Vec<_>>();
-    let chunk = std::env::var("GLRMASK_L1_FRONTIER_CHUNK")
+    let chunk = glrmask_invariant::env::var("GLRMASK_L1_FRONTIER_CHUNK")
         .ok()
         .and_then(|value| value.parse().ok())
         .unwrap_or(64usize)
@@ -130,7 +130,7 @@ pub(super) fn build(input: BuildInput<'_>) -> Option<LocalIdMapTerminalDwa> {
         scan_ms,
         || total.elapsed().as_secs_f64() * 1000.0,
     )?;
-    if std::env::var_os("GLRMASK_PROFILE_L1_IMPLEMENTATIONS").is_some() {
+    if glrmask_invariant::env::var_os("GLRMASK_PROFILE_L1_IMPLEMENTATIONS").is_some() {
         eprintln!(
             "[glrmask/profile][l1_frontier] partition={} states={} tokens={} trie_nodes={} configs={} signatures={} chunk={} group_visits={} origin_visits={} merges={} convergence={:.3} state_classes={} token_classes={} scan_ms={:.3} compact_ms={:.3} build_ms={:.3} total_ms={:.3}",
             input.partition_label,

@@ -534,7 +534,7 @@ void direct_constraint_binding() {
 void singleton_expression_binding() {
     static_assert(std::is_same_v<decltype(std::declval<Grammar&>().native_handle()), glrmask_grammar*>);
     static_assert(std::is_same_v<decltype(std::declval<const Grammar&>().native_handle()), const glrmask_grammar*>);
-    std::vector<ExprOperand> stored{Grammar::from_lark(R"(start: "a")"), Expr::literal("b")};
+    std::vector<ExprPart> stored{Grammar::from_lark(R"(start: "a")"), Expr::literal("b")};
     auto stored_constraint=Grammar::from_expr(Expr::choice(stored)).compile(Vocab({{0,"a"},{1,"b"}}));
     auto stored_state=stored_constraint.start();
     CHECK(allowed(stored_state.mask(),0) && allowed(stored_state.mask(),1));

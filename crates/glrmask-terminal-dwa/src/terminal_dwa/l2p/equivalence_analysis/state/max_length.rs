@@ -13,8 +13,8 @@ use super::super::compat::{FlatDfa, TokenizerView};
 const MISSING_BLOCK: u32 = u32::MAX;
 
 fn max_length_profile_enabled() -> bool {
-    std::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
-        || std::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some()
+    glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
+        || glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some()
 }
 
 struct ActiveTransitionTable {
@@ -31,7 +31,7 @@ enum RefineMode {
 
 fn refine_mode() -> RefineMode {
     static MODE: OnceLock<RefineMode> = OnceLock::new();
-    *MODE.get_or_init(|| match std::env::var("GLRMASK_MAX_LENGTH_REFINE_MODE") {
+    *MODE.get_or_init(|| match glrmask_invariant::env::var("GLRMASK_MAX_LENGTH_REFINE_MODE") {
         Ok(value) if value.trim().eq_ignore_ascii_case("sorted") => RefineMode::Sorted,
         Ok(value) if value.trim().eq_ignore_ascii_case("interned") => RefineMode::Interned,
         _ => RefineMode::Auto,
@@ -39,7 +39,7 @@ fn refine_mode() -> RefineMode {
 }
 
 fn canonical_singleton_pruning_enabled() -> bool {
-    std::env::var("GLRMASK_MAX_LENGTH_SINGLETON_PRUNING")
+    glrmask_invariant::env::var("GLRMASK_MAX_LENGTH_SINGLETON_PRUNING")
         .map(|value| {
             let value = value.trim();
             value.is_empty() || (value != "0" && !value.eq_ignore_ascii_case("false"))

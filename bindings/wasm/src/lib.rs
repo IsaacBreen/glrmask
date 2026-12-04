@@ -23,7 +23,30 @@ fn error(e: core::Error) -> JsValue {
     JsError::new(&format!("glrmask:{kind}: {}", e.message)).into()
 }
 
+thread_local! {
+    static LAST_PANIC: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// Records the panic message before the WebAssembly build aborts, so JavaScript
+/// can report it as an `internal` GLRMaskError.
+fn record_panics() {
+    static HOOK: std::sync::Once = std::sync::Once::new();
+    HOOK.call_once(|| {
+        std::panic::set_hook(Box::new(|info| {
+            let message = info.to_string();
+            LAST_PANIC.with(|last| *last.borrow_mut() = Some(message));
+        }));
+    });
+}
+
+/// The message of the panic that stopped the module, if any.
+#[wasm_bindgen(js_name = takePanicMessage)]
+pub fn take_panic_message() -> Option<String> {
+    LAST_PANIC.with(|last| last.borrow_mut().take())
+}
+
 fn call<T>(f: impl FnOnce() -> core::Result<T>) -> Result<T, JsValue> {
+    record_panics();
     core::guarded(f).map_err(error)
 }
 
@@ -84,7 +107,7 @@ fn externs_to_flat<'a>(values: impl IntoIterator<Item = &'a g::Extern>) -> Vec<S
             let kind = match e.kind() {
                 g::ExternKind::Token => "token",
                 g::ExternKind::Grammar => "grammar",
-                _ => unreachable!("every extern kind has a binding name"),
+                _ => "unknown",
             };
             (e.name().to_string(), kind.to_string())
         })
@@ -237,7 +260,7 @@ impl WasmGrammar {
         call(|| {
             let grammar = match format {
                 "glrm" => g::Grammar::from_glrm(source)?,
-                "json-schema" => g::Grammar::from_json_schema(source)?,
+                "json_schema" => g::Grammar::from_json_schema(source)?,
                 "lark" => g::Grammar::from_lark(source)?,
                 _ => return Err(core::Error::invalid("unknown grammar source format")),
             };

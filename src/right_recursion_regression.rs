@@ -17,6 +17,9 @@ use std::collections::BTreeSet;
 /// ```
 const GRAMMAR: &str = "start: n0\nn0: \"b\" n0 n0\nn1: \"c\" | n2\nn2:  | n1 n2\n";
 
+/// The same shape with a base case, so the language is not empty.
+const FINISHING_GRAMMAR: &str = "start: n0\nn0: \"b\" n0 n0 | \"a\"\nn1: \"c\" | n2\nn2:  | n1 n2\n";
+
 const BOUND: usize = 3;
 const ALPHABET: usize = 3;
 
@@ -24,6 +27,7 @@ fn language() -> BTreeSet<Vec<u32>> {
     // Flat form of GRAMMAR. Negative symbols are terminals: -1 = 'a', etc.
     const RULES: &[(u32, &[i32])] = &[
         (0, &[-2, 0, 0]),
+        (0, &[-1]),
         (1, &[-3]),
         (1, &[2]),
         (2, &[]),
@@ -86,6 +90,17 @@ fn words() -> Vec<Vec<u32>> {
 }
 
 #[test]
+fn minimal_right_recursion_grammar_without_a_base_case_matches_nothing() {
+    let vocab = Vocab::from_entries_unchecked(vec![(0, b"a".to_vec()), (1, b"b".to_vec()), (2, b"c".to_vec())]);
+    let grammar = Grammar::from_lark(GRAMMAR).unwrap();
+    for strategy in MaskMode::ALL {
+        let error = Module::new(&grammar).compile_inner_with(&vocab, strategy.compile_options()).unwrap_err();
+        assert_eq!(error.kind(), crate::ErrorKind::Compilation, "{strategy:?}");
+        assert!(error.to_string().contains("the grammar matches nothing"), "{strategy:?}: {error}");
+    }
+}
+
+#[test]
 fn minimal_right_recursion_grammar_compiles_and_masks_match_the_language() {
     let expected = language();
     let vocab = Vocab::from_entries_unchecked(vec![
@@ -93,7 +108,7 @@ fn minimal_right_recursion_grammar_compiles_and_masks_match_the_language() {
         (1, b"b".to_vec()),
         (2, b"c".to_vec()),
     ]);
-    let grammar = Grammar::from_lark(GRAMMAR).unwrap();
+    let grammar = Grammar::from_lark(FINISHING_GRAMMAR).unwrap();
     for strategy in MaskMode::ALL {
         let module = Module::new(&grammar);
         let constraint = module

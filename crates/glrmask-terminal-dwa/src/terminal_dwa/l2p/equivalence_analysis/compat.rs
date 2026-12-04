@@ -532,7 +532,7 @@ impl TokenizerView {
         let quotient_states = state_map.internal_to_originals.len();
         let mut transitions = vec![u32::MAX; quotient_states * 256];
         let mut states = Vec::with_capacity(quotient_states);
-        let profile_timing = std::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some();
+        let profile_timing = glrmask_invariant::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some();
         let filter_started_at = profile_timing.then(Instant::now);
         for (internal, &representative) in state_map.representative_original_ids.iter().enumerate() {
             let representative = representative as usize;
@@ -592,7 +592,7 @@ impl TokenizerView {
         assert_eq!(state_map.original_to_internal.len(), raw_states, "invalid state map");
         assert_eq!(raw_observation_ids.len(), raw_states, "invalid observation IDs");
 
-        let profile_timing = std::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some();
+        let profile_timing = glrmask_invariant::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some();
         let started_at = profile_timing.then(Instant::now);
         let observation_states = observation_representatives
             .iter()
@@ -672,7 +672,7 @@ impl TokenizerView {
         {
             return None;
         }
-        let profile_timing = std::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some();
+        let profile_timing = glrmask_invariant::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some();
         let started_at = profile_timing.then(Instant::now);
         let observation_states = observation_representatives
             .iter()

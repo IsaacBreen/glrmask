@@ -543,9 +543,9 @@ fn run(nwa: &NWA, minimize: bool) -> Option<(DWA, Profile)> {
     let mut out_edges = 0usize;
     let mut subset_cells = subsets[0].len();
     let parallel_waves = rayon::current_num_threads() > 1
-        && std::env::var_os("GLRMASK_DISABLE_DETERMINIZE_PARALLEL_DIRECT_WAVES").is_none()
+        && glrmask_invariant::env::var_os("GLRMASK_DISABLE_DETERMINIZE_PARALLEL_DIRECT_WAVES").is_none()
         && (nwa.states().len() >= 128
-            || std::env::var_os("GLRMASK_DETERMINIZE_PARALLEL_DIRECT_WAVES").is_some());
+            || glrmask_invariant::env::var_os("GLRMASK_DETERMINIZE_PARALLEL_DIRECT_WAVES").is_some());
     let mut bylabel = FxHashMap::<i32, Vec<(u32, u32)>>::default();
     while cursor < subsets.len() {
         if subsets.len() > MAX_STATES || p.failed {
@@ -830,7 +830,7 @@ impl RowMap {
 fn minimize_sparse_graph(mut graph: Graph, p: &mut Pool) -> Option<(Graph, u32)> {
     use rustc_hash::FxHasher;
     use std::hash::{Hash, Hasher};
-    let profile = std::env::var_os("GLRMASK_PROFILE_BOUNDARY_NATIVE_TERMINAL").is_some();
+    let profile = glrmask_invariant::env::var_os("GLRMASK_PROFILE_BOUNDARY_NATIVE_TERMINAL").is_some();
     let total = Instant::now();
     let mut phase = Instant::now();
     let n = graph.len();
@@ -1372,10 +1372,7 @@ mod tests {
         assert!(accepted >= 100);
     }
     #[test]
-    #[cfg_attr(
-        not(feature = "slow-tests"),
-        ignore = "slow (~75s); run with --features slow-tests"
-    )]
+    #[ignore = "slow (~75s); run with --ignored"]
     fn wide_layered_nwas_match_original_constructor() {
         let mut seed = 672955;
         let mut eligible = 0;

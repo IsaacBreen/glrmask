@@ -54,9 +54,9 @@ Grammar expressions must not contain modules, constraints or token sets, even in
 
 | `MaskStrategy` | Preference |
 | --- | --- |
-| `Auto` | The default; currently `FastMasks`. |
-| `FastCompile` | Faster compilation, slower masks. |
-| `FastMasks` | Faster masks, slower compilation. |
+| `Auto` | The default. Chooses static or dynamic masking for each grammar. |
+| `FastCompile` | Dynamic masking: faster compiles. Never switches strategy; fails if it can't compile the grammar. |
+| `FastMasks` | Static masking: faster masks. Never switches strategy; fails if it can't compile the grammar. |
 
 These are preferences, not speed guarantees.
 See [mask strategies](https://github.com/IsaacBreen/glrmask/blob/main/GUIDE.md#mask-strategies).
@@ -113,12 +113,12 @@ Operations that can fail throw `glrmask::Error`, a `std::runtime_error`. `what()
 
 | C++ (`glrmask::ErrorKind`) | C (`glrmask_status`) | |
 | --- | --- | --- |
-| `ErrorKind::Syntax` | `GLRMASK_ERROR_SYNTAX` | The grammar source (GLRM or Lark) or JSON Schema can't be parsed. |
+| `ErrorKind::Syntax` | `GLRMASK_ERROR_SYNTAX` | The grammar source (GLRM or Lark) or JSON Schema is malformed. |
 | `ErrorKind::InvalidInput` | `GLRMASK_ERROR_INVALID_INPUT` | An invalid argument, binding or token ID. |
-| `ErrorKind::Compilation` | `GLRMASK_ERROR_COMPILATION` | A valid grammar that GLRMask can't compile. |
+| `ErrorKind::Compilation` | `GLRMASK_ERROR_COMPILATION` | A valid grammar that GLRMask can't compile, including unsupported JSON Schema features and rules that can never finish. |
 | `ErrorKind::ResourceLimit` | `GLRMASK_ERROR_RESOURCE_LIMIT` | A resource limit, such as a size, memory or work budget, was exceeded. |
-| `ErrorKind::StrategyUnsupported` | `GLRMASK_ERROR_STRATEGY_UNSUPPORTED` | The chosen mask strategy can't handle this grammar; another strategy may work. |
-| `ErrorKind::Serialization` | `GLRMASK_ERROR_SERIALIZATION` | Saved bytes are corrupt or from another GLRMask version. |
+| `ErrorKind::StrategyUnsupported` | `GLRMASK_ERROR_STRATEGY_UNSUPPORTED` | The chosen static or dynamic strategy can't handle this grammar; another strategy may work. |
+| `ErrorKind::Serialization` | `GLRMASK_ERROR_SERIALIZATION` | Saved bytes are damaged or from another GLRMask version. |
 | `ErrorKind::VocabMismatch` | `GLRMASK_ERROR_VOCAB_MISMATCH` | A compiled artifact or module belongs to another vocabulary. |
 | `ErrorKind::BufferTooSmall` | `GLRMASK_ERROR_BUFFER_TOO_SMALL` | The supplied output buffer is too small. |
 | `ErrorKind::Internal` | `GLRMASK_ERROR_INTERNAL` | A bug in GLRMask. |
