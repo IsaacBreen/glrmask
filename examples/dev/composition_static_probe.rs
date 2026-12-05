@@ -4,7 +4,7 @@
 //! The complete mask is checked against a monolithic constraint at every prefix.
 //! Timed states are clones: ConstraintState::clone drops its last-mask cache.
 //! No sampled-token selection, state cloning, replay, or assertions are timed.
-use glrmask::{ConstraintInner as Constraint, DynamicConstraint, Grammar, Vocab};
+use glrmask::{ConstraintInner as Constraint, Grammar, Vocab};
 use std::{hint::black_box, time::Instant};
 
 fn vocabulary(depth: usize) -> Vocab {
@@ -120,7 +120,7 @@ fn main() {
         let mono = Constraint::compile(Grammar::glrm(monolithic_source), &v).unwrap();
         let ordinary_name = format!("{fixture}_ordinary_static");
         if ordinary_name.contains(filter) { measure!(&ordinary_name, mono, mono, &prefixes, repeats); }
-        let composed_selected = ["fully_static", "static_outer_dynamic_middle", "dynamic_components_static_boundary"]
+        let composed_selected = ["fully_static", "static_outer_dynamic_middle"]
             .iter().any(|suffix| format!("{fixture}_{suffix}").contains(filter));
         if !composed_selected {
             continue;
@@ -142,12 +142,6 @@ fn main() {
             let bound = timed_link!(&name, outer_parent.bind_grammar("middle", &middle));
             measure!(&name, bound, mono, &prefixes, repeats);
         }
-        let name = format!("{fixture}_dynamic_components_static_boundary");
-        if name.contains(filter) {
-            let leaf = DynamicConstraint::compile(Grammar::glrm(leaf_source), &v).unwrap();
-            let middle = middle_parent.bind_grammar("leaf", &leaf).unwrap();
-            let bound = timed_link!(&name, outer_parent.bind_grammar("middle", &middle));
-            measure!(&name, bound, mono, &prefixes, repeats);
-        }
+        // No LR dynamic-leaf case: a static parent rejects it (tests/glrm_v1.rs:278).
     }
 }

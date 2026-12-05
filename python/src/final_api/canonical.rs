@@ -185,7 +185,7 @@ impl Drop for PyExpr {
 pub(super) fn extract_expr_part(value: &Bound<'_, PyAny>) -> PyResult<glrmask::Expr> {
     if value.is_instance_of::<pyo3::types::PyString>() {
         return Err(PyTypeError::new_err(
-            "plain strings are not Expr operands; wrap them in a literal expression",
+            "plain strings are not Expr parts; wrap them in a literal expression",
         ));
     }
     if let Ok(m) = value.extract::<PyRef<'_, PyModule>>() {
@@ -471,7 +471,7 @@ impl PyModule {
         Ok(PyBytes::new(slf.py(), &bytes))
     }
 
-    /// May fail if saved by a different GLRMask version.
+    /// Loads bytes saved by the same GLRMask version. Damaged bytes are rejected; bytes built by an attacker can crash the process.
     #[staticmethod]
     #[pyo3(signature = (data, /))]
     fn load(py: Python<'_>, data: &[u8]) -> PyResult<Self> {

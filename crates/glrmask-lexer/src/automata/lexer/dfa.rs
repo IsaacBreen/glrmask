@@ -938,7 +938,7 @@ impl DFA {
         };
         if component.states.len() >= 4096
             && rayon::current_num_threads() > 1
-            && std::env::var_os("GLRMASK_SERIAL_APPEND_REBASE").is_none()
+            && glrmask_invariant::env::var_os("GLRMASK_SERIAL_APPEND_REBASE").is_none()
         {
             component.states.par_iter_mut().for_each(rebase_state);
         } else {
@@ -998,7 +998,7 @@ impl DFA {
         };
         if component.states.len() >= 4096
             && rayon::current_num_threads() > 1
-            && std::env::var_os("GLRMASK_SERIAL_APPEND_REBASE").is_none()
+            && glrmask_invariant::env::var_os("GLRMASK_SERIAL_APPEND_REBASE").is_none()
         {
             component.states.par_iter_mut().for_each(rebase_state);
         } else {
@@ -1074,7 +1074,7 @@ impl DFA {
         }
         let appended = if component.states.len() >= 4096
             && rayon::current_num_threads() > 1
-            && std::env::var_os("GLRMASK_SERIAL_APPEND_REBASE").is_none()
+            && glrmask_invariant::env::var_os("GLRMASK_SERIAL_APPEND_REBASE").is_none()
         {
             component.states.par_iter().map(clone_rebased).collect::<Vec<_>>()
         } else {

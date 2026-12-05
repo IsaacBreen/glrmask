@@ -153,7 +153,7 @@ impl PopLabelClasses {
         let symbolic_states = graph.states().len();
         let symbolic_edges = graph.num_transitions();
         let expanded = self.expand_trimmed(graph, edge_budget)?;
-        if std::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some() {
+        if glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some() {
             eprintln!("[glrmask/profile][pop_classes_positive] source_states={source_states} trimmed_states={trimmed_states} symbolic_states={symbolic_states} symbolic_edges={symbolic_edges} expanded_edges={}", expanded.num_transitions());
         }
         Ok(expanded)
@@ -179,7 +179,7 @@ impl PopLabelClasses {
             }
         }}
         let result=crate::parser_dwa::determinize_parser_dwa_with_pop_classes(&symbolic,self,edge_budget)?;
-        if std::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some() {
+        if glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some() {
             eprintln!("[glrmask/profile][pop_class_direct_publication] input_states={count} input_edges={} result_states={} result_edges={} classes={} elapsed_ms={:.3}",
                 symbolic.num_transitions(),result.num_states(),result.num_transitions(),self.len(),started.elapsed().as_secs_f64()*1000.0);
         }
@@ -220,7 +220,7 @@ impl PopLabelClasses {
             return Err("symbolic POP predicate exceeds its representation budget".into());
         }
         let result = crate::parser_dwa::determinize_parser_dwa_with_pop_classes(&symbolic, self, edge_budget)?;
-        if std::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some() {
+        if glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some() {
             eprintln!("[glrmask/profile][pop_class_derivatives] input_states={input_states} symbolic_states={} symbolic_edges={} result_states={} result_edges={} classes={} elapsed_ms={:.3}",
                 symbolic.num_states(), symbolic.num_transitions(), result.num_states(), result.num_transitions(), self.len(), started.elapsed().as_secs_f64()*1000.0);
         }

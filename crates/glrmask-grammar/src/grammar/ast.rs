@@ -137,8 +137,9 @@ impl GrammarExpr {
         let mut merged: Vec<(u32,u32)> = Vec::new();
         for (start,end) in ranges {
             if start > end { return None; }
-            if let Some(last) = merged.last_mut() {
-                if start <= last.1.saturating_add(1) { last.1 = last.1.max(end); continue; }
+            if let Some(last) = merged.last_mut() && start <= last.1.saturating_add(1) {
+                last.1 = last.1.max(end);
+                continue;
             }
             merged.push((start,end));
         }
@@ -173,7 +174,7 @@ pub enum CommaSepShape {
 
 /// Read the `CommaSepShape` from the `GLRMASK_ORDERED_OBJECT_SHAPE` environment variable.
 pub fn comma_sep_shape() -> CommaSepShape {
-    match std::env::var("GLRMASK_ORDERED_OBJECT_SHAPE")
+    match glrmask_invariant::env::var("GLRMASK_ORDERED_OBJECT_SHAPE")
         .ok()
         .map(|v| v.trim().to_ascii_lowercase())
         .as_deref()
@@ -223,6 +224,91 @@ pub struct NamedGrammar {
     /// Optional catch-all partition for every emitted terminal not assigned by
     /// either an explicit named-terminal or anonymous-literal assignment.
     pub default_lexer_partition: Option<String>,
+}
+
+/// Why a grammar has output that can never finish.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unfinishable {
+    /// The start rule has no finite derivation.
+    MatchesNothing,
+    /// A reachable rule has no finite derivation; `needs` are the unfinishable
+    /// rules its alternatives use, in order of first use.
+    Rule { name: String, needs: Vec<String> },
+}
+
+/// Whether `expr` has a finite derivation, given the rules known to finish.
+/// References to undefined names (externs) count as finishing.
+fn expr_finishes(expr: &GrammarExpr, finishing: &HashSet<&str>, defined: &HashSet<&str>) -> bool {
+    let finishes = |inner: &GrammarExpr| expr_finishes(inner, finishing, defined);
+    let optional = |quantifier: &Quantifier| {
+        matches!(quantifier, Quantifier::Optional | Quantifier::ZeroPlus | Quantifier::Range(0, _))
+    };
+    match expr {
+        GrammarExpr::Ref(name) => {
+            finishing.contains(name.as_str()) || !defined.contains(name.as_str())
+        }
+        GrammarExpr::Grouped(inner) | GrammarExpr::Shortest(inner) => finishes(inner),
+        GrammarExpr::Sequence(items) => items.iter().all(&finishes),
+        GrammarExpr::Choice(alternatives) => alternatives.iter().any(&finishes),
+        GrammarExpr::Exclude { expr, .. } => finishes(expr),
+        GrammarExpr::Intersect { expr, intersect } => finishes(expr) && finishes(intersect),
+        GrammarExpr::Quantified(inner, quantifier) => optional(quantifier) || finishes(inner),
+        GrammarExpr::SeparatedSequence { items, allow_empty, .. } => {
+            *allow_empty
+                || items.iter().all(|(item, quantifier)| {
+                    quantifier.as_ref().is_some_and(optional) || finishes(item)
+                })
+        }
+        GrammarExpr::ExprNFA(_)
+        | GrammarExpr::Epsilon
+        | GrammarExpr::Literal(_)
+        | GrammarExpr::SpecialToken(_)
+        | GrammarExpr::SpecialTokenRange(_, _)
+        | GrammarExpr::MarkerProbe(_)
+        | GrammarExpr::CharClass { .. }
+        | GrammarExpr::RawRegex(_)
+        | GrammarExpr::LexerDfa(_)
+        | GrammarExpr::AnyByte => true,
+    }
+}
+
+/// Appends every rule name `expr` refers to, in order.
+pub(crate) fn collect_expr_refs<'a>(expr: &'a GrammarExpr, out: &mut Vec<&'a str>) {
+    match expr {
+        GrammarExpr::Ref(name) => out.push(name.as_str()),
+        GrammarExpr::Grouped(inner) | GrammarExpr::Shortest(inner) | GrammarExpr::Quantified(inner, _) => {
+            collect_expr_refs(inner, out)
+        }
+        GrammarExpr::Sequence(items) | GrammarExpr::Choice(items) => {
+            for item in items {
+                collect_expr_refs(item, out);
+            }
+        }
+        GrammarExpr::Exclude { expr, exclude: other } | GrammarExpr::Intersect { expr, intersect: other } => {
+            collect_expr_refs(expr, out);
+            collect_expr_refs(other, out);
+        }
+        GrammarExpr::SeparatedSequence { items, separator, .. } => {
+            for (item, _) in items {
+                collect_expr_refs(item, out);
+            }
+            collect_expr_refs(separator, out);
+        }
+        GrammarExpr::ExprNFA(expr_nfa) => {
+            for symbol in &expr_nfa.symbols {
+                collect_expr_refs(symbol, out);
+            }
+        }
+        GrammarExpr::Epsilon
+        | GrammarExpr::Literal(_)
+        | GrammarExpr::SpecialToken(_)
+        | GrammarExpr::SpecialTokenRange(_, _)
+        | GrammarExpr::MarkerProbe(_)
+        | GrammarExpr::CharClass { .. }
+        | GrammarExpr::RawRegex(_)
+        | GrammarExpr::LexerDfa(_)
+        | GrammarExpr::AnyByte => {}
+    }
 }
 
 impl NamedGrammar {
@@ -503,6 +589,77 @@ impl NamedGrammar {
         }
     }
 
+    /// Whether the start rule has a finite derivation. Constructs it can't judge
+    /// count as finishing.
+    pub fn start_finishes(&self) -> bool {
+        let defined: HashSet<&str> = self.rules.iter().map(|rule| rule.name.as_str()).collect();
+        let finishing = self.finishing_rules(&defined);
+        finishing.contains(self.start.as_str()) || !defined.contains(self.start.as_str())
+    }
+
+    /// The first reachable rule with no finite derivation, or `MatchesNothing`
+    /// when the start rule has none. Constructs it can't judge count as finishing.
+    pub fn find_unfinishable(&self) -> Option<Unfinishable> {
+        let defined: HashSet<&str> = self.rules.iter().map(|rule| rule.name.as_str()).collect();
+        let finishing = self.finishing_rules(&defined);
+        let dead = |name: &str| defined.contains(name) && !finishing.contains(name);
+        if dead(&self.start) {
+            return Some(Unfinishable::MatchesNothing);
+        }
+        let mut by_name: HashMap<&str, Vec<&NamedRule>> = HashMap::new();
+        for rule in &self.rules {
+            by_name.entry(rule.name.as_str()).or_default().push(rule);
+        }
+        let mut reachable: HashSet<&str> = HashSet::new();
+        let mut worklist: Vec<&str> = vec![self.start.as_str()];
+        worklist.extend(self.ignore.as_deref());
+        while let Some(name) = worklist.pop() {
+            if !reachable.insert(name) {
+                continue;
+            }
+            for rule in by_name.get(name).into_iter().flatten() {
+                collect_expr_refs(&rule.expr, &mut worklist);
+            }
+        }
+        // Prefer a rule the user wrote over an internal helper; first in order.
+        let rule = self
+            .rules
+            .iter()
+            .filter(|rule| reachable.contains(rule.name.as_str()) && dead(&rule.name))
+            .min_by_key(|rule| rule.is_internal)?;
+        let mut refs = Vec::new();
+        for same in by_name.get(rule.name.as_str()).into_iter().flatten() {
+            collect_expr_refs(&same.expr, &mut refs);
+        }
+        let mut needs: Vec<String> = Vec::new();
+        for name in refs {
+            if dead(name) && !needs.iter().any(|seen| seen == name) {
+                needs.push(name.to_owned());
+            }
+        }
+        Some(Unfinishable::Rule { name: rule.name.clone(), needs })
+    }
+
+    /// Names of rules with a finite derivation (least fixed point).
+    fn finishing_rules<'a>(&'a self, defined: &HashSet<&'a str>) -> HashSet<&'a str> {
+        let mut finishing: HashSet<&str> = HashSet::new();
+        loop {
+            let mut changed = false;
+            // Reverse order converges in few passes for top-down rule lists.
+            for rule in self.rules.iter().rev() {
+                if !finishing.contains(rule.name.as_str())
+                    && expr_finishes(&rule.expr, &finishing, defined)
+                {
+                    finishing.insert(rule.name.as_str());
+                    changed = true;
+                }
+            }
+            if !changed {
+                return finishing;
+            }
+        }
+    }
+
     /// Dump the grammar in a Lark-like human-readable format.
     ///
     /// `GrammarExpr` variants with no direct Lark equivalent (e.g. `Exclude`,
@@ -777,7 +934,7 @@ enum RepeatTreeShape {
 }
 
 fn repeat_tree_shape() -> RepeatTreeShape {
-    match std::env::var("GLRMASK_REPEAT_TREE_SHAPE").ok().as_deref() {
+    match glrmask_invariant::env::var("GLRMASK_REPEAT_TREE_SHAPE").ok().as_deref() {
         Some(v) => repeat_tree_shape_from_value(v),
         None => RepeatTreeShape::Balanced,
     }
@@ -794,14 +951,14 @@ fn repeat_tree_shape_from_value(value: &str) -> RepeatTreeShape {
 }
 
 fn right_repeat_range_front_bucket() -> usize {
-    std::env::var("GLRMASK_RIGHT_REPEAT_RANGE_FRONT_BUCKET")
+    glrmask_invariant::env::var("GLRMASK_RIGHT_REPEAT_RANGE_FRONT_BUCKET")
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(128)
 }
 
 fn left_repeat_range_back_bucket() -> usize {
-    std::env::var("GLRMASK_LEFT_REPEAT_RANGE_BACK_BUCKET")
+    glrmask_invariant::env::var("GLRMASK_LEFT_REPEAT_RANGE_BACK_BUCKET")
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(128)
@@ -1859,8 +2016,8 @@ impl<'a> Lowerer<'a> {
         expr_nfa: &ExprNFA,
         dfa: &DFA,
     ) -> Result<(), GlrMaskError> {
-        let profile_enabled = std::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
-            || std::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some();
+        let profile_enabled = glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
+            || glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some();
         let rules_before = self.rules.len();
         let state_count = dfa.states.len();
         // Preserve the historical one-symbol edge representation for ordinary
@@ -1954,8 +2111,8 @@ impl<'a> Lowerer<'a> {
         expr_nfa: &ExprNFA,
         dfa: &DFA,
     ) -> Result<(), GlrMaskError> {
-        let profile_enabled = std::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
-            || std::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some();
+        let profile_enabled = glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
+            || glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some();
         let rules_before = self.rules.len();
         let reindex = reindex_minimized_acyclic_order(dfa);
         let state_count = reindex.old_states_in_new_order.len();
@@ -2435,8 +2592,8 @@ impl<'a> Lowerer<'a> {
             }
         }
 
-        if std::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
-            || std::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some()
+        if glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
+            || glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some()
         {
             eprintln!(
                 "[glrmask/profile][expr_nfa_direct_emit] states={} labeled_edges={} epsilon_edges={} symbols={} emitted_rules={}",
@@ -3571,8 +3728,8 @@ fn lower_with_resolved_terminal_exprs_impl(
     resolved_terminal_exprs: Option<BTreeMap<String, Expr>>,
     parser_cfg_shape: Option<(RepeatTreeShape, CommaSepShape, bool)>,
 ) -> Result<GrammarDef, GlrMaskError> {
-    let profile_enabled = std::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
-        || std::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some();
+    let profile_enabled = glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
+        || glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some();
     let validate_started_at = profile_enabled.then(glrmask_invariant::Instant::now);
     validate_expr_nfa_placement(grammar)?;
     let validate_ms = validate_started_at
@@ -3595,7 +3752,7 @@ fn lower_with_resolved_terminal_exprs_impl(
                 .map(|(name, expr)| (name, Arc::new(expr))),
         );
     }
-    let setup_detail_profile = std::env::var_os("GLRMASK_PROFILE_AST_LOWER_DETAIL").is_some();
+    let setup_detail_profile = glrmask_invariant::env::var_os("GLRMASK_PROFILE_AST_LOWER_DETAIL").is_some();
     let named_exprs_started_at = setup_detail_profile.then(glrmask_invariant::Instant::now);
     lowerer.named_rule_exprs = grammar
         .rules
@@ -3662,7 +3819,7 @@ fn lower_with_resolved_terminal_exprs_impl(
         .map(|started_at| started_at.elapsed().as_secs_f64() * 1000.0);
 
     let rule_lowering_started_at = profile_enabled.then(glrmask_invariant::Instant::now);
-    let detail_profile = std::env::var_os("GLRMASK_PROFILE_AST_LOWER_DETAIL").is_some();
+    let detail_profile = glrmask_invariant::env::var_os("GLRMASK_PROFILE_AST_LOWER_DETAIL").is_some();
     let mut terminal_rule_ms = 0.0f64;
     let mut expr_nfa_rule_ms = 0.0f64;
     let mut other_rule_ms = 0.0f64;
@@ -3698,11 +3855,11 @@ fn lower_with_resolved_terminal_exprs_impl(
             (!hits_fast_path).then_some((idx, expr_nfa))
         })
         .collect::<Vec<_>>();
-    let parallel_min_candidates = std::env::var("GLRMASK_AST_LOWER_EXPR_DFA_PARALLEL_MIN_CANDIDATES")
+    let parallel_min_candidates = glrmask_invariant::env::var("GLRMASK_AST_LOWER_EXPR_DFA_PARALLEL_MIN_CANDIDATES")
         .ok()
         .and_then(|value| value.trim().parse::<usize>().ok())
         .unwrap_or(4);
-    let parallel_min_work = std::env::var("GLRMASK_AST_LOWER_EXPR_DFA_PARALLEL_MIN_WORK")
+    let parallel_min_work = glrmask_invariant::env::var("GLRMASK_AST_LOWER_EXPR_DFA_PARALLEL_MIN_WORK")
         .ok()
         .and_then(|value| value.trim().parse::<usize>().ok())
         .unwrap_or(512);

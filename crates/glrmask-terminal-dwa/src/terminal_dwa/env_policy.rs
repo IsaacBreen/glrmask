@@ -8,7 +8,7 @@ fn value_enabled(value: &str) -> bool {
 }
 
 pub(crate) fn enabled(name: &str) -> bool {
-    std::env::var_os(name)
+    glrmask_invariant::env::var_os(name)
         .map(|value| value_enabled(&value.to_string_lossy()))
         .unwrap_or(true)
 }

@@ -155,8 +155,8 @@ pub enum TerminalPathLength {
 }
 
 pub fn compile_profile_enabled() -> bool {
-    std::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
-        || std::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some()
+    glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
+        || glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some()
 }
 
 /// Disable only coarse-grained compiler fan-out while leaving Rayon available
@@ -166,7 +166,7 @@ pub fn compile_profile_enabled() -> bool {
 /// use it to profile one partition/branch/template family at a time while still
 /// allowing that individual operation to use the full worker pool.
 pub fn macro_parallelism_disabled() -> bool {
-    std::env::var("GLRMASK_DISABLE_MACRO_PARALLELISM")
+    glrmask_invariant::env::var("GLRMASK_DISABLE_MACRO_PARALLELISM")
         .map(|value| {
             let normalized = value.trim().to_ascii_lowercase();
             !matches!(normalized.as_str(), "" | "0" | "false" | "no" | "off")
@@ -176,7 +176,7 @@ pub fn macro_parallelism_disabled() -> bool {
 
 pub fn report_macro_item_timings(label: &str, timings_ms: &[f64]) {
     let profile_enabled = compile_profile_enabled()
-        || std::env::var_os("GLRMASK_PROFILE_COMPOSE").is_some();
+        || glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPOSE").is_some();
     if !macro_parallelism_disabled() || !profile_enabled || timings_ms.is_empty() {
         return;
     }

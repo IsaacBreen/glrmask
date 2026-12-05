@@ -79,13 +79,13 @@ use super::vocab::fast as vocab_equivalence_analysis;
 const ACTIVE_LANGUAGE_BYTE_DEDUP_MIN_TOKENS: usize = 50_000;
 
 fn common_atom_preclass_strict_reference_enabled(partition_label: &str) -> bool {
-    std::env::var("GLRMASK_L2P_COMMON_ATOM_PRECLASS_STRICT_REFERENCE")
+    glrmask_invariant::env::var("GLRMASK_L2P_COMMON_ATOM_PRECLASS_STRICT_REFERENCE")
         .ok()
         .is_some_and(|value| value == "1" || value == partition_label)
 }
 
 fn common_atom_preclass_enabled() -> bool {
-    std::env::var("GLRMASK_ENABLE_L2P_COMMON_ATOM_PRECLASS")
+    glrmask_invariant::env::var("GLRMASK_ENABLE_L2P_COMMON_ATOM_PRECLASS")
         .map(|value| {
             let trimmed = value.trim();
             trimmed.is_empty() || (trimmed != "0" && !trimmed.eq_ignore_ascii_case("false"))
@@ -104,7 +104,7 @@ fn first_byte_vocab_factor_strict_reference_enabled(partition_label: &str) -> bo
 }
 
 fn staged_vocab_state_refinement_enabled(partition_label: &str) -> bool {
-    std::env::var("GLRMASK_STAGED_VOCAB_STATE_REFINEMENT")
+    glrmask_invariant::env::var("GLRMASK_STAGED_VOCAB_STATE_REFINEMENT")
         .ok()
         .is_some_and(|value| {
             let value = value.trim();
@@ -113,7 +113,7 @@ fn staged_vocab_state_refinement_enabled(partition_label: &str) -> bool {
 }
 
 fn staged_vocab_state_refinement_strict_reference_enabled(partition_label: &str) -> bool {
-    std::env::var("GLRMASK_STAGED_VOCAB_STATE_REFINEMENT_STRICT_REFERENCE")
+    glrmask_invariant::env::var("GLRMASK_STAGED_VOCAB_STATE_REFINEMENT_STRICT_REFERENCE")
         .ok()
         .is_some_and(|value| {
             let value = value.trim();
@@ -157,7 +157,7 @@ fn first_byte_factored_vocab_classes(
     if tokens.len() < 2 || initial_states.len() < 2 || tokens.iter().any(|token| token.is_empty()) {
         return None;
     }
-    let min_bucket_tokens = std::env::var("GLRMASK_L2P_FIRST_BYTE_VOCAB_FACTOR_MIN_BUCKET_TOKENS")
+    let min_bucket_tokens = glrmask_invariant::env::var("GLRMASK_L2P_FIRST_BYTE_VOCAB_FACTOR_MIN_BUCKET_TOKENS")
         .ok()
         .and_then(|value| value.parse::<usize>().ok())
         .filter(|&value| value >= 2)
@@ -704,7 +704,7 @@ fn skip_max_length_for_partition(partition_label: &str) -> bool {
     static SKIPPED_PARTITIONS: OnceLock<Vec<String>> = OnceLock::new();
     SKIPPED_PARTITIONS
         .get_or_init(|| {
-            std::env::var("GLRMASK_SKIP_MAX_LENGTH_PARTITIONS")
+            glrmask_invariant::env::var("GLRMASK_SKIP_MAX_LENGTH_PARTITIONS")
                 .ok()
                 .map(|value| {
                     value
@@ -748,7 +748,7 @@ impl L2pNfaAnalysisViewPolicy {
 
 #[inline]
 fn l2p_nfa_analysis_view_policy(partition_label: &str) -> L2pNfaAnalysisViewPolicy {
-    if std::env::var_os("GLRMASK_L2P_NFA_RELEVANT_POWERSET_VIEW").is_none()
+    if glrmask_invariant::env::var_os("GLRMASK_L2P_NFA_RELEVANT_POWERSET_VIEW").is_none()
         && partition_label.starts_with("boundary_shard")
     {
         // Static-link boundary shards always run the full 128k-vocab analysis
@@ -760,7 +760,7 @@ fn l2p_nfa_analysis_view_policy(partition_label: &str) -> L2pNfaAnalysisViewPoli
         // still honored for diagnostics.
         return L2pNfaAnalysisViewPolicy::Bounded;
     }
-    let Ok(value) = std::env::var("GLRMASK_L2P_NFA_RELEVANT_POWERSET_VIEW") else {
+    let Ok(value) = glrmask_invariant::env::var("GLRMASK_L2P_NFA_RELEVANT_POWERSET_VIEW") else {
         return L2pNfaAnalysisViewPolicy::Adaptive;
     };
     match value.trim().to_ascii_lowercase().as_str() {
@@ -782,7 +782,7 @@ fn l2p_nfa_relevant_powerset_max_states() -> usize {
     // (notably JSB o21456 p1) without selecting the 41K+ views whose larger
     // downstream state domain is slower than the bounded fallback.
     const DEFAULT_MAX_STATES: usize = 40_960;
-    std::env::var("GLRMASK_L2P_NFA_RELEVANT_POWERSET_MAX_STATES")
+    glrmask_invariant::env::var("GLRMASK_L2P_NFA_RELEVANT_POWERSET_MAX_STATES")
         .ok()
         .and_then(|value| value.trim().parse::<usize>().ok())
         .filter(|&value| value > 0)
@@ -791,14 +791,14 @@ fn l2p_nfa_relevant_powerset_max_states() -> usize {
 
 #[inline]
 fn l2p_nfa_relevant_powerset_min_bounded_pairs(partition_label: &str) -> usize {
-    if let Some(value) = std::env::var("GLRMASK_L2P_NFA_RELEVANT_POWERSET_MIN_BOUNDED_PAIRS")
+    if let Some(value) = glrmask_invariant::env::var("GLRMASK_L2P_NFA_RELEVANT_POWERSET_MIN_BOUNDED_PAIRS")
         .ok()
         .and_then(|value| value.trim().parse::<usize>().ok())
     {
         return value;
     }
     if partition_label == "p0" {
-        return std::env::var("GLRMASK_P0_NFA_RELEVANT_POWERSET_MIN_BOUNDED_PAIRS")
+        return glrmask_invariant::env::var("GLRMASK_P0_NFA_RELEVANT_POWERSET_MIN_BOUNDED_PAIRS")
             .ok()
             .and_then(|value| value.trim().parse::<usize>().ok())
             .unwrap_or(0);
@@ -1274,7 +1274,7 @@ fn try_analyze_equivalences_with_token_position_partition(
         for (&source, &behavior) in query_states.iter().zip(&behavior_by_source) {
             representative_for_behavior.entry(behavior).or_insert(source);
         }
-        if std::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some() {
+        if glrmask_invariant::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some() {
             eprintln!(
                 "[glrmask/profile][token_boundary_first_byte_factorization] partition={} first_byte={} source_states={} prefix_targets={} behavior_classes={}",
                 partition_label,
@@ -1616,7 +1616,7 @@ fn try_analyze_equivalences_with_raw_quotient(
             deferred_vocab_singleton_original_ids: None,
         };
         let id_map_finalize_ms = id_map_finalize_started_at.elapsed().as_secs_f64() * 1000.0;
-        if std::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some() {
+        if glrmask_invariant::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some() {
             eprintln!(
                 "[glrmask/profile][p8_first_byte_factorization] first_byte={} quote_targets={} seeded_suffix_factorized={} exact_reps={} view_ms={:.3} state_equiv_ms={:.3}",
                 common_first,
@@ -1669,7 +1669,7 @@ fn try_analyze_equivalences_with_raw_quotient(
     )?;
     let restricted_observation_state_equiv_ms =
         restricted_started_at.elapsed().as_secs_f64() * 1000.0;
-    if std::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some() {
+    if glrmask_invariant::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some() {
         eprintln!(
             "[glrmask/profile][raw_restricted_observation] partition={} labels_ms={:.3} refine_ms={:.3} certificate_ms={:.3} rounds={} reps={}",
             partition_label,
@@ -1859,7 +1859,7 @@ fn try_analyze_equivalences_with_raw_quotient(
     let vocab_first = !matches!(partition_label, "p7" | "p8")
         && dedup.representative_token_bytes.len() >= 512
         && pre_reduced_states.len() >= 256;
-    if std::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some() {
+    if glrmask_invariant::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some() {
         eprintln!(
             "[glrmask/profile][raw_quotient_equivalence_order] partition={} dedup_tokens={} pre_states={} vocab_first={}",
             partition_label,
@@ -2074,7 +2074,7 @@ pub fn analyze_equivalences_with_group_filter(
     precomputed_raw_observations: Option<(&[u32], &[u32])>,
     prebuilt_token_trie: Option<&TokenBoundedAnalysisTrie>,
 ) -> (InternalIdMap, CombinedEquivalenceProfile) {
-    let use_prepartition = std::env::var("GLRMASK_VOCAB_PARTITION_L2P_PRECLASS")
+    let use_prepartition = glrmask_invariant::env::var("GLRMASK_VOCAB_PARTITION_L2P_PRECLASS")
         .map(|value| {
             let value = value.trim();
             value.is_empty() || (value != "0" && !value.eq_ignore_ascii_case("false"))
@@ -2274,8 +2274,8 @@ fn analyze_vocab_first_transition_prepartition(
     });
     let reps = tokenizer_states.num_internal_ids() as usize;
     let id_map_finalize_ms = finalize_started_at.elapsed().as_secs_f64() * 1000.0;
-    if std::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some()
-        || std::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
+    if glrmask_invariant::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some()
+        || glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
     {
         eprintln!(
             "[glrmask/profile][vocab_l2p_first_transition_prepartition] partition={} tokens={} classes={} states={} total_ms={:.3} view_ms={:.3} prepare_ms={:.3} factor_ms={:.3} finalize_ms={:.3}",
@@ -2353,7 +2353,7 @@ fn analyze_equivalences_impl(
     vocab_only: bool,
 ) -> (InternalIdMap, CombinedEquivalenceProfile) {
     let continuation_state_map = scoped_domain.and_then(|domain| domain.continuation_state_map);
-    let prebuilt_token_trie = std::env::var("GLRMASK_USE_PREBUILT_L2P_TOKEN_TRIE")
+    let prebuilt_token_trie = glrmask_invariant::env::var("GLRMASK_USE_PREBUILT_L2P_TOKEN_TRIE")
         .map(|value| {
             let trimmed = value.trim();
             trimmed.is_empty() || (trimmed != "0" && !trimmed.eq_ignore_ascii_case("false"))
@@ -2430,9 +2430,9 @@ fn analyze_equivalences_impl(
         };
         let token_dedup_ms = token_dedup_started_at.elapsed().as_secs_f64() * 1000.0
             - active_mask_filter_ms;
-        if (std::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some()
-            || std::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
-            || std::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some())
+        if (glrmask_invariant::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some()
+            || glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
+            || glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some())
             && let Some(byte_to_class) = active_language_byte_classes.as_ref()
         {
             eprintln!(
@@ -2483,7 +2483,7 @@ fn analyze_equivalences_impl(
         // not inferred from a partition label (ordinary p0/p1 names survive
         // composition). Explicit diagnostic overrides remain authoritative.
         let analysis_view_policy = if scoped_domain.is_some()
-            && std::env::var_os("GLRMASK_L2P_NFA_RELEVANT_POWERSET_VIEW").is_none()
+            && glrmask_invariant::env::var_os("GLRMASK_L2P_NFA_RELEVANT_POWERSET_VIEW").is_none()
         {
             L2pNfaAnalysisViewPolicy::Bounded
         } else {
@@ -2590,9 +2590,9 @@ fn analyze_equivalences_impl(
                 edge_offsets: &powerset.edge_offsets,
                 edges: &powerset.edges,
             });
-        if std::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some()
-            || std::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
-            || std::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some()
+        if glrmask_invariant::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some()
+            || glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
+            || glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some()
         {
             eprintln!(
                 "[glrmask/profile][l2p_nfa_prepass_view] partition={} policy={} selected={} active_bytes={} pair_estimate={} powerset_states={} powerset_max_states={} aborted_configurations={} aborted_edges={} build_ms={:.3}",
@@ -2641,7 +2641,7 @@ fn analyze_equivalences_impl(
         let skip_pipeline_prepass = vocab_only_direct_states
             || auto_skip_pipeline_prepass
             || boundary_shard_skip_pipeline_prepass
-            || std::env::var("GLRMASK_SKIP_L2P_STATE_EQUIV_PIPELINE_PARTITIONS")
+            || glrmask_invariant::env::var("GLRMASK_SKIP_L2P_STATE_EQUIV_PIPELINE_PARTITIONS")
                 .ok()
                 .is_some_and(|scope| {
                     scope
@@ -2652,7 +2652,7 @@ fn analyze_equivalences_impl(
         if skip_pipeline_prepass {
             pipeline_config.passes.clear();
         }
-        if std::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some() {
+        if glrmask_invariant::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some() {
             eprintln!(
                 "[glrmask/profile][l2p_state_pipeline_plan] partition={} skip={} passes={:?}",
                 partition_label,
@@ -2695,7 +2695,7 @@ fn analyze_equivalences_impl(
             )
         };
         if initial_state_map_has_stable_restricted_observation
-            && std::env::var_os("GLRMASK_VALIDATE_TI_RESTRICTED_OBSERVATION_REUSE").is_some()
+            && glrmask_invariant::env::var_os("GLRMASK_VALIDATE_TI_RESTRICTED_OBSERVATION_REUSE").is_some()
         {
             let (reference, _) = run_state_equivalence_pipeline(
                 tokenizer,
@@ -2832,9 +2832,9 @@ fn analyze_equivalences_impl(
         };
         let analysis_view_build_ms =
             analysis_view_started_at.elapsed().as_secs_f64() * 1000.0;
-        if std::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some()
-            || std::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
-            || std::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some()
+        if glrmask_invariant::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some()
+            || glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
+            || glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some()
         {
             eprintln!(
                 "[glrmask/profile][l2p_nfa_analysis_view] partition={} policy={} selected={} bounded_pair_estimate={} powerset_min_bounded_pairs={} powerset_probed={} powerset_states={} powerset_max_states={} aborted_configurations={} aborted_edges={} powerset_build_ms={:.3} total_build_ms={:.3}",
@@ -2886,7 +2886,7 @@ fn analyze_equivalences_impl(
         let mut query_view_states = preclass_view_states.clone();
         query_view_states.sort_unstable();
         query_view_states.dedup();
-        if std::env::var_os("GLRMASK_PROFILE_L2P_FIRST_BYTE_VOCAB_FACTOR").is_some() {
+        if glrmask_invariant::env::var_os("GLRMASK_PROFILE_L2P_FIRST_BYTE_VOCAB_FACTOR").is_some() {
             let mut token_counts = [0usize; 256];
             let mut one_byte_counts = [0usize; 256];
             for token in &dedup.representative_token_bytes {
@@ -2940,7 +2940,7 @@ fn analyze_equivalences_impl(
             );
         }
         let p0_vocab_first = partition_label == "p0"
-            && std::env::var("GLRMASK_P0_VOCAB_FIRST")
+            && glrmask_invariant::env::var("GLRMASK_P0_VOCAB_FIRST")
                 .map(|value| {
                     let value = value.trim();
                     value.is_empty() || (value != "0" && !value.eq_ignore_ascii_case("false"))
@@ -2961,7 +2961,7 @@ fn analyze_equivalences_impl(
                 dedup.representative_token_bytes.len(),
                 query_view_states.len(),
             );
-        if std::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some() {
+        if glrmask_invariant::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some() {
             eprintln!(
                 "[glrmask/profile][epsilon_equivalence_order] partition={} dedup_tokens={} pre_states={} vocab_first={}",
                 partition_label,
@@ -3041,9 +3041,9 @@ fn analyze_equivalences_impl(
                     &dedup.representative_token_bytes,
                 )
             };
-            if std::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some()
-                || std::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
-                || std::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some()
+            if glrmask_invariant::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some()
+                || glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
+                || glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some()
             {
                 eprintln!(
                     "[glrmask/profile][staged_vocab_state_refinement] partition={} selected={} input_states={} authority_states={} exact_classes={} exact_state_ms={:.3} vocab_ms={:.3}",
@@ -3110,9 +3110,9 @@ fn analyze_equivalences_impl(
                         strict_started_at.elapsed().as_secs_f64() * 1000.0,
                     );
                 }
-                if std::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some()
-                    || std::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
-                    || std::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some()
+                if glrmask_invariant::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some()
+                    || glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
+                    || glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some()
                 {
                     eprintln!(
                         "[glrmask/profile][l2p_first_byte_vocab_factor_selected] partition={} tokens={} buckets={} factored_buckets={} min_bucket_tokens={} source_state_buckets_before={} source_state_buckets_after={} preliminary_classes={} final_classes={} bucket_ms={:.3} final_ms={:.3} dfa_build_ms={:.3} total_ms={:.3}",
@@ -3173,9 +3173,9 @@ fn analyze_equivalences_impl(
                         strict_started_at.elapsed().as_secs_f64() * 1000.0,
                     );
                 }
-                if std::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some()
-                    || std::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
-                    || std::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some()
+                if glrmask_invariant::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some()
+                    || glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
+                    || glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some()
                 {
                     eprintln!(
                         "[glrmask/profile][l2p_vocab_preclass] partition={} kind=common_atom active_terminals={} atom_states={} tokens={} preclasses={} final_exact_classes={} build_ms={:.3} classify_ms={:.3} exact_scan_ms={:.3} exact_dfa_build_ms={:.3}",
@@ -3558,7 +3558,7 @@ fn analyze_equivalences_impl(
         .then(|| tokenizer_view.quotient_by_state_map(&pre_state_map));
     let quotient_materialize_ms =
         quotient_materialize_started_at.elapsed().as_secs_f64() * 1000.0;
-    if std::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some() {
+    if glrmask_invariant::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some() {
         eprintln!(
             "[glrmask/profile][analysis_quotient] partition={} certified_by_construction={} certified={} source_states={} quotient_states={} certify_ms={:.3} materialize_ms={:.3}",
             partition_label,
@@ -3604,7 +3604,7 @@ fn analyze_equivalences_impl(
     let vocab_first = vocab_only
         || (dedup.representative_token_bytes.len() >= 8_192
             && pre_reduced_states.len() >= 256);
-    if std::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some() {
+    if glrmask_invariant::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some() {
         eprintln!(
             "[glrmask/profile][combined_equivalence_order] partition={} dedup_tokens={} pre_states={} vocab_first={}",
             partition_label,

@@ -10,7 +10,7 @@ pub struct glrmask_expr(pub(super) g::Expr);
     pub reserved: [u32; 3],
 }
 /// kind: 0 Grammar, 1 Module, 2 Expr, 4 TokenSet. Inputs are borrowed for this call only.
-#[repr(C)] pub struct glrmask_expr_operand { pub kind: u32, pub handle: *const c_void }
+#[repr(C)] pub struct glrmask_expr_part { pub kind: u32, pub handle: *const c_void }
 
 pub(super) unsafe fn root_options(p: *const glrmask_compile_options) -> Result<g::CompileOptions> {
     if p.is_null() { return Ok(g::CompileOptions::default()); }
@@ -71,7 +71,7 @@ macro_rules! bind_handle {($name:ident,$child:ty)=>{
 bind_handle!(glrmask_module_bind_grammar, glrmask_grammar);
 bind_handle!(glrmask_module_bind_module, glrmask_module);
 bind_handle!(glrmask_module_bind_expr, glrmask_expr);
-bind_handle!(glrmask_module_bind_tokens, glrmask_token_set);
+bind_handle!(glrmask_module_bind_token_set, glrmask_token_set);
 #[unsafe(no_mangle)] pub unsafe extern "C" fn glrmask_module_bind_constraint(p:*mut glrmask_module,name:*const c_char,n:usize,child:*const glrmask_constraint)->i32 {
     ffi(||unsafe{let child=read(child)?.0.as_ref().clone();let name=text(name,n)?;write(p)?.0.bind(name,child)?;Ok(())})
 }
@@ -127,7 +127,7 @@ bind_handle!(glrmask_module_bind_tokens, glrmask_token_set);
     ffi(|| unsafe { produce(out, || Ok(glrmask_module(g::Module::load(input(bytes, n)?)?))) })
 }
 
-unsafe fn parse_expr_operand(item: &glrmask_expr_operand) -> Result<g::Expr> {
+unsafe fn parse_expr_part(item: &glrmask_expr_part) -> Result<g::Expr> {
     unsafe {
         match item.kind {
             0 => Ok(g::Expr::from(read(item.handle.cast::<glrmask_grammar>())?.0.clone())),
@@ -135,21 +135,21 @@ unsafe fn parse_expr_operand(item: &glrmask_expr_operand) -> Result<g::Expr> {
             2 => Ok(read(item.handle.cast::<glrmask_expr>())?.0.clone()),
             4 => Ok(g::Expr::from(read(item.handle.cast::<glrmask_token_set>())?.0.clone())),
             5 => Ok(g::Expr::from(read(item.handle.cast::<glrmask_constraint>())?.0.as_ref())),
-            _ => Err(Error::invalid("unknown operand kind; expected a GLRMASK_OPERAND_* value")),
+            _ => Err(Error::invalid("unknown part kind; expected a GLRMASK_PART_* value")),
         }
     }
 }
 
-#[unsafe(no_mangle)] pub unsafe extern "C" fn glrmask_expr_choice(items: *const glrmask_expr_operand, n: usize, out: *mut *mut glrmask_expr) -> i32 {
+#[unsafe(no_mangle)] pub unsafe extern "C" fn glrmask_expr_choice(items: *const glrmask_expr_part, n: usize, out: *mut *mut glrmask_expr) -> i32 {
     ffi(|| unsafe { produce(out, || {
-        let parts = input(items, n)?.iter().map(|item| parse_expr_operand(item)).collect::<Result<Vec<_>>>()?;
+        let parts = input(items, n)?.iter().map(|item| parse_expr_part(item)).collect::<Result<Vec<_>>>()?;
         Ok(glrmask_expr(g::Expr::choice(parts)))
     }) })
 }
 
-#[unsafe(no_mangle)] pub unsafe extern "C" fn glrmask_expr_sequence(items: *const glrmask_expr_operand, n: usize, out: *mut *mut glrmask_expr) -> i32 {
+#[unsafe(no_mangle)] pub unsafe extern "C" fn glrmask_expr_sequence(items: *const glrmask_expr_part, n: usize, out: *mut *mut glrmask_expr) -> i32 {
     ffi(|| unsafe { produce(out, || {
-        let parts = input(items, n)?.iter().map(|item| parse_expr_operand(item)).collect::<Result<Vec<_>>>()?;
+        let parts = input(items, n)?.iter().map(|item| parse_expr_part(item)).collect::<Result<Vec<_>>>()?;
         Ok(glrmask_expr(g::Expr::sequence(parts)))
     }) })
 }

@@ -85,7 +85,7 @@ pub fn find_mismatch(
 }
 
 fn comparator_profile_enabled() -> bool {
-    std::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some_and(|value| value == "1")
+    glrmask_invariant::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some_and(|value| value == "1")
 }
 
 fn find_mismatch_by_coordinate_search(
@@ -122,7 +122,7 @@ fn find_mismatch_by_coordinate_search(
 }
 
 fn dump_witness_enabled() -> bool {
-    std::env::var_os("GLRMASK_TI_DUMP_WITNESS").is_some_and(|value| value == "1")
+    glrmask_invariant::env::var_os("GLRMASK_TI_DUMP_WITNESS").is_some_and(|value| value == "1")
 }
 
 #[derive(Debug, Clone, Copy)]

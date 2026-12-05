@@ -3933,7 +3933,7 @@ pub mod artifact_serde {
         backing: Option<(Arc<Vec<u8>>, usize)>,
     ) -> Result<Tokenizer, String> {
         use rayon::prelude::*;
-        let profile = std::env::var_os("GLRMASK_PROFILE_SERIALIZATION").is_some();
+        let profile = glrmask_invariant::env::var_os("GLRMASK_PROFILE_SERIALIZATION").is_some();
         let huge_started = profile.then(glrmask_invariant::Instant::now);
         if input.len() < HUGE_WIRE_HEADER_LEN || !input.starts_with(HUGE_WIRE_MAGIC) {
             return Err("invalid giant tokenizer header".to_owned());
@@ -4465,7 +4465,7 @@ pub mod artifact_serde {
         input: &[u8],
         backing: Option<(Arc<Vec<u8>>, usize)>,
     ) -> Result<Tokenizer, String> {
-        let profile = std::env::var_os("GLRMASK_PROFILE_SERIALIZATION").is_some();
+        let profile = glrmask_invariant::env::var_os("GLRMASK_PROFILE_SERIALIZATION").is_some();
         let total_started = profile.then(glrmask_invariant::Instant::now);
         if input.starts_with(HUGE_WIRE_MAGIC) {
             return from_huge_bytes(input, backing);
@@ -5066,7 +5066,7 @@ pub mod compact_artifact_serde {
     {
         use serde::ser::Error as _;
 
-        let profile = std::env::var_os("GLRMASK_PROFILE_SERIALIZATION").is_some();
+        let profile = glrmask_invariant::env::var_os("GLRMASK_PROFILE_SERIALIZATION").is_some();
         let total_started = profile.then(glrmask_invariant::Instant::now);
 
         let state_count = tokenizer.dfa.num_states();
@@ -5508,7 +5508,7 @@ mod packed_artifact_serde {
     {
         use serde::ser::Error as _;
 
-        let profile = std::env::var_os("GLRMASK_PROFILE_SERIALIZATION").is_some();
+        let profile = glrmask_invariant::env::var_os("GLRMASK_PROFILE_SERIALIZATION").is_some();
         let total_started = profile.then(glrmask_invariant::Instant::now);
 
         // Current static artifacts should already have materialized rows, but
@@ -5521,7 +5521,7 @@ mod packed_artifact_serde {
             &materialized
         };
         let state_count = dfa.num_states();
-        if std::env::var_os("GLRMASK_PROFILE_TOKENIZER_RAW").is_some() {
+        if glrmask_invariant::env::var_os("GLRMASK_PROFILE_TOKENIZER_RAW").is_some() {
             let started = glrmask_invariant::Instant::now();
             let transition_count = dfa
                 .states()
@@ -5646,7 +5646,7 @@ mod packed_artifact_serde {
     {
         use serde::de::Error as _;
 
-        let profile = std::env::var_os("GLRMASK_PROFILE_SERIALIZATION").is_some();
+        let profile = glrmask_invariant::env::var_os("GLRMASK_PROFILE_SERIALIZATION").is_some();
         let total_started = profile.then(glrmask_invariant::Instant::now);
         let artifact_started = profile.then(glrmask_invariant::Instant::now);
         let artifact = PackedTokenizerArtifact::deserialize(deserializer)?;
@@ -9918,7 +9918,7 @@ impl Tokenizer {
         residual_oracles: &[(TerminalID, Vec<u8>)],
         master_slice_artifacts: &[VirtualResidualMasterSliceArtifact],
     ) -> Result<(), String> {
-        let profile_load = std::env::var_os("GLRMASK_PROFILE_DYNAMIC_LOAD").is_some();
+        let profile_load = glrmask_invariant::env::var_os("GLRMASK_PROFILE_DYNAMIC_LOAD").is_some();
         let total_started = profile_load.then(glrmask_invariant::Instant::now);
         if metadata.is_empty() {
             return Err("compiled dynamic residual runtime list is empty".to_owned());
@@ -10166,7 +10166,7 @@ impl Tokenizer {
         precompiled_static_residual_projections: Option<&[VirtualResidualMaskProjectionArtifact]>,
         precompiled_dynamic_residual_oracles: Option<&[(TerminalID, Vec<u8>)]>,
     ) -> Result<(), String> {
-        let load_profile = std::env::var_os("GLRMASK_PROFILE_DYNAMIC_LOAD").is_some();
+        let load_profile = glrmask_invariant::env::var_os("GLRMASK_PROFILE_DYNAMIC_LOAD").is_some();
         let whole_started = load_profile.then(glrmask_invariant::Instant::now);
         self.restore_terminal_exprs_only(exprs)?;
         self.virtual_unit_repeat = None;
@@ -10395,7 +10395,7 @@ impl Tokenizer {
             let mut runtimes = Vec::with_capacity(metadata.len());
             let mut legacy_exact_dead_roots = Vec::<(u32, TerminalID, BitSet)>::new();
             for (runtime_index, entry) in metadata.iter().enumerate() {
-                let runtime_profile = std::env::var_os("GLRMASK_PROFILE_DYNAMIC_LOAD").is_some();
+                let runtime_profile = glrmask_invariant::env::var_os("GLRMASK_PROFILE_DYNAMIC_LOAD").is_some();
                 let runtime_started = runtime_profile.then(glrmask_invariant::Instant::now);
                 let expression = expressions
                     .get(entry.terminal as usize)
@@ -11570,7 +11570,7 @@ impl Tokenizer {
         if self.virtual_residuals.is_empty() {
             return None;
         }
-        if std::env::var_os("GLRMASK_PROFILE_DYNAMIC_VIRTUAL_RESIDUAL_PROJECTION").is_some() {
+        if glrmask_invariant::env::var_os("GLRMASK_PROFILE_DYNAMIC_VIRTUAL_RESIDUAL_PROJECTION").is_some() {
             let estimates = self
                 .virtual_residuals
                 .iter()
@@ -11584,7 +11584,7 @@ impl Tokenizer {
                 estimates,
             );
         }
-        let profile_projection = std::env::var_os("GLRMASK_PROFILE_DYNAMIC_VIRTUAL_RESIDUAL_PROJECTION").is_some();
+        let profile_projection = glrmask_invariant::env::var_os("GLRMASK_PROFILE_DYNAMIC_VIRTUAL_RESIDUAL_PROJECTION").is_some();
         let projection_total_started = glrmask_invariant::Instant::now();
         let clone_started = glrmask_invariant::Instant::now();
         let mut mask = self.clone();
@@ -11832,7 +11832,7 @@ impl Tokenizer {
         if components.is_empty() {
             return Some(());
         }
-        let profile = std::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some();
+        let profile = glrmask_invariant::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some();
         let total_started = profile.then(glrmask_invariant::Instant::now);
         let physical_component_count = components.len();
         let component_count = components
@@ -12332,14 +12332,14 @@ impl Tokenizer {
         static GLOBAL_PROOF: OnceLock<bool> = OnceLock::new();
         static ASSERT_PROOF: OnceLock<bool> = OnceLock::new();
         let result = if *GLOBAL_PROOF.get_or_init(|| {
-            std::env::var_os("GLRMASK_DISABLE_GLOBAL_SCALAR_PROOF").is_none()
+            glrmask_invariant::env::var_os("GLRMASK_DISABLE_GLOBAL_SCALAR_PROOF").is_none()
         }) {
             self.scalar_physical_component_root_impl::<true>(root)
         } else {
             self.scalar_physical_component_root_impl::<false>(root)
         };
         if *ASSERT_PROOF.get_or_init(|| {
-            std::env::var_os("GLRMASK_ASSERT_GLOBAL_SCALAR_PROOF").is_some()
+            glrmask_invariant::env::var_os("GLRMASK_ASSERT_GLOBAL_SCALAR_PROOF").is_some()
         }) {
             assert_eq!(result, self.scalar_physical_component_root_impl::<false>(root),
                 "global scalar proof differs from exact component traversal at {root}");
@@ -12921,7 +12921,7 @@ impl Tokenizer {
         candidates.dedup_by_key(|(terminal, _)| *terminal);
 
         let profile =
-            std::env::var_os("GLRMASK_PROFILE_DYNAMIC_PROJECTED_QUOTIENT_BUILD").is_some();
+            glrmask_invariant::env::var_os("GLRMASK_PROFILE_DYNAMIC_PROJECTED_QUOTIENT_BUILD").is_some();
         let results = candidates
             .into_par_iter()
             .filter_map(|(terminal, byte_classes)| {
@@ -12995,7 +12995,7 @@ impl Tokenizer {
         limits: Option<(usize, usize)>,
     ) -> Vec<(TerminalID, TerminalProjectedQuotient)> {
         let profile =
-            std::env::var_os("GLRMASK_PROFILE_DYNAMIC_PROJECTED_QUOTIENT_BUILD").is_some();
+            glrmask_invariant::env::var_os("GLRMASK_PROFILE_DYNAMIC_PROJECTED_QUOTIENT_BUILD").is_some();
         let mut candidates = terminals
             .iter()
             .copied()

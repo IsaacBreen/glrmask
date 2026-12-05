@@ -3391,7 +3391,7 @@ impl PackedRuntimeDwa {
     /// encoded independently so the expensive millions-of-ranges pass scales
     /// across cores without requiring lexicographic set sorting.
     pub fn fast_wire_bytes(&self) -> Vec<u8> {
-        if std::env::var_os("GLRMASK_PROFILE_DWA_LAYOUT").is_some() {
+        if glrmask_invariant::env::var_os("GLRMASK_PROFILE_DWA_LAYOUT").is_some() {
             let token_range_count = self
                 .materialized_token_sets
                 .as_ref()
@@ -3479,8 +3479,8 @@ impl PackedRuntimeDwa {
     /// constraint serializer avoid allocating and then copying a second
     /// multi-megabyte DWA buffer.
     pub fn append_fast_wire_bytes(&self, out: &mut Vec<u8>) {
-        let profile = std::env::var_os("GLRMASK_PROFILE_DWA_FAST_WIRE").is_some();
-        if std::env::var_os("GLRMASK_PROFILE_DWA_LAYOUT").is_some() {
+        let profile = glrmask_invariant::env::var_os("GLRMASK_PROFILE_DWA_FAST_WIRE").is_some();
+        if glrmask_invariant::env::var_os("GLRMASK_PROFILE_DWA_LAYOUT").is_some() {
             let token_ranges = self
                 .flat_token_ranges_u16
                 .as_ref()
@@ -4233,7 +4233,7 @@ impl PackedRuntimeDwa {
             Ok(())
         }
 
-        let profile = std::env::var_os("GLRMASK_PROFILE_DWA_RUNTIME").is_some();
+        let profile = glrmask_invariant::env::var_os("GLRMASK_PROFILE_DWA_RUNTIME").is_some();
         let total_started = profile.then(glrmask_invariant::Instant::now);
         let dwf2 = input.starts_with(b"DWF2");
         if !dwf2 && !input.starts_with(b"DWF1") {
@@ -4656,7 +4656,7 @@ impl PackedRuntimeDwa {
     /// Vec<Vec<(label,target,weight-id)>> representation and retains canonical
     /// RangeSetBlaze token-set Arcs instead of copying every range immediately.
     fn from_shared_dwa_direct(dwa: &DWA) -> Result<Self, String> {
-        let profile = std::env::var_os("GLRMASK_PROFILE_DWA_RUNTIME_BUILD").is_some();
+        let profile = glrmask_invariant::env::var_os("GLRMASK_PROFILE_DWA_RUNTIME_BUILD").is_some();
         let total_started = profile.then(glrmask_invariant::Instant::now);
 
         let row_classes_started = profile.then(glrmask_invariant::Instant::now);
@@ -5076,7 +5076,7 @@ impl PackedRuntimeDwa {
         if dwa.has_shared_transition_rows() {
             return Self::from_shared_dwa_direct(dwa);
         }
-        let profile = std::env::var_os("GLRMASK_PROFILE_DWA_RUNTIME_BUILD").is_some();
+        let profile = glrmask_invariant::env::var_os("GLRMASK_PROFILE_DWA_RUNTIME_BUILD").is_some();
         let total_started = profile.then(glrmask_invariant::Instant::now);
 
         let pooled_started = profile.then(glrmask_invariant::Instant::now);
@@ -5323,7 +5323,7 @@ impl PackedRuntimeDwa {
     }
 
     pub fn from_packed_bytes(input: &[u8]) -> Result<Self, String> {
-        let profile_runtime = std::env::var_os("GLRMASK_PROFILE_DWA_RUNTIME").is_some();
+        let profile_runtime = glrmask_invariant::env::var_os("GLRMASK_PROFILE_DWA_RUNTIME").is_some();
         let total_started = profile_runtime.then(glrmask_invariant::Instant::now);
         let scan_started = profile_runtime.then(glrmask_invariant::Instant::now);
         if !input.starts_with(b"DWP6") {
@@ -7110,7 +7110,7 @@ impl DWA {
         Vec<(u32, Option<u32>)>,
         usize,
     ) {
-        let profile = std::env::var_os("GLRMASK_PROFILE_DWA_SERIALIZATION").is_some();
+        let profile = glrmask_invariant::env::var_os("GLRMASK_PROFILE_DWA_SERIALIZATION").is_some();
         let total_started = profile.then(glrmask_invariant::Instant::now);
         let phase_started = profile.then(glrmask_invariant::Instant::now);
         let transition_count = self
@@ -7346,7 +7346,7 @@ impl DWA {
     }
 
     fn to_packed_bytes(&self) -> Vec<u8> {
-        let profile = std::env::var_os("GLRMASK_PROFILE_DWA_SERIALIZATION").is_some();
+        let profile = glrmask_invariant::env::var_os("GLRMASK_PROFILE_DWA_SERIALIZATION").is_some();
         let total_started = profile.then(glrmask_invariant::Instant::now);
         let phase_started = profile.then(glrmask_invariant::Instant::now);
         let (token_set_arcs, mut weight_pool, transition_rows, state_rows, transition_count) =
@@ -7633,7 +7633,7 @@ impl DWA {
 
         let unique_row_transition_count = transition_rows.iter().map(Vec::len).sum::<usize>();
         let use_component_rows = unique_row_transition_count >= 100_000
-            && std::env::var_os("GLRMASK_DWA_DIRECT_ARTIFACT_ROWS").is_none();
+            && glrmask_invariant::env::var_os("GLRMASK_DWA_DIRECT_ARTIFACT_ROWS").is_none();
         out.push(u8::from(use_component_rows));
         if use_component_rows {
             let mut label_ids = FxHashMap::<u64, Vec<u32>>::default();
@@ -7895,7 +7895,7 @@ impl DWA {
         }
         let mut pos = 4usize;
         let start_state = take_var_u32(input, &mut pos)?;
-        let profile = std::env::var_os("GLRMASK_PROFILE_DWA_SERIALIZATION").is_some();
+        let profile = glrmask_invariant::env::var_os("GLRMASK_PROFILE_DWA_SERIALIZATION").is_some();
         let token_sets_started = profile.then(glrmask_invariant::Instant::now);
 
         let token_set_count = take_var_u32(input, &mut pos)? as usize;
@@ -8280,7 +8280,7 @@ impl Serialize for DWA {
             states,
             start_state: self.start_state,
         };
-        if std::env::var_os("GLRMASK_PROFILE_DWA_SERIALIZATION").is_some() {
+        if glrmask_invariant::env::var_os("GLRMASK_PROFILE_DWA_SERIALIZATION").is_some() {
             let transition_count: usize = serde_repr.states.iter().map(|s| s.transitions.len()).sum();
             let weight_entries: usize = serde_repr.weight_pool.iter().map(|w| w.entries.len()).sum();
             let token_ranges: usize = serde_repr.token_set_pool.iter().map(Vec::len).sum();

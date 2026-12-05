@@ -19,7 +19,6 @@ use std::path::{Path, PathBuf};
 use glrmask::{ConstraintInner as Constraint, Vocab};
 use glrmask::__private::ConstraintExt;
 
-const DEFAULT_CACHE_DIR: &str = "/Users/isaacbreen/Projects2/temp/2026-09/glrmask-selected10-cache-v29";
 const DEFAULT_STEPS: usize = 32;
 const DEFAULT_SEED: u64 = 0x9e37_79b9_7f4a_7c15;
 
@@ -120,7 +119,7 @@ fn fnv_mix(checksum: &mut u64, mask: &[u32]) {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let mut cache_dir = PathBuf::from(DEFAULT_CACHE_DIR);
+    let mut cache_dir: Option<PathBuf> = None;
     let mut steps = DEFAULT_STEPS;
     let mut seed = DEFAULT_SEED;
     let mut i = 0usize;
@@ -128,7 +127,7 @@ fn main() {
         match args[i].as_str() {
             "--cache-dir" => {
                 i += 1;
-                cache_dir = PathBuf::from(&args[i]);
+                cache_dir = Some(PathBuf::from(&args[i]));
             }
             "--steps" => {
                 i += 1;
@@ -143,6 +142,11 @@ fn main() {
         }
         i += 1;
     }
+
+    let Some(cache_dir) = cache_dir else {
+        eprintln!("usage: cargo run --release --example static_link_diff -- --cache-dir <dir> [--steps N] [--seed HEX]");
+        std::process::exit(2);
+    };
 
     let vocab = read_vocab_dump(&cache_dir.join("vocab_dump.bin"));
     let dispatch_name =

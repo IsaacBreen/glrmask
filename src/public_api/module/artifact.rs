@@ -264,7 +264,9 @@ pub(super) fn load(data: &[u8], supplied: Option<&Vocab>) -> Result<Module> {
                 Value::Module(i) => BoundValue::Module(instances[i as usize].clone()),
                 Value::Exact(e) => BoundValue::TokenSet(decode_exact(e)?),
                 Value::Compiled(bytes) => {
-                    let (_, fingerprint) = RuntimeConstraint::load_deferred_budgeted(bytes.as_slice(), true, &budget.child()?)?;
+                    // Embedded constraints keep the envelope `Constraint::save` gave them.
+                    let body = crate::artifact_load::open(crate::artifact_load::ArtifactKind::Constraint, bytes.as_slice())?;
+                    let (_, fingerprint) = RuntimeConstraint::load_deferred_budgeted(body, true, &budget.child()?)?;
                     BoundValue::Compiled(CompiledPart::Deferred { bytes: bytes.into(), fingerprint })
                 },
             };
@@ -323,13 +325,17 @@ pub(super) fn load(data: &[u8], supplied: Option<&Vocab>) -> Result<Module> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn read(data: &[u8]) -> Manifest { bincode::deserialize(&data[16..]).unwrap() }
+    use crate::artifact_load::{open, seal, ArtifactKind};
+    // These tests check validation behind the envelope, as crafted bytes would reach it.
+    fn read(data: &[u8]) -> Manifest {
+        bincode::deserialize(&open(ArtifactKind::Module, data).unwrap()[16..]).unwrap()
+    }
     fn write(m: &Manifest) -> Vec<u8> {
         let body = bincode::serialize(m).unwrap();
         let mut bytes = MAGIC.to_vec();
         bytes.extend_from_slice(&(body.len() as u64).to_le_bytes());
         bytes.extend(body);
-        bytes
+        seal(ArtifactKind::Module, &bytes)
     }
     fn fixture() -> Module {
         let mut m = Module::new(&Grammar::from_glrm("glrm 1; start s; extern grammar child; nt s = child;").unwrap());
@@ -379,7 +385,7 @@ mod tests {
             let mut bytes = MAGIC.to_vec();
             bytes.extend_from_slice(&(body.len() as u64).to_le_bytes());
             bytes.extend(body);
-            let error = Module::load(&bytes).unwrap_err().to_string();
+            let error = Module::load(&seal(ArtifactKind::Module, &bytes)).unwrap_err().to_string();
             assert!(
                 error.contains("excessive artifact element count")
                     || error.contains("Slice had bytes remaining after deserialization"),

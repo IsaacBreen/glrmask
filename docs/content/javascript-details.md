@@ -49,9 +49,9 @@ Grammar expressions must not contain modules, constraints or token sets, even in
 
 | `MaskStrategy` | Value | Preference |
 | --- | --- | --- |
-| `Auto` | `'auto'` | The default; currently `FastMasks`. |
-| `FastCompile` | `'fast-compile'` | Faster compilation, slower masks. |
-| `FastMasks` | `'fast-masks'` | Faster masks, slower compilation. |
+| `Auto` | `'auto'` | The default; same as `FastMasks`. |
+| `FastCompile` | `'fast_compile'` | Dynamic masking: faster compiles. Never switches strategy; fails if it can't compile the grammar. |
+| `FastMasks` | `'fast_masks'` | Static masking: faster masks. Never switches strategy; fails if it can't compile the grammar. |
 
 These are preferences, not speed guarantees.
 See [mask strategies](https://github.com/IsaacBreen/glrmask/blob/main/GUIDE.md#mask-strategies).
@@ -109,12 +109,12 @@ Arguments of the wrong type throw `TypeError`. Native GLRMask errors throw a
 
 | Kind | |
 | --- | --- |
-| `'syntax'` | The grammar source (GLRM or Lark) or JSON Schema can't be parsed. |
+| `'syntax'` | The grammar source (GLRM or Lark) or JSON Schema is malformed. |
 | `'invalid_input'` | An invalid argument, binding or token ID. |
-| `'compilation'` | A valid grammar that GLRMask can't compile. |
+| `'compilation'` | A valid grammar that GLRMask can't compile, including unsupported JSON Schema features and rules that can never finish. |
 | `'resource_limit'` | A resource limit, such as a size, memory or work budget, was exceeded. |
-| `'strategy_unsupported'` | The chosen mask strategy can't handle this grammar; another strategy may work. |
-| `'serialization'` | Saved bytes are corrupt or from another GLRMask version. |
+| `'strategy_unsupported'` | The chosen static or dynamic strategy can't handle this grammar; another strategy may work. |
+| `'serialization'` | Saved bytes are damaged or from another GLRMask version. |
 | `'vocab_mismatch'` | A compiled artifact or module belongs to another vocabulary. |
 | `'buffer_too_small'` | The supplied output buffer is too small. |
 | `'internal'` | A bug in GLRMask. |

@@ -1,7 +1,19 @@
 /// The one typed decline that is a boundary request, not a mask strategy
 /// decline: `InternalBoundaryMaskStrategy::ParserDwa` refused the boundary parser DWA.
 pub(crate) const BOUNDARY_DWA_DECLINE: &str =
-    "the parser DWA for a grammar boundary would be too large; use the Auto or FastCompile boundary mask strategy";
+    "the parser DWA for a grammar boundary would be too large; try MaskStrategy::FAST_COMPILE";
+
+/// Adds a pointer to `FAST_COMPILE` to a static-masking decline.
+pub(crate) fn with_fast_compile_hint(error: Error) -> Error {
+    if !is_soft_strategy_decline(&error) || error.message().contains("FAST_COMPILE") {
+        return error;
+    }
+    let message = format!("{}; try MaskStrategy::FAST_COMPILE", error.message());
+    match error.kind() {
+        ErrorKind::StrategyUnsupported => Error::StrategyUnsupported(message),
+        _ => Error::ResourceLimit(message),
+    }
+}
 
 // Only deterministic plan-specific refusals qualify for the public soft
 // preferences. A general ResourceLimit (allocation failure, graph size,
@@ -13,7 +25,7 @@ pub(crate) fn is_soft_strategy_decline(error: &Error) -> bool {
             let m = error.message();
             m.ends_with(" build budget exhausted")
                 || m == "the grammar is too large to normalize"
-                || (m.starts_with("projected L1 partition ") && m.contains("exceeding GLRMASK_L1_SINGLE_MAX_STATES="))
+                || (m.starts_with("projected L1 partition ") && m.contains("exceeding the single-partition state limit"))
         }
         _ => false,
     }
@@ -154,10 +166,22 @@ impl ErrorExt for Error {
 /// crate's error type never becomes part of the public API.
 pub(crate) fn from_grammar(error: glrmask_grammar::Error) -> Error {
     match error {
-        glrmask_grammar::Error::GrammarParse(message) => Error::Syntax(message),
+        glrmask_grammar::Error::GrammarParse(message) => syntax_or_unsupported(message),
         glrmask_grammar::Error::GrammarParseAt { message, span } => {
-            Error::Syntax(message).with_source_span(Some(span))
+            syntax_or_unsupported(message).with_source_span(Some(span))
         }
+    }
+}
+
+/// Valid input that GLRMask doesn't support is `Compilation`; malformed input is
+/// `Syntax`. The front ends word every unsupported-feature error with "unsupported"
+/// or "not supported".
+fn syntax_or_unsupported(message: String) -> Error {
+    let lower = message.to_ascii_lowercase();
+    if lower.contains("unsupported") || lower.contains("not supported") {
+        Error::Compilation(message)
+    } else {
+        Error::Syntax(message)
     }
 }
 

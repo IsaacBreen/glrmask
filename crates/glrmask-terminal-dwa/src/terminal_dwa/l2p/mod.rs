@@ -88,7 +88,7 @@ pub use postprocess::{
 };
 
 fn l2p_timing_profile_enabled() -> bool {
-    compile_profile_enabled() || std::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some()
+    compile_profile_enabled() || glrmask_invariant::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some()
 }
 
 thread_local! {
@@ -277,12 +277,12 @@ impl Drop for SuppressVocabReuseSingleTargetDisallowed {
 
 pub(crate) fn local_shared_equiv_base_enabled() -> bool {
     LOCAL_SHARED_EQUIV_BASE_SUPPRESS_DEPTH.with(|depth| depth.get() == 0)
-        && std::env::var_os("GLRMASK_DISABLE_L2P_LOCAL_SHARED_EQUIV_BASE").is_none()
+        && glrmask_invariant::env::var_os("GLRMASK_DISABLE_L2P_LOCAL_SHARED_EQUIV_BASE").is_none()
 }
 
 pub(crate) fn vocab_inplace_disallowed_intersection_enabled() -> bool {
     VOCAB_INPLACE_DISALLOWED_INTERSECTION_SUPPRESS_DEPTH.with(|depth| depth.get() == 0)
-        && std::env::var("GLRMASK_VOCAB_INPLACE_DISALLOWED_INTERSECTION")
+        && glrmask_invariant::env::var("GLRMASK_VOCAB_INPLACE_DISALLOWED_INTERSECTION")
             .map(|value| {
                 let value = value.trim();
                 !matches!(value.to_ascii_lowercase().as_str(), "" | "0" | "false" | "no" | "off")
@@ -292,7 +292,7 @@ pub(crate) fn vocab_inplace_disallowed_intersection_enabled() -> bool {
 
 pub(crate) fn vocab_reuse_dense_disallowed_slots_enabled() -> bool {
     VOCAB_REUSE_DENSE_DISALLOWED_SLOTS_SUPPRESS_DEPTH.with(|depth| depth.get() == 0)
-        && std::env::var("GLRMASK_VOCAB_REUSE_DENSE_DISALLOWED_SLOTS")
+        && glrmask_invariant::env::var("GLRMASK_VOCAB_REUSE_DENSE_DISALLOWED_SLOTS")
             .map(|value| {
                 let value = value.trim();
                 !matches!(value.to_ascii_lowercase().as_str(), "" | "0" | "false" | "no" | "off")
@@ -302,7 +302,7 @@ pub(crate) fn vocab_reuse_dense_disallowed_slots_enabled() -> bool {
 
 pub(crate) fn vocab_reuse_single_target_disallowed_enabled() -> bool {
     VOCAB_REUSE_SINGLE_TARGET_DISALLOWED_SUPPRESS_DEPTH.with(|depth| depth.get() == 0)
-        && std::env::var("GLRMASK_VOCAB_REUSE_SINGLE_TARGET_DISALLOWED")
+        && glrmask_invariant::env::var("GLRMASK_VOCAB_REUSE_SINGLE_TARGET_DISALLOWED")
             .map(|value| {
                 let value = value.trim();
                 !matches!(value.to_ascii_lowercase().as_str(), "" | "0" | "false" | "no" | "off")
@@ -346,7 +346,7 @@ fn local_shared_equiv_base_strict_reference_enabled() -> bool {
 }
 
 fn l2p_env_enabled(name: &str) -> bool {
-    std::env::var(name)
+    glrmask_invariant::env::var(name)
         .map(|value| {
             let value = value.trim();
             !value.is_empty() && value != "0" && !value.eq_ignore_ascii_case("false")
@@ -355,7 +355,7 @@ fn l2p_env_enabled(name: &str) -> bool {
 }
 
 fn l2p_partition_selector_enabled(name: &str, partition_label: &str) -> bool {
-    std::env::var(name)
+    glrmask_invariant::env::var(name)
         .map(|value| {
             let trimmed = value.trim();
             if trimmed.is_empty() || trimmed == "1" || trimmed.eq_ignore_ascii_case("true") {
@@ -378,7 +378,7 @@ pub fn l2p_first_byte_vocab_factor_enabled_for_partition(
     if FIRST_BYTE_VOCAB_FACTOR_SUPPRESS_DEPTH.with(|depth| depth.get() != 0) {
         return false;
     }
-    if std::env::var_os("GLRMASK_ENABLE_L2P_FIRST_BYTE_VOCAB_FACTOR").is_none()
+    if glrmask_invariant::env::var_os("GLRMASK_ENABLE_L2P_FIRST_BYTE_VOCAB_FACTOR").is_none()
         && partition_label.starts_with("boundary_shard")
     {
         // Static-link boundary shards factor the full 128k-vocabulary
@@ -426,7 +426,7 @@ fn p0_terminal_interchangeability_small_tokenizer_skip(
     if partition_label != "p0" {
         return false;
     }
-    let max_states = std::env::var("GLRMASK_P0_TI_SKIP_MAX_TOKENIZER_STATES")
+    let max_states = glrmask_invariant::env::var("GLRMASK_P0_TI_SKIP_MAX_TOKENIZER_STATES")
         .ok()
         .and_then(|value| value.trim().parse::<u32>().ok())
         .unwrap_or(250);
@@ -460,7 +460,7 @@ fn l2p_global_token_position_strict_reference_enabled() -> bool {
 }
 
 fn l2p_strict_partition_matches(partition_label: &str) -> bool {
-    std::env::var("GLRMASK_L2P_STRICT_REFERENCE_PARTITION")
+    glrmask_invariant::env::var("GLRMASK_L2P_STRICT_REFERENCE_PARTITION")
         .map(|requested| requested == partition_label)
         .unwrap_or(true)
 }
@@ -1285,7 +1285,7 @@ pub fn build_l2p_id_map_and_terminal_dwa_mode(
     let ti_coalesced_disallowed_follows_ms = coalesced_disallowed_follows_started_at
         .map(|started_at| started_at.elapsed().as_secs_f64() * 1000.0)
         .unwrap_or(0.0);
-    if std::env::var("GLRMASK_DUMP_TI_CLASSES")
+    if glrmask_invariant::env::var("GLRMASK_DUMP_TI_CLASSES")
         .ok()
         .is_some_and(|requested| requested == "1" || requested == partition_label)
         && let Some(partition) = terminal_partition.as_ref() {
@@ -1308,7 +1308,7 @@ pub fn build_l2p_id_map_and_terminal_dwa_mode(
                 );
             }
         }
-    if std::env::var("GLRMASK_PROFILE_L2P_EXIT_AFTER_TI_DISCOVERY")
+    if glrmask_invariant::env::var("GLRMASK_PROFILE_L2P_EXIT_AFTER_TI_DISCOVERY")
         .ok()
         .as_deref()
         == Some(partition_label)
@@ -1409,7 +1409,7 @@ pub fn build_l2p_id_map_and_terminal_dwa_mode(
             equivalence_initial_state_map.map_or(0, |map| map.num_internal_ids()),
             scoped_ti_seed.as_ref().map_or(0, |(_, map)| map.num_internal_ids()));
     }
-    if shard_options.is_some() && std::env::var_os("GLRMASK_DEBUG_SCOPED_BOUNDARY").is_some()
+    if shard_options.is_some() && glrmask_invariant::env::var_os("GLRMASK_DEBUG_SCOPED_BOUNDARY").is_some()
         && let Some(map) = equivalence_initial_state_map {
             eprintln!(
                 "SCOPED_L2P_EQ_INPUT partition={} ti_seed={} o2i={:?} classes={:?} reps={:?}",
@@ -1460,7 +1460,7 @@ pub fn build_l2p_id_map_and_terminal_dwa_mode(
                 continuation_state_map: scoped_ti_seed.as_ref().map(|(_, continuation)| *continuation),
             }),
             token_position_partition_for_analysis,
-            std::env::var_os("GLRMASK_TI_DISABLE_RAW_OBSERVATION_REUSE")
+            glrmask_invariant::env::var_os("GLRMASK_TI_DISABLE_RAW_OBSERVATION_REUSE")
                 .is_none()
                 .then(|| {
                     ti_raw_observations.as_ref().map(|(ids, representatives)| {
@@ -1471,7 +1471,7 @@ pub fn build_l2p_id_map_and_terminal_dwa_mode(
             prebuilt_token_trie,
         ),
     };
-    if shard_options.is_some() && std::env::var_os("GLRMASK_DEBUG_SCOPED_BOUNDARY").is_some() {
+    if shard_options.is_some() && glrmask_invariant::env::var_os("GLRMASK_DEBUG_SCOPED_BOUNDARY").is_some() {
         eprintln!(
             "SCOPED_L2P_EQ partition={} o2i={:?} classes={:?} reps={:?}",
             partition_label,
@@ -1489,7 +1489,7 @@ pub fn build_l2p_id_map_and_terminal_dwa_mode(
     if id_map_only {
         let id_map_ms = id_map_started_at.elapsed().as_secs_f64() * 1000.0;
         if l2p_timing_profile_enabled()
-            || std::env::var_os("GLRMASK_PROFILE_L2P_ID_MAP_ONLY").is_some()
+            || glrmask_invariant::env::var_os("GLRMASK_PROFILE_L2P_ID_MAP_ONLY").is_some()
         {
             let attributed_ms = equiv_profile.raw_analysis_base_init_ms
                 + equiv_profile.analysis_view_build_ms
@@ -1653,13 +1653,13 @@ pub fn build_l2p_id_map_and_terminal_dwa_mode(
             };
             let seed_ms = seed_started_at.elapsed().as_secs_f64() * 1000.0;
 
-            let validate_native_pipeline=std::env::var_os("GLRMASK_VALIDATE_NATIVE_EVENT_PIPELINE").is_some();
+            let validate_native_pipeline=glrmask_invariant::env::var_os("GLRMASK_VALIDATE_NATIVE_EVENT_PIPELINE").is_some();
             let mut native_pipeline_raw=None;
             let native_pipeline = if partition_label=="boundary_identity_refinement"
                 && !use_terminal_coloring
                 && crate::terminal_dwa::env_policy::enabled("GLRMASK_BOUNDARY_NATIVE_EVENT_PIPELINE")
                 && crate::terminal_dwa::env_policy::enabled("GLRMASK_BOUNDARY_NATIVE_TERMINAL_ALGEBRA")
-                && std::env::var_os("GLRMASK_SKIP_L2P_MINIMIZE").is_none()
+                && glrmask_invariant::env::var_os("GLRMASK_SKIP_L2P_MINIMIZE").is_none()
                 && internal_vocab.iter().any(|(_,word)|word.len()>2)
             {
                 (|| {
@@ -1797,12 +1797,12 @@ pub fn build_l2p_id_map_and_terminal_dwa_mode(
                 && structural_depth.is_some_and(|depth| depth > 2)
                 && nwa.states().len() >= 256
                 && num_active_terminals >= 256
-                && std::env::var_os("GLRMASK_DISABLE_L2P_PREMINIMIZE_NWA").is_none();
+                && glrmask_invariant::env::var_os("GLRMASK_DISABLE_L2P_PREMINIMIZE_NWA").is_none();
             let (nwa, path_conditioned_after_preminimize) = if preminimize_nwa {
                 let epsilon_eliminate_started_at = Instant::now();
                 let epsilon_free = eliminate_acyclic_epsilons(&nwa)
                     .expect("L2+ epsilon elimination failed");
-                if std::env::var_os("GLRMASK_PROFILE_TOKEN_NWA_MINIMIZE").is_some() {
+                if glrmask_invariant::env::var_os("GLRMASK_PROFILE_TOKEN_NWA_MINIMIZE").is_some() {
                     let epsilon_free_transitions: usize = epsilon_free
                         .states()
                         .iter()
@@ -1819,7 +1819,7 @@ pub fn build_l2p_id_map_and_terminal_dwa_mode(
                 if is_token_deterministic_epsilon_free(&epsilon_free) {
                     let minimized = minimize_token_deterministic_nwa_owned(epsilon_free)
                         .expect("L2+ direct NWA minimization failed");
-                    if std::env::var_os("GLRMASK_ASSERT_L2P_PREMINIMIZE_NWA").is_some() {
+                    if glrmask_invariant::env::var_os("GLRMASK_ASSERT_L2P_PREMINIMIZE_NWA").is_some() {
                         let reference = determinize(&nwa)
                             .expect("L2+ reference determinization failed");
                         let candidate = determinize(&minimized)
@@ -1844,11 +1844,11 @@ pub fn build_l2p_id_map_and_terminal_dwa_mode(
                 && shard_options.and_then(|options| options.crossing_filter).is_some()
                 && !path_conditioned_after_preminimize
                 && max_structural_label_depth_to_final(&nwa).is_some_and(|depth| depth > 2)
-                && std::env::var_os("GLRMASK_SKIP_L2P_MINIMIZE").is_none();
+                && glrmask_invariant::env::var_os("GLRMASK_SKIP_L2P_MINIMIZE").is_none();
             let native = native_eligible.then(|| native_boundary::compile_sparse(&nwa)).flatten();
             let native_ms = native_started.elapsed().as_secs_f64() * 1000.0;
             let (dwa, determinize_ms, minimize_ms) = if let Some((dwa, stats)) = native {
-                if std::env::var_os("GLRMASK_VALIDATE_BOUNDARY_NATIVE_TERMINAL_ALGEBRA").is_some() {
+                if glrmask_invariant::env::var_os("GLRMASK_VALIDATE_BOUNDARY_NATIVE_TERMINAL_ALGEBRA").is_some() {
                     let reference = minimize_owned(determinize(&nwa)
                         .expect("reference boundary determinization failed"));
                     let states = native_boundary::graph_isomorphism(&dwa, &reference)
@@ -1867,7 +1867,7 @@ pub fn build_l2p_id_map_and_terminal_dwa_mode(
             let det = if use_depth2 {
                 let depth2 = determinize_depth2(&nwa)
                     .expect("depth-2 terminal NWA determinization failed");
-                if std::env::var_os("GLRMASK_ASSERT_L2P_DEPTH2_DETERMINIZE").is_some() {
+                if glrmask_invariant::env::var_os("GLRMASK_ASSERT_L2P_DEPTH2_DETERMINIZE").is_some() {
                     let reference =
                         determinize(&nwa).expect("L2+ terminal NWA determinization failed");
                     assert_eq!(
@@ -1884,7 +1884,7 @@ pub fn build_l2p_id_map_and_terminal_dwa_mode(
             let determinize_ms = determinize_started_at.elapsed().as_secs_f64() * 1000.0;
 
             let minimize_started_at = Instant::now();
-            let skip_minimize = std::env::var("GLRMASK_SKIP_L2P_MINIMIZE")
+            let skip_minimize = glrmask_invariant::env::var("GLRMASK_SKIP_L2P_MINIMIZE")
                 .map(|value| {
                     let trimmed = value.trim();
                     trimmed.is_empty() || trimmed == "1" || trimmed.eq_ignore_ascii_case("true")
@@ -1893,7 +1893,7 @@ pub fn build_l2p_id_map_and_terminal_dwa_mode(
             let dwa = if skip_minimize {
                 det
             } else if path_conditioned_after_preminimize
-                && std::env::var_os("GLRMASK_DISABLE_PATH_CONDITIONED_MINIMIZE").is_none()
+                && glrmask_invariant::env::var_os("GLRMASK_DISABLE_PATH_CONDITIONED_MINIMIZE").is_none()
             {
                 minimize_owned_path_conditioned(det)
             } else {
@@ -1994,7 +1994,7 @@ pub fn build_l2p_id_map_and_terminal_dwa_mode(
     // builds that feed a (parser-stack x tsid)-indexed parser DWA request
     // the same via options (compaction is parser-behavior-lossy).
     let skip_core_compact = shard_options.is_some_and(|options| options.skip_core_compact)
-        || std::env::var("GLRMASK_L2P_SKIP_CORE_COMPACT")
+        || glrmask_invariant::env::var("GLRMASK_L2P_SKIP_CORE_COMPACT")
             .map(|value| {
                 let trimmed = value.trim();
                 trimmed.is_empty() || trimmed == "1" || trimmed.eq_ignore_ascii_case("true")
@@ -2113,7 +2113,7 @@ pub fn build_l2p_id_map_and_terminal_dwa_mode(
         // Exact duplicate states remain equivalent under any subsequent
         // source-domain restriction. Quotient them before forward normalization
         // so both normalization and weighted minimization see the smaller graph.
-        let premerge_disabled = std::env::var("GLRMASK_DISABLE_TI_PREMERGE").is_ok();
+        let premerge_disabled = glrmask_invariant::env::var("GLRMASK_DISABLE_TI_PREMERGE").is_ok();
         let mut expanded_dwa = if premerge_disabled {
             expanded_dwa
         } else {
@@ -2149,7 +2149,7 @@ pub fn build_l2p_id_map_and_terminal_dwa_mode(
         // post_dwa_compact ~7.5ms->2.9ms. A `GLRMASK_FORCE_PRECOMPACT` escape
         // hatch keeps the old path available for schemas that might still need
         // the extra canonicalization for state minimality.
-        let force_precompact = std::env::var("GLRMASK_FORCE_PRECOMPACT").is_ok();
+        let force_precompact = glrmask_invariant::env::var("GLRMASK_FORCE_PRECOMPACT").is_ok();
         if force_precompact
             && !(used_follow_row_quotient && expanded_artifact.artifact().stats().states <= 64)
         {
@@ -2178,7 +2178,7 @@ pub fn build_l2p_id_map_and_terminal_dwa_mode(
         // already established before minimization.
         let mut minimized_artifact = MappedArtifact::new(minimized_dwa, final_id_map);
         let final_compact_started_at = Instant::now();
-        let skip_final_compact = std::env::var("GLRMASK_SKIP_TI_FINAL_COMPACT")
+        let skip_final_compact = glrmask_invariant::env::var("GLRMASK_SKIP_TI_FINAL_COMPACT")
             .map(|value| {
                 let trimmed = value.trim();
                 trimmed.is_empty() || (trimmed != "0" && !trimmed.eq_ignore_ascii_case("false"))
@@ -2198,7 +2198,7 @@ pub fn build_l2p_id_map_and_terminal_dwa_mode(
     } else {
         (core_dwa, core_id_map, core_dwa_stats_after_compact)
     };
-    if shard_options.is_some() && std::env::var_os("GLRMASK_DEBUG_SCOPED_BOUNDARY").is_some() {
+    if shard_options.is_some() && glrmask_invariant::env::var_os("GLRMASK_DEBUG_SCOPED_BOUNDARY").is_some() {
         eprintln!(
             "SCOPED_L2P_OUT partition={} o2i={:?} classes={:?} reps={:?}",
             partition_label,
@@ -2478,7 +2478,7 @@ pub fn build_l2p_id_map_and_terminal_dwa_mode(
 #[cfg(test)]
 mod ti_mre_tests {
     use glrmask_vocab::__private::VocabExt as _;
-    use std::{collections::BTreeMap, env, ffi::OsString, sync::{Arc, Mutex}};
+    use std::{collections::BTreeMap, ffi::OsString, sync::{Arc, Mutex}};
 
     use crate::automata::lexer::ast::Expr;
     use crate::automata::lexer::compile::build_regex_monolithic;
@@ -2501,24 +2501,15 @@ mod ti_mre_tests {
 
     impl EnvVarGuard {
         fn set(key: &'static str, value: &str) -> Self {
-            let original = env::var_os(key);
-            unsafe {
-                env::set_var(key, value);
-            }
+            let original = glrmask_invariant::env::var_os(key);
+            glrmask_invariant::env::record_override(key.as_ref(), Some(value.into()));
             Self { key, original }
         }
     }
 
     impl Drop for EnvVarGuard {
         fn drop(&mut self) {
-            match &self.original {
-                Some(value) => unsafe {
-                    env::set_var(self.key, value);
-                },
-                None => unsafe {
-                    env::remove_var(self.key);
-                },
-            }
+            glrmask_invariant::env::record_override(self.key.as_ref(), self.original.take());
         }
     }
 
@@ -2728,10 +2719,8 @@ mod ti_mre_tests {
     #[test]
     fn terminal_interchangeability_policy_defaults_enabled_and_honors_explicit_disable() {
         let _lock = ENV_LOCK.lock().expect("TI MRE env lock poisoned");
-        let original = env::var_os("GLRMASK_DISABLE_L2P_TERMINAL_INTERCHANGEABILITY");
-        unsafe {
-            env::remove_var("GLRMASK_DISABLE_L2P_TERMINAL_INTERCHANGEABILITY");
-        }
+        let original = glrmask_invariant::env::var_os("GLRMASK_DISABLE_L2P_TERMINAL_INTERCHANGEABILITY");
+        glrmask_invariant::env::record_override("GLRMASK_DISABLE_L2P_TERMINAL_INTERCHANGEABILITY".as_ref(), None);
         let _restore = EnvVarGuard {
             key: "GLRMASK_DISABLE_L2P_TERMINAL_INTERCHANGEABILITY",
             original,

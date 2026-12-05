@@ -170,7 +170,7 @@ pub(super) fn assert_equivalent(
         }
     }
 
-    if std::env::var_os("GLRMASK_PROFILE_L1_IMPLEMENTATIONS").is_some() {
+    if glrmask_invariant::env::var_os("GLRMASK_PROFILE_L1_IMPLEMENTATIONS").is_some() {
         eprintln!(
             "[glrmask/profile][l1_verify] partition={} state_pairs={} token_pairs={} actual_cells={} expected_cells={} signatures={}",
             input.partition_label,

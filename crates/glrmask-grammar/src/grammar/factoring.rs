@@ -55,7 +55,7 @@ fn colon_literal() -> GrammarExpr {
 }
 
 pub fn factor_named_grammar(grammar: NamedGrammar) -> NamedGrammar {
-    let profile = std::env::var_os("GLRMASK_PROFILE_NAMED_FACTORING").is_some();
+    let profile = glrmask_invariant::env::var_os("GLRMASK_PROFILE_NAMED_FACTORING").is_some();
     let input_rule_count = grammar.rules.len();
     let started_at = profile.then(glrmask_invariant::Instant::now);
     if factoring_is_provably_noop(&grammar) {

@@ -114,7 +114,7 @@ pub(super) fn grouped_vocab_id_map(
 }
 
 fn direct_vocab_map_enabled(input: &BuildInput<'_>) -> bool {
-    std::env::var("GLRMASK_L1_DIRECT_VOCAB_MAP")
+    glrmask_invariant::env::var("GLRMASK_L1_DIRECT_VOCAB_MAP")
         .map(|value| {
             let value = value.trim();
             value.is_empty() || (value != "0" && !value.eq_ignore_ascii_case("false"))
@@ -519,7 +519,7 @@ pub(super) fn finish_sparse_terminal_rows(
         return None;
     }
     let build_ms = build_started.elapsed().as_secs_f64() * 1000.0;
-    if std::env::var_os("GLRMASK_PROFILE_L1_IMPLEMENTATIONS").is_some() {
+    if glrmask_invariant::env::var_os("GLRMASK_PROFILE_L1_IMPLEMENTATIONS").is_some() {
         eprintln!(
             "[glrmask/profile][l1_sparse_finish] partition={} state_map_ms={:.3} vocab_map_ms={:.3} build_ms={:.3}",
             input.partition_label, state_map_ms, vocab_map_ms, build_ms,

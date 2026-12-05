@@ -198,8 +198,8 @@ test('Expr: choice, sequence, literal and plain string errors',async()=>{
   // Plain string error pointing to Expr.literal
   assert.throws(()=>Expr.choice(5), TypeError);
   assert.throws(()=>Expr.sequence(5), TypeError);
-  assert.throws(()=>Expr.choice('plain string'),/plain strings are not Expr operands/);
-  assert.throws(()=>Expr.sequence('plain string'),/plain strings are not Expr operands/);
+  assert.throws(()=>Expr.choice('plain string'),/plain strings are not Expr parts/);
+  assert.throws(()=>Expr.sequence('plain string'),/plain strings are not Expr parts/);
 
   // Literal
   const lit=Expr.literal('xay');

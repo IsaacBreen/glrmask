@@ -2766,7 +2766,7 @@ static PUSH_MODE: OnceLock<PushMode> = OnceLock::new();
 
 fn partial_segment_pop_enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| std::env::var_os("GLRMASK_DISABLE_PARTIAL_SEGMENT_POP").is_none())
+    *ENABLED.get_or_init(|| glrmask_invariant::env::var_os("GLRMASK_DISABLE_PARTIAL_SEGMENT_POP").is_none())
 }
 
 /// Reads the GSS environment flags now rather than on first use.
@@ -2776,7 +2776,7 @@ pub(crate) fn initialize_runtime_flags() {
 
 fn push_mode() -> PushMode {
     *PUSH_MODE.get_or_init(|| {
-        match std::env::var("PUSH_MODE").as_deref() {
+        match glrmask_invariant::env::var("GLRMASK_PUSH_MODE").as_deref() {
             Ok("eager") | Ok("harder") => PushMode::Eager,
             _ => PushMode::Lazy,
         }

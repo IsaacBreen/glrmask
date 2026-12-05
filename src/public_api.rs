@@ -34,7 +34,7 @@ pub(crate) use stack::with_deep_stack;
 #[allow(unused_imports)]
 pub(crate) use stack::{DEEP_STACK_RED_ZONE, DEEP_STACK_SIZE};
 
-/// Controls how the constraint is compiled.
+/// How masks are computed. Every strategy gives the same masks.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct MaskStrategy(MaskPreference);
 
@@ -42,11 +42,11 @@ pub struct MaskStrategy(MaskPreference);
 enum MaskPreference { Auto, FastCompile, FastMasks }
 
 impl MaskStrategy {
-    /// The default; prefers static masking and may choose dynamic masking during compilation.
+    /// The default; same as `FAST_MASKS`.
     pub const AUTO: Self = Self(MaskPreference::Auto);
-    /// Dynamic masking for new work; compilation never retries as static.
+    /// Dynamic masking. Never switches; fails with `StrategyUnsupported` if it can't compile the grammar.
     pub const FAST_COMPILE: Self = Self(MaskPreference::FastCompile);
-    /// Static masking; returns an error if static compilation cannot succeed.
+    /// Static masking. Never switches; fails with `StrategyUnsupported` if it can't compile the grammar.
     pub const FAST_MASKS: Self = Self(MaskPreference::FastMasks);
 }
 
@@ -90,7 +90,7 @@ impl InternalMaskStrategy {
 
 impl From<MaskStrategy> for InternalMaskStrategy {
     fn from(value: MaskStrategy) -> Self { match value {
-        MaskStrategy::AUTO => Self::Auto,
+        MaskStrategy::AUTO => Self::ParserDwa,
         MaskStrategy::FAST_COMPILE => Self::FAST_COMPILE,
         MaskStrategy::FAST_MASKS => Self::ParserDwa,
     } }
@@ -567,6 +567,20 @@ pub struct Grammar {
     parsed_component: Arc<OnceLock<std::result::Result<ParsedComponent, Error>>>,
     exact_value: Option<TokenSet>,
     lark_document:Arc<OnceLock<std::result::Result<LarkDocument,Error>>>,
+    finish_check: Arc<OnceLock<Result<()>>>,
+}
+
+fn unfinishable_message(name: &str, needs: &[String]) -> String {
+    match needs {
+        [] => format!("rule `{name}` matches nothing"),
+        [only] if only == name => {
+            format!("rule `{name}` can never finish: every alternative needs `{name}` again")
+        }
+        _ => {
+            let list = needs.iter().take(3).map(|need| format!("`{need}`")).collect::<Vec<_>>().join(" or ");
+            format!("rule `{name}` can never finish: every alternative needs {list}, which can never finish")
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -677,7 +691,7 @@ impl Grammar {
     }
 
     fn new(source: GrammarSource) -> Self {
-        Self { source, module_snapshot: Arc::new(OnceLock::new()), bindings: OrdMap::new(), declarations_cache: Arc::new(OnceLock::new()), analysis: graph::empty_cache(), parsed_component: Arc::new(OnceLock::new()), exact_value: None, lark_document:Arc::new(OnceLock::new()) }
+        Self { source, module_snapshot: Arc::new(OnceLock::new()), bindings: OrdMap::new(), declarations_cache: Arc::new(OnceLock::new()), analysis: graph::empty_cache(), parsed_component: Arc::new(OnceLock::new()), exact_value: None, lark_document:Arc::new(OnceLock::new()), finish_check: Arc::new(OnceLock::new()) }
     }
 
     pub(crate) fn single_rule_body(&self) -> Option<&crate::grammar::ast::GrammarExpr> {
@@ -699,6 +713,28 @@ impl Grammar {
                 .and_then(|n|ParsedComponent::from_named(n,&[]).map_err(crate::error::from_grammar)),
             GrammarSource::Constructed => Err(Error::Compilation("constructed grammar has no semantic description".into())),
         }).as_ref().map_err(Clone::clone)
+    }
+
+    /// Fails if a reachable rule can never finish or the grammar matches nothing.
+    /// JSON Schema is exempt: it prunes such branches (`prepare_json_schema_named`).
+    pub(crate) fn check_finishable(&self, vocab: &Vocab) -> Result<()> {
+        if matches!(self.source, GrammarSource::JsonSchema(_)) {
+            return Ok(());
+        }
+        self.finish_check.get_or_init(|| {
+            // Lowering errors are left to the compile itself.
+            let Ok(component) = self.component() else { return Ok(()) };
+            let Ok(named) = crate::import::lower_static_component(component, vocab) else { return Ok(()) };
+            match named.find_unfinishable() {
+                None => Ok(()),
+                Some(crate::grammar::ast::Unfinishable::MatchesNothing) => {
+                    Err(Error::Compilation("the grammar matches nothing".into()))
+                }
+                Some(crate::grammar::ast::Unfinishable::Rule { name, needs }) => {
+                    Err(Error::Compilation(unfinishable_message(&name, &needs)))
+                }
+            }
+        }).clone()
     }
 
     fn lark_document(&self)->Result<&LarkDocument> {
@@ -1089,22 +1125,7 @@ impl Grammar {
                             error.decline_stage(),
                         );
                     }
-                    // Only Auto may pick a different exact strategy; an explicit
-                    // strategy request is never silently replaced.
-                    if strategy == Engine::Auto {
-                        // The fallback is exactly an explicit TokenTrie request
-                        // with the same two switches.
-                        let constraint = self
-                            .compile_requested_token_trie(
-                                vocab,
-                                options.boundary_trigger.unwrap_or_default(),
-                                options.engine_backend,
-                                options.merge_equivalent_tokens,
-                            )?
-                            .with_end_tokens(options.end_token_ids())?;
-                        route = Route::TokenTrieFallback;
-                        return Ok(constraint);
-                    }
+                    // No strategy switches to another engine on a decline.
                     Err(error)
                 }
                 Err(error) => Err(error),

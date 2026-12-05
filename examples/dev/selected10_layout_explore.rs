@@ -8,8 +8,6 @@ use glrmask::{ConstraintInner as Constraint, Grammar, Vocab};
 use glrmask::__private::{ConstraintExt, ConstraintStateExt};
 use serde_json::Value;
 
-const DEFAULT_CFA_ROOT: &str = "/Users/isaacbreen/Projects2/constraint-framework-analysis";
-const DEFAULT_CACHE_DIR: &str = "/Users/isaacbreen/Projects2/temp/2026-08/glrmask-selected10-cache";
 const JS_PLACEHOLDER_TOKEN: u32 = 128_300;
 const DISPATCH_PLACEHOLDER_BASE: u32 = 128_320;
 const WRAPPED_CALL_PLACEHOLDER_BASE: u32 = 128_360;
@@ -593,8 +591,8 @@ fn main() {
     let mut runs = 5usize;
     let mut rebuild = false;
     let mut save_output = false;
-    let mut cache_dir = PathBuf::from(DEFAULT_CACHE_DIR);
-    let mut cfa_root = PathBuf::from(DEFAULT_CFA_ROOT);
+    let mut cache_dir: Option<PathBuf> = None;
+    let mut cfa_root: Option<PathBuf> = None;
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     let mut index = 0usize;
     while index < args.len() {
@@ -609,16 +607,20 @@ fn main() {
             }
             "--cache-dir" => {
                 index += 1;
-                cache_dir = PathBuf::from(&args[index]);
+                cache_dir = Some(PathBuf::from(&args[index]));
             }
             "--cfa-root" => {
                 index += 1;
-                cfa_root = PathBuf::from(&args[index]);
+                cfa_root = Some(PathBuf::from(&args[index]));
             }
             other => panic!("unknown argument {other:?}"),
         }
         index += 1;
     }
+    let (Some(cache_dir), Some(cfa_root)) = (cache_dir, cfa_root) else {
+        eprintln!("usage: cargo run --release --example selected10_layout_explore -- --cache-dir <dir> --cfa-root <dir> [--runs N] [--prepare|--prepare-and-bench] [--rebuild] [--save-output]");
+        std::process::exit(2);
+    };
     assert!(runs > 0);
 
     let vocab_path = cache_dir.join("vocab_dump.bin");

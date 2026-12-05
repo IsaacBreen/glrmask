@@ -8,6 +8,7 @@ import initWasm, {
   WasmConstraint,
   WasmState,
   version as wasmVersion,
+  takePanicMessage,
 } from './pkg/glrmask_wasm.js';
 
 let initPromise = null;
@@ -33,9 +34,15 @@ export async function init(moduleOrPath) {
   return initPromise;
 }
 
+// Set when a GLRMask bug stopped the WebAssembly module; it can't be used again.
+let stopped = null;
+
 function requireInit() {
   if (!initialized) {
     throw new Error('GLRMask WebAssembly is not initialized; call await init() before using @glrmask/web/manual');
+  }
+  if (stopped) {
+    throw new GLRMaskError('internal', `GLRMask stopped after an internal error; reload the page or process: ${stopped}`);
   }
 }
 
@@ -62,8 +69,19 @@ export class GLRMaskError extends Error {
 }
 
 function normalize(error) {
+  if (typeof WebAssembly !== 'undefined' && error instanceof WebAssembly.RuntimeError) {
+    // A Rust panic aborts the module: report it as a catchable internal error.
+    let panic = null;
+    try {
+      panic = takePanicMessage();
+    } catch {
+      // The module may be unusable; keep the trap's own message.
+    }
+    stopped = panic ?? error.message;
+    return new GLRMaskError('internal', stopped, { cause: error });
+  }
   const match = error instanceof Error && /^glrmask:([a-z_]+): ([\s\S]*)$/.exec(error.message);
-  return match ? new GLRMaskError(match[1], match[2], { cause: error }) : error;
+  return match ? new GLRMaskError(match[1], match[2].replaceAll('MaskStrategy::FAST_COMPILE', 'MaskStrategy.FastCompile'), { cause: error }) : error;
 }
 
 function invoke(fn) {
@@ -139,15 +157,15 @@ function checkedOptions(value, allowed) {
 
 export const MaskStrategy = Object.freeze({
   Auto: 'auto',
-  FastCompile: 'fast-compile',
-  FastMasks: 'fast-masks',
+  FastCompile: 'fast_compile',
+  FastMasks: 'fast_masks',
 });
 
 function parseStrategy(value, field) {
   if (value === undefined || value === 'auto') return 0;
-  if (value === 'fast-compile') return 3;
-  if (value === 'fast-masks') return 4;
-  throw new TypeError(field + " must be 'auto', 'fast-compile' or 'fast-masks'");
+  if (value === 'fast_compile') return 3;
+  if (value === 'fast_masks') return 4;
+  throw new TypeError(field + " must be 'auto', 'fast_compile' or 'fast_masks'");
 }
 
 function parseExternsFlat(flat) {
@@ -199,7 +217,6 @@ class Owned {
       }
     });
   }
-  free() { this.dispose(); }
   [Symbol.dispose]() { this.dispose(); }
 }
 
@@ -284,7 +301,7 @@ export class Grammar extends Owned {
       throw new TypeError('JSON Schema must be a string, boolean or object');
     }
     const source = typeof schema === 'string' ? schema : JSON.stringify(schema);
-    return wrap(Grammar, invoke(() => WasmGrammar.fromSource('json-schema', string(source, 'JSON Schema'))));
+    return wrap(Grammar, invoke(() => WasmGrammar.fromSource('json_schema', string(source, 'JSON Schema'))));
   }
   static fromLark(source) {
     return wrap(Grammar, invoke(() => WasmGrammar.fromSource('lark', string(source))));
@@ -313,7 +330,7 @@ export class Expr extends Owned {
     try {
       for (const value of values) {
         if (typeof value === 'string') {
-          throw new TypeError('plain strings are not Expr operands; wrap them in a literal expression');
+          throw new TypeError('plain strings are not Expr parts; wrap them in a literal expression');
         }
         const e = invoke(() => {
           if (value instanceof Grammar) return WasmExpr.fromGrammar(handle(value, Grammar));
@@ -321,7 +338,7 @@ export class Expr extends Owned {
           if (value instanceof Constraint) return WasmExpr.fromConstraint(handle(value, Constraint));
           if (value instanceof Expr) return handle(value, Expr).clone();
           if (value instanceof TokenSet) return WasmExpr.fromTokens(handle(value, TokenSet));
-          throw new TypeError('Expr operands must be a Grammar, Module, Constraint, Expr or TokenSet');
+          throw new TypeError('Expr parts must be a Grammar, Module, Constraint, Expr or TokenSet');
         });
         temp.push(e);
         builder.push(e);

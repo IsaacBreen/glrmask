@@ -137,7 +137,7 @@ impl ExprNFA {
         {
             return reindex_minimized_acyclic_dfa(dfa);
         }
-        let profile = std::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
+        let profile = glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
             && self.nfa.states.len() >= 1024;
         let total_started = profile.then(glrmask_invariant::Instant::now);
         let determinize_started = profile.then(glrmask_invariant::Instant::now);

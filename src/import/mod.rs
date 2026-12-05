@@ -93,7 +93,13 @@ fn parse_glrm_with_external_terminal_bindings(
 }
 
 fn prepare_json_schema_named(grammar: &mut ast::NamedGrammar) -> crate::Result<()> {
-    json_schema::prepare_named_grammar(grammar).map_err(crate::error::from_grammar)
+    json_schema::prepare_named_grammar(grammar).map_err(crate::error::from_grammar)?;
+    // Branches that can never finish are legal JSON Schema and are pruned later
+    // (`prune_unproductive_rules`); only a schema that matches nothing fails.
+    if !grammar.start_finishes() {
+        return Err(crate::Error::Compilation("the grammar matches nothing".into()));
+    }
+    Ok(())
 }
 
 /// Parse, factor and prepare one JSON Schema document exactly as the static

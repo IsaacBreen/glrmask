@@ -79,7 +79,7 @@ fn catch_python_panic<T>(f: impl FnOnce() -> T) -> PyResult<T> {
 }
 
 pub(crate) fn glrmask_error(kind: &str, message: impl Into<String>) -> PyErr {
-    let error = GLRMaskError::new_err(message.into());
+    let error = GLRMaskError::new_err(message.into().replace("MaskStrategy::FAST_COMPILE", "MaskStrategy.FAST_COMPILE"));
     Python::attach(|py| {
         // The exception is a normal Python subclass with an instance dictionary.
         error.value(py).setattr("kind", kind).expect("GLRMaskError kind");
@@ -699,7 +699,7 @@ impl PyConstraint {
         Ok(PyBytes::new(py, &bytes))
     }
 
-    /// May fail if saved by a different GLRMask version. Fails if `vocab` differs from the one it was compiled with.
+    /// Loads bytes saved by the same GLRMask version and `vocab`. Damaged bytes are rejected; bytes built by an attacker can crash the process.
     #[staticmethod]
     #[pyo3(signature = (data, vocab, /))]
     fn load(py: Python<'_>, data: &[u8], vocab: &PyVocab) -> PyResult<Self> {
@@ -1046,7 +1046,7 @@ impl PyConstraintState {
     }
 
 
-    /// Packed uint32 words: token i is bit i % 32 of word i // 32.
+    /// A token is allowed only if the output can still be completed. Packed uint32 words: token i is bit i % 32 of word i // 32.
     fn mask<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyArray1<u32>>> {
         let words = catch_python_panic(|| self.inner.mask())?;
         Ok(PyArray1::from_vec(py, words))

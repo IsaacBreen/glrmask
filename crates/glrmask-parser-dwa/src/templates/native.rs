@@ -35,7 +35,7 @@ use super::characterize::{
 };
 
 fn flag(name: &str) -> bool {
-    std::env::var(name).ok().is_some_and(|value| {
+    glrmask_invariant::env::var(name).ok().is_some_and(|value| {
         !matches!(
             value.trim().to_ascii_lowercase().as_str(),
             "" | "0" | "false" | "no" | "off"

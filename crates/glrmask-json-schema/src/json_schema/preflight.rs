@@ -1,4 +1,3 @@
-use std::env;
 
 use derivre::{RegexAst, RegexBuilder};
 use serde_json::{Map, Value};
@@ -164,7 +163,7 @@ fn max_nodes_limit() -> ImportResult<usize> {
         return parse_max_nodes_limit(&raw);
     }
 
-    match env::var(MAX_NODES_ENV) {
+    match glrmask_invariant::env::var(MAX_NODES_ENV) {
         Ok(raw) => parse_max_nodes_limit(&raw),
         Err(_) => Ok(DEFAULT_MAX_NODES),
     }
@@ -195,7 +194,7 @@ fn env_flag_enabled(key: &str) -> bool {
         return value;
     }
 
-    env::var(key)
+    glrmask_invariant::env::var(key)
         .map(|value| {
             let trimmed = value.trim();
             !trimmed.is_empty()

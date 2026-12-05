@@ -122,7 +122,7 @@ fn one_of_values_may_equal(left: &Value, right: &Value) -> bool {
 }
 
 fn discriminator_anyof_fastpath_disabled() -> bool {
-    std::env::var_os("GLRMASK_DISABLE_DISCRIMINATOR_ANYOF_FASTPATH").is_some()
+    glrmask_invariant::env::var_os("GLRMASK_DISABLE_DISCRIMINATOR_ANYOF_FASTPATH").is_some()
 }
 
 impl<'a> Lowerer<'a> {
@@ -146,8 +146,8 @@ impl<'a> Lowerer<'a> {
         assertions: &SchemaAssertions,
     ) -> ImportResult<GrammarExpr> {
         let profile_enabled = assertions.any_of.len() >= 32
-            && (std::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
-                || std::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some());
+            && (glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
+                || glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some());
         let profile_started_at = profile_enabled.then(glrmask_invariant::Instant::now);
         if schema.location.ends_with("/additionalProperties")
             && self.any_of_has_self_recursive_ref_branch(&assertions.any_of)?
@@ -235,7 +235,7 @@ impl<'a> Lowerer<'a> {
             return Ok(expr);
         }
         if let Some(expr) = self.try_lower_open_object_any_of_variants(&factoring_branches)? {
-            if std::env::var_os("GLRMASK_PROFILE_COMPILE").is_some() {
+            if glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE").is_some() {
                 eprintln!(
                     "[glrmask/profile][json_schema_open_anyof_site] location={:?} branches={}",
                     schema.location,
@@ -1109,7 +1109,7 @@ impl<'a> Lowerer<'a> {
         &self,
         branches: &[Schema],
     ) -> ImportResult<Vec<Schema>> {
-        let profile = std::env::var_os("GLRMASK_PROFILE_COMPILE").is_some();
+        let profile = glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE").is_some();
         let started = profile.then(glrmask_invariant::Instant::now);
         // Object-anyOf factoring needs short alias chains such as
         // `$ref -> allOf([$ref -> allOf(...)])` to expose their object branches.
@@ -1465,9 +1465,9 @@ impl<'a> Lowerer<'a> {
         branches: Vec<Schema>,
     ) -> ImportResult<Vec<Schema>> {
         let branch_count = branches.len();
-        let profile_enabled = std::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
+        let profile_enabled = glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
             || (branches.len() >= 32
-                && std::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some());
+                && glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some());
         let profile_started_at = profile_enabled.then(glrmask_invariant::Instant::now);
         let keep = branches
             .iter()

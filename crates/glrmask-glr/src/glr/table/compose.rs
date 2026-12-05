@@ -651,7 +651,7 @@ pub fn compose_subgrammar_tables_with_rules(
     if children.len() != child_rules.len() {
         return Err("child table/rule override count mismatch".to_owned());
     }
-    let profile = std::env::var_os("GLRMASK_PROFILE_COMPOSE").is_some();
+    let profile = glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPOSE").is_some();
     let total_started_at = profile.then(Instant::now);
     let source_has_guarded_stack_shifts = table_has_guarded_stack_shifts(parent)
         || children
@@ -948,7 +948,7 @@ pub fn compose_subgrammar_tables_with_rules(
                 indexed_entries,
                 logical_entries,
             );
-            if std::env::var_os("GLRMASK_PROFILE_SUBGRAMMAR_ACTION_REUSE").is_some() {
+            if glrmask_invariant::env::var_os("GLRMASK_PROFILE_SUBGRAMMAR_ACTION_REUSE").is_some() {
                 use rustc_hash::FxHashSet;
                 let mut unique = FxHashSet::<Action>::default();
                 let mut shifts = 0usize;
@@ -1003,10 +1003,10 @@ pub fn compose_subgrammar_tables_with_rules(
             }
         }
         let fast_sparse_row_transport =
-            std::env::var_os("GLRMASK_EXPERIMENT_FAST_SPARSE_ROW_TRANSPORT").is_some();
+            glrmask_invariant::env::var_os("GLRMASK_EXPERIMENT_FAST_SPARSE_ROW_TRANSPORT").is_some();
         let fast_unique_row_insert =
-            std::env::var_os("GLRMASK_EXPERIMENT_FAST_UNIQUE_ROW_INSERT").is_some();
-        let skip_impossible_row_compression = std::env::var_os(
+            glrmask_invariant::env::var_os("GLRMASK_EXPERIMENT_FAST_UNIQUE_ROW_INSERT").is_some();
+        let skip_impossible_row_compression = glrmask_invariant::env::var_os(
             "GLRMASK_EXPERIMENT_SKIP_IMPOSSIBLE_ROW_COMPRESSION",
         )
         .is_some();
@@ -1082,7 +1082,7 @@ pub fn compose_subgrammar_tables_with_rules(
                 )?;
             }
             if (fast_sparse_row_transport || fast_unique_row_insert)
-                && std::env::var_os("GLRMASK_VALIDATE_FAST_SPARSE_ROW_TRANSPORT").is_some()
+                && glrmask_invariant::env::var_os("GLRMASK_VALIDATE_FAST_SPARSE_ROW_TRANSPORT").is_some()
             {
                 let mut reference = ActionRow::default();
                 for (terminal, child_action) in child.action[child_state as usize].iter() {
@@ -1522,7 +1522,7 @@ pub fn compose_subgrammar_tables_explicit_with_rules(
     children: &[SubgrammarTableInput<'_>],
     child_rules: &[&[Rule]],
 ) -> Result<ComposedTable, String> {
-    let profile = std::env::var_os("GLRMASK_PROFILE_COMPOSE").is_some();
+    let profile = glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPOSE").is_some();
     let total_started_at = profile.then(Instant::now);
     let source_has_guarded_stack_shifts = table_has_guarded_stack_shifts(parent)
         || children

@@ -120,7 +120,7 @@ impl JsonNameProvenanceBuilder {
 }
 
 fn structural_schema_memo_enabled() -> bool {
-    std::env::var(DISABLE_STRUCTURAL_SCHEMA_MEMO_ENV)
+    glrmask_invariant::env::var(DISABLE_STRUCTURAL_SCHEMA_MEMO_ENV)
         .map(|value| {
             !matches!(
                 value.trim().to_ascii_lowercase().as_str(),
@@ -215,8 +215,8 @@ pub(crate) fn lower_document_with_runtime_pruning(
     collect_name_provenance: bool,
     early_prune: bool,
 ) -> ImportResult<JsonSchemaNamedGrammar> {
-    let profile_enabled = std::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
-        || std::env::var_os("GLRMASK_PROFILE_DYNAMIC_TOP").is_some();
+    let profile_enabled = glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
+        || glrmask_invariant::env::var_os("GLRMASK_PROFILE_DYNAMIC_TOP").is_some();
     let started_at = profile_enabled.then(glrmask_invariant::Instant::now);
     let lowerer = Lowerer::new_with_name_provenance(document, config, collect_name_provenance);
     let setup_ms = started_at
@@ -437,8 +437,8 @@ impl<'a> Lowerer<'a> {
             pattern_key_colon_regex_cache: Arc::new(Mutex::new(HashMap::new())),
             json_name_provenance: collect_name_provenance
                 .then(|| Arc::new(Mutex::new(JsonNameProvenanceBuilder::default()))),
-            fixed_object_profile: (std::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
-                || std::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some())
+            fixed_object_profile: (glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
+                || glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some())
             .then(FixedObjectLowerProfile::default),
             fixed_object_nfa_templates: HashMap::new(),
             terminal_partition_classes: BTreeMap::new(),
@@ -611,8 +611,8 @@ impl<'a> Lowerer<'a> {
     }
 
     fn finish_with_early_rule_pruning(mut self, early_prune: bool) -> ImportResult<JsonSchemaNamedGrammar> {
-        let profile_enabled = std::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
-            || std::env::var_os("GLRMASK_PROFILE_DYNAMIC_TOP").is_some();
+        let profile_enabled = glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
+            || glrmask_invariant::env::var_os("GLRMASK_PROFILE_DYNAMIC_TOP").is_some();
         let root_started_at = profile_enabled.then(glrmask_invariant::Instant::now);
         let root_rule = self.fresh_rule_name("schema_root");
         self.definition_rules.insert("#".to_string(), root_rule.clone());
@@ -650,8 +650,8 @@ impl<'a> Lowerer<'a> {
             );
         }
         if self.structural_schema_memo_enabled
-            && (std::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
-                || std::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some())
+            && (glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
+                || glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some())
         {
             let entries = self
                 .structural_schema_expr_cache

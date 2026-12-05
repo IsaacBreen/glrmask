@@ -14,16 +14,16 @@ pub(super) fn constraint(inner: glrmask::Constraint) -> PyConstraint {
     PyConstraint::from_inner(inner)
 }
 
-/// Controls how the constraint is compiled.
+/// How masks are computed. Every strategy gives the same masks.
 #[allow(non_camel_case_types)]
 #[pyclass(name = "MaskStrategy", module = "glrmask", eq, eq_int, frozen, from_py_object)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum PyMaskStrategy {
-    /// The default; currently `FAST_MASKS`.
+    /// The default; same as `FAST_MASKS`.
     AUTO = 0,
-    /// Faster compilation, slower masks.
+    /// Dynamic masking: faster compiles. Never switches strategy; fails if it can't compile the grammar.
     FAST_COMPILE = 3,
-    /// Faster masks, slower compilation.
+    /// Static masking: faster masks. Never switches strategy; fails if it can't compile the grammar.
     FAST_MASKS = 4,
 }
 #[pymethods]
@@ -282,19 +282,14 @@ impl PyGrammar {
         .map_err(api_error)
     }
 
-    /// Shares the immutable grammar data.
-    fn copy(&self) -> Self {
+    fn __copy__(&self) -> Self {
         Self {
             inner: self.inner.clone(),
         }
     }
 
-    fn __copy__(&self) -> Self {
-        self.copy()
-    }
-
     fn __deepcopy__(slf: &Bound<'_, Self>, memo: &Bound<'_, PyDict>) -> PyResult<Py<Self>> {
-        let copy = Py::new(slf.py(), slf.try_borrow()?.copy())?;
+        let copy = Py::new(slf.py(), slf.try_borrow()?.__copy__())?;
         memo.set_item(slf.as_ptr() as usize, &copy)?;
         Ok(copy)
     }

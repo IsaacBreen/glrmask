@@ -572,7 +572,7 @@ impl Nfa {
     /// language-equivalent to byte-level minimization while avoiding millions
     /// of transient byte transitions for large regular graphs.
     pub(super) fn to_minimized_dfa(&self) -> DFA {
-        let profile = std::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some();
+        let profile = glrmask_invariant::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some();
         let total_started_at = profile.then(glrmask_invariant::Instant::now);
         let determinize_started_at = profile.then(glrmask_invariant::Instant::now);
         let (dfa, class_members) = self.determinize_impl(false);
@@ -609,7 +609,7 @@ impl Nfa {
     }
 
     fn determinize_impl(&self, expand_byte_classes: bool) -> (DFA, Option<Vec<Vec<u8>>>) {
-        let profile = std::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some();
+        let profile = glrmask_invariant::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some();
         let total_started_at = profile.then(glrmask_invariant::Instant::now);
         let group_count = self
             .states

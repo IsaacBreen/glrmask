@@ -544,7 +544,7 @@ const DISCOVERY_MIN_TOKENS: usize = 4_096;
 const DISCOVERY_MIN_STATES: usize = 512;
 
 fn discovery_sample_size(total_tokens: usize, num_states: usize) -> usize {
-    if let Ok(value) = std::env::var("STATE_EQUIV_DISCOVERY_SAMPLE_SIZE") {
+    if let Ok(value) = glrmask_invariant::env::var("GLRMASK_STATE_EQUIV_DISCOVERY_SAMPLE_SIZE") {
         return value.trim().parse::<usize>().unwrap_or(0);
     }
     if total_tokens >= DISCOVERY_MIN_TOKENS && num_states >= DISCOVERY_MIN_STATES {
@@ -1022,7 +1022,7 @@ pub fn find_state_equivalence_classes_with_state_resets<
     // vocabulary. The historical 250-state batches replayed that machinery far
     // too often; 1k retains modest scratch size while removing most batch setup.
     let certifier_batch_size = Some(
-        std::env::var("GLRMASK_SYNTH_VOCAB_CERT_BATCH_SIZE")
+        glrmask_invariant::env::var("GLRMASK_SYNTH_VOCAB_CERT_BATCH_SIZE")
             .ok()
             .and_then(|value| value.trim().parse::<usize>().ok())
             .filter(|&value| value > 0)
@@ -1149,7 +1149,7 @@ fn find_state_equivalence_classes_token_based<S: AsRef<[u8]> + Sync>(
     let total_tokens = sorted_tokens.len();
 
     let early_stop = early_stop_override.unwrap_or_else(|| {
-        std::env::var("STATE_EQUIV_EARLY_STOP")
+        glrmask_invariant::env::var("GLRMASK_STATE_EQUIV_EARLY_STOP")
             .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
             .unwrap_or(false)
     });

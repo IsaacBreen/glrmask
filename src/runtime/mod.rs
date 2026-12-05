@@ -1,6 +1,8 @@
 #[cfg(any(test, feature = "internal-api"))]
 pub(crate) mod boundary_cpu_profile;
 mod artifact;
+#[cfg_attr(not(feature = "internal-api"), allow(unused_imports))]
+pub(crate) use artifact::clear_mask_memos;
 mod commit;
 pub(crate) use commit::bounded::mask_for_states_at_most;
 pub(crate) use commit::forcing_reference::forced_bytes as forced_bytes_for_states;

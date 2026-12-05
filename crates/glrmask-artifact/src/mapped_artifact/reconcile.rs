@@ -78,8 +78,8 @@ pub(super) fn reconcile_weight_id_maps_into_forced_common(
     right_weights: &mut [&mut Weight],
     right_id_map: &InternalIdMap,
 ) -> InternalIdMap {
-    let profiling = std::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some()
-        || std::env::var_os("GLRMASK_PROFILE_COMPOSE").is_some();
+    let profiling = glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some()
+        || glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPOSE").is_some();
     let total_started_at = profiling.then(Instant::now);
     let build_started_at = profiling.then(Instant::now);
     let common_id_map = build_common_internal_id_map(&[left_id_map, right_id_map]);
@@ -97,7 +97,7 @@ pub(super) fn reconcile_weight_id_maps_into_forced_common(
         .unwrap_or(0.0);
 
     let common_tsid_count = common_id_map.num_tsids() as usize;
-    let parallel_remap = std::env::var("GLRMASK_PARALLEL_FORCED_COMMON_REMAP")
+    let parallel_remap = glrmask_invariant::env::var("GLRMASK_PARALLEL_FORCED_COMMON_REMAP")
         .map(|value| {
             let value = value.trim();
             value.is_empty() || (value != "0" && !value.eq_ignore_ascii_case("false"))
@@ -320,7 +320,7 @@ fn build_common_internal_id_map_impl(
         .max()
         .unwrap_or(0);
 
-    let parallel_dimensions = std::env::var("GLRMASK_PARALLEL_COMMON_ID_DIMENSIONS")
+    let parallel_dimensions = glrmask_invariant::env::var("GLRMASK_PARALLEL_COMMON_ID_DIMENSIONS")
         .map(|value| {
             let value = value.trim();
             value.is_empty() || (value != "0" && !value.eq_ignore_ascii_case("false"))
@@ -435,14 +435,14 @@ fn build_common_many_to_one_id_map_pair(
     num_originals: usize,
     allow_unmapped: bool,
 ) -> ManyToOneIdMap {
-    let use_sparse_unmapped_pair = std::env::var("GLRMASK_SPARSE_UNMAPPED_COMMON_PAIR_MAP")
+    let use_sparse_unmapped_pair = glrmask_invariant::env::var("GLRMASK_SPARSE_UNMAPPED_COMMON_PAIR_MAP")
         .map(|value| {
             let trimmed = value.trim();
             trimmed.is_empty() || (trimmed != "0" && !trimmed.eq_ignore_ascii_case("false"))
         })
         .unwrap_or(true);
     if allow_unmapped && use_sparse_unmapped_pair {
-        let direct_sparse = std::env::var("GLRMASK_DIRECT_SPARSE_COMMON_PAIR_MAP")
+        let direct_sparse = glrmask_invariant::env::var("GLRMASK_DIRECT_SPARSE_COMMON_PAIR_MAP")
             .map(|value| {
                 let trimmed = value.trim();
                 trimmed.is_empty() || (trimmed != "0" && !trimmed.eq_ignore_ascii_case("false"))
@@ -454,7 +454,7 @@ fn build_common_many_to_one_id_map_pair(
                 right,
                 num_originals,
             );
-            if std::env::var_os("GLRMASK_VALIDATE_DIRECT_SPARSE_COMMON_PAIR_MAP").is_some() {
+            if glrmask_invariant::env::var_os("GLRMASK_VALIDATE_DIRECT_SPARSE_COMMON_PAIR_MAP").is_some() {
                 let reference = build_common_many_to_one_id_map_pair_sparse_unmapped(
                     left,
                     right,
@@ -1349,8 +1349,8 @@ pub fn remap_weights_with_maps(
     local_to_common_tokens: &[Vec<u32>],
     common_tsid_count: usize,
 ) {
-    let profiling = std::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some()
-        || std::env::var_os("GLRMASK_PROFILE_COMPOSE").is_some();
+    let profiling = glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some()
+        || glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPOSE").is_some();
     let total_started_at = profiling.then(Instant::now);
     let tsid_map = InjectiveLocalMap::from_local_to_common(local_to_common_tsids, common_tsid_count);
     let tsid_run_map =
@@ -1627,7 +1627,7 @@ pub fn remap_weights_with_maps(
         .map(|started_at| started_at.elapsed().as_secs_f64() * 1000.0)
         .unwrap_or(0.0);
 
-    if std::env::var_os("GLRMASK_VALIDATE_GLOBAL_TOKEN_REMAP_CACHE").is_some()
+    if glrmask_invariant::env::var_os("GLRMASK_VALIDATE_GLOBAL_TOKEN_REMAP_CACHE").is_some()
         && precomputed_token_sets.is_some()
     {
         let reference: Vec<Weight> = if unique_weights.len() >= PARALLEL_UNIQUE_WEIGHT_THRESHOLD

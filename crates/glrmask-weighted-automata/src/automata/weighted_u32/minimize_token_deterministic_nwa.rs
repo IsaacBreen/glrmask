@@ -19,9 +19,9 @@ use crate::GlrMaskError;
 const UNMAPPED: u32 = u32::MAX;
 
 fn profile_enabled() -> bool {
-    std::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
-        || std::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some()
-        || std::env::var_os("GLRMASK_PROFILE_TOKEN_NWA_MINIMIZE").is_some()
+    glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
+        || glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some()
+        || glrmask_invariant::env::var_os("GLRMASK_PROFILE_TOKEN_NWA_MINIMIZE").is_some()
 }
 
 fn topo_order(nwa: &NWA) -> Option<Vec<usize>> {
@@ -491,7 +491,7 @@ pub fn minimize_token_deterministic_nwa_owned(mut nwa: NWA) -> Result<NWA, GlrMa
         ));
     };
     let reachable = reachable_from_starts(&nwa);
-    let skip_push = std::env::var_os("GLRMASK_EXPERIMENTAL_ASSUME_TOKEN_NWA_TRIMMED").is_some();
+    let skip_push = glrmask_invariant::env::var_os("GLRMASK_EXPERIMENTAL_ASSUME_TOKEN_NWA_TRIMMED").is_some();
     let push_started_at = Instant::now();
     let (mut needed, mut push_profile) = if skip_push {
         (vec![None; nwa.states().len()], PushProfile::default())
@@ -673,7 +673,7 @@ pub fn quotient_disjoint_source_nwa_owned(
     let input_states = nwa.states().len();
     let input_transitions = nwa.num_transitions();
     let total_started_at = Instant::now();
-    let profile_part_counts = std::env::var_os("GLRMASK_PROFILE_TOKEN_NWA_QUOTIENT_PARTS").is_some();
+    let profile_part_counts = glrmask_invariant::env::var_os("GLRMASK_PROFILE_TOKEN_NWA_QUOTIENT_PARTS").is_some();
     let Some(topo) = topo_order(&nwa) else {
         return Err(GlrMaskError::Compilation(
             "source-domain token NWA quotient requires an acyclic epsilon-free automaton".into(),

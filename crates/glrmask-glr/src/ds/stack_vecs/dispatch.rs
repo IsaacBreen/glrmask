@@ -21,7 +21,7 @@ pub(crate) fn initialize_runtime_flags() {
 
 fn selected_variant() -> Variant {
     *VARIANT.get_or_init(|| {
-        match std::env::var("STACKVEC").as_deref() {
+        match glrmask_invariant::env::var("STACKVEC").as_deref() {
             Ok("arc") | Ok("arc_array") => Variant::ArcArray,
             Ok("vec") => Variant::Vec,
             _ => Variant::Vec, // default

@@ -148,7 +148,7 @@ impl<'tok, 'pm, 'nwa> TerminalNwaBuilder<'tok, 'pm, 'nwa> {
             leaf_token_ids_buffer: FxHashMap::default(),
             future_leaf_buffer: FxHashMap::default(),
             deferred_uncolored_future_leaf_buffer: Vec::new(),
-            defer_uncolored_future_leaves: std::env::var_os(
+            defer_uncolored_future_leaves: glrmask_invariant::env::var_os(
                 "GLRMASK_DISABLE_L2P_DEFER_UNCOLORED_FUTURE_LEAVES",
             )
             .is_none(),
@@ -163,24 +163,24 @@ impl<'tok, 'pm, 'nwa> TerminalNwaBuilder<'tok, 'pm, 'nwa> {
             nfa_scan_cache,
             shared_flat_transitions: shared_flat_transitions
                 .filter(|transitions| transitions.len() == num_tokenizer_states * 256),
-            self_loop_subtree_skip_enabled: std::env::var_os(
+            self_loop_subtree_skip_enabled: glrmask_invariant::env::var_os(
                 "GLRMASK_ENABLE_L2P_SELF_LOOP_SUBTREE_SKIP",
             )
             .is_some(),
-            profile_timing: std::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some(),
+            profile_timing: glrmask_invariant::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some(),
             has_epsilon_transitions,
             scalar_deterministic_dispatch,
             scalar_cursor:crate::terminal_dwa::env_policy::enabled("GLRMASK_BOUNDARY_NATIVE_SCALAR_CURSOR"),
             lean_frontiers:crate::terminal_dwa::env_policy::enabled("GLRMASK_BOUNDARY_NATIVE_FRONTIER_LIFETIME"),
             prove_future_absence:crate::terminal_dwa::env_policy::enabled("GLRMASK_BOUNDARY_NATIVE_FUTURE_ABSENCE")
                 && !tokenizer.has_virtual_residual_runtime(),
-            validate_future_absence:std::env::var_os("GLRMASK_VALIDATE_NATIVE_FUTURE_ABSENCE").is_some(),
+            validate_future_absence:glrmask_invariant::env::var_os("GLRMASK_VALIDATE_NATIVE_FUTURE_ABSENCE").is_some(),
             future_absence_hits:0,
             batch_leaf_flush:crate::terminal_dwa::env_policy::enabled("GLRMASK_BOUNDARY_NATIVE_FACTORED_LEAF_FLUSH"),
             leaf_flush_failed:false,
             cached_reset_roots:if crate::terminal_dwa::env_policy::enabled("GLRMASK_BOUNDARY_NATIVE_FRONTIER_LIFETIME"){tokenizer.deterministic_reset_states().into_vec()}else{Vec::new()},
-            validate_scalar_cursor:std::env::var_os("GLRMASK_VALIDATE_NATIVE_SCALAR_CURSOR").is_some(),
-            dfa_scan_strict_reference: std::env::var_os(
+            validate_scalar_cursor:glrmask_invariant::env::var_os("GLRMASK_VALIDATE_NATIVE_SCALAR_CURSOR").is_some(),
+            dfa_scan_strict_reference: glrmask_invariant::env::var_os(
                 "GLRMASK_L2P_NWA_DFA_SCAN_STRICT_REFERENCE",
             )
             .is_some(),
@@ -847,7 +847,7 @@ impl<'tok, 'pm, 'nwa> TerminalNwaBuilder<'tok, 'pm, 'nwa> {
             if !weight.is_empty(){self.nwa.append_transition(from,label as i32,self.leaf_state,weight.end,weight.valid,&weight.bits);}
         }
         self.profile.flush_weight_ms=started.elapsed().as_secs_f64()*1000.;
-        if std::env::var_os("GLRMASK_PROFILE_NATIVE_BUILDER").is_some(){
+        if glrmask_invariant::env::var_os("GLRMASK_PROFILE_NATIVE_BUILDER").is_some(){
             eprintln!("[glrmask/profile][native_factored_leaf] coefficients={} contributions={} exact_source_order=true",coefficients.len(),entries.len());
         }
     }
@@ -1237,10 +1237,10 @@ pub fn build_borrowed_direct_seed<'a>(tokenizer:&'a Tokenizer,coloring:&Terminal
 fn build_impl<'a>(tokenizer:&'a Tokenizer,coloring:&TerminalColoring,ignore:Option<TerminalID>,
  seed:NativeSeedInput<'_>,leaf:u32,num_tsids:u32,
  tree:&VocabPrefixTreeNode,roots:&NodesByTokenizerState,flat:Option<&'a [u32]>,active:&[bool],map:Option<BorrowedObservation<'a>>)->Option<NativeBuild>{
- let parallel=std::env::var_os("GLRMASK_DISABLE_L2P_PARALLEL_ROOT_TRIE").is_none()
-   && std::env::var_os("GLRMASK_ENABLE_L2P_SELF_LOOP_SUBTREE_SKIP").is_none()
+ let parallel=glrmask_invariant::env::var_os("GLRMASK_DISABLE_L2P_PARALLEL_ROOT_TRIE").is_none()
+   && glrmask_invariant::env::var_os("GLRMASK_ENABLE_L2P_SELF_LOOP_SUBTREE_SKIP").is_none()
    && tree.children().len()>=2 && rayon::current_num_threads()>1
-   && (std::env::var_os("GLRMASK_L2P_PARALLEL_ROOT_TRIE").is_some()||tree.reachable_token_ids().len()>=512);
+   && (glrmask_invariant::env::var_os("GLRMASK_L2P_PARALLEL_ROOT_TRIE").is_some()||tree.reachable_token_ids().len()>=512);
  if parallel||tree.reachable_token_ids().is_empty()||tree.reachable_token_ids().iter().any(|id|id>=512)
    ||map.map_or(tokenizer.num_states()as usize,|m|m.len())>=16384||active.len()>65536||num_tsids==0{return None}
  let started=glrmask_invariant::Instant::now();let mut sink=match seed{NativeSeedInput::Generic(seed)=>NWA::from_seed(seed,num_tsids)?,
@@ -1263,14 +1263,14 @@ fn build_impl<'a>(tokenizer:&'a Tokenizer,coloring:&TerminalColoring,ignore:Opti
   builder.lean_frontiers=true;
  }
  let t=glrmask_invariant::Instant::now();builder.build_from_trie(tree,roots);builder.profile.trie_walk_ms=t.elapsed().as_secs_f64()*1000.;
- if std::env::var_os("GLRMASK_PROFILE_NATIVE_BUILDER").is_some(){
+ if glrmask_invariant::env::var_os("GLRMASK_PROFILE_NATIVE_BUILDER").is_some(){
   let slots=builder.leaf_token_ids_buffer.len();
   let live=builder.leaf_token_ids_buffer.values().filter(|x|!x.is_empty()).count();
   eprintln!("[glrmask/profile][native_builder_buffers] sparse_leaf_slots={slots} nonempty_leaf_slots={live} estimated_entry_bytes={} transitions={} epsilons={}",slots*std::mem::size_of::<LeafTokenIds>(),builder.transition_buffer.len()+builder.compact_buffer.as_ref().map_or(0,|b|b.len()),builder.epsilon_buffer.len());
  }
  if builder.mapping_failed||builder.borrowed_cursor.as_ref().is_some_and(|c|c.failed.get())||builder.compact_buffer.as_ref().is_some_and(|b|b.failed){return None}
  let t=glrmask_invariant::Instant::now();builder.flush_transition_buffer();if builder.leaf_flush_failed{return None}builder.profile.flush_ms=t.elapsed().as_secs_f64()*1000.;
- if std::env::var_os("GLRMASK_PROFILE_NATIVE_BUILDER").is_some(){
+ if glrmask_invariant::env::var_os("GLRMASK_PROFILE_NATIVE_BUILDER").is_some(){
   eprintln!("[glrmask/profile][native_event_details] future_absence_hits={} walk_ms={:.3} flush_ms={:.3} scan_ms={:.3} match_filter_ms={:.3} end_state_ms={:.3} match_process_ms={:.3} continuation_ms={:.3} scan_calls={} scan_bytes={} matches={}",
    builder.future_absence_hits,builder.profile.trie_walk_ms,builder.profile.flush_ms,
    builder.profile.trie_execute_ms,builder.profile.trie_match_filter_ms,

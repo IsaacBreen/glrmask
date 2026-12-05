@@ -2,8 +2,6 @@ use glrmask_vocab::__private::VocabExt as _;
 use serde_json::json;
 use std::{ffi::OsString, process::Command};
 
-use crate::env;
-
 use super::ast::StringSchema;
 use super::config::{JsonSchemaConfig, QuoteMerge};
 use super::load::load_document;
@@ -167,7 +165,7 @@ fn object_constrained_allof_with_nested_oneof_schema() -> serde_json::Value {
 
 impl EnvVarGuard {
     fn set(key: &'static str, value: &str) -> Self {
-        let original = env::var_os(key);
+        let original = crate::env::var_os(key);
         unsafe {
             crate::__private::set_env_var(key, Some(value));
         }
@@ -183,7 +181,7 @@ impl EnvVarGuard {
     }
 
     fn unset(key: &'static str) -> Self {
-        let original = env::var_os(key);
+        let original = crate::env::var_os(key);
         unsafe {
             crate::__private::set_env_var(key, None);
         }
@@ -316,7 +314,7 @@ const SPLIT_LITERAL_TERMINALS_TEST_EXPECTED_ENV: &str =
 #[test]
 fn literal_terminal_splitting_env_toggle() {
     let _lock = ENV_LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
-    if env::var_os(SPLIT_LITERAL_TERMINALS_TEST_CHILD_ENV).is_none() {
+    if std::env::var_os(SPLIT_LITERAL_TERMINALS_TEST_CHILD_ENV).is_none() {
         for (setting, expected) in [
             (None, false),
             (Some(""), false),
@@ -331,6 +329,7 @@ fn literal_terminal_splitting_env_toggle() {
                 .arg("--exact")
                 .arg("import::json_schema::tests::literal_terminal_splitting_env_toggle")
                 .arg("--nocapture")
+                .env("GLRMASK_UNSTABLE_ENV", "1")
                 .env(SPLIT_LITERAL_TERMINALS_TEST_CHILD_ENV, "1")
                 .env(
                     SPLIT_LITERAL_TERMINALS_TEST_EXPECTED_ENV,
@@ -350,7 +349,7 @@ fn literal_terminal_splitting_env_toggle() {
         return;
     }
 
-    let expected = env::var(SPLIT_LITERAL_TERMINALS_TEST_EXPECTED_ENV)
+    let expected = crate::env::var(SPLIT_LITERAL_TERMINALS_TEST_EXPECTED_ENV)
         .expect("child expected-mode marker")
         == "1";
     assert_eq!(split_literal_terminals_enabled(), expected);
@@ -2880,10 +2879,11 @@ fn huge_shared_additional_exclusion_set_uses_expanded_literal_addback_when_disab
     // child sets its own mode via this same guard before any lowering.
     let _lock = ENV_LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
     let _compat = CompatModeGuard::json_schema();
-    if env::var_os("GLRMASK_JSON_SCHEMA_SHARE_AP_ADDBACK_CHILD").is_none() {
+    if std::env::var_os("GLRMASK_JSON_SCHEMA_SHARE_AP_ADDBACK_CHILD").is_none() {
         let status = Command::new(std::env::current_exe().unwrap())
             .arg("--nocapture")
             .arg("huge_shared_additional_exclusion_set_uses_expanded_literal_addback_when_disabled")
+            .env("GLRMASK_UNSTABLE_ENV", "1")
             .env("GLRMASK_JSON_SCHEMA_SHARE_AP_ADDBACK_CHILD", "1")
             .env("GLRMASK_JSON_SCHEMA_SHARE_AP_ADDBACK", "0")
             .status()
@@ -2919,10 +2919,11 @@ fn huge_shared_additional_exclusion_set_uses_shared_addback_by_default() {
     // child sets its own mode via this same guard before any lowering.
     let _lock = ENV_LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
     let _compat = CompatModeGuard::json_schema();
-    if env::var_os("GLRMASK_JSON_SCHEMA_SHARE_AP_ADDBACK_CHILD").is_none() {
+    if std::env::var_os("GLRMASK_JSON_SCHEMA_SHARE_AP_ADDBACK_CHILD").is_none() {
         let status = Command::new(std::env::current_exe().unwrap())
             .arg("--nocapture")
             .arg("huge_shared_additional_exclusion_set_uses_shared_addback_by_default")
+            .env("GLRMASK_UNSTABLE_ENV", "1")
             .env("GLRMASK_JSON_SCHEMA_SHARE_AP_ADDBACK_CHILD", "1")
             .env_remove("GLRMASK_JSON_SCHEMA_SHARE_AP_ADDBACK")
             .status()

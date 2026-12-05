@@ -31,12 +31,12 @@ fn enabled() -> bool {
     // request to compile that original CFG, so it must suppress this earlier
     // representation-changing pass.
     if explicit_lr_table_construction_requested(
-        std::env::var(GLR_TABLE_CONSTRUCTION_ENV).ok().as_deref(),
+        glrmask_invariant::env::var(GLR_TABLE_CONSTRUCTION_ENV).ok().as_deref(),
     ) {
         return false;
     }
 
-    std::env::var(DISABLE_ENV)
+    glrmask_invariant::env::var(DISABLE_ENV)
         .map(|value| {
             !matches!(
                 value.trim().to_ascii_lowercase().as_str(),
@@ -631,8 +631,8 @@ fn compress_partial_right_linear_start_alternative(
     retain_reachable_rules(grammar);
 
     if emit_profile
-        && (std::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
-            || std::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some())
+        && (glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
+            || glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some())
     {
         eprintln!(
             "[glrmask/profile][right_linear_partial_compression] selected=true compressed_rules={} remaining_parser_rules={}",
@@ -730,8 +730,8 @@ fn compress_right_linear_grammar_impl(
     });
 
     if emit_profile
-        && (std::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
-            || std::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some())
+        && (glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
+            || glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some())
     {
         eprintln!(
             "[glrmask/profile][right_linear_compression] selected=true input_rules={} parser_rules={} macros={} nfa_states={} nfa_transitions={}",

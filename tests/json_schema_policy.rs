@@ -19,6 +19,19 @@ fn check(schema: Value, examples: &[(&str, bool)]) {
         }
     }
 }
+fn matches_nothing(schema: Value) {
+    let vocab = Vocab::new((0..=255).map(|b| (b, vec![b as u8])).collect::<Vec<_>>()).unwrap();
+    let text = schema.to_string();
+    for mode in MaskMode::ALL {
+        let error = match Grammar::from_json_schema(&text) {
+            Ok(grammar) => grammar.compile_with_build_options(&vocab, mode.build_options()).err(),
+            Err(error) => Some(error),
+        };
+        let error = error.unwrap_or_else(|| panic!("{schema} {mode:?}: compiled"));
+        assert_eq!(error.kind(), glrmask::ErrorKind::Compilation, "{schema} {mode:?}: {error}");
+        assert!(error.to_string().contains("the grammar matches nothing"), "{schema} {mode:?}: {error}");
+    }
+}
 fn refuses(schema: Value, location: &str) {
     let text=schema.to_string();
     let error = Grammar::from_json_schema(&text).expect_err("must fail closed").to_string();
@@ -127,7 +140,7 @@ fn nested_allof_boolean_identities_preserve_type_intersections() {
         json!({"allOf":[{"allOf":[{"type":"object"},true]},{"allOf":[true,false]}]}),
         json!({"allOf":[{"allOf":[{"type":"object"},true]},{"type":"string"}]}),
         json!({"allOf":[{"type":"object"},{"allOf":[{"type":"array"},true]}]})
-    ] { check(schema, &[("{}",false),("[]",false),("1",false),("\"s\"",false)]); }
+    ] { matches_nothing(schema); }
     for schema in [
         json!({"allOf":[{"allOf":[{"type":"integer"},true]},{"type":"number"}]}),
         json!({"allOf":[{"allOf":[{"type":"number"},true]},{"type":"integer"}]})

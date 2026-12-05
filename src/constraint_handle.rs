@@ -2,9 +2,17 @@ use crate::{ConstraintState, Result, Vocab};
 use crate::runtime::Constraint as RuntimeConstraint;
 
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Constraint {
     inner: RuntimeConstraint,
+}
+
+impl std::fmt::Debug for Constraint {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Constraint")
+            .field("mask_bit_len", &self.inner.mask_bit_len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl Constraint {
@@ -18,11 +26,14 @@ impl Constraint {
     pub fn mask_bit_len(&self) -> usize { self.inner.mask_bit_len() }
 
     /// Serializes the compiled constraint for later loading.
-    pub fn save(&self) -> Vec<u8> { self.inner.save() }
+    pub fn save(&self) -> Vec<u8> {
+        crate::artifact_load::seal(crate::artifact_load::ArtifactKind::Constraint, &self.inner.save())
+    }
 
-    /// May fail if saved by a different GLRMask version. Fails if `vocab` differs from the one it was compiled with.
+    /// Loads bytes from `save()` by the same GLRMask version and `vocab`. Damaged bytes are rejected; bytes built by an attacker can crash the process.
     pub fn load(bytes: &[u8], vocab: &Vocab) -> Result<Self> {
-        crate::artifact_load::guard(|| RuntimeConstraint::load(bytes, vocab).map(Self::from_runtime))
+        let body = crate::artifact_load::open(crate::artifact_load::ArtifactKind::Constraint, bytes)?;
+        crate::artifact_load::guard(|| RuntimeConstraint::load(body, vocab).map(Self::from_runtime))
     }
 
     #[cfg(any(test, feature = "internal-api"))]

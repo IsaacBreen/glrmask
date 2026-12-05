@@ -2046,7 +2046,7 @@ fn build_bounded_analysis_topology_impl(
     prebuilt_token_trie: Option<&TokenBoundedAnalysisTrie>,
 ) -> Result<(TokenBoundedAnalysisTopology, TokenBoundedAnalysisWork), TokenBoundedAnalysisWork> {
     let use_frontier_expansion =
-        std::env::var_os("GLRMASK_DISABLE_TRIE_FRONTIER_EXPANSION").is_none();
+        glrmask_invariant::env::var_os("GLRMASK_DISABLE_TRIE_FRONTIER_EXPANSION").is_none();
     build_bounded_analysis_topology_impl_with_expansion(
         tokenizer,
         raw_transitions,
@@ -2077,7 +2077,7 @@ fn build_bounded_analysis_topology_impl_with_expansion(
     prebuilt_token_trie: Option<&TokenBoundedAnalysisTrie>,
     use_frontier_expansion: bool,
 ) -> Result<(TokenBoundedAnalysisTopology, TokenBoundedAnalysisWork), TokenBoundedAnalysisWork> {
-    let profile_timing = std::env::var_os("GLRMASK_PROFILE_COMPILE").is_some();
+    let profile_timing = glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE").is_some();
     let total_started_at = profile_timing.then(glrmask_invariant::Instant::now);
     let setup_started_at = profile_timing.then(glrmask_invariant::Instant::now);
     let raw_state_count = tokenizer.num_states() as usize;
@@ -3326,7 +3326,7 @@ pub fn compute_state_map_from_prebuilt_sparse_powerset(
         .collect::<Vec<_>>();
 
     if matches!(depth, RefinementDepth::Stable) {
-        let profile_timing = std::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some();
+        let profile_timing = glrmask_invariant::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some();
         let started_at = glrmask_invariant::Instant::now();
         let refined = refine_prebuilt_sparse_powerset_worklist(
             &classes,
@@ -3651,7 +3651,7 @@ pub fn compute_state_map(
             edge_offsets.push(edges.len() as u32);
         }
 
-        let profile_timing = std::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some();
+        let profile_timing = glrmask_invariant::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some();
         let started_at = glrmask_invariant::Instant::now();
         let refined = refine_prebuilt_sparse_powerset_worklist(
             &classes,

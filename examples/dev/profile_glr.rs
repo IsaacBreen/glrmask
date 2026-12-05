@@ -27,8 +27,12 @@ fn load_llama3_vocab() -> Vocab {
 }
 
 fn main() {
-    let schema_path = std::env::var("GLR_SCHEMA")
-        .unwrap_or_else(|_| "/tmp/catalog_512.schema.json".to_string());
+    let args: Vec<String> = std::env::args().collect();
+    if args.len() < 2 {
+        eprintln!("usage: cargo run --release --example profile_glr -- <schema_json>");
+        std::process::exit(2);
+    }
+    let schema_path = args[1].clone();
     let schema = std::fs::read_to_string(&schema_path).unwrap();
     let vocab = load_llama3_vocab();
     let iters: usize = std::env::var("GLR_ITERS")

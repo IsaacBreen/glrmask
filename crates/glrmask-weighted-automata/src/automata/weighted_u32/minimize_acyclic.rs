@@ -32,14 +32,14 @@ pub enum PointwiseClassOrder {
 
 const UNMAPPED: u32 = u32::MAX;
 fn weighted_dwa_minimize_profile_enabled() -> bool {
-    std::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
-        || std::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some()
+    glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
+        || glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some()
 }
 
 fn reconstruction_token_range_coalescing_enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
     *ENABLED.get_or_init(|| {
-        std::env::var("GLRMASK_WEIGHT_UNION_COALESCE_TOKEN_RANGES")
+        glrmask_invariant::env::var("GLRMASK_WEIGHT_UNION_COALESCE_TOKEN_RANGES")
             .map(|value| {
                 let value = value.trim();
                 !value.is_empty() && value != "0" && !value.eq_ignore_ascii_case("false")
@@ -1304,7 +1304,7 @@ struct PointwiseRegionInterner {
 
 impl Default for PointwiseRegionInterner {
     fn default() -> Self {
-        let requested_slots = std::env::var("GLRMASK_WEIGHTED_MINIMIZE_DIRECT_OVERLAY_SLOTS")
+        let requested_slots = glrmask_invariant::env::var("GLRMASK_WEIGHTED_MINIMIZE_DIRECT_OVERLAY_SLOTS")
             .ok()
             .and_then(|value| value.trim().parse::<usize>().ok())
             .unwrap_or(0);
@@ -1468,7 +1468,7 @@ struct PointwiseRangeMergeGroup {
 }
 
 fn pointwise_tsid_ranges_enabled() -> bool {
-    std::env::var("GLRMASK_POINTWISE_TSID_RANGES")
+    glrmask_invariant::env::var("GLRMASK_POINTWISE_TSID_RANGES")
         .map(|value| {
             let value = value.trim();
             !value.is_empty() && value != "0" && !value.eq_ignore_ascii_case("false")
@@ -1477,7 +1477,7 @@ fn pointwise_tsid_ranges_enabled() -> bool {
 }
 
 fn pointwise_tsid_ranges_auto_enabled() -> bool {
-    std::env::var("GLRMASK_POINTWISE_TSID_RANGES")
+    glrmask_invariant::env::var("GLRMASK_POINTWISE_TSID_RANGES")
         .map(|value| value.trim().eq_ignore_ascii_case("auto"))
         .unwrap_or(false)
 }
@@ -2498,7 +2498,7 @@ fn try_build_and_color_pointwise(
     // member state again and rebuilding the same final/transition unions. Keep
     // the historical environment variable as a diagnostic kill switch, but
     // make the proven direct reconstruction path the production default.
-    let direct_reconstruct = std::env::var("GLRMASK_WEIGHTED_MINIMIZE_DIRECT_POINTWISE_RECONSTRUCT")
+    let direct_reconstruct = glrmask_invariant::env::var("GLRMASK_WEIGHTED_MINIMIZE_DIRECT_POINTWISE_RECONSTRUCT")
         .ok()
         .map(|value| {
             let value = value.trim();
@@ -3215,7 +3215,7 @@ fn build_and_color_hybrid(
     const SMALL_PAIRWISE_MAX_CANDIDATES: usize = 64;
     const SMALL_PAIRWISE_MAX_AVG_TSID_COVERAGE: usize = 8;
     let small_pairwise_disabled =
-        std::env::var_os("GLRMASK_WEIGHTED_MINIMIZE_DISABLE_PAIRWISE_SMALL").is_some();
+        glrmask_invariant::env::var_os("GLRMASK_WEIGHTED_MINIMIZE_DISABLE_PAIRWISE_SMALL").is_some();
     let small_pairwise_sparse = if candidates.len() <= SMALL_PAIRWISE_ALWAYS_CANDIDATES
         && !small_pairwise_disabled
     {
@@ -3339,7 +3339,7 @@ fn build_and_color_hybrid(
         .flat_map(|profile| profile.weights.iter())
         .map(|(_, weight)| weight.outer_range_count())
         .sum::<usize>();
-    let force_overlap_indexed_merge = std::env::var("GLRMASK_WEIGHTED_MINIMIZE_FORCE_OVERLAP_INDEXED")
+    let force_overlap_indexed_merge = glrmask_invariant::env::var("GLRMASK_WEIGHTED_MINIMIZE_FORCE_OVERLAP_INDEXED")
         .ok()
         .is_some_and(|value| {
             let value = value.trim();
@@ -3364,7 +3364,7 @@ fn build_and_color_hybrid(
         const DIRECT_OVERLAY_MIN_LARGE_CANDIDATES: usize = 96;
         let default_overlay =
             broad_small_bucket || candidates.len() >= DIRECT_OVERLAY_MIN_LARGE_CANDIDATES;
-        let requested_overlay_slots = std::env::var("GLRMASK_WEIGHTED_MINIMIZE_DIRECT_OVERLAY_SLOTS")
+        let requested_overlay_slots = glrmask_invariant::env::var("GLRMASK_WEIGHTED_MINIMIZE_DIRECT_OVERLAY_SLOTS")
             .ok()
             .and_then(|value| value.trim().parse::<usize>().ok())
             .unwrap_or(if default_overlay { 256 } else { 0 });
@@ -4210,8 +4210,8 @@ fn pointwise_groups_to_builders(
     // call and `interner` is fixed for the same call, so a pointer key cannot
     // observe ABA reuse or a cross-context region.
     let mut decoded_by_region_ptr: FxHashMap<usize, DecodedPointwiseRegion> = FxHashMap::default();
-    if std::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
-        || std::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some()
+    if glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
+        || glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some()
     {
         let materialize_started_at = Instant::now();
         let builders =
@@ -4689,7 +4689,7 @@ fn minimize_acyclic_owned_impl(
     if pushed.states().is_empty() {
         return pushed;
     }
-    if std::env::var_os("GLRMASK_WEIGHTED_MINIMIZE_DISABLE_SMALL_DIRECT").is_none()
+    if glrmask_invariant::env::var_os("GLRMASK_WEIGHTED_MINIMIZE_DISABLE_SMALL_DIRECT").is_none()
         && let Some(minimized) = try_minimize_small_pairwise_direct(&pushed)
     {
         return minimized;
@@ -4697,7 +4697,7 @@ fn minimize_acyclic_owned_impl(
 
     let strict_forward_reference =
         (use_forward_domains
-            && std::env::var_os("GLRMASK_ASSERT_WEIGHTED_MINIMIZE_FORWARD_DOMAINS").is_some())
+            && glrmask_invariant::env::var_os("GLRMASK_ASSERT_WEIGHTED_MINIMIZE_FORWARD_DOMAINS").is_some())
         .then(|| pushed.clone());
     let profile_enabled = weighted_dwa_minimize_profile_enabled();
     let total_started_at = Instant::now();
@@ -4826,7 +4826,7 @@ fn minimize_acyclic_owned_impl(
             &productive_transitions,
             pointwise_class_order,
             use_forward_domains
-                && std::env::var_os("GLRMASK_DISABLE_MONOTONE_POINTWISE").is_none(),
+                && glrmask_invariant::env::var_os("GLRMASK_DISABLE_MONOTONE_POINTWISE").is_none(),
         );
         let coloring = &coloring_result.coloring;
         height_color_ms += color_started_at.elapsed().as_secs_f64() * 1000.0;

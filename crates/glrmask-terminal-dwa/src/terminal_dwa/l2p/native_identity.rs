@@ -18,7 +18,7 @@ pub(in crate::terminal_dwa) fn try_build(
 ) -> Option<LocalIdMapTerminalDwa> {
     if !scope.require_crossing()
         || vocab.max_token_byte_len() <= 2
-        || std::env::var_os("GLRMASK_SKIP_L2P_MINIMIZE").is_some()
+        || glrmask_invariant::env::var_os("GLRMASK_SKIP_L2P_MINIMIZE").is_some()
         || tokenizer.num_states() >= 16_384
     {
         return None;
@@ -80,7 +80,7 @@ pub(in crate::terminal_dwa) fn try_build_borrowed(
 ) -> Option<LocalIdMapTerminalDwa> {
     if !scope.require_crossing()
         || vocab.max_token_byte_len() <= 2
-        || std::env::var_os("GLRMASK_SKIP_L2P_MINIMIZE").is_some()
+        || glrmask_invariant::env::var_os("GLRMASK_SKIP_L2P_MINIMIZE").is_some()
         || borrowed.len() >= 16_384
     {
         return None;

@@ -247,7 +247,7 @@ fn artifact_kinds_and_corrupt_module_headers_are_rejected() {
     module.precompile(&v).unwrap();
     let bytes = module.save();
     assert!(Constraint::load(&bytes, &vocab()).is_err());
-    assert!(bytes.starts_with(b"GLRASM04"));
+    assert!(bytes.starts_with(b"GLRMSK01"));
 
     let constraint = Grammar::from_ebnf(r#"start ::= "a""#).unwrap().compile(&v).unwrap();
     assert!(Module::load(&constraint.save()).is_err());
@@ -546,14 +546,13 @@ fn focused_9_auto_reusing_retained_engine() {
 fn focused_10_expr_empty_choice_one_part_literal_token_leaf() {
     let v = vocab();
 
-    // 1. Empty choice matches nothing
+    // 1. Empty choice matches nothing, which is a compilation error
     let empty_choice = Expr::choice(Vec::<Expr>::new());
     let mut m_ec = Module::new(&Grammar::from_glrm("extern grammar E start s nt s = E;").unwrap());
     m_ec.bind("E", empty_choice).unwrap();
-    let c_ec = m_ec.compile(&v).unwrap();
-    assert!(!c_ec.start().is_accepting());
-    assert!(c_ec.start().mask().iter().all(|&w| w == 0));
-    assert!(!c_ec.start().commit_token(0));
+    let error = m_ec.compile(&v).unwrap_err();
+    assert_eq!(error.kind(), glrmask::ErrorKind::Compilation);
+    assert!(error.to_string().contains("the grammar matches nothing"), "{error}");
 
     // 2. One-part choice simplifies to that part
     let single_choice = Expr::choice([Expr::from(Grammar::from_ebnf(r#"start ::= "a""#).unwrap())]);

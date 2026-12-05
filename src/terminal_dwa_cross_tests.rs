@@ -2,7 +2,7 @@ mod ti_mre_tests {
     use glrmask_vocab::__private::VocabExt as _;
     use std::ffi::OsString;
 
-    use crate::{env, runtime::Constraint as Constraint, Vocab, TEST_ENV_LOCK as ENV_LOCK};
+    use crate::{runtime::Constraint as Constraint, Vocab, TEST_ENV_LOCK as ENV_LOCK};
 
     struct EnvVarGuard {
         key: &'static str,
@@ -11,7 +11,7 @@ mod ti_mre_tests {
 
     impl EnvVarGuard {
         fn set(key: &'static str, value: &str) -> Self {
-            let original = env::var_os(key);
+            let original = crate::env::var_os(key);
             unsafe {
                 crate::__private::set_env_var(key, Some(value));
             }
@@ -53,7 +53,7 @@ mod ti_mre_tests {
     #[test]
     fn terminal_interchangeability_policy_defaults_enabled_and_honors_explicit_disable() {
         let _lock = ENV_LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
-        let original = env::var_os("GLRMASK_DISABLE_L2P_TERMINAL_INTERCHANGEABILITY");
+        let original = crate::env::var_os("GLRMASK_DISABLE_L2P_TERMINAL_INTERCHANGEABILITY");
         unsafe {
             crate::__private::set_env_var("GLRMASK_DISABLE_L2P_TERMINAL_INTERCHANGEABILITY", None);
         }

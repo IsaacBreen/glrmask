@@ -44,12 +44,12 @@ pub struct FiniteTemplateProgramProfile {
 }
 
 fn selected_for_state_count(states: usize) -> bool {
-    std::env::var_os("GLRMASK_DISABLE_PARSER_SUPPORT_NORMALIZE_SINGLETONS").is_none()
-        && (std::env::var_os("GLRMASK_PARSER_SUPPORT_NORMALIZE_SINGLETONS").is_some()
-            || states >= std::env::var("GLRMASK_PARSER_SUPPORT_NORMALIZE_SINGLETON_MIN_NWA_STATES")
+    glrmask_invariant::env::var_os("GLRMASK_DISABLE_PARSER_SUPPORT_NORMALIZE_SINGLETONS").is_none()
+        && (glrmask_invariant::env::var_os("GLRMASK_PARSER_SUPPORT_NORMALIZE_SINGLETONS").is_some()
+            || states >= glrmask_invariant::env::var("GLRMASK_PARSER_SUPPORT_NORMALIZE_SINGLETON_MIN_NWA_STATES")
                 .ok().and_then(|v| v.parse().ok()).unwrap_or(4096))
-        && (std::env::var_os("GLRMASK_PARSER_SUPPORT_NORMALIZE_SUBSETS").is_none()
-            || std::env::var_os("GLRMASK_DISABLE_PARSER_SUPPORT_NORMALIZE_SUBSETS").is_some())
+        && (glrmask_invariant::env::var_os("GLRMASK_PARSER_SUPPORT_NORMALIZE_SUBSETS").is_none()
+            || glrmask_invariant::env::var_os("GLRMASK_DISABLE_PARSER_SUPPORT_NORMALIZE_SUBSETS").is_some())
 }
 
 fn empty_state() -> FastBoundaryNwaState {
@@ -287,8 +287,8 @@ fn normalize_finite_template_program_impl(
     let limits = FiniteCompileLimits::default();
     let mut interner = FastBoundaryWeightInterner::new(rows, 64)?;
     interner.limits = Some(limits);
-    let reuse_topology=std::env::var_os("GLRMASK_BOUNDARY_REUSE_PROGRAM_TOPOLOGY").is_some()
-        && std::env::var_os("GLRMASK_BOUNDARY_EARLY_TOP_TRIM").is_none();
+    let reuse_topology=glrmask_invariant::env::var_os("GLRMASK_BOUNDARY_REUSE_PROGRAM_TOPOLOGY").is_some()
+        && glrmask_invariant::env::var_os("GLRMASK_BOUNDARY_EARLY_TOP_TRIM").is_none();
     // Virtualize storage only when the existing positive-trim policy applies.
     // Unsupported early-support/diagnostic modes retain the eager reference.
     let virtual_selected=crate::optimized_env_flag("GLRMASK_BOUNDARY_VIRTUAL_TEMPLATE_GRAPH")
@@ -296,7 +296,7 @@ fn normalize_finite_template_program_impl(
         && crate::optimized_env_flag("GLRMASK_BOUNDARY_MEMO_CANCELLATIONS")
         && ["GLRMASK_BOUNDARY_EARLY_WEIGHTED_TOP","GLRMASK_BOUNDARY_EARLY_TOP_SUPPORT",
             "GLRMASK_BOUNDARY_EARLY_TOP_TRIM","GLRMASK_VALIDATE_BOUNDARY_MEMO_CANCELLATIONS"]
-            .iter().all(|name|std::env::var_os(name).is_none());
+            .iter().all(|name|glrmask_invariant::env::var_os(name).is_none());
     let virtual_read_context=select_virtual_read_context(read_context,parser_states,
         virtual_selected && crate::optimized_env_flag("GLRMASK_BOUNDARY_VIRTUAL_READ_CONTEXT"));
     if classes.is_some() && !virtual_selected {return None;}
@@ -334,10 +334,10 @@ fn normalize_finite_template_program_impl(
         input_states: logical_states, input_edges: edges,
         assembly_ms, ..Default::default()
     };
-    if std::env::var_os("GLRMASK_BOUNDARY_EARLY_WEIGHTED_TOP").is_some() {
+    if glrmask_invariant::env::var_os("GLRMASK_BOUNDARY_EARLY_WEIGHTED_TOP").is_some() {
         // Keep attribution and the old Boolean experiment separate. Failure
         // discards this private graph; the outer caller runs the exact fallback.
-        if std::env::var_os("GLRMASK_BOUNDARY_EARLY_TOP_SUPPORT").is_some() { return None; }
+        if glrmask_invariant::env::var_os("GLRMASK_BOUNDARY_EARLY_TOP_SUPPORT").is_some() { return None; }
         let phase=Instant::now();
         let result=finite_weighted_top::restrict(&mut states,program.starts,parser_states,&mut interner);
         if result.is_none() && compile_profile_enabled() {
@@ -347,19 +347,19 @@ fn normalize_finite_template_program_impl(
         let statistics=result?;
         profile.early_top_ms=elapsed_ms(phase);
         if compile_profile_enabled() {eprintln!("[glrmask/profile][boundary_weighted_top_support] ms={:.3} stats={statistics:?}",profile.early_top_ms);}
-        if std::env::var_os("GLRMASK_BOUNDARY_EARLY_TOP_TRIM").is_some() {
+        if glrmask_invariant::env::var_os("GLRMASK_BOUNDARY_EARLY_TOP_TRIM").is_some() {
             let phase=Instant::now();
             (states,active_starts)=trim(states,&active_starts)?;
             profile.early_trim_ms=elapsed_ms(phase);
             if compile_profile_enabled(){eprintln!("[glrmask/profile][boundary_weighted_top_trim] states={} ms={:.3}",states.len(),profile.early_trim_ms);}
         }
     }
-    if std::env::var_os("GLRMASK_BOUNDARY_EARLY_TOP_SUPPORT").is_some(){
+    if glrmask_invariant::env::var_os("GLRMASK_BOUNDARY_EARLY_TOP_SUPPORT").is_some(){
         let phase=Instant::now();
         let statistics=finite_top_support::restrict(&mut states,program.starts,parser_states)?;
         profile.early_top_ms=elapsed_ms(phase);
         if compile_profile_enabled(){eprintln!("[glrmask/profile][boundary_early_top_support] ms={:.3} stats={statistics:?}",profile.early_top_ms);}
-        if std::env::var_os("GLRMASK_BOUNDARY_EARLY_TOP_TRIM").is_some(){
+        if glrmask_invariant::env::var_os("GLRMASK_BOUNDARY_EARLY_TOP_TRIM").is_some(){
             let phase=Instant::now();
             // The same injective compactor is label-agnostic; signed labels
             // are retained unchanged. Every live target keeps a distinct ID.
@@ -392,14 +392,14 @@ fn normalize_finite_template_program_impl(
         + s.transitions.iter().map(|(_, b)| b.len()).sum::<usize>()).sum();
     if (classes.is_none() && !selected_for_state_count(states.len()))
         || !interner.allow_work(0, states.len(), profile.positive_edges) { return None; }
-    if let Ok(mode)=std::env::var("GLRMASK_BOUNDARY_POSITIVE_WEIGHT_SUPPORT"){
+    if let Ok(mode)=glrmask_invariant::env::var("GLRMASK_BOUNDARY_POSITIVE_WEIGHT_SUPPORT"){
         let phase=Instant::now();
         let stats=finite_weight_support::restrict(&mut states,starts,&mut interner,
             mode!="backward",mode!="forward")?;
         profile.weight_support_ms=elapsed_ms(phase);
         if compile_profile_enabled(){eprintln!("[glrmask/profile][boundary_positive_weight_support] mode={mode} stats={stats:?} ms={:.3}",profile.weight_support_ms);}
     }
-    let decoder=if std::env::var_os("GLRMASK_BOUNDARY_REQUOTIENT_POSITIVE_WEIGHTS").is_some(){
+    let decoder=if glrmask_invariant::env::var_os("GLRMASK_BOUNDARY_REQUOTIENT_POSITIVE_WEIGHTS").is_some(){
         let phase=Instant::now();let decoder=finite_requotient::apply(&mut states,&mut interner)?;
         profile.requotient_ms=elapsed_ms(phase);
         if compile_profile_enabled(){eprintln!("[glrmask/profile][boundary_requotient] selected={} old_points={} new_classes={} rows={} ms={:.3}",decoder.is_some(),decoder.as_ref().map_or(0,|d|d.old_points),decoder.as_ref().map_or(0,|d|d.classes()),interner.tsid_count,profile.requotient_ms);}

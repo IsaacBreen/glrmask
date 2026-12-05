@@ -389,6 +389,7 @@ fn dynamic_mask_diagnostics_do_not_request_an_lr_table() {
     if std::env::var_os(CHILD).is_none() {
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "dynamic_mask_diagnostics_do_not_request_an_lr_table", "--nocapture"])
+            .env("GLRMASK_UNSTABLE_ENV", "1")
             .env(CHILD, "1")
             .env("GLRMASK_PROFILE_DYNAMIC_MASK", "1")
             .output().unwrap();

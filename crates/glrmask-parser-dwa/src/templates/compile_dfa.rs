@@ -137,7 +137,7 @@ fn average(total: usize, count: usize) -> f64 {
 }
 
 fn env_flag_enabled(name: &str) -> bool {
-    std::env::var(name)
+    glrmask_invariant::env::var(name)
         .map(|value| {
             let normalized = value.trim().to_ascii_lowercase();
             !matches!(normalized.as_str(), "" | "0" | "false" | "no" | "off")
@@ -2148,10 +2148,7 @@ mod tests {
     };
 
     #[test]
-    #[cfg_attr(
-        not(feature = "slow-tests"),
-        ignore = "slow (~35s); run with --features slow-tests"
-    )]
+    #[ignore = "slow (~35s); run with --ignored"]
     fn default_free_specialization_preserves_exact_graphs_and_corruption_witnesses() {
         fn random(seed: &mut u64) -> u64 {
             *seed ^= *seed << 13;

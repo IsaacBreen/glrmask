@@ -650,7 +650,7 @@ fn shared_token_intersection(
     right: &SharedTokenSet,
 ) -> Option<SharedTokenSet> {
     static MODE: Lazy<u8> = Lazy::new(|| {
-        token_intersection_mode(std::env::var("GLRMASK_EXPERIMENT_TOKEN_INTERSECTION").ok().as_deref())
+        token_intersection_mode(glrmask_invariant::env::var("GLRMASK_EXPERIMENT_TOKEN_INTERSECTION").ok().as_deref())
     });
     match *MODE {
         1 => shared_token_intersection_cached(left, right, false),
@@ -5010,7 +5010,7 @@ impl PackedRuntimeWeightPool {
 }
 
 fn unpack_pooled_weights_v1(input: &[u8]) -> Result<Vec<Weight>, String> {
-    let profile = std::env::var_os("GLRMASK_PROFILE_SERIALIZATION").is_some();
+    let profile = glrmask_invariant::env::var_os("GLRMASK_PROFILE_SERIALIZATION").is_some();
     let token_sets_started = profile.then(glrmask_invariant::Instant::now);
     if !input.starts_with(b"WPL1") {
         return Err("invalid packed Weight-pool header".to_owned());
@@ -5217,7 +5217,7 @@ fn decode_pooled_weight_v3(
 }
 
 fn unpack_pooled_weights_v3(input: &[u8]) -> Result<Vec<Weight>, String> {
-    let profile = std::env::var_os("GLRMASK_PROFILE_SERIALIZATION").is_some();
+    let profile = glrmask_invariant::env::var_os("GLRMASK_PROFILE_SERIALIZATION").is_some();
     let token_sets_started = profile.then(glrmask_invariant::Instant::now);
     let mut pos = 4usize;
 
@@ -5362,7 +5362,7 @@ fn decode_pooled_weight_v2(
 }
 
 fn unpack_pooled_weights_v2(input: &[u8]) -> Result<Vec<Weight>, String> {
-    let profile = std::env::var_os("GLRMASK_PROFILE_SERIALIZATION").is_some();
+    let profile = glrmask_invariant::env::var_os("GLRMASK_PROFILE_SERIALIZATION").is_some();
     let token_sets_started = profile.then(glrmask_invariant::Instant::now);
     let mut pos = 4usize;
 

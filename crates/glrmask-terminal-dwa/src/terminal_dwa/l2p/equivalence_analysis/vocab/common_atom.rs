@@ -46,7 +46,7 @@ const MIN_TOKENS: usize = 4_096;
 const MAX_TOKENS: usize = 100_000;
 
 fn max_tokens() -> usize {
-    std::env::var("GLRMASK_L2P_COMMON_ATOM_MAX_TOKENS")
+    glrmask_invariant::env::var("GLRMASK_L2P_COMMON_ATOM_MAX_TOKENS")
         .ok()
         .and_then(|value| value.parse::<usize>().ok())
         .filter(|&value| value >= MIN_TOKENS)
@@ -956,7 +956,7 @@ fn classify_tokens_phased<S: AsRef<[u8]> + Sync>(
     tokens: &[S],
     prepared_suffixes: Option<PreparedSuffixContext<'_>>,
 ) -> Vec<Vec<usize>> {
-    let profile = std::env::var_os("GLRMASK_PROFILE_COMMON_ATOM_DETAIL").is_some();
+    let profile = glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMMON_ATOM_DETAIL").is_some();
     let total_started = Instant::now();
 
     let trace_started = Instant::now();
@@ -1002,7 +1002,7 @@ fn classify_tokens_phased<S: AsRef<[u8]> + Sync>(
 
     let root_started = Instant::now();
     let cut_filtered_root =
-        std::env::var_os("GLRMASK_DISABLE_COMMON_ATOM_CUT_FILTERED_ROOT").is_none();
+        glrmask_invariant::env::var_os("GLRMASK_DISABLE_COMMON_ATOM_CUT_FILTERED_ROOT").is_none();
     let mut semantic_ids = FxHashMap::<SmallVec<[u32; 32]>, u32>::default();
     let mut semantic_by_suffix = vec![u32::MAX; semantic_slot_count];
     let mut cut_filtered_suffixes = 0usize;
@@ -1147,7 +1147,7 @@ fn classify_tokens_phased<S: AsRef<[u8]> + Sync>(
     let finish_ms = finish_started.elapsed().as_secs_f64() * 1000.0;
 
     let group_started = Instant::now();
-    let parallel_group = std::env::var_os("GLRMASK_DISABLE_COMMON_ATOM_PARALLEL_GROUP").is_none()
+    let parallel_group = glrmask_invariant::env::var_os("GLRMASK_DISABLE_COMMON_ATOM_PARALLEL_GROUP").is_none()
         && partials.len() >= 8_192
         && rayon::current_num_threads() > 1;
     let mut classes = if parallel_group {
@@ -1254,8 +1254,8 @@ fn classify_tokens<S: AsRef<[u8]> + Sync>(
     prepared_suffixes: Option<PreparedSuffixContext<'_>>,
 ) -> Vec<Vec<usize>> {
     let parallel_phased_forced =
-        std::env::var_os("GLRMASK_COMMON_ATOM_PARALLEL_PHASED").is_some();
-    if std::env::var_os("GLRMASK_DISABLE_COMMON_ATOM_PARALLEL_PHASED").is_none()
+        glrmask_invariant::env::var_os("GLRMASK_COMMON_ATOM_PARALLEL_PHASED").is_some();
+    if glrmask_invariant::env::var_os("GLRMASK_DISABLE_COMMON_ATOM_PARALLEL_PHASED").is_none()
         && rayon::current_num_threads() > 1
         && (parallel_phased_forced || tokens.len() >= 32_768)
         && tokens.iter().all(|token| token.as_ref().len() <= 64)
@@ -1272,7 +1272,7 @@ fn try_find_common_atom_preclasses_impl<S: AsRef<[u8]> + Sync>(
     tokens: &[S],
     prepared_suffixes: Option<PreparedSuffixContext<'_>>,
 ) -> Option<CommonAtomPreclasses> {
-    if std::env::var_os("GLRMASK_DISABLE_L2P_COMMON_ATOM_PRECLASS").is_some()
+    if glrmask_invariant::env::var_os("GLRMASK_DISABLE_L2P_COMMON_ATOM_PRECLASS").is_some()
         || tokens.len() < MIN_TOKENS
         || tokens.len() > max_tokens()
         || tokens

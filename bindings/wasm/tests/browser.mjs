@@ -36,12 +36,12 @@ function smoke(w){
  const c=await g.compile(v),s=c.start();
  for(const id of enc.encode('{"ok": true}'))check(s.commitToken(id),'commit');
  check(s.isAccepting(),'accept');
- const clone=s.clone();clone.free();clone.free();
+ const clone=s.clone();clone.dispose();clone.dispose();
  try{clone.mask();throw Error('disposed did not throw')}catch(e){check(e.kind==='invalid_input','disposed kind '+e)}
  const a=w.Expr.literal('a'),z=w.Expr.literal('b'),e=w.Expr.choice(a,z),cg=w.Grammar.fromExpr(e),cc=await cg.compile(v),cs=cc.start();check(cs.commitToken(97),'choice');
  const mg=w.Grammar.fromGlrm('extern token T start s nt s = T'),m=new w.Module(mg),t=new w.TokenSet([97]);m.bind('T',t);
  const mc=await m.compile(v),ms=mc.start();check(ms.commitToken(97),'module');
- for(const x of [ms,mc,t,m,mg,cs,cc,cg,e,a,z,s,c,g,v])x.free();
+ for(const x of [ms,mc,t,m,mg,cs,cc,cg,e,a,z,s,c,g,v])x.dispose();
  return w.version;
  })();
 }

@@ -130,6 +130,7 @@ fn static_composition_with_no_crossing_tokens_needs_no_boundary_shards() {
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .arg("--exact").arg("static_composition_with_no_crossing_tokens_needs_no_boundary_shards")
             .arg("--nocapture").arg("--test-threads=1")
+            .env("GLRMASK_UNSTABLE_ENV", "1")
             .env(CHILD, "1").env("GLRMASK_STRICT_STATIC_TRAP_DYNAMIC", "1")
             .output().unwrap();
         assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout),
@@ -183,6 +184,7 @@ fn strict_static_crossings_preserve_delayed_lexemes_sparse_ids_and_aliases() {
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .arg("--exact").arg("strict_static_crossings_preserve_delayed_lexemes_sparse_ids_and_aliases")
             .arg("--nocapture").arg("--test-threads=1")
+            .env("GLRMASK_UNSTABLE_ENV", "1")
             .env(CHILD, "1").env("GLRMASK_STRICT_STATIC_TRAP_DYNAMIC", "1")
             .output().unwrap();
         assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout),
@@ -222,6 +224,7 @@ fn strict_static_table_free_nested_composition_uses_no_dynamic_boundary() {
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .arg("--exact").arg("strict_static_table_free_nested_composition_uses_no_dynamic_boundary")
             .arg("--nocapture").arg("--test-threads=1")
+            .env("GLRMASK_UNSTABLE_ENV", "1")
             .env(CHILD, "1").env("GLRMASK_STRICT_STATIC_TRAP_DYNAMIC", "1")
             .output().unwrap();
         assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout),
@@ -251,16 +254,14 @@ fn strict_static_table_free_nested_composition_uses_no_dynamic_boundary() {
 }
 
 #[test]
-#[cfg_attr(
-    not(feature = "slow-tests"),
-    ignore = "slow (~24s); run with --features slow-tests"
-)]
+#[ignore = "slow (~24s); run with --ignored"]
 fn strict_static_nullable_controls_have_no_unfolding_depth_limit() {
     const CHILD: &str = "GLRMASK_TEMPLATE_NULLABLE_STATIC_TEST_CHILD";
     if std::env::var_os(CHILD).is_none() {
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .arg("--exact").arg("strict_static_nullable_controls_have_no_unfolding_depth_limit")
             .arg("--nocapture").arg("--test-threads=1")
+            .env("GLRMASK_UNSTABLE_ENV", "1")
             .env(CHILD, "1").env("GLRMASK_STRICT_STATIC_TRAP_DYNAMIC", "1")
             .output().unwrap();
         assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout),
@@ -325,10 +326,7 @@ fn nullable_nested_table_free_children_keep_every_repetition_count() {
 }
 
 #[test]
-#[cfg_attr(
-    not(feature = "slow-tests"),
-    ignore = "slow (~80s); run with --features slow-tests"
-)]
+#[ignore = "slow (~80s); run with --ignored"]
 fn nested_nullable_return_keeps_the_empty_child_crossing_mask() {
     let mut tokens = (0..128).map(|id| (id, vec![id as u8])).collect::<Vec<_>>();
     for bytes in ["X[a]!", "X[]!", "X[ab]!", "[a]", "a]!", "[]!", "X!",
@@ -584,10 +582,7 @@ fn nullable_child_controls_preserve_empty_body_and_parent_suffix() {
 }
 
 #[test]
-#[cfg_attr(
-    not(feature = "slow-tests"),
-    ignore = "slow (~50s); run with --features slow-tests"
-)]
+#[ignore = "slow (~50s); run with --ignored"]
 fn nested_artifact_loads_preserve_exact_language_on_default_rayon_stacks() {
     use rayon::prelude::*;
 

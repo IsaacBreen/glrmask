@@ -12,7 +12,7 @@ fn optimized_env_value_enabled(value: &str) -> bool {
 }
 
 pub(crate) fn optimized_env_flag(name: &str) -> bool {
-    std::env::var_os(name)
+    glrmask_invariant::env::var_os(name)
         .map(|value| optimized_env_value_enabled(&value.to_string_lossy()))
         .unwrap_or(true)
 }

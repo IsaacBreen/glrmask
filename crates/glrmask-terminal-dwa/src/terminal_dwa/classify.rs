@@ -365,7 +365,7 @@ fn vocab_adjacent_pair_index(vocab: &Vocab) -> Arc<VocabAdjacentPairIndex> {
 }
 
 fn prepared_suffix_trie_enabled() -> bool {
-    std::env::var_os("GLRMASK_DISABLE_CLASSIFY_PREPARED_SUFFIX_TRIE").is_none()
+    glrmask_invariant::env::var_os("GLRMASK_DISABLE_CLASSIFY_PREPARED_SUFFIX_TRIE").is_none()
 }
 
 fn vocab_suffix_trie(vocab: &Vocab) -> Arc<VocabSuffixTrie> {
@@ -539,8 +539,8 @@ pub fn vocab_tokens_with_adjacent_pairs(
 pub fn prepare_vocab_for_terminal_classification(vocab: &Vocab) {
     let _ = vocab_classification_facts(vocab);
     let prepare_common_atom_suffix_index =
-        std::env::var_os("GLRMASK_DISABLE_PREPARE_COMMON_ATOM_SUFFIX_INDEX").is_none()
-            && (std::env::var_os("GLRMASK_PREPARE_COMMON_ATOM_SUFFIX_INDEX").is_some()
+        glrmask_invariant::env::var_os("GLRMASK_DISABLE_PREPARE_COMMON_ATOM_SUFFIX_INDEX").is_none()
+            && (glrmask_invariant::env::var_os("GLRMASK_PREPARE_COMMON_ATOM_SUFFIX_INDEX").is_some()
                 || (16_384..=100_000).contains(&vocab.len()));
     if prepare_common_atom_suffix_index {
         super::l2p::equivalence_analysis::vocab::common_atom::prepare_vocab_suffix_index(vocab);
@@ -653,8 +653,8 @@ impl SharedClassifyBytesets {
         // terminals. The result only depends on the transition byte, so first
         // union terminal bitsets into 256 byte buckets, then transpose those
         // buckets once into the terminal -> byte sets required by callers.
-        let profile_enabled = std::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
-            || std::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some();
+        let profile_enabled = glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
+            || glrmask_invariant::env::var_os("GLRMASK_PROFILE_TOKENIZER_TIMING").is_some();
         let started_at = glrmask_invariant::Instant::now();
         let words_per_terminal_set = nt.div_ceil(64);
         let mut reachable_by_byte = vec![0u64; 256 * words_per_terminal_set];
@@ -663,7 +663,7 @@ impl SharedClassifyBytesets {
         let mut transitions_by_byte = vec![u32::MAX; 256 * num_states];
         let mut sparse_transitions_by_byte = vec![Vec::<(u32, u32)>::new(); 256];
         let build_ti_output_index =
-            std::env::var_os("GLRMASK_DISABLE_CLASSIFY_TI_OUTPUT_INDEX").is_none();
+            glrmask_invariant::env::var_os("GLRMASK_DISABLE_CLASSIFY_TI_OUTPUT_INDEX").is_none();
         let mut matched_terminals_by_state =
             Vec::with_capacity(if build_ti_output_index { num_states } else { 0 });
         let mut future_terminals_by_state =
@@ -1091,7 +1091,7 @@ fn is_quoted_identifier_boundary_token(bytes: &[u8]) -> bool {
 pub(crate) fn structural_boundary_lexical_partition_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ENABLED.get_or_init(|| {
-        std::env::var("GLRMASK_STRUCTURAL_BOUNDARY_LEXICAL_PARTITION")
+        glrmask_invariant::env::var("GLRMASK_STRUCTURAL_BOUNDARY_LEXICAL_PARTITION")
             .map(|value| {
                 let trimmed = value.trim();
                 trimmed.is_empty() || trimmed == "1" || trimmed.eq_ignore_ascii_case("true")
@@ -1660,7 +1660,7 @@ fn compile_vocab_partition_set(
 }
 
 fn build_vocab_partition_set() -> Result<VocabPartitionSet, String> {
-    let custom_value = std::env::var(VOCAB_PARTITION_REGEX_ENV).ok();
+    let custom_value = glrmask_invariant::env::var(VOCAB_PARTITION_REGEX_ENV).ok();
     let custom = custom_value.is_some();
     let raw_rules = match custom_value {
         Some(value) => custom_vocab_partition_rules(&value)?,
@@ -1867,7 +1867,7 @@ pub(crate) fn classify_terminal_path_lengths_with_probe(
         &heuristic_two_plus,
     )
     .or_else(|| {
-        let enabled = std::env::var("GLRMASK_CLASSIFY_FINITE_FOLLOWER_EMPTY")
+        let enabled = glrmask_invariant::env::var("GLRMASK_CLASSIFY_FINITE_FOLLOWER_EMPTY")
             .map(|value| {
                 let value = value.trim();
                 value.is_empty() || (value != "0" && !value.eq_ignore_ascii_case("false"))
@@ -1900,7 +1900,7 @@ pub(crate) fn classify_terminal_path_lengths_with_probe(
             witness_probe_callback,
         )
     });
-    if std::env::var_os("GLRMASK_TERMINAL_PATH_STRICT_REFERENCE").is_some() {
+    if glrmask_invariant::env::var_os("GLRMASK_TERMINAL_PATH_STRICT_REFERENCE").is_some() {
         let reference = exact_terminal_path_two_plus(
             tokenizer,
             vocab,
@@ -1915,7 +1915,7 @@ pub(crate) fn classify_terminal_path_lengths_with_probe(
             reference.two_plus,
         );
     }
-    if std::env::var("GLRMASK_DUMP_TERMINAL_PATH_WITNESSES")
+    if glrmask_invariant::env::var("GLRMASK_DUMP_TERMINAL_PATH_WITNESSES")
         .ok()
         .is_some_and(|requested| requested == "1" || requested == partition_label)
     {
@@ -2315,7 +2315,7 @@ fn parse_exact_l2p_boundary_filter_mode(value: &str) -> ExactL2pBoundaryFilterMo
 fn exact_l2p_boundary_filter_mode() -> ExactL2pBoundaryFilterMode {
     static MODE: std::sync::OnceLock<ExactL2pBoundaryFilterMode> = std::sync::OnceLock::new();
     *MODE.get_or_init(|| {
-        std::env::var("GLRMASK_EXACT_L2P_BOUNDARY_FILTER")
+        glrmask_invariant::env::var("GLRMASK_EXACT_L2P_BOUNDARY_FILTER")
             .ok()
             .map(|value| parse_exact_l2p_boundary_filter_mode(&value))
             .unwrap_or(ExactL2pBoundaryFilterMode::Auto)
@@ -2325,7 +2325,7 @@ fn exact_l2p_boundary_filter_mode() -> ExactL2pBoundaryFilterMode {
 fn exact_l2p_boundary_filter_work_limit() -> usize {
     static LIMIT: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *LIMIT.get_or_init(|| {
-        std::env::var("GLRMASK_EXACT_L2P_BOUNDARY_FILTER_WORK_LIMIT")
+        glrmask_invariant::env::var("GLRMASK_EXACT_L2P_BOUNDARY_FILTER_WORK_LIMIT")
             .ok()
             .and_then(|value| value.parse::<usize>().ok())
             .unwrap_or(5_000_000)
@@ -2335,7 +2335,7 @@ fn exact_l2p_boundary_filter_work_limit() -> usize {
 fn exact_l2p_boundary_filter_min_candidates() -> usize {
     static MIN: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *MIN.get_or_init(|| {
-        std::env::var("GLRMASK_EXACT_L2P_BOUNDARY_FILTER_MIN_CANDIDATES")
+        glrmask_invariant::env::var("GLRMASK_EXACT_L2P_BOUNDARY_FILTER_MIN_CANDIDATES")
             .ok()
             .and_then(|value| value.parse::<usize>().ok())
             .unwrap_or(5_000)
@@ -4019,7 +4019,7 @@ fn exact_terminal_path_two_plus_candidate_dfa(
     }
     let candidate_count = candidate_ids.len();
     let words_per_mask = candidate_count.div_ceil(64);
-    let use_pair_index = std::env::var("GLRMASK_CLASSIFY_PAIR_INDEX")
+    let use_pair_index = glrmask_invariant::env::var("GLRMASK_CLASSIFY_PAIR_INDEX")
         .map(|value| {
             let trimmed = value.trim();
             trimmed.is_empty() || (trimmed != "0" && !trimmed.eq_ignore_ascii_case("false"))
@@ -4089,7 +4089,7 @@ fn exact_terminal_path_two_plus_candidate_dfa(
         && adjacent_pair_index
             .as_ref()
             .is_some_and(|index| index.total_splits >= PREPARED_SUFFIX_TRIE_MIN_SPLITS)
-        && std::env::var_os("GLRMASK_CLASSIFY_PREPARED_PREFIX_TRIE").is_some())
+        && glrmask_invariant::env::var_os("GLRMASK_CLASSIFY_PREPARED_PREFIX_TRIE").is_some())
     .then(|| vocab.vocab_derived_cache_get::<VocabPrefixTrie>())
     .flatten();
 
@@ -4100,13 +4100,13 @@ fn exact_terminal_path_two_plus_candidate_dfa(
     // than the original combined lexer. The powerset scanner filters matched
     // and future masks through `terminal_to_local`, so scanning the original
     // tokenizer remains exact while avoiding that subset-compilation cliff.
-    let force_subset_tokenizer = std::env::var("GLRMASK_CLASSIFY_FORCE_SUBSET_TOKENIZER")
+    let force_subset_tokenizer = glrmask_invariant::env::var("GLRMASK_CLASSIFY_FORCE_SUBSET_TOKENIZER")
         .map(|value| {
             let trimmed = value.trim();
             trimmed.is_empty() || (trimmed != "0" && !trimmed.eq_ignore_ascii_case("false"))
         })
         .unwrap_or(false);
-    let subset_min_split_work = std::env::var("GLRMASK_CLASSIFY_SUBSET_MIN_SPLIT_WORK")
+    let subset_min_split_work = glrmask_invariant::env::var("GLRMASK_CLASSIFY_SUBSET_MIN_SPLIT_WORK")
         .ok()
         .and_then(|value| value.parse::<usize>().ok())
         .unwrap_or(100_000);
@@ -4255,7 +4255,7 @@ fn exact_terminal_path_two_plus_candidate_dfa(
     let witness_probe_started_at = glrmask_invariant::Instant::now();
     let mut witness_probe_checks = 0usize;
     let mut witness_probe_found = 0u64;
-    let witness_probe_limit = std::env::var("GLRMASK_CLASSIFY_WITNESS_PROBE_LIMIT")
+    let witness_probe_limit = glrmask_invariant::env::var("GLRMASK_CLASSIFY_WITNESS_PROBE_LIMIT")
         .ok()
         .and_then(|value| value.parse::<usize>().ok())
         .unwrap_or(1024);
@@ -4278,7 +4278,7 @@ fn exact_terminal_path_two_plus_candidate_dfa(
         && candidate_count < 64
         && feasible_split_work >= 10_000
         && witness_probe_limit > 0
-        && std::env::var_os("GLRMASK_DUMP_TERMINAL_PATH_WITNESSES").is_none()
+        && glrmask_invariant::env::var_os("GLRMASK_DUMP_TERMINAL_PATH_WITNESSES").is_none()
     {
         let all_local = (1u64 << candidate_count) - 1;
         if let Some(index) = adjacent_pair_index.as_ref() {
@@ -4407,7 +4407,7 @@ fn exact_terminal_path_two_plus_candidate_dfa(
         );
     }
 
-    let early_empty_suffix_enabled = std::env::var("GLRMASK_CLASSIFY_EARLY_EMPTY_SUFFIX")
+    let early_empty_suffix_enabled = glrmask_invariant::env::var("GLRMASK_CLASSIFY_EARLY_EMPTY_SUFFIX")
         .map(|value| {
             let trimmed = value.trim();
             trimmed.is_empty() || (trimmed != "0" && !trimmed.eq_ignore_ascii_case("false"))
@@ -4426,12 +4426,12 @@ fn exact_terminal_path_two_plus_candidate_dfa(
         && words_per_mask == 1
         && uses_original_tokenizer
         && adjacent_pair_index.is_some()
-        && std::env::var_os("GLRMASK_DISABLE_SPARSE_EMPTY_SUFFIX_PROBE").is_none()
+        && glrmask_invariant::env::var_os("GLRMASK_DISABLE_SPARSE_EMPTY_SUFFIX_PROBE").is_none()
         && feasible_split_work.saturating_mul(16) < total_splits;
     if sparse_empty_probe {
         let sparse_started_at = glrmask_invariant::Instant::now();
         let index = adjacent_pair_index.as_ref().expect("checked above");
-        let indexed_entry_bytes = std::env::var("GLRMASK_CLASSIFY_INDEXED_ENTRY_BYTES")
+        let indexed_entry_bytes = glrmask_invariant::env::var("GLRMASK_CLASSIFY_INDEXED_ENTRY_BYTES")
             .map(|value| {
                 let value = value.trim();
                 value.is_empty() || (value != "0" && !value.eq_ignore_ascii_case("false"))
@@ -4503,7 +4503,7 @@ fn exact_terminal_path_two_plus_candidate_dfa(
         && adjacent_pair_index.is_some()
         && feasible_split_work != 0
         && feasible_split_work.saturating_mul(32) < total_splits
-        && std::env::var("GLRMASK_CLASSIFY_DIRECT_SPARSE_SUFFIX")
+        && glrmask_invariant::env::var("GLRMASK_CLASSIFY_DIRECT_SPARSE_SUFFIX")
             .map(|value| {
                 let value = value.trim();
                 value.is_empty() || (value != "0" && !value.eq_ignore_ascii_case("false"))
@@ -4529,7 +4529,7 @@ fn exact_terminal_path_two_plus_candidate_dfa(
         && !uses_original_tokenizer
         && rayon::current_num_threads() > 1
         && total_splits >= PREPARED_SUFFIX_TRIE_MIN_SPLITS
-        && std::env::var("GLRMASK_PARALLEL_CLASSIFY_SUFFIX")
+        && glrmask_invariant::env::var("GLRMASK_PARALLEL_CLASSIFY_SUFFIX")
             .map(|value| {
                 let value = value.trim();
                 value.is_empty() || (value != "0" && !value.eq_ignore_ascii_case("false"))
@@ -4914,10 +4914,10 @@ fn exact_terminal_path_two_plus_candidate_dfa(
 
     let combine_started_at = glrmask_invariant::Instant::now();
     let per_token_boundary_certificate = per_token_continuations_needed.is_some()
-        && std::env::var_os("GLRMASK_CLASSIFY_PER_TOKEN_BOUNDARY_CERTIFICATE").is_some();
+        && glrmask_invariant::env::var_os("GLRMASK_CLASSIFY_PER_TOKEN_BOUNDARY_CERTIFICATE").is_some();
     let single_boundary_certified = use_prepared_suffix_trie
         && internal_reset_completion_splits == 0
-        && std::env::var_os("GLRMASK_CLASSIFY_SINGLE_BOUNDARY_CERTIFICATE").is_some();
+        && glrmask_invariant::env::var_os("GLRMASK_CLASSIFY_SINGLE_BOUNDARY_CERTIFICATE").is_some();
     if super::types::compile_profile_enabled() && single_boundary_certified {
         eprintln!(
             "[glrmask/profile][terminal_path_single_boundary_certificate] certified=true"
@@ -4935,7 +4935,7 @@ fn exact_terminal_path_two_plus_candidate_dfa(
     }
     let small_mask_lut = (words_per_mask == 1
         && candidate_count <= 16
-        && std::env::var_os("GLRMASK_CLASSIFY_DISABLE_SMALL_MASK_LUT").is_none())
+        && glrmask_invariant::env::var_os("GLRMASK_CLASSIFY_DISABLE_SMALL_MASK_LUT").is_none())
     .then(|| {
         let mask_count = 1usize << candidate_count;
         let valid_mask = mask_count as u64 - 1;
@@ -4964,7 +4964,7 @@ fn exact_terminal_path_two_plus_candidate_dfa(
         )
     });
 
-    let collect_witnesses = std::env::var_os("GLRMASK_DUMP_TERMINAL_PATH_WITNESSES").is_some();
+    let collect_witnesses = glrmask_invariant::env::var_os("GLRMASK_DUMP_TERMINAL_PATH_WITNESSES").is_some();
     let mut local_two_plus_words = vec![0u64; words_per_mask];
     let mut local_witnesses = vec![None; candidate_count];
     let mut split_checks = 0usize;
@@ -4981,7 +4981,7 @@ fn exact_terminal_path_two_plus_candidate_dfa(
             Some(splits)
         } else {
             adjacent_pair_index.as_ref().and_then(|index| {
-            let enabled = std::env::var("GLRMASK_CLASSIFY_SPARSE_COMBINE")
+            let enabled = glrmask_invariant::env::var("GLRMASK_CLASSIFY_SPARSE_COMBINE")
                 .map(|value| {
                     let value = value.trim();
                     value.is_empty() || (value != "0" && !value.eq_ignore_ascii_case("false"))
@@ -5013,7 +5013,7 @@ fn exact_terminal_path_two_plus_candidate_dfa(
         };
         let parallel_combine = !collect_witnesses
             && !uses_original_tokenizer
-            && std::env::var_os("GLRMASK_CLASSIFY_PARALLEL_COMBINE").is_some()
+            && glrmask_invariant::env::var_os("GLRMASK_CLASSIFY_PARALLEL_COMBINE").is_some()
             && rayon::current_num_threads() > 1
             && vocab.len() >= 256;
         if let Some(sparse_splits) = sparse_viable_splits.as_ref() {
@@ -5345,7 +5345,7 @@ fn exact_terminal_path_two_plus_candidate_dfa(
                 }
             }
         } else if !uses_original_tokenizer
-            && std::env::var_os("GLRMASK_CLASSIFY_DENSE_WORD_CONTINUATIONS").is_some()
+            && glrmask_invariant::env::var_os("GLRMASK_CLASSIFY_DENSE_WORD_CONTINUATIONS").is_some()
         {
             let num_dense_states = candidate_tokenizer.num_states() as usize;
             let mut continuations = DenseWordContinuations::new(num_dense_states);
@@ -6233,7 +6233,7 @@ fn exact_terminal_path_two_plus(
             active,
             &raw_start_states,
         );
-        if std::env::var_os("GLRMASK_TERMINAL_PATH_FUSED_NFA_STRICT_REFERENCE").is_some() {
+        if glrmask_invariant::env::var_os("GLRMASK_TERMINAL_PATH_FUSED_NFA_STRICT_REFERENCE").is_some() {
             let reference = exact_terminal_path_two_plus_bounded_view_from_starts(
                 tokenizer,
                 vocab,
@@ -6265,7 +6265,7 @@ fn assert_exact_boundary_batch_matches_scalar_reference(
     active_start_states: &[u32],
     result: &[bool],
 ) {
-    if std::env::var_os("GLRMASK_EXACT_L2P_BOUNDARY_STRICT_REFERENCE").is_none() {
+    if glrmask_invariant::env::var_os("GLRMASK_EXACT_L2P_BOUNDARY_STRICT_REFERENCE").is_none() {
         return;
     }
     let reference = tokens
@@ -6404,7 +6404,7 @@ pub fn split_vocab_for_active_l2p_terminals(
     shared_classify_cache: Option<&SharedClassifyCache>,
     prebuilt_token_trie: Option<&TokenBoundedAnalysisTrie>,
 ) -> L2pVocabBoundarySplit {
-    let prebuilt_token_trie = std::env::var("GLRMASK_USE_PREBUILT_L2P_ROUTE_TRIE")
+    let prebuilt_token_trie = glrmask_invariant::env::var("GLRMASK_USE_PREBUILT_L2P_ROUTE_TRIE")
         .map(|value| {
             let trimmed = value.trim();
             trimmed.is_empty() || (trimmed != "0" && !trimmed.eq_ignore_ascii_case("false"))
@@ -6469,7 +6469,7 @@ pub fn split_vocab_for_active_l2p_terminals(
             }
         };
 
-    if std::env::var_os("GLRMASK_PROFILE_EXACT_L2P_BOUNDARY_FILTER").is_some() {
+    if glrmask_invariant::env::var_os("GLRMASK_PROFILE_EXACT_L2P_BOUNDARY_FILTER").is_some() {
         eprintln!(
             "[glrmask/profile][exact_l2p_boundary_filter] vocab_tokens={} active_terminals={} active_start_states={} adjacent_candidates={} estimated_work={} enabled={}",
             vocab.entries_map().len(),
@@ -6661,7 +6661,7 @@ pub fn partition_vocab_char_type_tokens(
     automatic_bounded_synthesis_overflow: bool,
     automatic_p2_overflow_threshold: Option<usize>,
 ) -> Vec<Vec<u32>> {
-    let threshold = |name: &str, automatic: usize| match std::env::var(name) {
+    let threshold = |name: &str, automatic: usize| match glrmask_invariant::env::var(name) {
         Ok(value) => value
             .parse::<usize>()
             .ok()
@@ -6670,7 +6670,7 @@ pub fn partition_vocab_char_type_tokens(
     };
     let p0_overflow_threshold = threshold("GLRMASK_P0_LONG_TOKEN_OVERFLOW_THRESHOLD", 16);
     let p1_overflow_threshold = threshold("GLRMASK_P1_LONG_TOKEN_OVERFLOW_THRESHOLD", 20);
-    let p2_overflow_threshold = match std::env::var("GLRMASK_P2_LONG_TOKEN_OVERFLOW_THRESHOLD") {
+    let p2_overflow_threshold = match glrmask_invariant::env::var("GLRMASK_P2_LONG_TOKEN_OVERFLOW_THRESHOLD") {
         Ok(value) => value.parse::<usize>().ok().filter(|&threshold| threshold > 0),
         Err(_) => automatic_p2_overflow_threshold,
     };

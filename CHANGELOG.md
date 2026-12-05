@@ -13,7 +13,7 @@
 
 ### Masks
 
-- `MaskStrategy` exposes three distinct soft cost preferences: Auto, FastCompile and FastMasks. Concrete engine, backend and boundary settings are internal only.
+- `MaskStrategy` has three values: Auto, FastCompile and FastMasks. Auto, the default, is the same as FastMasks and no longer falls back to dynamic masking. Concrete engine, backend and boundary settings are internal only.
 - Removed `BoundaryMaskStrategy` and `Grammar.precompile`. Use a Module to precompile. Boundaries use the automatic strategy.
 - Rename `mask_len` to `mask_bit_len` (Node: `maskBitLength`). It returns token slots instead of packed words, including zero for an empty domain. Rust adds `ConstraintState::mask_bit_len` to match the other bindings. In Python, `mask_bit_len` is a read-only property.
 - Starting a state no longer computes its first mask; the first `mask` or `fill_mask` call does.

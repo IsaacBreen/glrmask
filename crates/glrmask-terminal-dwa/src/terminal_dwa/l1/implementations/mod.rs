@@ -83,15 +83,15 @@ impl Default for Plan {
 
 impl Plan {
     pub fn from_env(partition: &str) -> Self {
-        if let Ok(scope) = std::env::var("GLRMASK_L1_EXPERIMENT_PARTITIONS") {
+        if let Ok(scope) = glrmask_invariant::env::var("GLRMASK_L1_EXPERIMENT_PARTITIONS") {
             let selected = scope.split(',').any(|candidate| candidate.trim() == partition);
             if !selected {
                 return Self::default();
             }
         }
-        let use_implementation = std::env::var("GLRMASK_L1_IMPLEMENTATION")
+        let use_implementation = glrmask_invariant::env::var("GLRMASK_L1_IMPLEMENTATION")
             .ok().map_or(Implementation::Projected, |value| Implementation::parse(&value));
-        let check_against = std::env::var("GLRMASK_L1_CHECK_AGAINST").ok().and_then(|value| {
+        let check_against = glrmask_invariant::env::var("GLRMASK_L1_CHECK_AGAINST").ok().and_then(|value| {
             match value.trim().to_ascii_lowercase().as_str() {
                 "" | "0" | "false" | "none" => None,
                 "1" | "true" | "other" => Some(use_implementation.other()),
@@ -154,7 +154,7 @@ pub fn build_with_plan(input: BuildInput<'_>, plan: Plan) -> Option<LocalIdMapTe
         check_ms = check_started.elapsed().as_secs_f64() * 1000.0;
     }
 
-    if std::env::var_os("GLRMASK_PROFILE_L1_IMPLEMENTATIONS").is_some() {
+    if glrmask_invariant::env::var_os("GLRMASK_PROFILE_L1_IMPLEMENTATIONS").is_some() {
         eprintln!(
             "[glrmask/profile][l1_implementation] partition={} selected={:?} resolved={:?} selected_ms={:.3} checker={:?} resolved_checker={:?} check_ms={:.3}",
             input.partition_label,

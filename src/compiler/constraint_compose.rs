@@ -26128,10 +26128,7 @@ table: &child_table,
     }
 
     #[test]
-    #[cfg_attr(
-        not(feature = "slow-tests"),
-        ignore = "slow (~21s); run with --features slow-tests"
-    )]
+    #[ignore = "slow (~21s); run with --ignored"]
     fn scoped_ignore_oracle_survives_reload_and_nested_recomposition() {
         let vocab = Vocab::from_entries_unchecked(vec![
             (0, b"<".to_vec()),
@@ -26534,10 +26531,7 @@ table: &child_table,
     }
 
     #[test]
-    #[cfg_attr(
-        not(feature = "slow-tests"),
-        ignore = "slow (~22s); run with --features slow-tests"
-    )]
+    #[ignore = "slow (~22s); run with --ignored"]
     fn integration_finite_exclusion_boundary_masks() {
         // Parent `X SUB !` (no ignores); child `OPEN = [ab]+ - "ab"`.
         // Tests exclusion-operator composition compatibility (static vs

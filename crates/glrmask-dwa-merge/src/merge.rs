@@ -37,7 +37,7 @@ enum FastGlobalTokenMaps {
 }
 
 fn merged_terminal_dwa_phase_enabled(variable: &str, default: bool) -> bool {
-    std::env::var(variable)
+    glrmask_invariant::env::var(variable)
         .map(|value| {
             let trimmed = value.trim();
             !trimmed.is_empty() && trimmed != "0" && !trimmed.eq_ignore_ascii_case("false")
@@ -54,27 +54,27 @@ fn compact_merged_terminal_dwa_enabled(default: bool) -> bool {
 }
 
 fn assert_direct_global_terminal_dwa_merge_equivalence_enabled() -> bool {
-    std::env::var_os("GLRMASK_ASSERT_DIRECT_GLOBAL_TERMINAL_DWA_MERGE_EQUIVALENCE").is_some()
+    glrmask_invariant::env::var_os("GLRMASK_ASSERT_DIRECT_GLOBAL_TERMINAL_DWA_MERGE_EQUIVALENCE").is_some()
 }
 
 fn minimize_token_deterministic_terminal_nwa_enabled() -> bool {
-    std::env::var_os("GLRMASK_EXPERIMENTAL_MINIMIZE_TOKEN_DETERMINISTIC_TERMINAL_NWA").is_some()
+    glrmask_invariant::env::var_os("GLRMASK_EXPERIMENTAL_MINIMIZE_TOKEN_DETERMINISTIC_TERMINAL_NWA").is_some()
 }
 
 fn quotient_token_deterministic_terminal_nwa_by_source_enabled() -> bool {
-    std::env::var_os("GLRMASK_EXPERIMENTAL_QUOTIENT_TOKEN_NWA_BY_SOURCE").is_some()
+    glrmask_invariant::env::var_os("GLRMASK_EXPERIMENTAL_QUOTIENT_TOKEN_NWA_BY_SOURCE").is_some()
 }
 
 fn refine_token_deterministic_terminal_nwa_after_source_quotient_enabled() -> bool {
-    std::env::var_os("GLRMASK_EXPERIMENTAL_REFINE_TOKEN_NWA_AFTER_SOURCE_QUOTIENT").is_some()
+    glrmask_invariant::env::var_os("GLRMASK_EXPERIMENTAL_REFINE_TOKEN_NWA_AFTER_SOURCE_QUOTIENT").is_some()
 }
 
 fn fast_disjoint_terminal_nwa_id_map_enabled() -> bool {
-    std::env::var_os("GLRMASK_EXPERIMENTAL_FAST_DISJOINT_TERMINAL_NWA_ID_MAP").is_some()
+    glrmask_invariant::env::var_os("GLRMASK_EXPERIMENTAL_FAST_DISJOINT_TERMINAL_NWA_ID_MAP").is_some()
 }
 
 fn primary_token_nwa_tsid_source() -> Option<usize> {
-    std::env::var("GLRMASK_EXPERIMENTAL_ORDER_TOKEN_NWA_TSID_BY_SOURCE")
+    glrmask_invariant::env::var("GLRMASK_EXPERIMENTAL_ORDER_TOKEN_NWA_TSID_BY_SOURCE")
         .ok()
         .and_then(|value| value.trim().parse::<usize>().ok())
 }
@@ -90,7 +90,7 @@ fn select_primary_token_nwa_tsid_source(inputs: &[LocalIdMapTerminalDwa]) -> Opt
 }
 
 fn token_nwa_tsid_source_order(source_count: usize) -> Option<Vec<usize>> {
-    let value = std::env::var("GLRMASK_EXPERIMENTAL_TOKEN_NWA_TSID_ORDER").ok()?;
+    let value = glrmask_invariant::env::var("GLRMASK_EXPERIMENTAL_TOKEN_NWA_TSID_ORDER").ok()?;
     let order: Vec<usize> = value
         .split(',')
         .map(|part| part.trim().parse::<usize>().ok())
@@ -1302,11 +1302,11 @@ pub fn merge_mapped_parser_dwas(
         // explicit diagnostic asks for the residual-aware direct path.
         let direct_by_default = source_states >= 16_384
             && normalize_direct_singletons_enabled(source_states);
-        let use_direct = std::env::var_os("GLRMASK_DISABLE_DIRECT_TWO_PARSER_UNION").is_none()
+        let use_direct = glrmask_invariant::env::var_os("GLRMASK_DISABLE_DIRECT_TWO_PARSER_UNION").is_none()
             && (direct_by_default
-                || std::env::var_os("GLRMASK_EXPERIMENTAL_DIRECT_TWO_PARSER_UNION").is_some());
+                || glrmask_invariant::env::var_os("GLRMASK_EXPERIMENTAL_DIRECT_TWO_PARSER_UNION").is_some());
         if use_direct {
-            let reference = if std::env::var_os("GLRMASK_VALIDATE_DIRECT_TWO_PARSER_UNION").is_some() {
+            let reference = if glrmask_invariant::env::var_os("GLRMASK_VALIDATE_DIRECT_TWO_PARSER_UNION").is_some() {
                 let mut reference_nwa = NWA::new(
                     common_id_map.num_tsids(),
                     common_id_map.max_internal_token_id(),
@@ -1694,7 +1694,7 @@ fn try_merge_id_maps_and_token_deterministic_nwa_impl(
         return None;
     }
     if token_domains_proven_disjoint {
-        if std::env::var_os("GLRMASK_ASSERT_PROVEN_DISJOINT_TOKEN_NWA_DOMAINS").is_some() {
+        if glrmask_invariant::env::var_os("GLRMASK_ASSERT_PROVEN_DISJOINT_TOKEN_NWA_DOMAINS").is_some() {
             assert!(
                 inputs_have_disjoint_token_domains(inputs, max_token_id),
                 "caller-proven token-NWA merge received overlapping vocabulary domains",
@@ -1750,7 +1750,7 @@ fn try_merge_id_maps_and_token_deterministic_nwa_impl(
     let mut fuse_start_ms = 0.0;
     for (input_index, input) in inputs.iter().enumerate() {
         let tsid_map = &all_tsid_maps[input_index];
-        let remap_detail = std::env::var_os("GLRMASK_PROFILE_TOKEN_NWA_REMAP_DETAIL")
+        let remap_detail = glrmask_invariant::env::var_os("GLRMASK_PROFILE_TOKEN_NWA_REMAP_DETAIL")
             .is_some()
             .then(|| profile_token_nwa_remap_detail(&input.dwa, tsid_map));
         let started_at = profiling.then(Instant::now);
@@ -2438,7 +2438,7 @@ fn build_unified_global_id_map_fast(
             build_unified_global_token_id_map_assume_disjoint(inputs, max_token_id);
         (vocab_tokens, FastGlobalTokenMaps::Direct(direct_maps))
     } else {
-        let use_two_source_fast_path = std::env::var("GLRMASK_TWO_SOURCE_TOKEN_MERGE")
+        let use_two_source_fast_path = glrmask_invariant::env::var("GLRMASK_TWO_SOURCE_TOKEN_MERGE")
             .map(|value| {
                 let trimmed = value.trim();
                 trimmed.is_empty()
@@ -2480,7 +2480,7 @@ fn build_unified_global_token_id_map_at_most_two(
     inputs: &[&InternalIdMap],
     max_token_id: u32,
 ) -> Option<(ManyToOneIdMap, Vec<Vec<Vec<u32>>>)> {
-    let use_packed = std::env::var("GLRMASK_PACKED_TWO_SOURCE_TOKEN_MERGE")
+    let use_packed = glrmask_invariant::env::var("GLRMASK_PACKED_TWO_SOURCE_TOKEN_MERGE")
         .map(|value| {
             let trimmed = value.trim();
             trimmed.is_empty() || (trimmed != "0" && !trimmed.eq_ignore_ascii_case("false"))

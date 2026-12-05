@@ -75,3 +75,62 @@ mod tests {
         assert!(branch.child().is_err());
     }
 }
+
+/// Checked envelope around every public saved artifact: magic, kind, the exact
+/// GLRMask version, the body length and a BLAKE3 hash of the body. `open`
+/// checks all of it before any parsing.
+const ENVELOPE_MAGIC: &[u8; 8] = b"GLRMSK01";
+const ENVELOPE_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ArtifactKind { Constraint = 1, Module = 2 }
+
+impl ArtifactKind {
+    fn noun(self) -> &'static str {
+        match self { Self::Constraint => "constraint", Self::Module => "module" }
+    }
+}
+
+pub(crate) fn seal(kind: ArtifactKind, body: &[u8]) -> Vec<u8> {
+    let version = ENVELOPE_VERSION.as_bytes();
+    let mut out = Vec::with_capacity(8 + 2 + version.len() + 8 + 32 + body.len());
+    out.extend_from_slice(ENVELOPE_MAGIC);
+    out.push(kind as u8);
+    out.push(version.len() as u8);
+    out.extend_from_slice(version);
+    out.extend_from_slice(&(body.len() as u64).to_le_bytes());
+    out.extend_from_slice(blake3::hash(body).as_bytes());
+    out.extend_from_slice(body);
+    out
+}
+
+pub(crate) fn open(kind: ArtifactKind, bytes: &[u8]) -> crate::Result<&[u8]> {
+    let noun = kind.noun();
+    let fail = |why: String| crate::Error::Serialization(why);
+    let rest = bytes.strip_prefix(ENVELOPE_MAGIC.as_slice())
+        .ok_or_else(|| fail(format!("the bytes aren't a saved {noun}")))?;
+    let (&[saved_kind, version_len], rest) = rest.split_first_chunk::<2>()
+        .ok_or_else(|| fail(format!("the saved {noun} is truncated")))?;
+    if saved_kind != kind as u8 {
+        return Err(fail(format!("the bytes aren't a saved {noun}")));
+    }
+    let (version, rest) = rest.split_at_checked(version_len as usize)
+        .ok_or_else(|| fail(format!("the saved {noun} is truncated")))?;
+    if version != ENVELOPE_VERSION.as_bytes() {
+        return Err(fail(format!(
+            "the {noun} was saved by GLRMask {}; this is GLRMask {ENVELOPE_VERSION}",
+            String::from_utf8_lossy(version),
+        )));
+    }
+    let (len, rest) = rest.split_first_chunk::<8>()
+        .ok_or_else(|| fail(format!("the saved {noun} is truncated")))?;
+    let (hash, body) = rest.split_first_chunk::<32>()
+        .ok_or_else(|| fail(format!("the saved {noun} is truncated")))?;
+    if u64::from_le_bytes(*len) != body.len() as u64 {
+        return Err(fail(format!("the saved {noun} is truncated or has extra bytes")));
+    }
+    if blake3::hash(body).as_bytes() != hash {
+        return Err(fail(format!("the saved {noun} is damaged")));
+    }
+    Ok(body)
+}

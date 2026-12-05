@@ -350,13 +350,13 @@ fn elapsed_ms(started_at: Instant) -> f64 {
 }
 
 fn minimize_template_bundles_enabled() -> bool {
-    std::env::var("GLRMASK_MINIMIZE_TEMPLATE_BUNDLES")
+    glrmask_invariant::env::var("GLRMASK_MINIMIZE_TEMPLATE_BUNDLES")
         .map(|value| value == "1")
         .unwrap_or(false)
 }
 
 fn template_bundle_subset_union_index_enabled() -> bool {
-    std::env::var("GLRMASK_TEMPLATE_BUNDLE_SUBSET_UNION_INDEX")
+    glrmask_invariant::env::var("GLRMASK_TEMPLATE_BUNDLE_SUBSET_UNION_INDEX")
         .map(|value| {
             let normalized = value.trim().to_ascii_lowercase();
             matches!(normalized.as_str(), "1" | "true" | "yes" | "on")
@@ -693,7 +693,7 @@ impl Templates {
             return bundle;
         }
 
-        if std::env::var_os("GLRMASK_EXPERIMENT_SMALL_BUNDLE_UNGROUPED").is_some()
+        if glrmask_invariant::env::var_os("GLRMASK_EXPERIMENT_SMALL_BUNDLE_UNGROUPED").is_some()
             && terminal_weights.len() <= 8
             && !minimize_template_bundles_enabled()
         {
@@ -710,7 +710,7 @@ impl Templates {
                 })
                 .collect::<Vec<_>>();
             if direct_groups.len() > 1
-                && std::env::var_os("GLRMASK_EXPERIMENT_SMALL_BUNDLE_FIXED_NWA").is_some()
+                && glrmask_invariant::env::var_os("GLRMASK_EXPERIMENT_SMALL_BUNDLE_FIXED_NWA").is_some()
                 && let Some(nwa) = determinize_bundle_groups_serial_small_fixed_nwa(&direct_groups)
             {
                 return nwa;
@@ -719,7 +719,7 @@ impl Templates {
 
         let weight_groups = self.group_terminals_by_weight(terminal_weights);
         let group_dfas = self.build_group_dfas(&weight_groups, group_cache);
-        if std::env::var_os("GLRMASK_EXPERIMENT_SMALL_BUNDLE_FIXED_NWA").is_some()
+        if glrmask_invariant::env::var_os("GLRMASK_EXPERIMENT_SMALL_BUNDLE_FIXED_NWA").is_some()
             && !minimize_template_bundles_enabled()
             && let Some(nwa) = determinize_bundle_groups_serial_small_fixed_nwa(&group_dfas)
         {
@@ -1084,8 +1084,8 @@ fn determinize_bundle_groups_parallel_small(groups: &[(&Weight, BundleGroupDfa<'
         frontier = next_frontier;
     }
 
-    if std::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
-        || std::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some()
+    if glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
+        || glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some()
     {
         eprintln!(
             "[glrmask/profile][parallel_bundle_determinize] groups={} subset_weights={} states={} transitions={} waves={} max_frontier={} total_ms={:.3}",
@@ -1382,17 +1382,17 @@ fn determinize_bundle_groups(groups: &[(&Weight, BundleGroupDfa<'_>)]) -> DWA {
     if n == 0 {
         return DWA::new(0, 0);
     }
-    if std::env::var_os("GLRMASK_EXPERIMENT_SMALL_BUNDLE_FIXED_KEY").is_some()
+    if glrmask_invariant::env::var_os("GLRMASK_EXPERIMENT_SMALL_BUNDLE_FIXED_KEY").is_some()
         && let Some(dwa) = determinize_bundle_groups_serial_small_fixed(groups)
     {
         return dwa;
     }
-    if std::env::var_os("GLRMASK_EXPERIMENT_SMALL_BUNDLE_SUBSET_WEIGHTS").is_some()
+    if glrmask_invariant::env::var_os("GLRMASK_EXPERIMENT_SMALL_BUNDLE_SUBSET_WEIGHTS").is_some()
         && let Some(dwa) = determinize_bundle_groups_serial_small(groups)
     {
         return dwa;
     }
-    if std::env::var_os("GLRMASK_EXPERIMENT_PARALLEL_BUNDLE_DETERMINIZE").is_some()
+    if glrmask_invariant::env::var_os("GLRMASK_EXPERIMENT_PARALLEL_BUNDLE_DETERMINIZE").is_some()
         && rayon::current_thread_index().is_none()
         && let Some(dwa) = determinize_bundle_groups_parallel_small(groups)
     {

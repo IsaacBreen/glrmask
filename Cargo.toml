@@ -20,13 +20,6 @@ workspace = true
 [features]
 default = []
 internal-api = ["glrmask-grammar/internal-api"]
-# Runs tests that take over ~10 s; they are ignored by default.
-slow-tests = [
-    "glrmask-glr/slow-tests",
-    "glrmask-lexer/slow-tests",
-    "glrmask-parser-dwa/slow-tests",
-    "glrmask-terminal-dwa/slow-tests",
-]
 
 [[example]]
 name = "composition_component_candidates"
@@ -251,6 +244,10 @@ required-features = ["internal-api"]
 name = "final_public_api"
 path = "tests/final_public_api.rs"
 required-features = ["internal-api"]
+
+[[test]]
+name = "api_contracts_1_0"
+path = "tests/api_contracts_1_0.rs"
 
 [[test]]
 name = "integration"

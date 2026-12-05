@@ -2,6 +2,10 @@
 
 WebAssembly grammar-constrained decoding for browsers and TypeScript.
 
+GLRMask is a grammar-constrained decoding library for high-throughput LLM serving. It is optimized for fast mask computation with extremely low tail latency, even for complex grammars.
+
+GLRMask supports general context-free grammars, including ambiguous ones. It accepts JSON Schema, Lark and [GLRM](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.1/docs/glrm-format.md).
+
 ## Install
 
 ```bash
@@ -45,7 +49,7 @@ await init(new URL('./glrmask_wasm_bg.wasm', import.meta.url));
 
 ## Memory management
 
-WebAssembly handles are automatically freed by `FinalizationRegistry` when JavaScript objects are garbage collected. For deterministic cleanup in tight loops, call `dispose()` (or `free()`) or use `using`:
+WebAssembly handles are automatically freed by `FinalizationRegistry` when JavaScript objects are garbage collected. For deterministic cleanup in tight loops, call `dispose()` or use `using`:
 
 ```js
 using anotherState = constraint.start();

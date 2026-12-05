@@ -231,7 +231,7 @@ fn almost_optimal_compaction_enabled() -> bool {
 fn globally_exact_component_max_groups() -> usize {
     static MAX_GROUPS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *MAX_GROUPS.get_or_init(|| {
-        std::env::var("GLRMASK_GLOBALLY_EXACT_MAX_COMPONENT_GROUPS")
+        glrmask_invariant::env::var("GLRMASK_GLOBALLY_EXACT_MAX_COMPONENT_GROUPS")
             .ok()
             .and_then(|value| value.trim().parse::<usize>().ok())
             .filter(|&value| value > 0)
@@ -242,7 +242,7 @@ fn globally_exact_component_max_groups() -> usize {
 fn almost_optimal_passes() -> usize {
     static PASSES: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *PASSES.get_or_init(|| {
-        std::env::var("GLRMASK_ALMOST_OPTIMAL_COMPACTION_PASSES")
+        glrmask_invariant::env::var("GLRMASK_ALMOST_OPTIMAL_COMPACTION_PASSES")
             .ok()
             .and_then(|value| value.trim().parse::<usize>().ok())
             .filter(|&value| value > 0)
@@ -253,7 +253,7 @@ fn almost_optimal_passes() -> usize {
 fn almost_optimal_seed() -> u64 {
     static SEED: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     *SEED.get_or_init(|| {
-        std::env::var("GLRMASK_ALMOST_OPTIMAL_COMPACTION_SEED")
+        glrmask_invariant::env::var("GLRMASK_ALMOST_OPTIMAL_COMPACTION_SEED")
             .ok()
             .and_then(|value| value.trim().parse::<u64>().ok())
             .unwrap_or(0x9e37_79b9_7f4a_7c15)
@@ -261,7 +261,7 @@ fn almost_optimal_seed() -> u64 {
 }
 
 fn env_flag(name: &str) -> bool {
-    std::env::var(name)
+    glrmask_invariant::env::var(name)
         .map(|value| {
             let value = value.trim();
             !value.is_empty() && value != "0" && !value.eq_ignore_ascii_case("false")
@@ -270,7 +270,7 @@ fn env_flag(name: &str) -> bool {
 }
 
 fn compaction_thread_count() -> Option<usize> {
-    if let Some(value) = std::env::var("GLRMASK_COMPACTION_THREADS")
+    if let Some(value) = glrmask_invariant::env::var("GLRMASK_COMPACTION_THREADS")
         .ok()
         .and_then(|value| value.trim().parse::<usize>().ok())
         .filter(|&value| value > 0)
@@ -747,7 +747,7 @@ fn build_exact_token_merge_permutation(weights: &[&Weight], num_tokens: usize) -
 }
 
 fn exact_token_merge_sweep_enabled() -> bool {
-    std::env::var("GLRMASK_EXACT_TOKEN_MERGE_SWEEP")
+    glrmask_invariant::env::var("GLRMASK_EXACT_TOKEN_MERGE_SWEEP")
         .map(|value| {
             let trimmed = value.trim();
             !trimmed.is_empty() && trimmed != "0" && !trimmed.eq_ignore_ascii_case("false")

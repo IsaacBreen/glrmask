@@ -10,8 +10,8 @@ use crate::grammar::flat::{GrammarDef, NonterminalID, Rule, Symbol, Terminal, Te
 pub const EOF: TerminalID = u32::MAX;
 
 fn compile_profile_enabled() -> bool {
-    std::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
-        || std::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some()
+    glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
+        || glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some()
 }
 
 

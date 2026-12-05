@@ -178,9 +178,6 @@ class Grammar:
     ) -> Constraint:
         """Compiles the grammar into a constraint."""
         ...
-    def copy(self) -> Grammar:
-        """Shares the immutable grammar data."""
-        ...
     def __copy__(self) -> Grammar:
         ...
     def __deepcopy__(self, memo: dict[int, Any]) -> Grammar:
@@ -207,7 +204,7 @@ class Expr:
 class TokenSet:
     """A set of token IDs."""
     def __init__(self, ids: Iterable[int | range], /) -> None:
-        """Accepts individual IDs and ranges."""
+        """Accepts individual IDs and ranges, each below 2^24."""
         ...
     def __repr__(self) -> str:
         ...
@@ -250,7 +247,7 @@ class Module:
         ...
     @staticmethod
     def load(data: bytes, /) -> Module:
-        """May fail if saved by a different GLRMask version."""
+        """Loads bytes saved by the same GLRMask version. Damaged bytes are rejected; bytes built by an attacker can crash the process."""
         ...
     def copy(self) -> Module:
         """Creates a snapshot with independent bindings."""
@@ -277,7 +274,7 @@ class Constraint:
         ...
     @staticmethod
     def load(data: bytes, vocab: Vocab, /) -> Constraint:
-        """May fail if saved by a different GLRMask version. Fails if `vocab` differs from the one it was compiled with."""
+        """Loads bytes saved by the same GLRMask version and `vocab`. Damaged bytes are rejected; bytes built by an attacker can crash the process."""
         ...
 
 @final
@@ -286,7 +283,7 @@ class ConstraintState:
     def __repr__(self) -> str:
         ...
     def mask(self) -> NDArray[np.uint32]:
-        """Packed uint32 words: token i is bit i % 32 of word i // 32."""
+        """A token is allowed only if the output can still be completed. Packed uint32 words: token i is bit i % 32 of word i // 32."""
         ...
     def fill_mask(self, bitmask: NDArray[np.uint32], /) -> None:
         """Like `mask()`, but writes the words into `bitmask`. May release the GIL."""
@@ -320,14 +317,14 @@ class ConstraintState:
 
 @final
 class MaskStrategy:
-    """Controls how the constraint is compiled."""
+    """How masks are computed. Every strategy gives the same masks."""
     def __new__(cls, _private: NoReturn, /) -> MaskStrategy: ...
     AUTO: ClassVar[MaskStrategy]
-    """The default; currently `FAST_MASKS`."""
+    """The default; same as `FAST_MASKS`."""
     FAST_COMPILE: ClassVar[MaskStrategy]
-    """Faster compilation, slower masks."""
+    """Dynamic masking: faster compiles. Never switches strategy; fails if it can't compile the grammar."""
     FAST_MASKS: ClassVar[MaskStrategy]
-    """Faster masks, slower compilation."""
+    """Static masking: faster masks. Never switches strategy; fails if it can't compile the grammar."""
 
     def __eq__(self, other: object, /) -> bool: ...
     def __hash__(self) -> int: ...
@@ -365,12 +362,12 @@ class Extern:
 class GLRMaskError(Exception):
     """An error raised by GLRMask."""
     kind: Literal[
-        "syntax",                # The grammar source (GLRM or Lark) or JSON Schema can't be parsed.
+        "syntax",                # The grammar source (GLRM or Lark) or JSON Schema is malformed.
         "invalid_input",         # An invalid argument, binding or token ID.
-        "compilation",           # A valid grammar that GLRMask can't compile.
+        "compilation",           # A valid grammar that GLRMask can't compile, including unsupported JSON Schema features and rules that can never finish.
         "resource_limit",        # A resource limit, such as a size, memory or work budget, was exceeded.
-        "strategy_unsupported",  # The chosen mask strategy can't handle this grammar; another strategy may work.
-        "serialization",         # Saved bytes are corrupt or from another GLRMask version.
+        "strategy_unsupported",  # The chosen static or dynamic strategy can't handle this grammar; another strategy may work.
+        "serialization",         # Saved bytes are damaged or from another GLRMask version.
         "vocab_mismatch",        # A compiled artifact or module belongs to another vocabulary.
         "buffer_too_small",      # The supplied output buffer is too small.
         "internal",              # A bug in GLRMask.
