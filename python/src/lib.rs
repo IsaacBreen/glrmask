@@ -79,7 +79,7 @@ fn catch_python_panic<T>(f: impl FnOnce() -> T) -> PyResult<T> {
 }
 
 pub(crate) fn glrmask_error(kind: &str, message: impl Into<String>) -> PyErr {
-    let error = GLRMaskError::new_err(message.into());
+    let error = GLRMaskError::new_err(message.into().replace("MaskStrategy::FAST_COMPILE", "MaskStrategy.FAST_COMPILE"));
     Python::attach(|py| {
         // The exception is a normal Python subclass with an instance dictionary.
         error.value(py).setattr("kind", kind).expect("GLRMaskError kind");

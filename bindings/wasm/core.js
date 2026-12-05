@@ -81,7 +81,7 @@ function normalize(error) {
     return new GLRMaskError('internal', stopped, { cause: error });
   }
   const match = error instanceof Error && /^glrmask:([a-z_]+): ([\s\S]*)$/.exec(error.message);
-  return match ? new GLRMaskError(match[1], match[2], { cause: error }) : error;
+  return match ? new GLRMaskError(match[1], match[2].replaceAll('MaskStrategy::FAST_COMPILE', 'MaskStrategy.FastCompile'), { cause: error }) : error;
 }
 
 function invoke(fn) {

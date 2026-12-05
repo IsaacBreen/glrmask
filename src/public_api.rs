@@ -42,7 +42,7 @@ pub struct MaskStrategy(MaskPreference);
 enum MaskPreference { Auto, FastCompile, FastMasks }
 
 impl MaskStrategy {
-    /// The default; `FAST_MASKS`.
+    /// The default; same as `FAST_MASKS`.
     pub const AUTO: Self = Self(MaskPreference::Auto);
     /// Dynamic masking. Never switches; fails with `StrategyUnsupported` if it can't compile the grammar.
     pub const FAST_COMPILE: Self = Self(MaskPreference::FastCompile);
@@ -90,7 +90,7 @@ impl InternalMaskStrategy {
 
 impl From<MaskStrategy> for InternalMaskStrategy {
     fn from(value: MaskStrategy) -> Self { match value {
-        MaskStrategy::AUTO => Self::Auto,
+        MaskStrategy::AUTO => Self::ParserDwa,
         MaskStrategy::FAST_COMPILE => Self::FAST_COMPILE,
         MaskStrategy::FAST_MASKS => Self::ParserDwa,
     } }
@@ -1125,22 +1125,7 @@ impl Grammar {
                             error.decline_stage(),
                         );
                     }
-                    // Only Auto may pick a different exact strategy; an explicit
-                    // strategy request is never silently replaced.
-                    if strategy == Engine::Auto {
-                        // The fallback is exactly an explicit TokenTrie request
-                        // with the same two switches.
-                        let constraint = self
-                            .compile_requested_token_trie(
-                                vocab,
-                                options.boundary_trigger.unwrap_or_default(),
-                                options.engine_backend,
-                                options.merge_equivalent_tokens,
-                            )?
-                            .with_end_tokens(options.end_token_ids())?;
-                        route = Route::TokenTrieFallback;
-                        return Ok(constraint);
-                    }
+                    // No strategy switches to another engine on a decline.
                     Err(error)
                 }
                 Err(error) => Err(error),

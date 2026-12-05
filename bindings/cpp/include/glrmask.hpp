@@ -32,7 +32,7 @@ class MaskStrategy {
     friend glrmask_compile_options detail::native_compile_options(const CompileOptions&) noexcept;
     friend struct std::hash<MaskStrategy>;
 public:
-    /// The default; `FastMasks`.
+    /// The default; same as `FastMasks`.
     static const MaskStrategy Auto;
     /// Dynamic masking: faster compiles. Never switches strategy; fails if it can't compile the grammar.
     static const MaskStrategy FastCompile;
@@ -189,7 +189,13 @@ inline ErrorKind error_kind(glrmask_status status) noexcept {
     }
 }
 inline void check(glrmask_status status) {
-    if (status != GLRMASK_OK) throw Error(error_kind(status), glrmask_error_message());
+    if (status == GLRMASK_OK) return;
+    std::string message = glrmask_error_message();
+    // Name the C++ strategy in hints from the C layer.
+    const std::string c_name = "GLRMASK_MASK_STRATEGY_FAST_COMPILE";
+    for (auto at = message.find(c_name); at != std::string::npos; at = message.find(c_name, at))
+        message.replace(at, c_name.size(), "MaskStrategy::FastCompile");
+    throw Error(error_kind(status), message);
 }
 template<class H, void(*Free)(H*), glrmask_status(*Clone)(const H*, H**)>
 class Owned {

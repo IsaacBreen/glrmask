@@ -43,7 +43,7 @@ fn ffi(f: impl FnOnce() -> Result<()>) -> i32 {
     match core::guarded(f) {
         Ok(()) => { LAST_ERROR.with(|s| { s.borrow_mut().take(); }); 0 }
         Err(e) => {
-            LAST_ERROR.with(|s| *s.borrow_mut() = Some((status(e.kind), CString::new(e.message.replace('\0', "\\0")).unwrap_or_default())));
+            LAST_ERROR.with(|s| *s.borrow_mut() = Some((status(e.kind), CString::new(e.message.replace('\0', "\\0").replace("MaskStrategy::FAST_COMPILE", "GLRMASK_MASK_STRATEGY_FAST_COMPILE")).unwrap_or_default())));
             status(e.kind)
         }
     }

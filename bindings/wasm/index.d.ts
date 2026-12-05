@@ -176,7 +176,7 @@ export declare class ConstraintState implements Disposable {
 
 /** How masks are computed. Every strategy gives the same masks. */
 export declare const MaskStrategy: Readonly<{
-  /** The default; `FastMasks`. */
+  /** The default; same as `FastMasks`. */
   Auto: 'auto';
   /** Dynamic masking: faster compiles. Never switches strategy; fails if it can't compile the grammar. */
   FastCompile: 'fast_compile';

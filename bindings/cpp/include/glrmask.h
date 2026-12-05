@@ -72,7 +72,7 @@ enum {
 };
 /// How masks are computed. Every strategy gives the same masks.
 enum {
-    GLRMASK_MASK_STRATEGY_AUTO=0,         ///< The default; `GLRMASK_MASK_STRATEGY_FAST_MASKS`.
+    GLRMASK_MASK_STRATEGY_AUTO=0,         ///< The default; same as `GLRMASK_MASK_STRATEGY_FAST_MASKS`.
     GLRMASK_MASK_STRATEGY_FAST_COMPILE=3, ///< Dynamic masking: faster compiles. Never switches strategy; fails if it can't compile the grammar.
     GLRMASK_MASK_STRATEGY_FAST_MASKS=4    ///< Static masking: faster masks. Never switches strategy; fails if it can't compile the grammar.
 };

@@ -9,7 +9,7 @@ class GLRMaskError extends Error {
 }
 function normalize(error) {
   const match = error instanceof Error && /^GLRMASK_ERROR:([a-z_]+): ([\s\S]*)$/.exec(error.message);
-  return match ? new GLRMaskError(match[1], match[2], {cause: error}) : error;
+  return match ? new GLRMaskError(match[1], match[2].replaceAll('MaskStrategy::FAST_COMPILE', 'MaskStrategy.FastCompile'), {cause: error}) : error;
 }
 function invoke(fn) { try { return fn(); } catch (error) { throw normalize(error); } }
 async function invokeAsync(fn) {
@@ -175,7 +175,7 @@ class Expr extends Owned {
     try {
       for (const value of values) {
         if (typeof value === 'string') {
-          throw new TypeError('plain strings are not Expr operands; wrap them in a literal expression');
+          throw new TypeError('plain strings are not Expr parts; wrap them in a literal expression');
         }
         parts.push(invoke(() => {
           if (value instanceof Grammar) return native.NativeExpr.fromGrammar(handle(value, Grammar));
@@ -183,7 +183,7 @@ class Expr extends Owned {
           if (value instanceof Constraint) return native.NativeExpr.fromConstraint(handle(value, Constraint));
           if (value instanceof Expr) return handle(value, Expr).clone();
           if (value instanceof TokenSet) return native.NativeExpr.fromTokenSet(handle(value, TokenSet));
-          throw new TypeError('Expr operands must be a Grammar, Module, Constraint, Expr or TokenSet');
+          throw new TypeError('Expr parts must be a Grammar, Module, Constraint, Expr or TokenSet');
         }));
       }
       return wrap(Expr, invoke(() => native.NativeExpr[operator](parts)));

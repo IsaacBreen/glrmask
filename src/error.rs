@@ -1,7 +1,19 @@
 /// The one typed decline that is a boundary request, not a mask strategy
 /// decline: `InternalBoundaryMaskStrategy::ParserDwa` refused the boundary parser DWA.
 pub(crate) const BOUNDARY_DWA_DECLINE: &str =
-    "the parser DWA for a grammar boundary would be too large; use the Auto or FastCompile boundary mask strategy";
+    "the parser DWA for a grammar boundary would be too large; try MaskStrategy::FAST_COMPILE";
+
+/// Adds a pointer to `FAST_COMPILE` to a static-masking decline.
+pub(crate) fn with_fast_compile_hint(error: Error) -> Error {
+    if !is_soft_strategy_decline(&error) || error.message().contains("FAST_COMPILE") {
+        return error;
+    }
+    let message = format!("{}; try MaskStrategy::FAST_COMPILE", error.message());
+    match error.kind() {
+        ErrorKind::StrategyUnsupported => Error::StrategyUnsupported(message),
+        _ => Error::ResourceLimit(message),
+    }
+}
 
 // Only deterministic plan-specific refusals qualify for the public soft
 // preferences. A general ResourceLimit (allocation failure, graph size,

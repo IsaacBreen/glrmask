@@ -119,7 +119,6 @@ impl RescueExperiment {
 pub(crate) enum Route {
     TerminalEnded,
     Normal,
-    TokenTrieFallback,
 }
 
 impl Route {
@@ -127,7 +126,6 @@ impl Route {
         match self {
             Self::TerminalEnded => "terminal_ended",
             Self::Normal => "normal",
-            Self::TokenTrieFallback => "token_trie_fallback",
         }
     }
 }

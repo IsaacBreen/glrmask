@@ -17,7 +17,6 @@ thread_local! { static BIND_WORK: std::cell::Cell<usize> = const { std::cell::Ce
 pub struct CompileOptions {
     mask_strategy: MaskStrategy,
     internal_mask: Option<InternalMaskStrategy>,
-    retry_mask: Option<InternalMaskStrategy>,
     internal_boundary: Option<InternalBoundaryMaskStrategy>,
 }
 
@@ -27,7 +26,6 @@ impl CompileOptions {
     pub fn mask_strategy(mut self, strategy: MaskStrategy) -> Self {
         self.mask_strategy = strategy;
         self.internal_mask = None;
-        self.retry_mask = None;
         self
     }
 
@@ -35,7 +33,6 @@ impl CompileOptions {
     #[doc(hidden)]
     pub fn internal_mask_strategy(mut self, strategy: impl Into<InternalMaskStrategy>) -> Self {
         self.internal_mask = Some(strategy.into());
-        self.retry_mask = None;
         self
     }
 
@@ -47,7 +44,7 @@ impl CompileOptions {
     }
 
     fn selected_strategy(&self) -> InternalMaskStrategy {
-        self.internal_mask.or(self.retry_mask).unwrap_or_else(|| self.mask_strategy.clone().into())
+        self.internal_mask.unwrap_or_else(|| self.mask_strategy.clone().into())
     }
 
     fn selected_boundary(&self) -> InternalBoundaryMaskStrategy {
@@ -69,17 +66,17 @@ impl CompileOptions {
         else { error.is_strategy_decline() }
     }
     fn soft(&self) -> bool { self.internal_mask.is_none() }
-    fn public_auto(&self) -> bool {
-        self.soft() && self.retry_mask.is_none() && self.mask_strategy == MaskStrategy::AUTO
+    /// `AUTO` and `FAST_MASKS` both ask for static masking.
+    fn public_static(&self) -> bool {
+        self.soft()
+            && (self.mask_strategy == MaskStrategy::AUTO || self.mask_strategy == MaskStrategy::FAST_MASKS)
     }
     fn strict_public_static(&self) -> bool {
-        self.soft() && self.mask_strategy == MaskStrategy::FAST_MASKS
-            && self.internal_boundary.is_none()
+        self.public_static() && self.internal_boundary.is_none()
     }
-    fn retry_with(&self, engine: InternalMaskStrategy) -> Self {
-        let mut retry = self.clone();
-        retry.retry_mask = Some(engine);
-        retry
+    /// Points a public static decline at `FAST_COMPILE`.
+    fn hint(&self, error: Error) -> Error {
+        if self.public_static() { crate::error::with_fast_compile_hint(error) } else { error }
     }
     /// The internal engine for these options.
     pub(crate) fn engine(&self) -> Result<Engine> {
@@ -712,11 +709,7 @@ impl Module {
                 }
                 Ok(candidate)
             };
-            let result = match run(&options) {
-                Err(error) if options.public_auto() && options.can_fallback(&error) =>
-                    run(&options.clone().mask_strategy(MaskStrategy::FAST_COMPILE)),
-                other => other,
-            }?;
+            let result = run(&options).map_err(|error| options.hint(error))?;
             *self = result;
             Ok(())
         })
@@ -818,22 +811,6 @@ impl Module {
             let source = local_preparation_key(m);
             let (engine, prepared) = match m.prepare_local_for(vocab, plan.engine, target_b, build_boundary, backend_of(plan)) {
                 Ok(p) => (plan.engine, retain_local(p)),
-                Err(error) if requested == Engine::Auto
-                    && plan.engine == Engine::ParserDwa
-                    && any_retained
-                    && options.can_fallback(&error) =>
-                {
-                    // If an attempted upgrade declines, retain the best
-                    // existing compatible preparation instead of rebuilding
-                    // a weaker trie shell.
-                    if let Some((engine, p)) = locals.get(&source) {
-                        (*engine, p.clone())
-                    } else {
-                        let fallback = NodePlan { engine: Engine::TokenTrie, backend: ParserBackend::TemplateDfa };
-                        let p = m.prepare_local_for(vocab, fallback.engine, target_b, build_boundary, backend_of(fallback))?;
-                        (fallback.engine, retain_local(p))
-                    }
-                }
                 Err(error) => return Err(error),
             };
             Ok((source, engine, prepared))
@@ -1095,11 +1072,13 @@ impl Module {
     pub(crate) fn compile_inner_with(&self, vocab: &Vocab, options: CompileOptions) -> Result<RuntimeConstraint> {
         self.check_finishable(vocab)?;
         let strict_static = options.strict_public_static();
-        let mut constraint = with_deep_stack(|| self.compile_with_on_stack(vocab, options, &[]))?;
+        let hint_options = options.clone();
+        let mut constraint = with_deep_stack(|| self.compile_with_on_stack(vocab, options, &[]))
+            .map_err(|error| hint_options.hint(error))?;
         if strict_static && !constraint.has_local_static_mask_plan() {
-            return Err(Error::StrategyUnsupported(
+            return Err(hint_options.hint(Error::StrategyUnsupported(
                 "FAST_MASKS requires static masking for newly compiled components and composition boundaries".into(),
-            ));
+            )));
         }
         constraint.mask_bit_len();
         constraint.rebuild_token_mask_domain();
@@ -1256,31 +1235,7 @@ impl Module {
                             error.decline_stage(),
                         );
                     }
-                    // Only Auto may choose another engine at compile time.
-                    if requested == Engine::Auto && !any_retained && options.can_fallback(&error) {
-                        // The fallback is exactly an explicit TokenTrie request
-                        // with the same switches.
-                        if let Ok(grammar) = self.flatten_source() {
-                            let constraint = grammar
-                                .compile_requested_token_trie(
-                                    vocab,
-                                    BoundaryTriggerDetail::TokenSet,
-                                    options.parser_backend(),
-                                    options.merge_equivalent_tokens(),
-                                )?
-                                .with_end_tokens(end_tokens)?;
-                            route =
-                                crate::compiler::terminal_ended_rescue::Route::TokenTrieFallback;
-                            return Ok(constraint);
-                        }
-                    }
-                    // Budget unwinds during parallel preparation can reach this outer
-                    // handler instead of the per-node fallback. Retry with a fresh
-                    // budget and a trie preference without discarding retained work.
-                    if options.public_auto() && any_retained && requested == Engine::Auto {
-                        return self.compile_with_on_stack(
-                            vocab, options.retry_with(InternalMaskStrategy::FAST_COMPILE), end_tokens);
-                    }
+                    // No strategy switches to another engine on a decline.
                     Err(error)
                 }
                 Err(error) => Err(error),
@@ -1370,9 +1325,7 @@ impl Module {
             }
             parent = compose(parent, want_static_boundary)?;
             if want_static_boundary {
-                // `Auto` mirrors `InternalMaskStrategy::Auto`: prefer the static
-                // boundary parser, and fall back to the token-trie boundary
-                // when it declines on budget instead of failing the build.
+                // A static boundary parser that declines on budget fails the build.
                 let declined = {
                     #[cfg(test)]
                     let forced_decline = self
@@ -1391,13 +1344,10 @@ impl Module {
                         }
                     }
                 };
-                if declined && boundary_strategy == InternalBoundaryMaskStrategy::ParserDwa {
+                if declined {
                     return Err(Error::ResourceLimit(
                         crate::error::BOUNDARY_DWA_DECLINE.into(),
                     ));
-                }
-                if declined {
-                    parent = compose(build_base()?, false)?;
                 }
             }
             let target_b = target_boundary();
@@ -2149,7 +2099,7 @@ mod boundary_error_tests {
         match (error.kind(), error.message()) {
             (crate::ErrorKind::ResourceLimit, message) => {
                 assert_eq!(message, crate::error::BOUNDARY_DWA_DECLINE);
-                assert!(message.contains("FastCompile"));
+                assert!(message.contains("FAST_COMPILE"));
             }
             other => panic!("expected ResourceLimit, got {other:?}"),
         }
@@ -2157,7 +2107,7 @@ mod boundary_error_tests {
     }
 
     #[test]
-    fn auto_falls_back_to_token_trie_where_parser_dwa_errors() {
+    fn internal_auto_boundary_reports_the_static_decline() {
         let vocab = {
             let vocab = Vocab::from_entries_unchecked(vec![(0, b"x".to_vec()), (1, b"y".to_vec())]);
             vocab.prepare_for_compile();
@@ -2176,15 +2126,12 @@ mod boundary_error_tests {
                 CompileOptions::default().internal_boundary_mask_strategy(strategy),
             )
         };
-        compile(InternalBoundaryMaskStrategy::ParserDwa).expect_err("explicit ParserDwa must report the budget decline");
-        let auto = compile(InternalBoundaryMaskStrategy::Auto).expect("Auto must fall back to the token-trie boundary");
-        let token_trie = compile(InternalBoundaryMaskStrategy::TokenTrie).expect("TokenTrie must build without the static boundary");
-        let mut auto_state = auto.start();
-        let mut trie_state = token_trie.start();
-        assert_eq!(auto_state.mask(), trie_state.mask());
-        assert!(auto_state.commit_token(0));
-        assert!(trie_state.commit_token(0));
-        assert_eq!(auto_state.mask(), trie_state.mask());
+        for strategy in [InternalBoundaryMaskStrategy::ParserDwa, InternalBoundaryMaskStrategy::Auto] {
+            let error = compile(strategy).expect_err("a static boundary decline must fail the build");
+            assert_eq!(error.kind(), crate::ErrorKind::ResourceLimit);
+            assert_eq!(error.message(), crate::error::BOUNDARY_DWA_DECLINE);
+        }
+        compile(InternalBoundaryMaskStrategy::TokenTrie).expect("TokenTrie must build without the static boundary");
     }
 }
 
@@ -2238,7 +2185,7 @@ mod public_preference_tests {
     }
 
     #[test]
-    fn explicit_public_static_does_not_retry_a_declined_boundary() {
+    fn public_static_and_auto_do_not_retry_a_declined_boundary() {
         let vocab = Vocab::new(vec![
             (0, b"x".to_vec()), (1, b"y".to_vec()), (2, b"xy".to_vec()),
         ]).unwrap();
@@ -2249,14 +2196,13 @@ mod public_preference_tests {
             "start child nt child = 'y'",
         ).unwrap())).unwrap();
         parent.force_boundary_dwa_decline();
-        let error = parent.compile_inner_with(&vocab,
-            CompileOptions::default().mask_strategy(MaskStrategy::FAST_MASKS)).unwrap_err();
-        assert_eq!(error.kind(), crate::ErrorKind::ResourceLimit);
-        let dynamic = parent.compile_inner_with(&vocab,
+        for options in [CompileOptions::default().mask_strategy(MaskStrategy::FAST_MASKS), CompileOptions::default()] {
+            let error = parent.compile_inner_with(&vocab, options).unwrap_err();
+            assert_eq!(error.kind(), crate::ErrorKind::ResourceLimit);
+            assert!(error.message().contains("MaskStrategy::FAST_COMPILE"), "{error}");
+        }
+        parent.compile_inner_with(&vocab,
             CompileOptions::default().mask_strategy(MaskStrategy::FAST_COMPILE)).unwrap();
-        let auto = parent.compile_inner_with(&vocab, CompileOptions::default()).unwrap();
-        assert!(auto.uses_dynamic_runtime());
-        assert_eq!(dynamic.start().mask(), auto.start().mask());
     }
 
     #[test]
@@ -2316,18 +2262,20 @@ mod public_preference_tests {
     }
 
     #[test]
-    fn only_auto_falls_back_on_deterministic_parser_decline() {
+    fn auto_reports_a_deterministic_parser_decline_like_fast_masks() {
         let vocab = Vocab::new(vec![(0, b"a".to_vec()), (1, b"b".to_vec())]).unwrap();
         let source = Grammar::from_lark("start: \"a\"").unwrap();
         let mut module = Module::new(&source);
         module.force_parser_dwa_decline();
         let preferred = CompileOptions::default().mask_strategy(MaskStrategy::FAST_MASKS);
         let fast = CompileOptions::default().mask_strategy(MaskStrategy::FAST_COMPILE);
-        let expected = module.compile_inner_with(&vocab, fast).unwrap().start().mask();
-        assert!(module.compile_inner_with(&vocab, preferred.clone()).is_err());
-        assert!(module.precompile_with(&vocab, preferred).is_err());
-        assert_eq!(module.compile_inner_with(&vocab, CompileOptions::default()).unwrap().start().mask(), expected);
-        module.precompile_with(&vocab, CompileOptions::default()).unwrap();
-        assert_eq!(module.compile_inner_with(&vocab, CompileOptions::default()).unwrap().start().mask(), expected);
+        module.compile_inner_with(&vocab, fast).unwrap();
+        for options in [preferred, CompileOptions::default()] {
+            let compile = module.compile_inner_with(&vocab, options.clone()).unwrap_err();
+            let precompile = module.precompile_with(&vocab, options).unwrap_err();
+            for error in [compile, precompile] {
+                assert!(error.message().contains("MaskStrategy::FAST_COMPILE"), "{error}");
+            }
+        }
     }
 }

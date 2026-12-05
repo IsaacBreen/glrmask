@@ -361,15 +361,8 @@ fn fuzz_seeds_return_typed_decline_under_tiny_budget() {
         // template strategy now declines them under the tiny budget.
         let reference = compile_case(case, MaskMode::A);
         check_exact_oracle(&reference, case);
-        // Auto alone may fall back to the exact TokenTrie strategy; its masks
-        // must still match the oracle.
-        {
-            let _limit = TestBudgetLimit::set(1_000);
-            let auto = try_compile_case(case, MaskMode::Auto)
-                .unwrap_or_else(|error| panic!("start={} Auto must fall back: {error}", case.start));
-            check_exact_oracle(&auto, case);
-        }
-        for strategy in [MaskMode::C, MaskMode::ParserDwa] {
+        // Auto declines exactly as ParserDwa does: no strategy falls back.
+        for strategy in [MaskMode::Auto, MaskMode::C, MaskMode::ParserDwa] {
             let _ = {
                 let _limit = TestBudgetLimit::set(1_000);
                 expect_strategy_decline(
@@ -491,7 +484,7 @@ fn real_grammars_compile_without_fallback_at_the_default_budget() {
 }
 
 #[test]
-fn auto_decline_with_a_retained_child_keeps_that_child() {
+fn auto_decline_with_a_retained_child_reports_the_decline() {
     use crate::public_api::module::static_build_probe;
     use crate::Module;
 
@@ -511,79 +504,36 @@ fn auto_decline_with_a_retained_child_keeps_that_child() {
         r#"glrm 1; start start; extern grammar child; nt start = "a" child;"#,
     )
     .unwrap();
-    let mut reference_parent = Module::new(&parent_source);
-    reference_parent.bind("child", child.clone()).unwrap();
-    let reference = reference_parent
-        .compile_inner_with(&vocab, MaskMode::ParserDwa.compile_options())
-        .expect("reference ParserDwa compile");
     let mut parent = Module::new(&parent_source);
     parent.bind("child", child.clone()).unwrap();
-    let before = static_build_probe::builds(&parent);
     parent.force_parser_dwa_decline();
-    let auto = parent
+    let error = parent
         .compile_inner_with(&vocab, MaskMode::Auto.compile_options())
-        .expect("Auto must fall back for the parent only");
-    assert_eq!(
-        static_build_probe::builds(&parent),
-        before,
-        "Auto's fallback built the parent statically instead of as a B shell",
-    );
+        .expect_err("Auto must report the parent's decline");
+    assert!(error.is_strategy_decline(), "Auto returned a non-decline error: {error}");
     assert_eq!(
         static_build_probe::builds(&child),
         child_builds,
-        "Auto's per-part fallback rebuilt the retained child",
+        "the declined compile rebuilt the retained child",
     );
-    let mut left = reference.start();
-    let mut right = auto.start();
-    assert_eq!(left.mask(), right.mask());
-    for token in [0u32, 1, 3, 0] {
-        assert_eq!(left.commit_token(token), right.commit_token(token));
-        assert_eq!(left.mask(), right.mask());
-        assert_eq!(left.is_accepting(), right.is_accepting());
-    }
 }
 
 #[test]
-fn auto_decline_fallback_honours_parser_backend() {
+fn auto_decline_returns_the_typed_decline() {
     const SMALL: Case = Case {
         start: 0,
         bound: 3,
         rules: &[(0, &[-1]), (0, &[-2, -3])],
     };
-    let reference = compile_case(SMALL, MaskMode::ParserDwa);
-    // Auto only reaches TokenTrie through the decline fallback. That fallback
-    // must compile exactly as an explicit TokenTrie request with the same two
-    // switches would, so with `TemplateDfa` it is table-free.
-    let auto = {
-        let _limit = TestBudgetLimit::set(1);
+    // Auto has no TokenTrie fallback: under a tiny budget it declines like ParserDwa.
+    let _limit = TestBudgetLimit::set(1);
+    expect_strategy_decline(
         Grammar::from_lark(&lark(SMALL))
             .unwrap()
             .compile_with_build_options(
                 &fuzz_vocab(),
                 MaskMode::Auto.build_options().engine_backend(ParserBackend::TemplateDfa),
-            )
-            .expect("Auto must fall back to TokenTrie")
-    };
-    assert_eq!(
-        auto.parser_backend(),
-        ParserBackend::TemplateDfa,
-        "Auto's fallback must honour the parser backend",
+            ),
+        "Auto under a tiny budget",
     );
-    assert!(!auto.table.is_present(), "the fallback must not retain an LR table");
-    check_exact_oracle(&auto, SMALL);
-    for prefix in [b"".as_slice(), b"a", b"b", b"c", b"ab", b"ba", b"abc"] {
-        let mut fallback = auto.start();
-        let mut dwa = reference.start();
-        assert_eq!(
-            fallback.commit_bytes(prefix),
-            dwa.commit_bytes(prefix),
-            "commit {prefix:?}",
-        );
-        assert_eq!(fallback.mask(), dwa.mask(), "mask after {prefix:?}");
-        assert_eq!(
-            fallback.is_accepting(),
-            dwa.is_accepting(),
-            "acceptance after {prefix:?}",
-        );
-    }
 }

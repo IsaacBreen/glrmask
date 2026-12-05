@@ -234,7 +234,7 @@ Grammar expressions must not contain modules, constraints or token sets, even in
 
 | `MaskStrategy` | Value | Preference |
 | --- | --- | --- |
-| `Auto` | `'auto'` | The default; `FastMasks`. |
+| `Auto` | `'auto'` | The default; same as `FastMasks`. |
 | `FastCompile` | `'fast_compile'` | Dynamic masking: faster compiles. Never switches strategy; fails if it can't compile the grammar. |
 | `FastMasks` | `'fast_masks'` | Static masking: faster masks. Never switches strategy; fails if it can't compile the grammar. |
 

@@ -320,7 +320,7 @@ class MaskStrategy:
     """How masks are computed. Every strategy gives the same masks."""
     def __new__(cls, _private: NoReturn, /) -> MaskStrategy: ...
     AUTO: ClassVar[MaskStrategy]
-    """The default; `FAST_MASKS`."""
+    """The default; same as `FAST_MASKS`."""
     FAST_COMPILE: ClassVar[MaskStrategy]
     """Dynamic masking: faster compiles. Never switches strategy; fails if it can't compile the grammar."""
     FAST_MASKS: ClassVar[MaskStrategy]
