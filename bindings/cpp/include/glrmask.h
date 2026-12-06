@@ -70,11 +70,11 @@ enum {
     GLRMASK_ERROR_BUFFER_TOO_SMALL=8, ///< The supplied output buffer is too small.
     GLRMASK_ERROR_INTERNAL=7 ///< A bug in GLRMask.
 };
-/// How masks are computed. Every strategy gives the same masks.
+/// How masks are computed.
 enum {
     GLRMASK_MASK_STRATEGY_AUTO=0,         ///< The default; same as `GLRMASK_MASK_STRATEGY_FAST_MASKS`.
-    GLRMASK_MASK_STRATEGY_FAST_COMPILE=3, ///< Dynamic masking: faster compiles. Never switches strategy; fails if it can't compile the grammar.
-    GLRMASK_MASK_STRATEGY_FAST_MASKS=4    ///< Static masking: faster masks. Never switches strategy; fails if it can't compile the grammar.
+    GLRMASK_MASK_STRATEGY_FAST_COMPILE=3, ///< Prioritizes fast compiles (dynamic masking).
+    GLRMASK_MASK_STRATEGY_FAST_MASKS=4    ///< Prioritizes fast masks (static masking).
 };
 /// What an extern can be bound to.
 enum {
@@ -190,7 +190,7 @@ GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_module_externs(const glrmas
 GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_module_unbound_externs(const glrmask_module* module,glrmask_externs** out);
 /// Serializes the module, including any precompiled work.
 GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_module_save(const glrmask_module* module,glrmask_bytes** out);
-/// Loads bytes saved by the same GLRMask version. Damaged bytes are rejected; bytes built by an attacker can crash the process.
+/// Loads bytes saved by the same GLRMask version.
 GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_module_load(const uint8_t* bytes,size_t n,glrmask_module** out);
 
 /// Matches any one of `parts`.
@@ -211,7 +211,7 @@ GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_constraint_mask_bit_len(con
 
 /// Serializes the compiled constraint for later loading.
 GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_constraint_save(const glrmask_constraint* constraint,glrmask_bytes** out);
-/// Loads bytes saved by the same GLRMask version and `vocab`. Damaged bytes are rejected; bytes built by an attacker can crash the process.
+/// Loads bytes saved by the same GLRMask version and `vocab`.
 GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_constraint_load(const uint8_t* bytes,size_t n,const glrmask_vocab* vocab,glrmask_constraint** out);
 
 GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_state_clone(const glrmask_state* state,glrmask_state** out);
@@ -220,7 +220,7 @@ GLRMASK_API void glrmask_state_free(glrmask_state* state);
 GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_state_mask_bit_len(const glrmask_state* state,size_t* out);
 /// Whether the output so far could end here. Writes a boolean to `out`.
 GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_state_is_accepting(const glrmask_state* state,bool* out);
-/// A token is allowed only if the output can still be completed. Packed uint32 words: token i is bit i % 32 of word i / 32.
+/// The allowed tokens, as packed uint32 words: token i is bit i % 32 of word i / 32.
 /// Writes the words into `out`. Returns
 /// `GLRMASK_ERROR_BUFFER_TOO_SMALL`, writing nothing, if `word_count` is below (N + 31) / 32,
 /// where N is the state mask bit length.

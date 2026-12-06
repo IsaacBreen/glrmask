@@ -229,8 +229,6 @@ pub struct NamedGrammar {
 /// Why a grammar has output that can never finish.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Unfinishable {
-    /// The start rule has no finite derivation.
-    MatchesNothing,
     /// A reachable rule has no finite derivation; `needs` are the unfinishable
     /// rules its alternatives use, in order of first use.
     Rule { name: String, needs: Vec<String> },
@@ -597,15 +595,14 @@ impl NamedGrammar {
         finishing.contains(self.start.as_str()) || !defined.contains(self.start.as_str())
     }
 
-    /// The first reachable rule with no finite derivation, or `MatchesNothing`
-    /// when the start rule has none. Constructs it can't judge count as finishing.
+    /// The first reachable rule that can never finish because it needs itself again,
+    /// directly or through other such rules. A rule that only matches nothing, such
+    /// as an empty choice, is a dead branch and not reported. Constructs it can't
+    /// judge count as finishing.
     pub fn find_unfinishable(&self) -> Option<Unfinishable> {
         let defined: HashSet<&str> = self.rules.iter().map(|rule| rule.name.as_str()).collect();
         let finishing = self.finishing_rules(&defined);
         let dead = |name: &str| defined.contains(name) && !finishing.contains(name);
-        if dead(&self.start) {
-            return Some(Unfinishable::MatchesNothing);
-        }
         let mut by_name: HashMap<&str, Vec<&NamedRule>> = HashMap::new();
         for rule in &self.rules {
             by_name.entry(rule.name.as_str()).or_default().push(rule);
@@ -621,22 +618,41 @@ impl NamedGrammar {
                 collect_expr_refs(&rule.expr, &mut worklist);
             }
         }
+        let dead_refs = |name: &str| -> Vec<&str> {
+            let mut refs = Vec::new();
+            for same in by_name.get(name).into_iter().flatten() {
+                collect_expr_refs(&same.expr, &mut refs);
+            }
+            let mut out: Vec<&str> = Vec::new();
+            for r in refs {
+                if dead(r) && !out.contains(&r) {
+                    out.push(r);
+                }
+            }
+            out
+        };
+        // A dead rule on a cycle of dead rules can never finish; one that only
+        // reaches empty rules matches nothing and compiles as a dead branch.
+        let on_dead_cycle = |start: &str| -> bool {
+            let mut seen: HashSet<&str> = HashSet::new();
+            let mut stack = dead_refs(start);
+            while let Some(name) = stack.pop() {
+                if name == start {
+                    return true;
+                }
+                if seen.insert(name) {
+                    stack.extend(dead_refs(name));
+                }
+            }
+            false
+        };
         // Prefer a rule the user wrote over an internal helper; first in order.
         let rule = self
             .rules
             .iter()
-            .filter(|rule| reachable.contains(rule.name.as_str()) && dead(&rule.name))
+            .filter(|rule| reachable.contains(rule.name.as_str()) && dead(&rule.name) && on_dead_cycle(&rule.name))
             .min_by_key(|rule| rule.is_internal)?;
-        let mut refs = Vec::new();
-        for same in by_name.get(rule.name.as_str()).into_iter().flatten() {
-            collect_expr_refs(&same.expr, &mut refs);
-        }
-        let mut needs: Vec<String> = Vec::new();
-        for name in refs {
-            if dead(name) && !needs.iter().any(|seen| seen == name) {
-                needs.push(name.to_owned());
-            }
-        }
+        let needs = dead_refs(&rule.name).into_iter().map(str::to_owned).collect();
         Some(Unfinishable::Rule { name: rule.name.clone(), needs })
     }
 

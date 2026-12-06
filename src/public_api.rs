@@ -34,7 +34,7 @@ pub(crate) use stack::with_deep_stack;
 #[allow(unused_imports)]
 pub(crate) use stack::{DEEP_STACK_RED_ZONE, DEEP_STACK_SIZE};
 
-/// How masks are computed. Every strategy gives the same masks.
+/// How masks are computed.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct MaskStrategy(MaskPreference);
 
@@ -44,9 +44,9 @@ enum MaskPreference { Auto, FastCompile, FastMasks }
 impl MaskStrategy {
     /// The default; same as `FAST_MASKS`.
     pub const AUTO: Self = Self(MaskPreference::Auto);
-    /// Dynamic masking. Never switches; fails with `StrategyUnsupported` if it can't compile the grammar.
+    /// Prioritizes fast compiles (dynamic masking).
     pub const FAST_COMPILE: Self = Self(MaskPreference::FastCompile);
-    /// Static masking. Never switches; fails with `StrategyUnsupported` if it can't compile the grammar.
+    /// Prioritizes fast masks (static masking).
     pub const FAST_MASKS: Self = Self(MaskPreference::FastMasks);
 }
 
@@ -715,7 +715,7 @@ impl Grammar {
         }).as_ref().map_err(Clone::clone)
     }
 
-    /// Fails if a reachable rule can never finish or the grammar matches nothing.
+    /// Fails if a reachable rule can never finish. A grammar that matches nothing compiles.
     /// JSON Schema is exempt: it prunes such branches (`prepare_json_schema_named`).
     pub(crate) fn check_finishable(&self, vocab: &Vocab) -> Result<()> {
         if matches!(self.source, GrammarSource::JsonSchema(_)) {
@@ -727,9 +727,6 @@ impl Grammar {
             let Ok(named) = crate::import::lower_static_component(component, vocab) else { return Ok(()) };
             match named.find_unfinishable() {
                 None => Ok(()),
-                Some(crate::grammar::ast::Unfinishable::MatchesNothing) => {
-                    Err(Error::Compilation("the grammar matches nothing".into()))
-                }
                 Some(crate::grammar::ast::Unfinishable::Rule { name, needs }) => {
                     Err(Error::Compilation(unfinishable_message(&name, &needs)))
                 }

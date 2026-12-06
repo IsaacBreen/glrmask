@@ -8177,7 +8177,7 @@ impl ConstraintState {
         returned_profile
     }
 
-    /// The allowed tokens: a token is allowed only if the output can still be completed.
+    /// The allowed tokens.
     /// Packed u32 words: token i is bit i % 32 of word i / 32.
     pub fn mask(&self) -> Vec<u32> {
         let mut buf = vec![0u32; self.constraint.mask_bit_len().div_ceil(32)];

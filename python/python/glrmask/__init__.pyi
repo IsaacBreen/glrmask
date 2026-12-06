@@ -247,7 +247,7 @@ class Module:
         ...
     @staticmethod
     def load(data: bytes, /) -> Module:
-        """Loads bytes saved by the same GLRMask version. Damaged bytes are rejected; bytes built by an attacker can crash the process."""
+        """Loads bytes saved by the same GLRMask version."""
         ...
     def copy(self) -> Module:
         """Creates a snapshot with independent bindings."""
@@ -274,7 +274,7 @@ class Constraint:
         ...
     @staticmethod
     def load(data: bytes, vocab: Vocab, /) -> Constraint:
-        """Loads bytes saved by the same GLRMask version and `vocab`. Damaged bytes are rejected; bytes built by an attacker can crash the process."""
+        """Loads bytes saved by the same GLRMask version and `vocab`."""
         ...
 
 @final
@@ -283,7 +283,7 @@ class ConstraintState:
     def __repr__(self) -> str:
         ...
     def mask(self) -> NDArray[np.uint32]:
-        """A token is allowed only if the output can still be completed. Packed uint32 words: token i is bit i % 32 of word i // 32."""
+        """The allowed tokens, as packed uint32 words: token i is bit i % 32 of word i // 32."""
         ...
     def fill_mask(self, bitmask: NDArray[np.uint32], /) -> None:
         """Like `mask()`, but writes the words into `bitmask`. May release the GIL."""
@@ -317,14 +317,14 @@ class ConstraintState:
 
 @final
 class MaskStrategy:
-    """How masks are computed. Every strategy gives the same masks."""
+    """How masks are computed."""
     def __new__(cls, _private: NoReturn, /) -> MaskStrategy: ...
     AUTO: ClassVar[MaskStrategy]
     """The default; same as `FAST_MASKS`."""
     FAST_COMPILE: ClassVar[MaskStrategy]
-    """Dynamic masking: faster compiles. Never switches strategy; fails if it can't compile the grammar."""
+    """Prioritizes fast compiles (dynamic masking)."""
     FAST_MASKS: ClassVar[MaskStrategy]
-    """Static masking: faster masks. Never switches strategy; fails if it can't compile the grammar."""
+    """Prioritizes fast masks (static masking)."""
 
     def __eq__(self, other: object, /) -> bool: ...
     def __hash__(self) -> int: ...

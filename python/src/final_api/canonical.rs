@@ -471,7 +471,7 @@ impl PyModule {
         Ok(PyBytes::new(slf.py(), &bytes))
     }
 
-    /// Loads bytes saved by the same GLRMask version. Damaged bytes are rejected; bytes built by an attacker can crash the process.
+    /// Loads bytes saved by the same GLRMask version.
     #[staticmethod]
     #[pyo3(signature = (data, /))]
     fn load(py: Python<'_>, data: &[u8]) -> PyResult<Self> {

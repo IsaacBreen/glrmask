@@ -25,7 +25,7 @@ namespace detail {
 inline glrmask_compile_options native_compile_options(const CompileOptions& options) noexcept;
 } // namespace detail
 
-/// How masks are computed. Every strategy gives the same masks.
+/// How masks are computed.
 class MaskStrategy {
     std::uint32_t value_;
     explicit constexpr MaskStrategy(std::uint32_t value) noexcept : value_(value) {}
@@ -34,9 +34,9 @@ class MaskStrategy {
 public:
     /// The default; same as `FastMasks`.
     static const MaskStrategy Auto;
-    /// Dynamic masking: faster compiles. Never switches strategy; fails if it can't compile the grammar.
+    /// Prioritizes fast compiles (dynamic masking).
     static const MaskStrategy FastCompile;
-    /// Static masking: faster masks. Never switches strategy; fails if it can't compile the grammar.
+    /// Prioritizes fast masks (static masking).
     static const MaskStrategy FastMasks;
     constexpr bool operator==(const MaskStrategy& other) const noexcept { return value_ == other.value_; }
     constexpr bool operator!=(const MaskStrategy& other) const noexcept { return !(*this == other); }
@@ -419,9 +419,9 @@ public:
         glrmask_bytes* p = nullptr; detail::check(glrmask_module_save(native_handle(), &p)); return detail::take_bytes(p);
     }
 
-    /// Loads bytes saved by the same GLRMask version. Damaged bytes are rejected; bytes built by an attacker can crash the process.
+    /// Loads bytes saved by the same GLRMask version.
     static Module load(const Bytes& bytes) { return load(bytes.data(), bytes.size()); }
-    /// Loads bytes saved by the same GLRMask version. Damaged bytes are rejected; bytes built by an attacker can crash the process.
+    /// Loads bytes saved by the same GLRMask version.
     static Module load(const std::uint8_t* bytes, std::size_t size) {
         glrmask_module* p = nullptr; detail::check(glrmask_module_load(bytes, size, &p)); return Module(p);
     }
@@ -444,7 +444,7 @@ public:
 
     /// Serializes the compiled constraint for later loading.
     Bytes save() const { glrmask_bytes* p = nullptr; detail::check(glrmask_constraint_save(native_handle(), &p)); return detail::take_bytes(p); }
-    /// Loads bytes saved by the same GLRMask version and `vocab`. Damaged bytes are rejected; bytes built by an attacker can crash the process.
+    /// Loads bytes saved by the same GLRMask version and `vocab`.
     static Constraint load(const Bytes& bytes, const Vocab& vocab) { return load(bytes.data(), bytes.size(), vocab); }
     static Constraint load(const std::uint8_t* bytes, std::size_t size, const Vocab& vocab) {
         glrmask_constraint* p = nullptr; detail::check(glrmask_constraint_load(bytes, size, vocab.native_handle(), &p)); return Constraint(p);
@@ -474,7 +474,7 @@ class ConstraintState : public detail::Owned<glrmask_state, glrmask_state_free, 
     explicit ConstraintState(glrmask_state* p) : Base(p) {}
     friend class Constraint;
 public:
-    /// A token is allowed only if the output can still be completed. Packed uint32 words: token i is bit i % 32 of word i / 32.
+    /// The allowed tokens, as packed uint32 words: token i is bit i % 32 of word i / 32.
     std::vector<std::uint32_t> mask() const { std::vector<std::uint32_t> out((mask_bit_len() + 31) / 32); fill_mask(out); return out; }
     /// Like `mask()`, but writes the words into `output`.
     ///

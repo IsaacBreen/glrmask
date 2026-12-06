@@ -117,7 +117,7 @@ export declare class Module implements Disposable {
   compile(vocab: Vocab, options?: CompileOptions): Promise<Constraint>;
   /** Serializes the module, including any precompiled work. */
   save(): Promise<Uint8Array>;
-  /** Loads bytes saved by the same GLRMask version. Damaged bytes are rejected; bytes built by an attacker can crash the process. */
+  /** Loads bytes saved by the same GLRMask version. */
   static load(data: Uint8Array): Promise<Module>;
 
   /** Creates a snapshot with independent bindings. */
@@ -138,7 +138,7 @@ export declare class Constraint implements Disposable {
   /** Serializes the compiled constraint for later loading. */
   save(): Promise<Uint8Array>;
 
-  /** Loads bytes saved by the same GLRMask version and `vocab`. Damaged bytes are rejected; bytes built by an attacker can crash the process. */
+  /** Loads bytes saved by the same GLRMask version and `vocab`. */
   static load(data: Uint8Array, vocab: Vocab): Promise<Constraint>;
   clone(): Constraint;
   /** Frees the WebAssembly handle now instead of at garbage collection. */
@@ -150,7 +150,7 @@ export declare class ConstraintState implements Disposable {
   private constructor();
   private readonly __stateBrand: void;
 
-  /** A token is allowed only if the output can still be completed. Packed uint32 words: token i is bit i % 32 of word Math.floor(i / 32). */
+  /** The allowed tokens, as packed uint32 words: token i is bit i % 32 of word Math.floor(i / 32). */
   mask(): Uint32Array;
   /** Like `mask()`, but writes the words into `output`. Throws `GLRMaskError` with `kind === 'buffer_too_small'` if `output` has fewer than `Math.ceil(maskBitLength / 32)` elements. */
   fillMask(output: Uint32Array): void;
@@ -174,13 +174,13 @@ export declare class ConstraintState implements Disposable {
   [Symbol.dispose](): void;
 }
 
-/** How masks are computed. Every strategy gives the same masks. */
+/** How masks are computed. */
 export declare const MaskStrategy: Readonly<{
   /** The default; same as `FastMasks`. */
   Auto: 'auto';
-  /** Dynamic masking: faster compiles. Never switches strategy; fails if it can't compile the grammar. */
+  /** Prioritizes fast compiles (dynamic masking). */
   FastCompile: 'fast_compile';
-  /** Static masking: faster masks. Never switches strategy; fails if it can't compile the grammar. */
+  /** Prioritizes fast masks (static masking). */
   FastMasks: 'fast_masks';
 }>;
 export type MaskStrategy = typeof MaskStrategy[keyof typeof MaskStrategy];

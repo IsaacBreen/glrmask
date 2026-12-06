@@ -546,13 +546,13 @@ fn focused_9_auto_reusing_retained_engine() {
 fn focused_10_expr_empty_choice_one_part_literal_token_leaf() {
     let v = vocab();
 
-    // 1. Empty choice matches nothing, which is a compilation error
+    // 1. Empty choice matches nothing: it compiles to a constraint that accepts nothing
     let empty_choice = Expr::choice(Vec::<Expr>::new());
     let mut m_ec = Module::new(&Grammar::from_glrm("extern grammar E start s nt s = E;").unwrap());
     m_ec.bind("E", empty_choice).unwrap();
-    let error = m_ec.compile(&v).unwrap_err();
-    assert_eq!(error.kind(), glrmask::ErrorKind::Compilation);
-    assert!(error.to_string().contains("the grammar matches nothing"), "{error}");
+    let s_ec = m_ec.compile(&v).unwrap().start();
+    assert!(s_ec.mask().iter().all(|&word| word == 0));
+    assert!(!s_ec.is_accepting());
 
     // 2. One-part choice simplifies to that part
     let single_choice = Expr::choice([Expr::from(Grammar::from_ebnf(r#"start ::= "a""#).unwrap())]);

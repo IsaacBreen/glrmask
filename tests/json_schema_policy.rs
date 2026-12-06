@@ -22,14 +22,15 @@ fn check(schema: Value, examples: &[(&str, bool)]) {
 fn matches_nothing(schema: Value) {
     let vocab = Vocab::new((0..=255).map(|b| (b, vec![b as u8])).collect::<Vec<_>>()).unwrap();
     let text = schema.to_string();
+    // A schema that matches nothing compiles to a constraint that accepts nothing.
     for mode in MaskMode::ALL {
-        let error = match Grammar::from_json_schema(&text) {
-            Ok(grammar) => grammar.compile_with_build_options(&vocab, mode.build_options()).err(),
-            Err(error) => Some(error),
-        };
-        let error = error.unwrap_or_else(|| panic!("{schema} {mode:?}: compiled"));
-        assert_eq!(error.kind(), glrmask::ErrorKind::Compilation, "{schema} {mode:?}: {error}");
-        assert!(error.to_string().contains("the grammar matches nothing"), "{schema} {mode:?}: {error}");
+        let grammar = Grammar::from_json_schema(&text).unwrap_or_else(|e| panic!("{schema}: {e}"));
+        let constraint = grammar
+            .compile_with_build_options(&vocab, mode.build_options())
+            .unwrap_or_else(|e| panic!("{schema} {mode:?}: {e}"));
+        let state = constraint.start();
+        assert!(state.mask().iter().all(|&word| word == 0), "{schema} {mode:?}: mask not empty");
+        assert!(!state.is_accepting(), "{schema} {mode:?}: accepting");
     }
 }
 fn refuses(schema: Value, location: &str) {

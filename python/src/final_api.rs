@@ -14,16 +14,16 @@ pub(super) fn constraint(inner: glrmask::Constraint) -> PyConstraint {
     PyConstraint::from_inner(inner)
 }
 
-/// How masks are computed. Every strategy gives the same masks.
+/// How masks are computed.
 #[allow(non_camel_case_types)]
 #[pyclass(name = "MaskStrategy", module = "glrmask", eq, eq_int, frozen, from_py_object)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum PyMaskStrategy {
     /// The default; same as `FAST_MASKS`.
     AUTO = 0,
-    /// Dynamic masking: faster compiles. Never switches strategy; fails if it can't compile the grammar.
+    /// Prioritizes fast compiles (dynamic masking).
     FAST_COMPILE = 3,
-    /// Static masking: faster masks. Never switches strategy; fails if it can't compile the grammar.
+    /// Prioritizes fast masks (static masking).
     FAST_MASKS = 4,
 }
 #[pymethods]

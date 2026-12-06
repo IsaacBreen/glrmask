@@ -60,22 +60,56 @@ fn precompile_rejects_a_rule_that_can_never_finish() {
 }
 
 #[test]
-fn grammars_that_match_nothing_fail() {
-    let glrm = Grammar::from_glrm("start s\nnt s = \"a\" s\n").unwrap();
+fn a_start_rule_that_can_never_finish_fails() {
+    let grammar = Grammar::from_glrm("start s\nnt s = \"a\" s\n").unwrap();
+    for strategy in strategies() {
+        let error = compile_error(&grammar, &strategy);
+        assert_eq!(error.kind(), ErrorKind::Compilation, "{strategy:?}: {error}");
+        assert!(error.to_string().contains("can never finish"), "{strategy:?}: {error}");
+    }
+}
+
+fn assert_accepts_nothing(constraint: &Constraint, what: &str) {
+    let state = constraint.start();
+    assert!(state.mask().iter().all(|&word| word == 0), "{what}: mask not empty");
+    assert!(!state.is_accepting(), "{what}: accepting");
+}
+
+#[test]
+fn grammars_that_match_nothing_compile_and_accept_nothing() {
+    let vocab = byte_vocab();
     let schema = Grammar::from_json_schema("false").unwrap();
-    for (name, grammar) in [("glrm", glrm), ("schema false", schema)] {
+    let empty = Grammar::from_expr(&Expr::choice(Vec::<Expr>::new())).unwrap();
+    for (name, grammar) in [("schema false", schema), ("empty choice", empty)] {
         for strategy in strategies() {
-            let error = compile_error(&grammar, &strategy);
-            assert_eq!(error.kind(), ErrorKind::Compilation, "{name} {strategy:?}: {error}");
-            assert!(error.to_string().contains("matches nothing"), "{name} {strategy:?}: {error}");
+            let constraint = grammar.compile_with(&vocab, with(&strategy)).unwrap();
+            assert_accepts_nothing(&constraint, &format!("{name} {strategy:?}"));
         }
     }
-    // An empty choice may already fail in `from_expr`; if it builds, compile must fail.
-    if let Ok(grammar) = Grammar::from_expr(&Expr::choice(Vec::<Expr>::new())) {
-        for strategy in strategies() {
-            let error = compile_error(&grammar, &strategy);
-            assert_eq!(error.kind(), ErrorKind::Compilation, "empty choice {strategy:?}: {error}");
-        }
+    // A whole grammar bound to nothing through an extern slot.
+    for strategy in strategies() {
+        let mut module = Module::new(&Grammar::from_glrm("extern grammar E start s nt s = E;").unwrap());
+        module.bind("E", Expr::choice(Vec::<Expr>::new())).unwrap();
+        let constraint = module.compile_with(&vocab, with(&strategy)).unwrap();
+        assert_accepts_nothing(&constraint, &format!("extern slot {strategy:?}"));
+    }
+}
+
+#[test]
+fn an_extern_slot_bound_to_an_empty_choice_is_a_dead_branch() {
+    let vocab = byte_vocab();
+    for strategy in strategies() {
+        let mut module = Module::new(&Grammar::from_glrm("extern grammar E start s nt s = \"x\" | E \"y\";").unwrap());
+        module.bind("E", Expr::choice(Vec::<Expr>::new())).unwrap();
+        let constraint = module.compile_with(&vocab, with(&strategy)).unwrap();
+        let mut state = constraint.start();
+        let mask = state.mask();
+        assert!(allowed(&mask, u32::from(b'x')), "{strategy:?}");
+        assert_eq!(mask.iter().map(|word| word.count_ones()).sum::<u32>(), 1, "{strategy:?}: only `x` allowed");
+        assert!(!state.is_accepting(), "{strategy:?}");
+        assert!(state.commit_token(u32::from(b'x')), "{strategy:?}");
+        assert!(state.is_accepting(), "{strategy:?}");
+        assert!(state.mask().iter().all(|&word| word == 0), "{strategy:?}: nothing after `x`");
     }
 }
 

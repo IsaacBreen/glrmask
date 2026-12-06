@@ -289,8 +289,6 @@ GLRMask needs each token's exact bytes. Unfortunately, Hugging Face tokenizers h
 
 [toktrie_hf_tokenizers](https://crates.io/crates/toktrie_hf_tokenizers) does this conversion for Rust.
 
-Create one `Vocab` per tokenizer and reuse it. It caches work that compilations share, so later compiles are much faster.
-
 ## Generating
 
 Use one `ConstraintState` per sequence. Allow EOS when `is_accepting()` is true; stop if EOS is sampled. `is_terminated()` indicates that no further tokens or bytes are accepted. A rejected commit terminates the state.
@@ -446,8 +444,6 @@ A grammar extern accepts a grammar, module, constraint, expression or token set.
 
 `precompile(vocab)` compiles as much of a module as possible with its current bindings. Precompiled work is tied to the vocabulary. Modules can be saved with unbound externs and loaded later.
 
-Load only bytes that `save()` produced with the same GLRMask version. Damaged bytes are rejected. Bytes built by an attacker can crash the process.
-
 Combine parts using `Expr.choice`, `Expr.sequence` and `Expr.literal`. Use `Grammar.from_expr` for expressions made entirely of grammar and literal parts; bind expressions containing compiled parts or token sets on a module.
 
 ## Token sets
@@ -456,26 +452,23 @@ A `TokenSet` matches one of its token IDs, including special tokens with no byte
 
 ## Mask strategies
 
-`AUTO`, the default, is the same as `FAST_MASKS`. `FAST_MASKS` (static masking) and `FAST_COMPILE` (dynamic masking) never switch: if that strategy can't handle the grammar, compile fails with `resource_limit` or `strategy_unsupported`. For static masking the message suggests `FAST_COMPILE`. Previously compiled components keep their own masking engine. Pass the strategy when compiling or precompiling.
-
-Every strategy gives the same masks. A token is allowed only if the output can still be completed.
+`FAST_MASKS` prioritizes fast masks; `FAST_COMPILE` prioritizes fast compiles. `AUTO`, the default, currently resolves to `FAST_MASKS`.
 
 ## Grammar formats
 
-JSON Schema supports drafts 4, 6, 7, 2019-09 and 2020-12. Valid features that GLRMask doesn't support fail with `compilation`. `format` is the exception: it is ignored.
+JSON Schema supports drafts 4, 6, 7, 2019-09 and 2020-12. Valid features that GLRMask doesn't support fail with `compilation`, with the exception of `format`, which is ignored.
 
-In GLRM, Lark and expressions, a rule that can never finish, such as `nt dead = "x" dead`, fails with `compilation`. So does a grammar that matches nothing.
+In GLRM, Lark and expressions, a rule that can never finish, such as `nt dead = "x" dead`, fails with `compilation`. A grammar that matches nothing, such as an empty choice, compiles to a constraint that accepts nothing.
 
 ### What a JSON Schema generates
 
-- **Extra properties are allowed** unless the schema sets `"additionalProperties": false`. That is the JSON Schema default, and the reason the quickstart sets it.
+- **Extra properties are allowed** unless the schema sets `"additionalProperties": false`.
 - **`format` is not enforced.** `{"type": "string", "format": "date"}` accepts any string.
-- The layout is fixed: `", "` between items and `": "` after keys, with no other whitespace. Other layouts are rejected.
 - Properties come in schema order. Extra properties come after the declared ones.
 - Strings are raw UTF-8, as from `json.dumps(value, ensure_ascii=False)`. Only control characters use `\uXXXX` escapes.
-- Integers have one spelling: `1.0` and `1e3` are not integers. Numbers allow fractions and exponents.
+- Integers have one spelling: `1.0` and `1e3` are not integers.
 - `pattern` has its ECMAScript meaning: `\d` and `\w` are ASCII, and the match is unanchored.
-- A branch with no finite instance, such as a required property that refers back to its own object, matches nothing and is dropped. A schema that matches nothing, such as `false`, fails with `compilation`.
+- A branch with no finite instance, such as a required property that refers back to its own object, matches nothing and is dropped. A schema that matches nothing, such as `false`, compiles to a constraint that accepts nothing.
 
 New JSON Schema behaviour arrives as options.
 
