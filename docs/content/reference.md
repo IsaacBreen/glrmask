@@ -38,7 +38,7 @@ A `TokenSet` matches one of its token IDs, including special tokens with no byte
 
 ## Mask strategies
 
-`FAST_MASKS` gives faster masks and slower compilation; `FAST_COMPILE` gives faster compilation and slower masks. `AUTO`, the default, currently resolves to `FAST_MASKS`.
+`FAST_MASKS` gives faster masks and slower compilation. `FAST_COMPILE` gives faster compilation and slower masks. `AUTO`, the default, currently resolves to `FAST_MASKS`.
 
 ## Grammar formats
 
