@@ -54,7 +54,7 @@ Grammar expressions must not contain modules, constraints or token sets, even in
 
 | `MaskStrategy` | Preference |
 | --- | --- |
-| `Auto` | The default; same as `FastMasks`. |
+| `Auto` | The default; currently resolves to `FastMasks`. |
 | `FastCompile` | Prioritizes fast compiles (dynamic masking). |
 | `FastMasks` | Prioritizes fast masks (static masking). |
 
@@ -117,7 +117,7 @@ Operations that can fail throw `glrmask::Error`, a `std::runtime_error`. `what()
 | `ErrorKind::InvalidInput` | `GLRMASK_ERROR_INVALID_INPUT` | An invalid argument, binding or token ID. |
 | `ErrorKind::Compilation` | `GLRMASK_ERROR_COMPILATION` | A valid grammar that GLRMask can't compile, including unsupported JSON Schema features and rules that can never finish. |
 | `ErrorKind::ResourceLimit` | `GLRMASK_ERROR_RESOURCE_LIMIT` | A resource limit, such as a size, memory or work budget, was exceeded. |
-| `ErrorKind::StrategyUnsupported` | `GLRMASK_ERROR_STRATEGY_UNSUPPORTED` | The chosen static or dynamic strategy can't handle this grammar; another strategy may work. |
+| `ErrorKind::StrategyUnsupported` | `GLRMASK_ERROR_STRATEGY_UNSUPPORTED` | The chosen strategy can't handle this grammar; another strategy may work. |
 | `ErrorKind::Serialization` | `GLRMASK_ERROR_SERIALIZATION` | Saved bytes are damaged or from another GLRMask version. |
 | `ErrorKind::VocabMismatch` | `GLRMASK_ERROR_VOCAB_MISMATCH` | A compiled artifact or module belongs to another vocabulary. |
 | `ErrorKind::BufferTooSmall` | `GLRMASK_ERROR_BUFFER_TOO_SMALL` | The supplied output buffer is too small. |

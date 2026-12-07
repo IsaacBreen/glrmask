@@ -77,6 +77,7 @@ export interface TokenRange {
 export declare class TokenSet implements Disposable {
   private readonly __tokenSetBrand: void;
 
+  /** Throws `RangeError` for an ID of 2^24 or more. */
   constructor(ids: Iterable<number>);
   static fromRanges(ranges: Iterable<TokenRange>): TokenSet;
   equals(other: unknown): boolean;
@@ -105,7 +106,7 @@ export declare class Module implements Disposable {
   compile(vocab: Vocab, options?: CompileOptions): Promise<Constraint>;
   /** Serializes the module, including any precompiled work. */
   save(): Promise<Uint8Array>;
-  /** Loads bytes saved by the same GLRMask version. */
+  /** May fail if saved by a different GLRMask version. */
   static load(data: Uint8Array): Promise<Module>;
 
   /** Creates a snapshot with independent bindings. */
@@ -126,7 +127,7 @@ export declare class Constraint implements Disposable {
   /** Serializes the compiled constraint for later loading. */
   save(): Promise<Uint8Array>;
 
-  /** Loads bytes saved by the same GLRMask version and `vocab`. */
+  /** May fail if saved by a different GLRMask version. Fails if `vocab` differs from the one it was compiled with. */
   static load(data: Uint8Array, vocab: Vocab): Promise<Constraint>;
   clone(): Constraint;
   /** Frees the native handle now instead of at garbage collection. */
@@ -164,7 +165,7 @@ export declare class ConstraintState implements Disposable {
 
 /** How masks are computed. */
 export declare const MaskStrategy: Readonly<{
-  /** The default; same as `FastMasks`. */
+  /** The default; currently resolves to `FastMasks`. */
   Auto: 'auto';
   /** Prioritizes fast compiles (dynamic masking). */
   FastCompile: 'fast_compile';
@@ -194,7 +195,7 @@ export type ErrorKind =
   | 'compilation'
   /** A resource limit, such as a size, memory or work budget, was exceeded. */
   | 'resource_limit'
-  /** The chosen static or dynamic strategy can't handle this grammar; another strategy may work. */
+  /** The chosen strategy can't handle this grammar; another strategy may work. */
   | 'strategy_unsupported'
   /** Saved bytes are damaged or from another GLRMask version. */
   | 'serialization'

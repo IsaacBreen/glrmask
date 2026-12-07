@@ -64,7 +64,7 @@ enum {
     GLRMASK_ERROR_INVALID_INPUT=2, ///< An invalid argument, binding or token ID.
     GLRMASK_ERROR_COMPILATION=3, ///< A valid grammar that GLRMask can't compile, including unsupported JSON Schema features and rules that can never finish.
     GLRMASK_ERROR_RESOURCE_LIMIT=4, ///< A resource limit, such as a size, memory or work budget, was exceeded.
-    GLRMASK_ERROR_STRATEGY_UNSUPPORTED=5, ///< The chosen static or dynamic strategy can't handle this grammar; another strategy may work.
+    GLRMASK_ERROR_STRATEGY_UNSUPPORTED=5, ///< The chosen strategy can't handle this grammar; another strategy may work.
     GLRMASK_ERROR_SERIALIZATION=6, ///< Saved bytes are damaged or from another GLRMask version.
     GLRMASK_ERROR_VOCAB_MISMATCH=10, ///< A compiled artifact or module belongs to another vocabulary.
     GLRMASK_ERROR_BUFFER_TOO_SMALL=8, ///< The supplied output buffer is too small.
@@ -72,7 +72,7 @@ enum {
 };
 /// How masks are computed.
 enum {
-    GLRMASK_MASK_STRATEGY_AUTO=0,         ///< The default; same as `GLRMASK_MASK_STRATEGY_FAST_MASKS`.
+    GLRMASK_MASK_STRATEGY_AUTO=0,         ///< The default; currently resolves to `GLRMASK_MASK_STRATEGY_FAST_MASKS`.
     GLRMASK_MASK_STRATEGY_FAST_COMPILE=3, ///< Prioritizes fast compiles (dynamic masking).
     GLRMASK_MASK_STRATEGY_FAST_MASKS=4    ///< Prioritizes fast masks (static masking).
 };
@@ -144,6 +144,7 @@ GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_compile_options_init(glrmas
 GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_vocab_new(const glrmask_vocab_entry* entries,size_t n,glrmask_vocab** out);
 GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_vocab_clone(const glrmask_vocab* vocab,glrmask_vocab** out);
 GLRMASK_API void glrmask_vocab_free(glrmask_vocab* vocab);
+/// Returns `GLRMASK_ERROR_INVALID_INPUT` for an ID of 2^24 or more.
 GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_token_set_new(const uint32_t* ids,size_t n,glrmask_token_set** out);
 GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_token_set_from_ranges(const glrmask_token_range* ranges,size_t n,glrmask_token_set** out);
 GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_token_set_clone(const glrmask_token_set* token_set,glrmask_token_set** out);
@@ -190,7 +191,7 @@ GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_module_externs(const glrmas
 GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_module_unbound_externs(const glrmask_module* module,glrmask_externs** out);
 /// Serializes the module, including any precompiled work.
 GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_module_save(const glrmask_module* module,glrmask_bytes** out);
-/// Loads bytes saved by the same GLRMask version.
+/// May fail if saved by a different GLRMask version.
 GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_module_load(const uint8_t* bytes,size_t n,glrmask_module** out);
 
 /// Matches any one of `parts`.
@@ -211,7 +212,7 @@ GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_constraint_mask_bit_len(con
 
 /// Serializes the compiled constraint for later loading.
 GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_constraint_save(const glrmask_constraint* constraint,glrmask_bytes** out);
-/// Loads bytes saved by the same GLRMask version and `vocab`.
+/// May fail if saved by a different GLRMask version. Fails if `vocab` differs from the one it was compiled with.
 GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_constraint_load(const uint8_t* bytes,size_t n,const glrmask_vocab* vocab,glrmask_constraint** out);
 
 GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_state_clone(const glrmask_state* state,glrmask_state** out);

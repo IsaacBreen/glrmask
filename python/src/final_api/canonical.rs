@@ -471,7 +471,7 @@ impl PyModule {
         Ok(PyBytes::new(slf.py(), &bytes))
     }
 
-    /// Loads bytes saved by the same GLRMask version.
+    /// May fail if saved by a different GLRMask version.
     #[staticmethod]
     #[pyo3(signature = (data, /))]
     fn load(py: Python<'_>, data: &[u8]) -> PyResult<Self> {

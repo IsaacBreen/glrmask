@@ -699,7 +699,7 @@ impl PyConstraint {
         Ok(PyBytes::new(py, &bytes))
     }
 
-    /// Loads bytes saved by the same GLRMask version and `vocab`.
+    /// May fail if saved by a different GLRMask version. Fails if `vocab` differs from the one it was compiled with.
     #[staticmethod]
     #[pyo3(signature = (data, vocab, /))]
     fn load(py: Python<'_>, data: &[u8], vocab: &PyVocab) -> PyResult<Self> {

@@ -51,12 +51,8 @@ In GLRM, Lark and expressions, a rule that can never finish, such as `nt dead = 
 - **Extra properties are allowed** unless the schema sets `"additionalProperties": false`.
 - **`format` is not enforced.** `{"type": "string", "format": "date"}` accepts any string.
 - Properties come in schema order. Extra properties come after the declared ones.
-- Strings are raw UTF-8, as from `json.dumps(value, ensure_ascii=False)`. Only control characters use `\uXXXX` escapes.
-- Integers have one spelling: `1.0` and `1e3` are not integers.
-- `pattern` has its ECMAScript meaning: `\d` and `\w` are ASCII, and the match is unanchored.
-- A branch with no finite instance, such as a required property that refers back to its own object, matches nothing and is dropped. A schema that matches nothing, such as `false`, compiles to a constraint that accepts nothing.
 
-New JSON Schema behaviour arrives as options.
+See [JSON Schema](docs/json-schema.md) for `pattern`, schemas that match nothing, and new behaviour.
 
 See the [GLRM format](docs/glrm-format.md) and [Lark dialect](docs/lark-dialect.md) for grammar syntax and extensions.
 
@@ -70,7 +66,7 @@ Fallible operations report an error category with the same meaning across all bi
 | `invalid_input` | An invalid argument, binding or token ID. |
 | `compilation` | A valid grammar that GLRMask can't compile, including unsupported JSON Schema features and rules that can never finish. |
 | `resource_limit` | A resource limit, such as a size, memory or work budget, was exceeded. |
-| `strategy_unsupported` | `FAST_MASKS` or `FAST_COMPILE` can't handle this grammar; another strategy may work. |
+| `strategy_unsupported` | The chosen strategy can't handle this grammar; another strategy may work. |
 | `serialization` | Saved bytes are damaged or from another GLRMask version. |
 | `vocab_mismatch` | A compiled artifact or module belongs to another vocabulary. |
 | `buffer_too_small` | The supplied output buffer is too small. |

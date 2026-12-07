@@ -46,9 +46,9 @@ def github_picture(dark, light, alt):
             '</picture>\n</p>')
 
 
-def plot(dataset, measured, label, flavor, guide=False):
+def plot(dataset, measured, label, flavor):
     # The GitHub README uses locked figures that include GLRMask dynamic.
-    suffix = "-guide" if guide else "-locked" if flavor == 'github' else ""
+    suffix = "-locked" if flavor == 'github' else ""
     path = f'docs/assets/benchmark-tbm-{dataset}{suffix}-{measured}'
     def asset(suffix):
         name = path + suffix
@@ -62,7 +62,7 @@ def plot(dataset, measured, label, flavor, guide=False):
         return name + version
     alt = (f'{label} time between masks: measured GLRMask, llguidance 1.9.1 and XGrammar 0.2.8 curves; '
            'logarithmic exceedance probability and latency axes. Lower is better.')
-    if guide or flavor == 'github':
+    if flavor == 'github':
         alt = alt.replace('measured GLRMask,', 'measured GLRMask, GLRMask dynamic,')
     if dataset=='json-dynamic':
         alt = ('JSON Schema time between masks: GLRMask faded, GLRMask dynamic prominent, and llguidance; '
@@ -105,13 +105,13 @@ def github_readme_benchmark_tables(body):
     return '\n'.join(lines)
 
 
-def benchmark_body(flavor, guide=False):
-    body = read('guide-benchmarks' if guide else 'benchmarks')
-    readme = flavor == 'github' and not guide
+def benchmark_body(flavor):
+    body = read('benchmarks')
+    readme = flavor == 'github'
     if readme:
         body = github_readme_benchmark_tables(body)
     for dataset, measured, label in DATASETS:
-        body = body.replace('{{' + dataset + '-plot}}', plot(dataset, measured, label, flavor, guide))
+        body = body.replace('{{' + dataset + '-plot}}', plot(dataset, measured, label, flavor))
     if readme:
         # The dynamic note becomes the column footnote; it and the provenance line are small print.
         body, provenance = body.rsplit('\n\n', 1)
@@ -167,7 +167,7 @@ def document(flavor):
                               quickstart(flavor, '## Quickstart'), composition_section(languages=(flavor,)), more, read('native-bindings'), LICENSE]) + '\n')
     return '\n\n'.join(['# GLRMask', NOTICE, read('introduction').replace('with extremely low tail latency', 'with low tail latency') if flavor == 'github' else read('introduction'), links(flavor),
                           *([performance_map()] if flavor == 'github' else []),
-                          '## Benchmarks\n\n' + benchmark_body(flavor), getting_started(flavor), composition_section() + '\n\nSee the [guide](' + REPO + '/blob/v' + tomllib.loads((ROOT / 'Cargo.toml').read_text(encoding='utf-8'))['package']['version'] + '/GUIDE.md#composing-grammars) for the API.',
+                          '## Benchmarks\n\n' + benchmark_body(flavor), getting_started(flavor), composition_section() + '\n\nSee the [guide](GUIDE.md#composing-grammars) for the API.',
                           '## How it works\n\n' + read('how-it-works'), LICENSE]) + '\n'
 
 
@@ -175,7 +175,7 @@ def full_guide():
     reference = read('reference').replace('{{composition}}', composition_section())
     return '\n\n'.join([
         NOTICE, read('introduction'), links('github'),
-        '## Benchmarks\n\n' + benchmark_body('github', guide=True), '## Installation',
+        '## Benchmarks\n\nSee the [README benchmarks](README.md#benchmarks).', '## Installation',
         install('python', '### Python'), install('rust', '### Rust'),
         '### Native C++ and Node.js\n\n' + read('native-bindings'),
         '## Usage\n\n' + read('usage'),

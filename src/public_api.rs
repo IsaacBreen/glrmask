@@ -42,7 +42,7 @@ pub struct MaskStrategy(MaskPreference);
 enum MaskPreference { Auto, FastCompile, FastMasks }
 
 impl MaskStrategy {
-    /// The default; same as `FAST_MASKS`.
+    /// The default; currently resolves to `FAST_MASKS`.
     pub const AUTO: Self = Self(MaskPreference::Auto);
     /// Prioritizes fast compiles (dynamic masking).
     pub const FAST_COMPILE: Self = Self(MaskPreference::FastCompile);

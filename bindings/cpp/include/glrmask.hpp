@@ -32,7 +32,7 @@ class MaskStrategy {
     friend glrmask_compile_options detail::native_compile_options(const CompileOptions&) noexcept;
     friend struct std::hash<MaskStrategy>;
 public:
-    /// The default; same as `FastMasks`.
+    /// The default; currently resolves to `FastMasks`.
     static const MaskStrategy Auto;
     /// Prioritizes fast compiles (dynamic masking).
     static const MaskStrategy FastCompile;
@@ -74,7 +74,7 @@ enum class ErrorKind : std::int32_t {
     Compilation = GLRMASK_ERROR_COMPILATION,
     /// A resource limit, such as a size, memory or work budget, was exceeded.
     ResourceLimit = GLRMASK_ERROR_RESOURCE_LIMIT,
-    /// The chosen static or dynamic strategy can't handle this grammar; another strategy may work.
+    /// The chosen strategy can't handle this grammar; another strategy may work.
     StrategyUnsupported = GLRMASK_ERROR_STRATEGY_UNSUPPORTED,
     /// Saved bytes are damaged or from another GLRMask version.
     Serialization = GLRMASK_ERROR_SERIALIZATION,
@@ -252,6 +252,7 @@ class TokenSet : public detail::Owned<glrmask_token_set, glrmask_token_set_free,
     using Base = detail::Owned<glrmask_token_set, glrmask_token_set_free, glrmask_token_set_clone>;
     explicit TokenSet(glrmask_token_set* p) : Base(p) {}
 public:
+    /// Throws `glrmask::Error` (`ErrorKind::InvalidInput`) for an ID of 2^24 or more.
     explicit TokenSet(const std::vector<TokenId>& ids) : Base(create_ids(ids)) {}
     static TokenSet from_ranges(const std::vector<TokenRange>& ranges) {
         glrmask_token_set* p = nullptr; detail::check(glrmask_token_set_from_ranges(ranges.data(), ranges.size(), &p)); return TokenSet(p);
@@ -419,9 +420,9 @@ public:
         glrmask_bytes* p = nullptr; detail::check(glrmask_module_save(native_handle(), &p)); return detail::take_bytes(p);
     }
 
-    /// Loads bytes saved by the same GLRMask version.
+    /// May fail if saved by a different GLRMask version.
     static Module load(const Bytes& bytes) { return load(bytes.data(), bytes.size()); }
-    /// Loads bytes saved by the same GLRMask version.
+    /// May fail if saved by a different GLRMask version.
     static Module load(const std::uint8_t* bytes, std::size_t size) {
         glrmask_module* p = nullptr; detail::check(glrmask_module_load(bytes, size, &p)); return Module(p);
     }
@@ -444,7 +445,7 @@ public:
 
     /// Serializes the compiled constraint for later loading.
     Bytes save() const { glrmask_bytes* p = nullptr; detail::check(glrmask_constraint_save(native_handle(), &p)); return detail::take_bytes(p); }
-    /// Loads bytes saved by the same GLRMask version and `vocab`.
+    /// May fail if saved by a different GLRMask version. Fails if `vocab` differs from the one it was compiled with.
     static Constraint load(const Bytes& bytes, const Vocab& vocab) { return load(bytes.data(), bytes.size(), vocab); }
     static Constraint load(const std::uint8_t* bytes, std::size_t size, const Vocab& vocab) {
         glrmask_constraint* p = nullptr; detail::check(glrmask_constraint_load(bytes, size, vocab.native_handle(), &p)); return Constraint(p);

@@ -30,7 +30,7 @@ impl Constraint {
         crate::artifact_load::seal(crate::artifact_load::ArtifactKind::Constraint, &self.inner.save())
     }
 
-    /// Loads bytes from `save()` by the same GLRMask version and `vocab`.
+    /// May fail if saved by a different GLRMask version. Fails if `vocab` differs from the one it was compiled with.
     pub fn load(bytes: &[u8], vocab: &Vocab) -> Result<Self> {
         let body = crate::artifact_load::open(crate::artifact_load::ArtifactKind::Constraint, bytes)?;
         crate::artifact_load::guard(|| RuntimeConstraint::load(body, vocab).map(Self::from_runtime))

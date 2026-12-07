@@ -47,7 +47,7 @@ pub enum ErrorKind {
     Compilation,
     /// A resource limit, such as a size, memory or work budget, was exceeded.
     ResourceLimit,
-    /// `FAST_MASKS` or `FAST_COMPILE` can't handle this grammar; another strategy may work.
+    /// The chosen strategy can't handle this grammar; another strategy may work.
     StrategyUnsupported,
     /// Saved bytes are damaged or from another GLRMask version.
     Serialization,

@@ -30,7 +30,7 @@
     "Expr.sequence": "Matches `parts` in order.",
     "Expr.choice": "Matches any one of `parts`.",
     "TokenSet": "A set of token IDs.",
-    "TokenSet.__init__": "Accepts individual IDs and ranges, each below 2^24.",
+    "TokenSet.__init__": "Accepts individual IDs and ranges. Raises `GLRMaskError` (`invalid_input`) for an ID of 2^24 or more.",
     "Module": "A partially compiled grammar.",
     "Module.__init__": "Starts with the grammar and its unbound externs.",
     "Module.externs": "All extern declarations, including bound externs.",
@@ -38,14 +38,14 @@
     "Module.precompile": "Compiles what it can now, even with externs unbound. Further compilation must use the same `vocab`.",
     "Module.compile": "Finishes compiling the module into a constraint.",
     "Module.save": "Serializes the module, including any precompiled work.",
-    "Module.load": "Loads bytes saved by the same GLRMask version.",
+    "Module.load": "May fail if saved by a different GLRMask version.",
     "Module.copy": "Creates a snapshot with independent bindings.",
     "Constraint": "",
     "Constraint.__repr__": "",
     "Constraint.start": "Starts a new sequence.",
     "Constraint.mask_bit_len": "The mask's length in bits (max token ID plus one).",
     "Constraint.save": "Serializes the compiled constraint for later loading.",
-    "Constraint.load": "Loads bytes saved by the same GLRMask version and `vocab`.",
+    "Constraint.load": "May fail if saved by a different GLRMask version. Fails if `vocab` differs from the one it was compiled with.",
     "ConstraintState": "",
     "ConstraintState.__repr__": "",
     "ConstraintState.mask": "The allowed tokens, as packed uint32 words: token i is bit i % 32 of word i // 32.",
@@ -58,7 +58,7 @@
     "ConstraintState.is_terminated": "Whether nothing more can be committed.",
     "ConstraintState.copy": "Creates an independent state at the same position.",
     "MaskStrategy": "How masks are computed.",
-    "MaskStrategy.AUTO": "The default; same as `FAST_MASKS`.",
+    "MaskStrategy.AUTO": "The default; currently resolves to `FAST_MASKS`.",
     "MaskStrategy.FAST_COMPILE": "Prioritizes fast compiles (dynamic masking).",
     "MaskStrategy.FAST_MASKS": "Prioritizes fast masks (static masking).",
     "Externs": "A read-only mapping of extern names to `Extern`.",
@@ -271,8 +271,8 @@
     }
   },
   "native_guides": {
-    "bindings/cpp/README.md": "b3a7121159a96f36bc0264f19993a9da8fb015bccf7f296a3cfaf68bf62de3b9",
-    "bindings/node/README.md": "e3f2172f80b2bd074ebf94144192d5478f79fdbf6774130affd63ebd6bde9ae4",
+    "bindings/cpp/README.md": "cd1e3e7e538bb00a1ed92d4f2bb3ac2832d9f52f5ec7594f4b806275b1a43dc1",
+    "bindings/node/README.md": "624dd443343b405ac7e331aff7f6060ca96b10975126c84bf8026c80e0edd3f7",
     "docs/content/releases/0.3/cpp.md": "be210c50b92906fe2a988af24d798b46585857275b1072d9ae874a918ec8be7c",
     "docs/content/releases/0.3/javascript.md": "4a8891a7013c9e1461b7818759705f1ca8d2a594838701f160aa556663c4cace"
   },
@@ -280,5 +280,5 @@
     "python": "https://glrmask.com/api/python/",
     "rust": "https://docs.rs/glrmask/latest/glrmask/"
   },
-  "content_sha256": "9fcd935d0fcf91a79e43cf109145eafe06675898f1520536eb2ef3b9c138f8f2"
+  "content_sha256": "03edb9f43096d87e4b4b7f4c0b29ede915b4d0e35e7c0b5a713e5a67b99c6047"
 }

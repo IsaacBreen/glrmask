@@ -1,5 +1,6 @@
 #![deny(warnings)]
 
+#[doc(hidden)]
 pub mod env;
 
 #[cfg(not(target_arch = "wasm32"))]

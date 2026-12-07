@@ -204,7 +204,7 @@ class Expr:
 class TokenSet:
     """A set of token IDs."""
     def __init__(self, ids: Iterable[int | range], /) -> None:
-        """Accepts individual IDs and ranges, each below 2^24."""
+        """Accepts individual IDs and ranges. Raises `GLRMaskError` (`invalid_input`) for an ID of 2^24 or more."""
         ...
     def __repr__(self) -> str:
         ...
@@ -247,7 +247,7 @@ class Module:
         ...
     @staticmethod
     def load(data: bytes, /) -> Module:
-        """Loads bytes saved by the same GLRMask version."""
+        """May fail if saved by a different GLRMask version."""
         ...
     def copy(self) -> Module:
         """Creates a snapshot with independent bindings."""
@@ -274,7 +274,7 @@ class Constraint:
         ...
     @staticmethod
     def load(data: bytes, vocab: Vocab, /) -> Constraint:
-        """Loads bytes saved by the same GLRMask version and `vocab`."""
+        """May fail if saved by a different GLRMask version. Fails if `vocab` differs from the one it was compiled with."""
         ...
 
 @final
@@ -320,7 +320,7 @@ class MaskStrategy:
     """How masks are computed."""
     def __new__(cls, _private: NoReturn, /) -> MaskStrategy: ...
     AUTO: ClassVar[MaskStrategy]
-    """The default; same as `FAST_MASKS`."""
+    """The default; currently resolves to `FAST_MASKS`."""
     FAST_COMPILE: ClassVar[MaskStrategy]
     """Prioritizes fast compiles (dynamic masking)."""
     FAST_MASKS: ClassVar[MaskStrategy]
@@ -366,7 +366,7 @@ class GLRMaskError(Exception):
         "invalid_input",         # An invalid argument, binding or token ID.
         "compilation",           # A valid grammar that GLRMask can't compile, including unsupported JSON Schema features and rules that can never finish.
         "resource_limit",        # A resource limit, such as a size, memory or work budget, was exceeded.
-        "strategy_unsupported",  # The chosen static or dynamic strategy can't handle this grammar; another strategy may work.
+        "strategy_unsupported",  # The chosen strategy can't handle this grammar; another strategy may work.
         "serialization",         # Saved bytes are damaged or from another GLRMask version.
         "vocab_mismatch",        # A compiled artifact or module belongs to another vocabulary.
         "buffer_too_small",      # The supplied output buffer is too small.

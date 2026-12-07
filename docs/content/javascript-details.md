@@ -49,7 +49,7 @@ Grammar expressions must not contain modules, constraints or token sets, even in
 
 | `MaskStrategy` | Value | Preference |
 | --- | --- | --- |
-| `Auto` | `'auto'` | The default; same as `FastMasks`. |
+| `Auto` | `'auto'` | The default; currently resolves to `FastMasks`. |
 | `FastCompile` | `'fast_compile'` | Prioritizes fast compiles (dynamic masking). |
 | `FastMasks` | `'fast_masks'` | Prioritizes fast masks (static masking). |
 
@@ -113,7 +113,7 @@ Arguments of the wrong type throw `TypeError`. Native GLRMask errors throw a
 | `'invalid_input'` | An invalid argument, binding or token ID. |
 | `'compilation'` | A valid grammar that GLRMask can't compile, including unsupported JSON Schema features and rules that can never finish. |
 | `'resource_limit'` | A resource limit, such as a size, memory or work budget, was exceeded. |
-| `'strategy_unsupported'` | The chosen static or dynamic strategy can't handle this grammar; another strategy may work. |
+| `'strategy_unsupported'` | The chosen strategy can't handle this grammar; another strategy may work. |
 | `'serialization'` | Saved bytes are damaged or from another GLRMask version. |
 | `'vocab_mismatch'` | A compiled artifact or module belongs to another vocabulary. |
 | `'buffer_too_small'` | The supplied output buffer is too small. |

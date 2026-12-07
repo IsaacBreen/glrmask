@@ -1403,7 +1403,7 @@ impl Module {
         let body = with_deep_stack(|| artifact::save(self));
         crate::artifact_load::seal(crate::artifact_load::ArtifactKind::Module, &body)
     }
-    /// Loads bytes from `save()` by the same GLRMask version.
+    /// May fail if saved by a different GLRMask version.
     pub fn load(bytes: &[u8]) -> Result<Self> {
         let body = crate::artifact_load::open(crate::artifact_load::ArtifactKind::Module, bytes)?;
         crate::artifact_load::guard(|| with_deep_stack(|| artifact::load(body, None)))

@@ -114,11 +114,10 @@ def website_markdown(data, js):
     return '\n\n'.join(sections) + '\n\n{{dynamic}}' + '\n\n19 October 2026 campaign · AWS c7i.16xlarge, Llama 3.1 8B Instruct vocabulary; GLRMask 3d65c7a, llguidance 1.9.1, XGrammar 0.2.8; matched valid trajectories (JSON: 1,570,228 positions; JavaScript: 2,370); JavaScript TTFM is a single cold observation. [Measurement details](https://glrmask.com/#benchmarks).\n'
 
 
-def website_svg(record, spec, dark, label, guide=False):
-    # The guide adds dynamic to the three front-page series.
+def website_svg(record, spec, dark, label):
     import copy
     spec = copy.deepcopy(spec)
-    spec['display_modes'] = ['static', 'dynamic', 'llguidance', 'xgrammar'] if guide else ['static', 'llguidance', 'xgrammar']
+    spec['display_modes'] = ['static', 'llguidance', 'xgrammar']
     spec['palette']['light']['xgrammar'] = '#267b56'
     spec['palette']['dark'].update(static='#ff6b7d', llguidance='#75bfff',
                                   xgrammar='#69d3ae', text='#b9c1c9', rule='#353d47')
@@ -326,14 +325,11 @@ def main():
             assert record == json.loads((args.website_root/f'src/data/glrmask-aws-{dataset}-five-frameworks.json').read_text(encoding='utf-8'))
     spec=json.loads((CONTENT/'tail-chart.json').read_text(encoding="utf-8"))
     web_data, web_js = website_measurements()
-    files={CONTENT/'benchmarks.md':website_markdown(web_data,web_js),
-           CONTENT/'guide-benchmarks.md':website_markdown(web_data,web_js)}
+    files={CONTENT/'benchmarks.md':website_markdown(web_data,web_js)}
     for slug, record, label in [('json',web_data,'JSON Schema'),('javascript',web_js,'JavaScript')]:
         stem=ROOT/f'docs/assets/benchmark-tbm-{slug}-2026-10-19'
         for dark in [False, True]:
             files[Path(str(stem)+('-dark' if dark else '')+'.svg')]=website_svg(record,spec,dark,label)
-            guide_stem=ROOT/f'docs/assets/benchmark-tbm-{slug}-guide-2026-10-19'
-            files[Path(str(guide_stem)+('-dark' if dark else '')+'.svg')]=website_svg(record,spec,dark,label,guide=True)
     for dataset,measured,tail,label in [('json','2026-10-14',data['tail'],'JSON Schema'),('json-dynamic','2026-10-14',data['tail'],'JSON Schema · Dynamic'),('javascript','2026-10-14',js['tail'],'JavaScript')]:
         stem=ROOT/f'docs/assets/benchmark-tbm-{dataset}-{measured}'
         for dark in [False,True]:files=files|{Path(str(stem)+('-dark' if dark else '')+'.svg'):svg(tail,spec,dark,label,'json' if dataset=='json-dynamic' else dataset,dataset=='json-dynamic')}
