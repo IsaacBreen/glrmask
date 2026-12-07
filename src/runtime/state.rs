@@ -708,6 +708,7 @@ impl CommitBuffers {
     }
 }
 
+/// The state of one generated sequence.
 pub struct ConstraintState {
     pub(crate) markers: Option<Arc<crate::runtime::markers::MarkerState>>,
     pub(crate) constraint: Constraint,

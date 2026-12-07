@@ -2,6 +2,7 @@ use crate::{ConstraintState, Result, Vocab};
 use crate::runtime::Constraint as RuntimeConstraint;
 
 
+/// A compiled grammar, ready to compute masks.
 #[derive(Clone)]
 pub struct Constraint {
     inner: RuntimeConstraint,

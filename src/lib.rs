@@ -4,7 +4,7 @@
 //!
 //! GLRMask is a grammar-constrained decoding library for high-throughput LLM serving. It is optimized for fast mask computation with extremely low tail latency, even for complex grammars.
 //!
-//! GLRMask supports general context-free grammars, including ambiguous ones. It accepts JSON Schema, Lark and [GLRM](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.1/docs/glrm-format.md).
+//! GLRMask supports general context-free grammars, including ambiguous ones. It accepts JSON Schema, Lark and [GLRM](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.2/docs/glrm-format.md).
 //!
 //! # Installation
 //!
@@ -123,7 +123,7 @@
 //!
 //! # Learn more
 //!
-//! [Full guide](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.1/GUIDE.md) · [API reference](https://docs.rs/glrmask/latest/glrmask/)
+//! [Full guide](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.2/GUIDE.md) · [API reference](https://docs.rs/glrmask/latest/glrmask/)
 //!
 #![deny(warnings)]
 #![allow(dead_code)]

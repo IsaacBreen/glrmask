@@ -18,10 +18,10 @@
   "guide_url": "https://github.com/IsaacBreen/glrmask/blob/main/GUIDE.md",
   "python_symbols": {
     "Vocab": "Each token ID and its bytes.\nHugging Face tokenizers don't expose token bytes ([#2719](https://github.com/huggingface/tokenizers/issues/2719)); converting them is outside GLRMask's scope.",
-    "Grammar": "",
-    "Grammar.from_glrm": "Parses [GLRM](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.1/docs/glrm-format.md) source.",
-    "Grammar.from_lark": "Parses [Lark](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.1/GUIDE.md#grammar-formats) source.",
-    "Grammar.from_json_schema": "Parses a [JSON Schema](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.1/GUIDE.md#grammar-formats), given as JSON text or a dict.",
+    "Grammar": "A grammar, written as source text or built from an expression.",
+    "Grammar.from_glrm": "Parses [GLRM](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.2/docs/glrm-format.md) source.",
+    "Grammar.from_lark": "Parses [Lark](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.2/GUIDE.md#grammar-formats) source.",
+    "Grammar.from_json_schema": "Parses a [JSON Schema](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.2/GUIDE.md#grammar-formats), given as JSON text or a dict.",
     "Grammar.from_expr": "Builds a grammar from an `Expr`.",
     "Grammar.externs": "All extern declarations.",
     "Grammar.compile": "Compiles the grammar into a constraint.",
@@ -40,13 +40,13 @@
     "Module.save": "Serializes the module, including any precompiled work.",
     "Module.load": "May fail if saved by a different GLRMask version.",
     "Module.copy": "Creates a snapshot with independent bindings.",
-    "Constraint": "",
+    "Constraint": "A compiled grammar, ready to compute masks.",
     "Constraint.__repr__": "",
     "Constraint.start": "Starts a new sequence.",
     "Constraint.mask_bit_len": "The mask's length in bits (max token ID plus one).",
     "Constraint.save": "Serializes the compiled constraint for later loading.",
     "Constraint.load": "May fail if saved by a different GLRMask version. Fails if `vocab` differs from the one it was compiled with.",
-    "ConstraintState": "",
+    "ConstraintState": "The state of one generated sequence.",
     "ConstraintState.__repr__": "",
     "ConstraintState.mask": "The allowed tokens, as packed uint32 words: token i is bit i % 32 of word i // 32.",
     "ConstraintState.fill_mask": "Like `mask()`, but writes the words into `bitmask`. May release the GIL.",
@@ -271,8 +271,8 @@
     }
   },
   "native_guides": {
-    "bindings/cpp/README.md": "cd1e3e7e538bb00a1ed92d4f2bb3ac2832d9f52f5ec7594f4b806275b1a43dc1",
-    "bindings/node/README.md": "624dd443343b405ac7e331aff7f6060ca96b10975126c84bf8026c80e0edd3f7",
+    "bindings/cpp/README.md": "9b2f56229f739ad77163096605a21fa5bec0fb11646daa33d13b1a8b52c545ab",
+    "bindings/node/README.md": "ab56748aebd1fc1b99be17db899040d109ce954254f6e6348191dbcb39e8a80f",
     "docs/content/releases/0.3/cpp.md": "be210c50b92906fe2a988af24d798b46585857275b1072d9ae874a918ec8be7c",
     "docs/content/releases/0.3/javascript.md": "4a8891a7013c9e1461b7818759705f1ca8d2a594838701f160aa556663c4cace"
   },
@@ -280,5 +280,5 @@
     "python": "https://glrmask.com/api/python/",
     "rust": "https://docs.rs/glrmask/latest/glrmask/"
   },
-  "content_sha256": "03edb9f43096d87e4b4b7f4c0b29ede915b4d0e35e7c0b5a713e5a67b99c6047"
+  "content_sha256": "a36993ef9745133159809dae12ba158275ef395f5f37bd469c7f3b54ec4b020e"
 }

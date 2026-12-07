@@ -1,6 +1,6 @@
 {
   "name": "@glrmask/web",
-  "version": "1.0.0-rc.1",
+  "version": "1.0.0-rc.2",
   "description": "WebAssembly grammar-constrained decoding for browsers and TypeScript",
   "license": "MIT OR Apache-2.0",
   "type": "module",

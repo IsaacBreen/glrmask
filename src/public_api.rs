@@ -557,6 +557,7 @@ fn check_binding_kind(name:&str,kind:ExternKind,grammar:bool)->Result<()> {
     Ok(())
 }
 
+/// A grammar, written as source text or built from an expression.
 #[derive(Debug, Clone)]
 pub struct Grammar {
     source: GrammarSource,
@@ -658,7 +659,7 @@ impl Grammar {
         Ok(grammar)
     }
 
-    /// Parses [GLRM](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.1/docs/glrm-format.md) source.
+    /// Parses [GLRM](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.2/docs/glrm-format.md) source.
     pub fn from_glrm(source: &str) -> Result<Self> {
         let grammar = Self::new(GrammarSource::Glrm(Arc::from(source)));
         grammar.component()?;
@@ -666,7 +667,7 @@ impl Grammar {
     }
 
 
-    /// Parses [Lark](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.1/GUIDE.md#grammar-formats) source.
+    /// Parses [Lark](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.2/GUIDE.md#grammar-formats) source.
     pub fn from_lark(source: &str) -> Result<Self> {
         let grammar = Self::new(GrammarSource::Lark(Arc::from(source)));
         grammar.lark_document()?;
@@ -674,7 +675,7 @@ impl Grammar {
         Ok(grammar)
     }
 
-    /// Parses a [JSON Schema](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.1/GUIDE.md#grammar-formats), given as JSON text.
+    /// Parses a [JSON Schema](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.2/GUIDE.md#grammar-formats), given as JSON text.
     pub fn from_json_schema(source: &str) -> Result<Self> {
         crate::import::parse_json_schema_to_named(source)?;
         Ok(Self::new(GrammarSource::JsonSchema(Arc::from(source))))

@@ -649,6 +649,7 @@ impl PyVocabPartition {
 // PyConstraint
 // ---------------------------------------------------------------------------
 
+/// A compiled grammar, ready to compute masks.
 #[pyclass(name = "Constraint", module = "glrmask", from_py_object)]
 #[derive(Clone)]
 pub struct PyConstraint {
@@ -1012,6 +1013,7 @@ impl PyDynamicConstraintState {
 // PyConstraintState
 // ---------------------------------------------------------------------------
 
+/// The state of one generated sequence.
 #[pyclass(name = "ConstraintState", module = "glrmask")]
 pub struct PyConstraintState {
     inner: glrmask::ConstraintState,

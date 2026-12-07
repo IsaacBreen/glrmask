@@ -4,7 +4,7 @@
 
 GLRMask is a grammar-constrained decoding library for high-throughput LLM serving. It is optimized for fast mask computation with extremely low tail latency, even for complex grammars.
 
-GLRMask supports general context-free grammars, including ambiguous ones. It accepts JSON Schema, Lark and [GLRM](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.1/docs/glrm-format.md).
+GLRMask supports general context-free grammars, including ambiguous ones. It accepts JSON Schema, Lark and [GLRM](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.2/docs/glrm-format.md).
 
 [Website](https://glrmask.com) · [GitHub](https://github.com/IsaacBreen/glrmask) · [Paper](https://doi.org/10.5281/zenodo.23273556)
 
@@ -123,7 +123,7 @@ console.log(Buffer.from(output).toString());
 
 ## Learn more
 
-[Full guide](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.1/GUIDE.md) · [JavaScript API reference](https://glrmask.com/api/javascript/) · [Benchmarks](https://glrmask.com/#benchmarks)
+[Full guide](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.2/GUIDE.md) · [JavaScript API reference](https://glrmask.com/api/javascript/) · [Benchmarks](https://glrmask.com/#benchmarks)
 
 ## Vocabularies and token sets
 
@@ -144,15 +144,15 @@ const vocab = new Vocab(
 
 `new TokenSet(ids)` is a set of token IDs, and
 `TokenSet.fromRanges([{start, end}])` builds one from ranges that exclude `end`. See [token
-sets](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.1/docs/token-sets.md).
+sets](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.2/docs/token-sets.md).
 
 ## Grammars
 
 | Factory | Input |
 | --- | --- |
-| `Grammar.fromGlrm(source)` | [GLRM](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.1/docs/glrm-format.md) |
+| `Grammar.fromGlrm(source)` | [GLRM](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.2/docs/glrm-format.md) |
 | `Grammar.fromJsonSchema(schema)` | JSON Schema, as JSON text or a value |
-| `Grammar.fromLark(source)` | [Lark](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.1/docs/lark-dialect.md) |
+| `Grammar.fromLark(source)` | [Lark](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.2/docs/lark-dialect.md) |
 
 ## Composing grammars
 
@@ -239,7 +239,7 @@ Grammar expressions must not contain modules, constraints or token sets, even in
 | `FastMasks` | `'fast_masks'` | Prioritizes fast masks (static masking). |
 
 These are preferences, not speed guarantees.
-See [mask strategies](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.1/GUIDE.md#mask-strategies).
+See [mask strategies](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.2/GUIDE.md#mask-strategies).
 
 ## Generating
 
@@ -259,7 +259,7 @@ bytes never match them.
 `isAccepting()` says whether the output so far could end here, and `isTerminated()` whether nothing more can be
 committed. `forcedBytes()` returns the bytes that must come next. Tokenize and commit them yourself; exact token-set items are not included.
 
-[examples/generate.mjs](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.1/bindings/node/examples/generate.mjs) is a
+[examples/generate.mjs](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.2/bindings/node/examples/generate.mjs) is a
 complete generation loop.
 
 ## Async and sync
@@ -314,7 +314,7 @@ states already started.
 
 ## API reference
 
-[index.d.cts](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.1/bindings/node/index.d.cts) documents every class and method.
+[index.d.cts](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.2/bindings/node/index.d.cts) documents every class and method.
 CommonJS and ESM export the same API.
 
 ## Building from source

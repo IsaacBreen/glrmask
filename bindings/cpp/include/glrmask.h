@@ -1,7 +1,7 @@
 #ifndef GLRMASK_H
 #define GLRMASK_H
 
-#define GLRMASK_VERSION_STRING "1.0.0-rc.1"
+#define GLRMASK_VERSION_STRING "1.0.0-rc.2"
 
 /* GLRMask C API, ABI revision 10.
  *
@@ -87,12 +87,15 @@ typedef struct glrmask_vocab glrmask_vocab;
 /// A set of token IDs.
 typedef struct glrmask_token_set glrmask_token_set;
 
+/// A grammar, written as source text or built from an expression.
 typedef struct glrmask_grammar glrmask_grammar;
 /// A partially compiled grammar.
 typedef struct glrmask_module glrmask_module;
 /// A grammar expression.
 typedef struct glrmask_expr glrmask_expr;
+/// A compiled grammar, ready to compute masks.
 typedef struct glrmask_constraint glrmask_constraint;
+/// The state of one generated sequence.
 typedef struct glrmask_state glrmask_state;
 typedef struct glrmask_bytes glrmask_bytes;
 /// A read-only collection of extern declarations.

@@ -86,6 +86,7 @@ enum class ErrorKind : std::int32_t {
     Internal = GLRMASK_ERROR_INTERNAL,
 };
 
+/// An error from GLRMask.
 class Error : public std::runtime_error {
     ErrorKind kind_;
 public:
@@ -284,6 +285,7 @@ public:
     explicit Vocab(const std::vector<VocabEntry>& entries) : Base(create(entries)) {}
 };
 
+/// A grammar, written as source text or built from an expression.
 class Grammar : public detail::Owned<glrmask_grammar, glrmask_grammar_free, glrmask_grammar_clone> {
     using Base = detail::Owned<glrmask_grammar, glrmask_grammar_free, glrmask_grammar_clone>;
     explicit Grammar(glrmask_grammar* p) : Base(p) {}
@@ -291,11 +293,11 @@ class Grammar : public detail::Owned<glrmask_grammar, glrmask_grammar_free, glrm
         glrmask_grammar* p = nullptr; detail::check(parse(text.data(), text.size(), &p)); return Grammar(p);
     }
 public:
-    /// Parses [GLRM](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.1/docs/glrm-format.md) source.
+    /// Parses [GLRM](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.2/docs/glrm-format.md) source.
     static Grammar from_glrm(std::string_view text) { return source(glrmask_grammar_from_glrm, text); }
-    /// Parses [Lark](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.1/GUIDE.md#grammar-formats) source.
+    /// Parses [Lark](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.2/GUIDE.md#grammar-formats) source.
     static Grammar from_lark(std::string_view text) { return source(glrmask_grammar_from_lark, text); }
-    /// Parses a [JSON Schema](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.1/GUIDE.md#grammar-formats), given as JSON text.
+    /// Parses a [JSON Schema](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.2/GUIDE.md#grammar-formats), given as JSON text.
     static Grammar from_json_schema(std::string_view text) { return source(glrmask_grammar_from_json_schema, text); }
 
     /// Builds a grammar from an `Expr`.
@@ -433,6 +435,7 @@ inline ExprPart::ExprPart(const Module& value) : owner_(std::make_shared<Module>
 inline ExprPart::ExprPart(const Expr& value) : owner_(std::make_shared<Expr>(value)), kind_(GLRMASK_PART_EXPR) {}
 inline ExprPart::ExprPart(const TokenSet& value) : owner_(std::make_shared<TokenSet>(value)), kind_(GLRMASK_PART_TOKEN_SET) {}
 
+/// A compiled grammar, ready to compute masks.
 class Constraint : public detail::Owned<glrmask_constraint, glrmask_constraint_free, glrmask_constraint_clone> {
     using Base = detail::Owned<glrmask_constraint, glrmask_constraint_free, glrmask_constraint_clone>;
     explicit Constraint(glrmask_constraint* p) : Base(p) {}
@@ -470,6 +473,7 @@ inline void Module::bind(std::string_view name, const Constraint& value) {
     detail::check(glrmask_module_bind_constraint(native_handle(), name.data(), name.size(), value.native_handle()));
 }
 
+/// The state of one generated sequence.
 class ConstraintState : public detail::Owned<glrmask_state, glrmask_state_free, glrmask_state_clone> {
     using Base = detail::Owned<glrmask_state, glrmask_state_free, glrmask_state_clone>;
     explicit ConstraintState(glrmask_state* p) : Base(p) {}

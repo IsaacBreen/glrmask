@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "glrmask"
-version = "1.0.0rc1"
+version = "1.0.0rc2"
 requires-python = ">=3.9"
 description = "Extremely fast grammar-constrained decoding for LLMs"
 readme = "PYTHON.md"

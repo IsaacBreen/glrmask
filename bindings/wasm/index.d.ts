@@ -32,14 +32,15 @@ export interface CompileOptions {
   maskStrategy?: MaskStrategy;
 }
 
+/** A grammar, written as source text or built from an expression. */
 export declare class Grammar implements Disposable {
   private constructor();
   private readonly __grammarBrand: void;
-  /** Parses [GLRM](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.1/docs/glrm-format.md) source. */
+  /** Parses [GLRM](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.2/docs/glrm-format.md) source. */
   static fromGlrm(source: string): Grammar;
-  /** Parses [Lark](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.1/GUIDE.md#grammar-formats) source. */
+  /** Parses [Lark](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.2/GUIDE.md#grammar-formats) source. */
   static fromLark(source: string): Grammar;
-  /** Parses a [JSON Schema](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.1/GUIDE.md#grammar-formats), given as JSON text, a boolean or an object. */
+  /** Parses a [JSON Schema](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.2/GUIDE.md#grammar-formats), given as JSON text, a boolean or an object. */
   static fromJsonSchema(schema: string | boolean | object): Grammar;
   /** Builds a grammar from an `Expr`. */
   static fromExpr(expr: Expr): Grammar;
@@ -128,6 +129,7 @@ export declare class Module implements Disposable {
   [Symbol.dispose](): void;
 }
 
+/** A compiled grammar, ready to compute masks. */
 export declare class Constraint implements Disposable {
   private constructor();
   private readonly __constraintBrand: void;
@@ -147,6 +149,7 @@ export declare class Constraint implements Disposable {
   [Symbol.dispose](): void;
 }
 
+/** The state of one generated sequence. */
 export declare class ConstraintState implements Disposable {
   private constructor();
   private readonly __stateBrand: void;
@@ -198,6 +201,7 @@ export interface Extern {
   readonly kind: 'token' | 'grammar';
 }
 
+/** What kind of error happened. */
 export type ErrorKind =
   /** The grammar source (GLRM or Lark) or JSON Schema is malformed. */
   | 'syntax'
@@ -217,6 +221,7 @@ export type ErrorKind =
   | 'buffer_too_small'
   /** A bug in GLRMask. */
   | 'internal';
+/** An error from GLRMask. */
 export declare class GLRMaskError extends Error {
   /** The category of this error. */
   readonly kind: ErrorKind;

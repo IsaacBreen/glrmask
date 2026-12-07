@@ -29,6 +29,7 @@ impl fmt::Display for SourceSpan {
     }
 }
 
+/// An error from GLRMask.
 #[derive(Debug, Clone)]
 pub struct Error {
     kind: ErrorKind,
@@ -36,6 +37,7 @@ pub struct Error {
     span: Option<SourceSpan>,
 }
 
+/// What kind of error happened.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum ErrorKind {
