@@ -266,6 +266,7 @@ impl Externs {
         Self { entries, unbound }
     }
 
+    /// The extern with this name.
     pub fn get(&self, name: &str) -> Option<&Extern> {
         self.entries.binary_search_by(|e| e.name.as_str().cmp(name)).ok().map(|i| &self.entries[i])
     }
@@ -278,6 +279,7 @@ impl Externs {
         Self { entries: self.unbound.clone(), unbound: self.unbound.clone() }
     }
 
+    /// All externs, sorted by name.
     pub fn iter(&self) -> ExternIter<'_> { ExternIter(self.entries.iter()) }
 }
 
