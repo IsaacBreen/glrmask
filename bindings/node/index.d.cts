@@ -5,7 +5,7 @@ export declare const version: string;
 export declare class Vocab implements Disposable {
   private readonly __vocabBrand: void;
 
-  /** Hugging Face tokenizers don't expose token bytes ([#2719](https://github.com/huggingface/tokenizers/issues/2719)); converting them is outside GLRMask's scope. */
+  /** Hugging Face tokenizers don't expose token bytes ([#2719](https://github.com/huggingface/tokenizers/issues/2719)). Converting their tokens to bytes is outside GLRMask's scope. */
   constructor(entries: Iterable<readonly [number, Uint8Array]>);
 
   clone(): Vocab;
@@ -94,20 +94,20 @@ export declare class TokenSet implements Disposable {
 export declare class Module implements Disposable {
   private readonly __moduleBrand: void;
 
-  /** Starts with the grammar and its unbound externs. */
+  /** Creates a module from a grammar, with all its externs unbound. */
   constructor(grammar: Grammar);
   /** All extern declarations, including bound externs. */
   readonly externs: Externs;
 
   /** Binds an extern by name. */
   bind(name: string, value: ExprPart): void;
-  /** Compiles what it can now, even with externs unbound. Further compilation must use the same `vocab`. */
+  /** Compiles as much of the module as possible. Later `precompile` and `compile` calls must use the same `vocab`. */
   precompile(vocab: Vocab, options?: CompileOptions): Promise<void>;
-  /** Finishes compiling the module into a constraint. */
+  /** Finishes compiling the module and returns the constraint. */
   compile(vocab: Vocab, options?: CompileOptions): Promise<Constraint>;
   /** Serializes the module, including any precompiled work. */
   save(): Promise<Uint8Array>;
-  /** May fail if saved by a different GLRMask version. */
+  /** Loads a saved module. May fail if saved by a different GLRMask version. */
   static load(data: Uint8Array): Promise<Module>;
 
   /** Creates a snapshot with independent bindings. */
@@ -126,10 +126,10 @@ export declare class Constraint implements Disposable {
   /** The mask's length in bits (max token ID plus one). */
   readonly maskBitLength: number;
 
-  /** Serializes the compiled constraint for later loading. */
+  /** Serializes the constraint. */
   save(): Promise<Uint8Array>;
 
-  /** May fail if saved by a different GLRMask version. Fails if `vocab` differs from the one it was compiled with. */
+  /** Loads a saved constraint. May fail if saved by a different GLRMask version. Fails if `vocab` differs from the one it was compiled with. */
   static load(data: Uint8Array, vocab: Vocab): Promise<Constraint>;
   clone(): Constraint;
   /** Frees the native handle now instead of at garbage collection. */
@@ -168,11 +168,11 @@ export declare class ConstraintState implements Disposable {
 
 /** How masks are computed. */
 export declare const MaskStrategy: Readonly<{
-  /** The default; currently resolves to `FastMasks`. */
+  /** The default. Currently resolves to `FastMasks`. */
   Auto: 'auto';
-  /** Prioritizes fast compiles (dynamic masking). */
+  /** Faster compilation, slower masks. */
   FastCompile: 'fast_compile';
-  /** Prioritizes fast masks (static masking). */
+  /** Faster masks, slower compilation. */
   FastMasks: 'fast_masks';
 }>;
 export type MaskStrategy = typeof MaskStrategy[keyof typeof MaskStrategy];

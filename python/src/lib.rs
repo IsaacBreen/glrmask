@@ -501,7 +501,8 @@ fn advance_trace_step_to_dict<'py>(
 // ---------------------------------------------------------------------------
 
 /// Each token ID and its bytes.
-/// Hugging Face tokenizers don't expose token bytes ([#2719](https://github.com/huggingface/tokenizers/issues/2719)); converting them is outside GLRMask's scope.
+///
+/// Hugging Face tokenizers don't expose token bytes ([#2719](https://github.com/huggingface/tokenizers/issues/2719)). Converting their tokens to bytes is outside GLRMask's scope.
 #[pyclass(name = "Vocab", module = "glrmask", from_py_object)]
 #[derive(Clone)]
 pub struct PyVocab {
@@ -694,13 +695,13 @@ impl PyConstraint {
         format!("<glrmask.Constraint mask_bit_len={}>", self.mask_bit_len)
     }
 
-    /// Serializes the compiled constraint for later loading.
+    /// Serializes the constraint.
     fn save<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
         let bytes = catch_python_panic(|| py.detach(|| self.inner.save()))?;
         Ok(PyBytes::new(py, &bytes))
     }
 
-    /// May fail if saved by a different GLRMask version. Fails if `vocab` differs from the one it was compiled with.
+    /// Loads a saved constraint. May fail if saved by a different GLRMask version. Fails if `vocab` differs from the one it was compiled with.
     #[staticmethod]
     #[pyo3(signature = (data, vocab, /))]
     fn load(py: Python<'_>, data: &[u8], vocab: &PyVocab) -> PyResult<Self> {

@@ -26,12 +26,12 @@ impl Constraint {
     /// The mask's length in bits (max token ID plus one).
     pub fn mask_bit_len(&self) -> usize { self.inner.mask_bit_len() }
 
-    /// Serializes the compiled constraint for later loading.
+    /// Serializes the constraint.
     pub fn save(&self) -> Vec<u8> {
         crate::artifact_load::seal(crate::artifact_load::ArtifactKind::Constraint, &self.inner.save())
     }
 
-    /// May fail if saved by a different GLRMask version. Fails if `vocab` differs from the one it was compiled with.
+    /// Loads a saved constraint. May fail if saved by a different GLRMask version. Fails if `vocab` differs from the one it was compiled with.
     pub fn load(bytes: &[u8], vocab: &Vocab) -> Result<Self> {
         let body = crate::artifact_load::open(crate::artifact_load::ArtifactKind::Constraint, bytes)?;
         crate::artifact_load::guard(|| RuntimeConstraint::load(body, vocab).map(Self::from_runtime))

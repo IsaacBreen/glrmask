@@ -139,7 +139,8 @@ __all__: list[str] = [
 @final
 class Vocab:
     """Each token ID and its bytes.
-    Hugging Face tokenizers don't expose token bytes ([#2719](https://github.com/huggingface/tokenizers/issues/2719)); converting them is outside GLRMask's scope."""
+
+    Hugging Face tokenizers don't expose token bytes ([#2719](https://github.com/huggingface/tokenizers/issues/2719)). Converting their tokens to bytes is outside GLRMask's scope."""
     def __init__(self, id_to_bytes: Mapping[int, bytes], /) -> None:
         ...
     def __repr__(self) -> str:
@@ -216,7 +217,7 @@ class TokenSet:
 class Module:
     """A partially compiled grammar."""
     def __init__(self, source: Grammar, /) -> None:
-        """Starts with the grammar and its unbound externs."""
+        """Creates a module from a grammar, with all its externs unbound."""
         ...
     @property
     def externs(self) -> Externs:
@@ -231,7 +232,7 @@ class Module:
         *,
         mask_strategy: MaskStrategy = MaskStrategy.AUTO,
     ) -> None:
-        """Compiles what it can now, even with externs unbound. Further compilation must use the same `vocab`."""
+        """Compiles as much of the module as possible. Later `precompile` and `compile` calls must use the same `vocab`."""
         ...
     def compile(
         self,
@@ -239,14 +240,14 @@ class Module:
         *,
         mask_strategy: MaskStrategy = MaskStrategy.AUTO,
     ) -> Constraint:
-        """Finishes compiling the module into a constraint."""
+        """Finishes compiling the module and returns the constraint."""
         ...
     def save(self) -> bytes:
         """Serializes the module, including any precompiled work."""
         ...
     @staticmethod
     def load(data: bytes, /) -> Module:
-        """May fail if saved by a different GLRMask version."""
+        """Loads a saved module. May fail if saved by a different GLRMask version."""
         ...
     def copy(self) -> Module:
         """Creates a snapshot with independent bindings."""
@@ -270,11 +271,11 @@ class Constraint:
         """The mask's length in bits (max token ID plus one)."""
         ...
     def save(self) -> bytes:
-        """Serializes the compiled constraint for later loading."""
+        """Serializes the constraint."""
         ...
     @staticmethod
     def load(data: bytes, vocab: Vocab, /) -> Constraint:
-        """May fail if saved by a different GLRMask version. Fails if `vocab` differs from the one it was compiled with."""
+        """Loads a saved constraint. May fail if saved by a different GLRMask version. Fails if `vocab` differs from the one it was compiled with."""
         ...
 
 @final
@@ -321,11 +322,11 @@ class MaskStrategy:
     """How masks are computed."""
     def __new__(cls, _private: NoReturn, /) -> MaskStrategy: ...
     AUTO: ClassVar[MaskStrategy]
-    """The default; currently resolves to `FAST_MASKS`."""
+    """The default. Currently resolves to `FAST_MASKS`."""
     FAST_COMPILE: ClassVar[MaskStrategy]
-    """Prioritizes fast compiles (dynamic masking)."""
+    """Faster compilation, slower masks."""
     FAST_MASKS: ClassVar[MaskStrategy]
-    """Prioritizes fast masks (static masking)."""
+    """Faster masks, slower compilation."""
 
     def __eq__(self, other: object, /) -> bool: ...
     def __hash__(self) -> int: ...

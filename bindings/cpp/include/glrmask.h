@@ -72,9 +72,9 @@ enum {
 };
 /// How masks are computed.
 enum {
-    GLRMASK_MASK_STRATEGY_AUTO=0,         ///< The default; currently resolves to `GLRMASK_MASK_STRATEGY_FAST_MASKS`.
-    GLRMASK_MASK_STRATEGY_FAST_COMPILE=3, ///< Prioritizes fast compiles (dynamic masking).
-    GLRMASK_MASK_STRATEGY_FAST_MASKS=4    ///< Prioritizes fast masks (static masking).
+    GLRMASK_MASK_STRATEGY_AUTO=0,         ///< The default. Currently resolves to `GLRMASK_MASK_STRATEGY_FAST_MASKS`.
+    GLRMASK_MASK_STRATEGY_FAST_COMPILE=3, ///< Faster compilation, slower masks.
+    GLRMASK_MASK_STRATEGY_FAST_MASKS=4    ///< Faster masks, slower compilation.
 };
 /// What an extern can be bound to.
 enum {
@@ -143,7 +143,8 @@ GLRMASK_API const char *glrmask_error_message(void);
 GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_compile_options_init(glrmask_compile_options* opts,size_t struct_size);
 
 /// Each token ID and its bytes.
-/// Hugging Face tokenizers don't expose token bytes ([#2719](https://github.com/huggingface/tokenizers/issues/2719)); converting them is outside GLRMask's scope.
+///
+/// Hugging Face tokenizers don't expose token bytes ([#2719](https://github.com/huggingface/tokenizers/issues/2719)). Converting their tokens to bytes is outside GLRMask's scope.
 GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_vocab_new(const glrmask_vocab_entry* entries,size_t n,glrmask_vocab** out);
 GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_vocab_clone(const glrmask_vocab* vocab,glrmask_vocab** out);
 GLRMASK_API void glrmask_vocab_free(glrmask_vocab* vocab);
@@ -170,7 +171,7 @@ GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_grammar_externs(const glrma
 /// Compiles the grammar into a constraint.
 GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_grammar_compile(const glrmask_grammar* grammar,const glrmask_vocab* vocab,const glrmask_compile_options* options,glrmask_constraint** out);
 
-/// Starts with the grammar and its unbound externs.
+/// Creates a module from a grammar, with all its externs unbound.
 GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_module_new(const glrmask_grammar* grammar,glrmask_module** out);
 GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_module_clone(const glrmask_module* module,glrmask_module** out);
 GLRMASK_API void glrmask_module_free(glrmask_module* module);
@@ -184,9 +185,9 @@ GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_module_bind_constraint(glrm
 GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_module_bind_expr(glrmask_module* module,const char* name,size_t name_len,const glrmask_expr* value);
 /// Binds an extern by name.
 GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_module_bind_token_set(glrmask_module* module,const char* name,size_t name_len,const glrmask_token_set* value);
-/// Compiles what it can now, even with externs unbound. Further compilation must use the same `vocab`.
+/// Compiles as much of the module as possible. Later `precompile` and `compile` calls must use the same `vocab`.
 GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_module_precompile(glrmask_module* module,const glrmask_vocab* vocab,const glrmask_compile_options* options);
-/// Finishes compiling the module into a constraint.
+/// Finishes compiling the module and returns the constraint.
 GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_module_compile(const glrmask_module* module,const glrmask_vocab* vocab,const glrmask_compile_options* options,glrmask_constraint** out);
 /// All extern declarations, including bound externs.
 GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_module_externs(const glrmask_module* module,glrmask_externs** out);
@@ -194,7 +195,7 @@ GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_module_externs(const glrmas
 GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_module_unbound_externs(const glrmask_module* module,glrmask_externs** out);
 /// Serializes the module, including any precompiled work.
 GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_module_save(const glrmask_module* module,glrmask_bytes** out);
-/// May fail if saved by a different GLRMask version.
+/// Loads a saved module. May fail if saved by a different GLRMask version.
 GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_module_load(const uint8_t* bytes,size_t n,glrmask_module** out);
 
 /// Matches any one of `parts`.
@@ -213,9 +214,9 @@ GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_constraint_start(const glrm
 /// The mask's length in bits (max token ID plus one).
 GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_constraint_mask_bit_len(const glrmask_constraint* constraint,size_t* out);
 
-/// Serializes the compiled constraint for later loading.
+/// Serializes the constraint.
 GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_constraint_save(const glrmask_constraint* constraint,glrmask_bytes** out);
-/// May fail if saved by a different GLRMask version. Fails if `vocab` differs from the one it was compiled with.
+/// Loads a saved constraint. May fail if saved by a different GLRMask version. Fails if `vocab` differs from the one it was compiled with.
 GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_constraint_load(const uint8_t* bytes,size_t n,const glrmask_vocab* vocab,glrmask_constraint** out);
 
 GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_state_clone(const glrmask_state* state,glrmask_state** out);

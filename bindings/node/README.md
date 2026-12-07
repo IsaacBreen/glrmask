@@ -232,9 +232,9 @@ Grammar expressions must not contain modules, constraints or token sets, even in
 
 | `MaskStrategy` | Value | Preference |
 | --- | --- | --- |
-| `Auto` | `'auto'` | The default; currently resolves to `FastMasks`. |
-| `FastCompile` | `'fast_compile'` | Prioritizes fast compiles (dynamic masking). |
-| `FastMasks` | `'fast_masks'` | Prioritizes fast masks (static masking). |
+| `Auto` | `'auto'` | The default. Currently resolves to `FastMasks`. |
+| `FastCompile` | `'fast_compile'` | Faster compilation, slower masks. |
+| `FastMasks` | `'fast_masks'` | Faster masks, slower compilation. |
 
 These are preferences, not speed guarantees.
 See [mask strategies](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.2/GUIDE.md#mask-strategies).

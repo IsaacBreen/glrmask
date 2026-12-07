@@ -369,7 +369,7 @@ pub(super) fn compile_options(mask_strategy: super::PyMaskStrategy) -> glrmask::
 
 #[pymethods]
 impl PyModule {
-    /// Starts with the grammar and its unbound externs.
+    /// Creates a module from a grammar, with all its externs unbound.
     #[new]
     #[pyo3(signature = (source, /))]
     fn new(source: &Bound<'_, PyAny>) -> PyResult<Self> {
@@ -393,7 +393,7 @@ impl PyModule {
         Ok(())
     }
 
-    /// Compiles what it can now, even with externs unbound. Further compilation must use the same `vocab`.
+    /// Compiles as much of the module as possible. Later `precompile` and `compile` calls must use the same `vocab`.
     #[pyo3(signature = (vocab, *, mask_strategy = super::PyMaskStrategy::AUTO), text_signature = "($self, vocab, *, mask_strategy=...)")]
     fn precompile(
         slf: &Bound<'_, Self>,
@@ -415,7 +415,7 @@ impl PyModule {
         Ok(())
     }
 
-    /// Finishes compiling the module into a constraint.
+    /// Finishes compiling the module and returns the constraint.
     #[pyo3(signature = (vocab, *, mask_strategy = super::PyMaskStrategy::AUTO), text_signature = "($self, vocab, *, mask_strategy=...)")]
     fn compile(
         slf: &Bound<'_, Self>,
@@ -471,7 +471,7 @@ impl PyModule {
         Ok(PyBytes::new(slf.py(), &bytes))
     }
 
-    /// May fail if saved by a different GLRMask version.
+    /// Loads a saved module. May fail if saved by a different GLRMask version.
     #[staticmethod]
     #[pyo3(signature = (data, /))]
     fn load(py: Python<'_>, data: &[u8]) -> PyResult<Self> {

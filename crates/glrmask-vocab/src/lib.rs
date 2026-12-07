@@ -143,7 +143,8 @@ impl Clone for Vocab {
 
 impl Vocab {
     /// Each token ID and its bytes.
-    /// Hugging Face tokenizers don't expose token bytes ([#2719](https://github.com/huggingface/tokenizers/issues/2719)); converting them is outside GLRMask's scope.
+    ///
+    /// Hugging Face tokenizers don't expose token bytes ([#2719](https://github.com/huggingface/tokenizers/issues/2719)). Converting their tokens to bytes is outside GLRMask's scope.
     pub fn new(entries: impl IntoIterator<Item = (u32, Vec<u8>)>) -> Result<Self, Error> {
         let mut ids = BTreeSet::new();
         let mut validated = Vec::new();

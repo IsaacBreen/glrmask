@@ -428,7 +428,7 @@ impl Grammar {
 
 impl Module {
 
-    /// Starts with the grammar and its unbound externs.
+    /// Creates a module from a grammar, with all its externs unbound.
     pub fn new(grammar: &Grammar) -> Self {
         fn convert(grammar: &Grammar, cache: &mut HashMap<usize, Module>) -> Module {
             if let Some(module) = grammar.module_snapshot.get() { return module.clone(); }
@@ -686,7 +686,7 @@ impl Module {
         Ok(())
     }
 
-    /// Compiles what it can now, even with externs unbound. Further compilation must use the same `vocab`.
+    /// Compiles as much of the module as possible. Later `precompile` and `compile` calls must use the same `vocab`.
     pub fn precompile(&mut self, vocab: &Vocab) -> Result<()> {
         self.precompile_with(vocab, CompileOptions::default())
     }
@@ -1055,7 +1055,7 @@ impl Module {
         }
     }
 
-    /// Finishes compiling the module into a constraint.
+    /// Finishes compiling the module and returns the constraint.
     pub fn compile(&self, vocab: &Vocab) -> Result<Constraint> {
         self.compile_with(vocab, CompileOptions::default())
     }
@@ -1403,7 +1403,7 @@ impl Module {
         let body = with_deep_stack(|| artifact::save(self));
         crate::artifact_load::seal(crate::artifact_load::ArtifactKind::Module, &body)
     }
-    /// May fail if saved by a different GLRMask version.
+    /// Loads a saved module. May fail if saved by a different GLRMask version.
     pub fn load(bytes: &[u8]) -> Result<Self> {
         let body = crate::artifact_load::open(crate::artifact_load::ArtifactKind::Module, bytes)?;
         crate::artifact_load::guard(|| with_deep_stack(|| artifact::load(body, None)))

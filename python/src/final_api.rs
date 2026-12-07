@@ -19,11 +19,11 @@ pub(super) fn constraint(inner: glrmask::Constraint) -> PyConstraint {
 #[pyclass(name = "MaskStrategy", module = "glrmask", eq, eq_int, frozen, from_py_object)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum PyMaskStrategy {
-    /// The default; currently resolves to `FAST_MASKS`.
+    /// The default. Currently resolves to `FAST_MASKS`.
     AUTO = 0,
-    /// Prioritizes fast compiles (dynamic masking).
+    /// Faster compilation, slower masks.
     FAST_COMPILE = 3,
-    /// Prioritizes fast masks (static masking).
+    /// Faster masks, slower compilation.
     FAST_MASKS = 4,
 }
 #[pymethods]

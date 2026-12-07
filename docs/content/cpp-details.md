@@ -54,9 +54,9 @@ Grammar expressions must not contain modules, constraints or token sets, even in
 
 | `MaskStrategy` | Preference |
 | --- | --- |
-| `Auto` | The default; currently resolves to `FastMasks`. |
-| `FastCompile` | Prioritizes fast compiles (dynamic masking). |
-| `FastMasks` | Prioritizes fast masks (static masking). |
+| `Auto` | The default. Currently resolves to `FastMasks`. |
+| `FastCompile` | Faster compilation, slower masks. |
+| `FastMasks` | Faster masks, slower compilation. |
 
 These are preferences, not speed guarantees.
 See [mask strategies](https://github.com/IsaacBreen/glrmask/blob/main/GUIDE.md#mask-strategies).
