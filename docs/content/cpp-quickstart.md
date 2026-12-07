@@ -50,7 +50,7 @@ std::vector<TokenId> output;
 while (true) {
     auto logits = model(output);
     auto mask = state.mask();
-    auto token = sample(logits, mask, state.is_accepting());
+    auto token = sample(logits, mask, state.is_accepting()); // mask the logits; allow EOS only if accepting
     if (token == EOS) break;
     if (!state.commit_token(token)) return 1;
     output.push_back(token);

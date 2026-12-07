@@ -27,8 +27,6 @@ GLRMask has four core types:
 - `ConstraintState`: the state of one generated sequence.
 - `Module`: a partially compiled grammar ([see below](#composing-grammars)).
 
-In the quickstart, supply the tokenizer's exact token bytes and the model's EOS ID. The model produces logits; the sampling routine must apply the packed mask and permit EOS only when the state is accepting.
-
 ## Quickstart
 
 ```js
@@ -54,7 +52,7 @@ const output = [];
 while (true) {
   const logits = model(output);
   const mask = state.mask();
-  const token = sample(logits, mask, state.isAccepting());
+  const token = sample(logits, mask, state.isAccepting()); // mask the logits; allow EOS only if accepting
   if (token === EOS) break;
   if (!state.commitToken(token)) {
     throw new Error('Rejected token');
@@ -108,7 +106,7 @@ const output = [];
 while (true) {
   const logits = model(output);
   const mask = state.mask();
-  const token = sample(logits, mask, state.isAccepting());
+  const token = sample(logits, mask, state.isAccepting()); // mask the logits; allow EOS only if accepting
   if (token === EOS) break;
   if (!state.commitToken(token)) {
     throw new Error('Rejected token');

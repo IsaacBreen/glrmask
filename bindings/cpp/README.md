@@ -28,8 +28,6 @@ GLRMask has four core types:
 - `ConstraintState`: the state of one generated sequence.
 - `Module`: a partially compiled grammar ([see below](#composing-grammars)).
 
-In the quickstart, supply the tokenizer's exact token bytes and the model's EOS ID. The model produces logits; the sampling routine must apply the packed mask and permit EOS only when the state is accepting.
-
 ## Quickstart
 
 ```cpp
@@ -55,7 +53,7 @@ std::vector<TokenId> output;
 while (true) {
     auto logits = model(output);
     auto mask = state.mask();
-    auto token = sample(logits, mask, state.is_accepting());
+    auto token = sample(logits, mask, state.is_accepting()); // mask the logits; allow EOS only if accepting
     if (token == EOS) break;
     if (!state.commit_token(token)) return 1;
     output.push_back(token);
@@ -115,7 +113,7 @@ std::vector<TokenId> output;
 while (true) {
     auto logits = model(output);
     auto mask = state.mask();
-    auto token = sample(logits, mask, state.is_accepting());
+    auto token = sample(logits, mask, state.is_accepting()); // mask the logits; allow EOS only if accepting
     if (token == EOS) break;
     if (!state.commit_token(token)) return 1;
     output.push_back(token);

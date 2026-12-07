@@ -37,7 +37,7 @@ let mut output = Vec::new();
 loop {
     let logits = model(&output);
     let mask = state.mask();
-    let token = sample(&logits, &mask, state.is_accepting());
+    let token = sample(&logits, &mask, state.is_accepting()); // mask the logits; allow EOS only if accepting
     if token == EOS { break; }
     assert!(state.commit_token(token));
     output.push(token);

@@ -42,7 +42,7 @@ const output = [];
 while (true) {
   const logits = model(output);
   const mask = state.mask();
-  const token = sample(logits, mask, state.isAccepting());
+  const token = sample(logits, mask, state.isAccepting()); // mask the logits; allow EOS only if accepting
   if (token === EOS) break;
   if (!state.commitToken(token)) {
     throw new Error('Rejected token');

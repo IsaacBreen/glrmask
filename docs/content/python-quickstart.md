@@ -45,7 +45,7 @@ output = []
 while True:
     logits = model(output)
     mask = state.mask()
-    token = sample(logits, mask, state.is_accepting())
+    token = sample(logits, mask, state.is_accepting())  # mask the logits; allow EOS only if accepting
     if token == EOS:
         break
     if not state.commit_token(token):
