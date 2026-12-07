@@ -139,11 +139,13 @@ def quickstart(language, heading, rustdoc=False):
 
 
 def composition_payload():
-    return {'prose': read('composition'), **{lang: example(lang + '-composition') for lang in ['python', 'rust']}}
+    return {'prose': read('composition'), **{lang: example(lang + '-composition') for lang in ['python', 'rust']},
+            'after': read('composition-remote')}
 
 
 def composition_section(heading='## Composing grammars', languages=('python', 'rust'), rustdoc=False):
-    return '\n\n'.join([heading, read('composition'), *(example(lang + '-composition', rustdoc) for lang in languages)])
+    return '\n\n'.join([heading, read('composition'), *(example(lang + '-composition', rustdoc) for lang in languages),
+                        read('composition-remote')])
 
 
 def getting_started(flavor):
@@ -237,7 +239,7 @@ def python_module_source(path):
     assert isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant) and isinstance(first.value.value, str)
     prose = '\n\n'.join([read('introduction'), install('python', '## Installation'),
                             '## Usage\n\n' + read('usage'), '## Quickstart\n\n' + example('python-quickstart', full=True),
-                            '## Composing grammars\n\n' + read('composition') + '\n\n' + example('python-composition', full=True),
+                            '## Composing grammars\n\n' + read('composition') + '\n\n' + example('python-composition', full=True) + '\n\n' + read('composition-remote'),
                             '## Learn more\n\n[Full guide](' + REPO + '/blob/main/GUIDE.md) · [API reference](' + WEBSITE + '/api/python/)'])
     return '"""' + released_links(prose) + '\n"""\n' + ''.join(source.splitlines(keepends=True)[first.end_lineno:])
 

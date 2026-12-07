@@ -298,7 +298,7 @@ fn main() -> glrmask::Result<()> {
 
 In a typical serving setup, a grammar constraint is one main grammar with smaller grammars nested inside it, some of which, like tool schemas, change from request to request. GLRMask is built to make this kind of composition cheap. Like modules in a program, grammars can be compiled separately and combined later. Combining them only requires resolving the interactions at the *boundaries*, where one grammar meets another.
 
-The recommended setup: a server compiles its main grammar once as a `Module` with named externs, and compiles each tool's schema on its own, in parallel or across multiple machines. For each request, GLRMask composes the main grammar with the compiled schemas by filling in the externs.
+A server compiles its main grammar once as a `Module`, with a named extern wherever a nested grammar goes. Each tool's schema is compiled on its own, in parallel or across multiple machines, and kept for later requests. When a request arrives with its tools, the server binds their compiled schemas to the externs and calls `compile`, which resolves the boundaries and returns the constraint.
 
 ```python
 # Token ID -> exact bytes from tokenizer
@@ -422,6 +422,8 @@ fn main() -> glrmask::Result<()> {
 ```
 
 </details>
+
+Compilation doesn't have to run on the inference machine. Constraints and modules have `save()` and `load()`, so either can be compiled on another machine and sent over as bytes.
 
 See the [guide](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.2/GUIDE.md#composing-grammars) for the API.
 
