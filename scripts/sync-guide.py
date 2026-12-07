@@ -167,7 +167,7 @@ def document(flavor):
                               quickstart(flavor, '## Quickstart'), composition_section(languages=(flavor,)), more, read('native-bindings'), LICENSE]) + '\n')
     return '\n\n'.join(['# GLRMask', NOTICE, read('introduction').replace('with extremely low tail latency', 'with low tail latency') if flavor == 'github' else read('introduction'), links(flavor),
                           *([performance_map()] if flavor == 'github' else []),
-                          '## Benchmarks\n\n' + benchmark_body(flavor), getting_started(flavor), composition_section() + '\n\nSee the [guide](GUIDE.md#composing-grammars) for the API.',
+                          '## Benchmarks\n\n' + benchmark_body(flavor), getting_started(flavor), composition_section() + '\n\nSee the [guide](' + REPO + '/blob/v' + tomllib.loads((ROOT / 'Cargo.toml').read_text(encoding='utf-8'))['package']['version'] + '/GUIDE.md#composing-grammars) for the API.',
                           '## How it works\n\n' + read('how-it-works'), LICENSE]) + '\n'
 
 

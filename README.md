@@ -427,7 +427,7 @@ fn main() -> glrmask::Result<()> {
 
 </details>
 
-See the [guide](GUIDE.md#composing-grammars) for the API.
+See the [guide](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.1/GUIDE.md#composing-grammars) for the API.
 
 ## How it works
 
