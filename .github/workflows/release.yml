@@ -27,6 +27,11 @@ on:
         required: false
         type: boolean
         default: false
+      publish_web:
+        description: 'With native_target=npm, also publish @glrmask/web (its first publish needs npm trusted-publisher setup)'
+        required: false
+        type: boolean
+        default: false
   pull_request:
     paths:
       - '.github/workflows/release.yml'
@@ -211,6 +216,7 @@ jobs:
           # Ensure an auth-free npmrc; npm automatically requests a GitHub OIDC
           # token using this job's id-token: write permission.
           NPM_CONFIG_USERCONFIG: ${{ runner.temp }}/glrmask-oidc.npmrc
+          PUBLISH_WEB: ${{ inputs.publish_web }}
         shell: bash
         run: |
           set -euo pipefail
@@ -269,6 +275,10 @@ jobs:
             publish_with_retry "./dist/glrmask-node-${RELEASE_VERSION}.tgz"
           fi
           wait_until_public '@glrmask/node' "./dist/glrmask-node-${RELEASE_VERSION}.tgz"
+          if [[ "$PUBLISH_WEB" != "true" ]]; then
+            echo "publish_web is false; skipping @glrmask/web."
+            exit 0
+          fi
           if ! already_public '@glrmask/web'; then
             publish_with_retry "./dist/glrmask-web-${RELEASE_VERSION}.tgz"
           fi
