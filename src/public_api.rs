@@ -279,7 +279,7 @@ impl Externs {
         Self { entries: self.unbound.clone(), unbound: self.unbound.clone() }
     }
 
-    /// All externs, sorted by name.
+    /// All externs.
     pub fn iter(&self) -> ExternIter<'_> { ExternIter(self.entries.iter()) }
 }
 
