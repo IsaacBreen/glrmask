@@ -1,0 +1,807 @@
+diff --git a/tools/final_jsb/glrmask_runner/Cargo.lock b/tools/final_jsb/glrmask_runner/Cargo.lock
+index e04b084c..ba9675c6 100644
+--- a/tools/final_jsb/glrmask_runner/Cargo.lock
++++ b/tools/final_jsb/glrmask_runner/Cargo.lock
+@@ -36,6 +36,15 @@ version = "1.0.104"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
+ 
++[[package]]
++name = "ar_archive_writer"
++version = "0.5.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "7eb93bbb63b9c227414f6eb3a0adfddca591a8ce1e9b60661bb08969b87e340b"
++dependencies = [
++ "object",
++]
++
+ [[package]]
+ name = "arrayref"
+ version = "0.3.9"
+@@ -92,6 +101,12 @@ dependencies = [
+  "cpufeatures",
+ ]
+ 
++[[package]]
++name = "bumpalo"
++version = "3.20.4"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db"
++
+ [[package]]
+ name = "bytemuck"
+ version = "1.25.2"
+@@ -248,6 +263,30 @@ version = "0.1.5"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "d9c4f5dac5e15c24eb999c26181a6ca40b39fe946cbe4c263c7209467bc83af2"
+ 
++[[package]]
++name = "futures-core"
++version = "0.3.34"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "92d699e522242e69e3003b94ecc1f960f3a5e015aa7c5d7486e65ad01dd94f5e"
++
++[[package]]
++name = "futures-task"
++version = "0.3.34"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "cd417de3d1d015fc3bfd2b1ea46dfc7bab72ef86f1cc7cc9c78e728b34a6d1fd"
++
++[[package]]
++name = "futures-util"
++version = "0.3.34"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "0d50a92467f8ba5dd6e3ee5d4bd04d73ab2e4e1c44474a0674821dfce14b79bc"
++dependencies = [
++ "futures-core",
++ "futures-task",
++ "pin-project-lite",
++ "slab",
++]
++
+ [[package]]
+ name = "gen_ops"
+ version = "0.4.0"
+@@ -261,8 +300,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "ff2abc00be7fca6ebc474524697ae276ad847ad0a6b3faa4bcb027e9a4614ad0"
+ dependencies = [
+  "cfg-if",
++ "js-sys",
+  "libc",
+  "wasi",
++ "wasm-bindgen",
+ ]
+ 
+ [[package]]
+@@ -272,9 +313,11 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "899def5c37c4fd7b2664648c28120ecec138e4d395b459e5ca34f9cce2dd77fd"
+ dependencies = [
+  "cfg-if",
++ "js-sys",
+  "libc",
+  "r-efi 5.3.0",
+  "wasip2",
++ "wasm-bindgen",
+ ]
+ 
+ [[package]]
+@@ -290,13 +333,15 @@ dependencies = [
+ 
+ [[package]]
+ name = "glrmask"
+-version = "0.3.1"
++version = "1.0.0-rc.2"
+ dependencies = [
+  "ahash",
+  "bincode",
+  "blake3",
+  "dashmap",
+  "derivre",
++ "getrandom 0.2.17",
++ "getrandom 0.3.4",
+  "glrmask-artifact",
+  "glrmask-finite-automata",
+  "glrmask-glr",
+@@ -311,6 +356,7 @@ dependencies = [
+  "glrmask-weighted-automata",
+  "hashbrown 0.15.5",
+  "im",
++ "libc",
+  "once_cell",
+  "rand",
+  "range-set-blaze",
+@@ -318,18 +364,21 @@ dependencies = [
+  "regex",
+  "regex-syntax",
+  "rustc-hash",
++ "ruzstd",
+  "serde",
+  "serde_json",
+  "smallvec",
++ "stacker",
+  "thiserror",
+  "zstd",
+ ]
+ 
+ [[package]]
+ name = "glrmask-artifact"
+-version = "0.2.0"
++version = "0.5.0"
+ dependencies = [
+  "glrmask-finite-automata",
++ "glrmask-invariant",
+  "glrmask-weight",
+  "glrmask-weighted-automata",
+  "range-set-blaze",
+@@ -340,10 +389,11 @@ dependencies = [
+ 
+ [[package]]
+ name = "glrmask-dwa-merge"
+-version = "0.2.0"
++version = "0.5.0"
+ dependencies = [
+  "glrmask-artifact",
+  "glrmask-glr",
++ "glrmask-invariant",
+  "glrmask-weight",
+  "glrmask-weighted-automata",
+  "range-set-blaze",
+@@ -353,15 +403,16 @@ dependencies = [
+ 
+ [[package]]
+ name = "glrmask-finite-automata"
+-version = "0.1.1"
++version = "0.4.0"
+ dependencies = [
++ "glrmask-invariant",
+  "rustc-hash",
+  "serde",
+ ]
+ 
+ [[package]]
+ name = "glrmask-glr"
+-version = "0.2.0"
++version = "0.5.0"
+ dependencies = [
+  "bincode",
+  "glrmask-grammar",
+@@ -377,10 +428,12 @@ dependencies = [
+ 
+ [[package]]
+ name = "glrmask-grammar"
+-version = "0.2.0"
++version = "0.5.0"
+ dependencies = [
+  "glrmask-finite-automata",
++ "glrmask-invariant",
+  "glrmask-lexer",
++ "glrmask-vocab",
+  "range-set-blaze",
+  "rayon",
+  "rustc-hash",
+@@ -390,15 +443,16 @@ dependencies = [
+ 
+ [[package]]
+ name = "glrmask-invariant"
+-version = "0.1.1"
++version = "0.4.0"
+ 
+ [[package]]
+ name = "glrmask-json-schema"
+-version = "0.2.0"
++version = "0.5.0"
+ dependencies = [
+  "bincode",
+  "derivre",
+  "glrmask-grammar",
++ "glrmask-invariant",
+  "glrmask-lexer",
+  "rayon",
+  "regex",
+@@ -410,10 +464,11 @@ dependencies = [
+ 
+ [[package]]
+ name = "glrmask-lexer"
+-version = "0.2.0"
++version = "0.5.0"
+ dependencies = [
+  "bincode",
+  "glrmask-finite-automata",
++ "glrmask-invariant",
+  "glrmask-vocab",
+  "range-set-blaze",
+  "rayon",
+@@ -425,13 +480,14 @@ dependencies = [
+ 
+ [[package]]
+ name = "glrmask-parser-dwa"
+-version = "0.2.0"
++version = "0.5.0"
+ dependencies = [
+  "glrmask-artifact",
+  "glrmask-dwa-merge",
+  "glrmask-finite-automata",
+  "glrmask-glr",
+  "glrmask-grammar",
++ "glrmask-invariant",
+  "glrmask-lexer",
+  "glrmask-vocab",
+  "glrmask-weight",
+@@ -445,7 +501,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "glrmask-terminal-dwa"
+-version = "0.2.0"
++version = "0.5.0"
+ dependencies = [
+  "ahash",
+  "blake3",
+@@ -474,7 +530,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "glrmask-vocab"
+-version = "0.2.0"
++version = "0.5.0"
+ dependencies = [
+  "range-set-blaze",
+  "serde",
+@@ -482,9 +538,10 @@ dependencies = [
+ 
+ [[package]]
+ name = "glrmask-weight"
+-version = "0.1.1"
++version = "0.5.0"
+ dependencies = [
+  "dashmap",
++ "glrmask-invariant",
+  "once_cell",
+  "range-set-blaze",
+  "rayon",
+@@ -495,8 +552,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "glrmask-weighted-automata"
+-version = "0.1.1"
++version = "0.5.0"
+ dependencies = [
++ "glrmask-invariant",
+  "glrmask-weight",
+  "range-set-blaze",
+  "rayon",
+@@ -584,6 +642,17 @@ dependencies = [
+  "libc",
+ ]
+ 
++[[package]]
++name = "js-sys"
++version = "0.3.107"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "8dc09d2154098bbf4ef54eab6b117a3c24cbbffe94046b16ee6d6d4510584d3a"
++dependencies = [
++ "cfg-if",
++ "futures-util",
++ "wasm-bindgen",
++]
++
+ [[package]]
+ name = "libc"
+ version = "0.2.189"
+@@ -642,6 +711,15 @@ dependencies = [
+  "autocfg",
+ ]
+ 
++[[package]]
++name = "object"
++version = "0.37.3"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "ff76201f031d8863c38aa7f905eca4f53abbfa15f609db4277d44cd8938f33fe"
++dependencies = [
++ "memchr",
++]
++
+ [[package]]
+ name = "once_cell"
+ version = "1.21.4"
+@@ -661,6 +739,12 @@ dependencies = [
+  "windows-link",
+ ]
+ 
++[[package]]
++name = "pin-project-lite"
++version = "0.2.19"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
++
+ [[package]]
+ name = "pkg-config"
+ version = "0.3.34"
+@@ -685,6 +769,16 @@ dependencies = [
+  "unicode-ident",
+ ]
+ 
++[[package]]
++name = "psm"
++version = "0.1.31"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "645dbe486e346d9b5de3ef16ede18c26e6c70ad97418f4874b8b1889d6e761ea"
++dependencies = [
++ "ar_archive_writer",
++ "cc",
++]
++
+ [[package]]
+ name = "quote"
+ version = "1.0.47"
+@@ -747,9 +841,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "range-set-blaze"
+-version = "0.3.0"
++version = "0.8.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "7ffeb52b74f6ec552f08fbe89a7699402395ac359fe935ee67bc63fd30bca299"
++checksum = "e7a4447304eaf8f53aff25b104d21901b0ff12bf16950f1d8845c03a8051cfad"
+ dependencies = [
+  "gen_ops",
+  "itertools",
+@@ -821,6 +915,21 @@ version = "1.1.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "08d43f7aa6b08d49f382cde6a7982047c3426db949b1424bc4b7ec9ae12c6ce2"
+ 
++[[package]]
++name = "rustversion"
++version = "1.0.23"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
++
++[[package]]
++name = "ruzstd"
++version = "0.9.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "69e4ce4a039f42bf25920b95667e4d789e98749ab11bbb8d2c2936f788421bb5"
++dependencies = [
++ "twox-hash",
++]
++
+ [[package]]
+ name = "scopeguard"
+ version = "1.2.0"
+@@ -887,6 +996,12 @@ dependencies = [
+  "typenum",
+ ]
+ 
++[[package]]
++name = "slab"
++version = "0.4.12"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
++
+ [[package]]
+ name = "smallvec"
+ version = "1.15.2"
+@@ -896,6 +1011,19 @@ dependencies = [
+  "serde",
+ ]
+ 
++[[package]]
++name = "stacker"
++version = "0.1.25"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "707f49d46706bacf8a2b00d51dace3f9de527c13eec3778f570c411f89e69967"
++dependencies = [
++ "cc",
++ "cfg-if",
++ "libc",
++ "psm",
++ "windows-sys",
++]
++
+ [[package]]
+ name = "strum"
+ version = "0.27.2"
+@@ -959,6 +1087,12 @@ dependencies = [
+  "syn 2.0.119",
+ ]
+ 
++[[package]]
++name = "twox-hash"
++version = "2.1.5"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "86a801b3cea342a06d468c8710662aa29e5e05e4f5c0d62f00bbb7f2ad7941c2"
++
+ [[package]]
+ name = "typenum"
+ version = "1.20.1"
+@@ -992,12 +1126,65 @@ dependencies = [
+  "wit-bindgen",
+ ]
+ 
++[[package]]
++name = "wasm-bindgen"
++version = "0.2.130"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "a0181c14ddd6c7b8b0b0132a5f1ea2f32be0d893cd3ea97b6e3b28886b8a3d1c"
++dependencies = [
++ "cfg-if",
++ "rustversion",
++ "wasm-bindgen-macro",
++ "wasm-bindgen-shared",
++]
++
++[[package]]
++name = "wasm-bindgen-macro"
++version = "0.2.130"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "6e931a02a39abdbf66966fc35902b5ed58344750a70885bed4ebb3d8eaf28ed9"
++dependencies = [
++ "quote",
++ "wasm-bindgen-macro-support",
++]
++
++[[package]]
++name = "wasm-bindgen-macro-support"
++version = "0.2.130"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "2ca4b54280e455bd831e33a6b8e734baf432fe63fbc35c42ac14ce67a043a53a"
++dependencies = [
++ "bumpalo",
++ "proc-macro2",
++ "quote",
++ "syn 3.0.3",
++ "wasm-bindgen-shared",
++]
++
++[[package]]
++name = "wasm-bindgen-shared"
++version = "0.2.130"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "3b1f9c3798725016c6ee5f2f57869ec0831e8bbc0ab0310a86e787e97f41389e"
++dependencies = [
++ "unicode-ident",
++]
++
+ [[package]]
+ name = "windows-link"
+ version = "0.2.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "f0805222e57f7521d6a62e36fa9163bc891acd422f971defe97d64e70d0a4fe5"
+ 
++[[package]]
++name = "windows-sys"
++version = "0.61.2"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "ae137229bcbd6cdf0f7b80a31df61766145077ddf49416a728b02cb3921ff3fc"
++dependencies = [
++ "windows-link",
++]
++
+ [[package]]
+ name = "wit-bindgen"
+ version = "0.57.1"
+diff --git a/tools/final_jsb/glrmask_runner/src/main.rs b/tools/final_jsb/glrmask_runner/src/main.rs
+index d8dd727f..ac96b2a6 100644
+--- a/tools/final_jsb/glrmask_runner/src/main.rs
++++ b/tools/final_jsb/glrmask_runner/src/main.rs
+@@ -5,7 +5,7 @@ use final_jsb_common::{
+     validate_inputs, write_zstd_json,
+ };
+ use glrmask::__private::{ConstraintExt as _, VocabExt as _};
+-use glrmask::{BuildOptions, Constraint, ConstraintState, Grammar, Optimization, Vocab};
++use glrmask::{CompileOptions, Constraint, ConstraintState, Grammar, MaskStrategy, Vocab};
+ use serde_json::{Value, json};
+ 
+ #[cfg(feature = "mimalloc-allocator")]
+@@ -56,16 +56,18 @@ enum GlrMaskMode {
+ type GlrMaskBuilt = Constraint;
+ 
+ struct GlrMaskState<'a> {
+-    state: ConstraintState<'a>,
++    state: ConstraintState,
++    _built: std::marker::PhantomData<&'a ()>,
+     mask: Vec<u32>,
+ }
+ 
+ impl GlrMaskMode {
+-    fn optimization(self) -> Optimization {
++    fn strategy(self) -> MaskStrategy {
++        // 1.0 public API: FAST_MASKS = static, FAST_COMPILE = dynamic, AUTO = balanced.
+         match self {
+-            Self::Static => Optimization::FastRuntime,
+-            Self::Dynamic => Optimization::FastBuild,
+-            Self::DualMask => Optimization::Balanced,
++            Self::Static => MaskStrategy::FAST_MASKS,
++            Self::Dynamic => MaskStrategy::FAST_COMPILE,
++            Self::DualMask => MaskStrategy::AUTO,
+         }
+     }
+ }
+@@ -73,10 +75,12 @@ impl GlrMaskMode {
+ impl GlrMaskEngine {
+     fn new(vocab_data: &VocabData, mode: GlrMaskMode, token_policy: TokenPolicy) -> Result<Self> {
+         let entries = token_policy.ordinary_entries(vocab_data)?;
+-        let vocab = Vocab::new_with_exact_token_ids(entries, token_policy.control_ids());
+-        // Model-only vocabulary construction precedes every schema TTFM.
++        // 1.0 API: ordinary token bytes only; EOS/control IDs are the caller's
++        // (stop only when is_accepting). Vocab construction precedes every TTFM.
++        let vocab = Vocab::new(entries).map_err(|error| anyhow!(error.to_string()))?;
++        // Same model-only warm-up as CFA's pre-1.0 runner; 1.0 has it only behind internal-api.
+         vocab.prepare_for_compile();
+-        Constraint::warm_ti_pool();
++        glrmask::ConstraintInner::warm_ti_pool();
+         Ok(Self {
+             vocab,
+             mode,
+@@ -84,18 +88,17 @@ impl GlrMaskEngine {
+         })
+     }
+ 
+-    fn compile_grammar(&self, grammar: Grammar<'_>) -> Result<GlrMaskBuilt> {
+-        // The supported public API selects the same explicit O1/O2/O3 backend
+-        // while applying EOS inside native fill_mask, not in a harness filter.
++    fn compile_grammar(&self, grammar: glrmask::Result<Grammar>) -> Result<GlrMaskBuilt> {
++        // Grammar parsing is inside TTFM, as before.
+         grammar
+-            .compile_with(
+-                &self.vocab,
+-                BuildOptions::default()
+-                    .optimization(self.mode.optimization())
+-                    .end_tokens([self.token_policy.eos_token_id()]),
+-            )
++            .and_then(|grammar| {
++                grammar.compile_with(
++                    &self.vocab,
++                    CompileOptions::default().mask_strategy(self.mode.strategy()),
++                )
++            })
+             .map_err(|error| anyhow!(error.to_string()))
+-            .context("native Grammar::compile_with explicit Optimization and end_tokens")
++            .context("native 1.0 Grammar::compile_with(MaskStrategy)")
+     }
+ }
+ 
+@@ -117,9 +120,11 @@ impl EngineState for GlrMaskState<'_> {
+ 
+     #[inline]
+     fn commit(&mut self, token_id: u32) -> Result<()> {
+-        self.state
+-            .commit_token(token_id)
+-            .map_err(|error| anyhow!(error))
++        if self.state.commit_token(token_id) {
++            Ok(())
++        } else {
++            Err(anyhow!("commit_token rejected token {token_id}"))
++        }
+     }
+ 
+     #[inline]
+@@ -151,17 +156,17 @@ impl Engine for GlrMaskEngine {
+         json!({
+             "source_revision": env!("CFA_GLRMASK_SOURCE_REVISION"),
+             "source_dirty": env!("CFA_GLRMASK_SOURCE_DIRTY") == "true",
+-            "api": "native public Grammar::compile_with explicit Optimization / ConstraintState::fill_mask / commit_token",
++            "api": "native 1.0 public Grammar::compile_with(CompileOptions::mask_strategy) / ConstraintState::fill_mask / commit_token",
+             "token_policy": self.token_policy.metadata(),
+-            "control_token_api": "Vocab::new_with_exact_token_ids plus BuildOptions::end_tokens; EOS/control handling included inside native ready-mask timing",
++            "control_token_api": "1.0 public Vocab::new(ordinary tokens); EOS not in masks, acceptance via is_accepting (caller-side EOS per 1.0 README)",
+             "mode": match self.mode {
+                 GlrMaskMode::Static => "static",
+                 GlrMaskMode::Dynamic => "dynamic",
+                 GlrMaskMode::DualMask => "dualmask_o2",
+             },
+             "allocator": ALLOCATOR_DESCRIPTION,
+-            "vocab_precomputation": "VocabExt::prepare_for_compile",
+-            "grammar_api": "public Grammar::from_glrm/from_lark + native compile",
++            "vocab_precomputation": "VocabExt::prepare_for_compile + Constraint::warm_ti_pool (internal-api, as the pre-1.0 runner)",
++            "grammar_api": "public Grammar::from_glrm/from_lark + native compile; pre-1.0 GLRM fixture syntax (::=, [..]/utf8, bare byte classes) is rewritten to 1.0 syntax inside TTFM",
+             "available_parallelism": std::thread::available_parallelism().map(|n| n.get()).ok(),
+             "environment": env,
+             "json_whitespace": "GLRMask native JSON Schema policy (comma+one-space, colon+one-space)",
+@@ -190,8 +195,8 @@ impl Engine for GlrMaskEngine {
+         // Match CFA's independent-build hygiene without discarding the
+         // vocabulary-only artifacts prepared in `new()`. This hook is outside
+         // the TTFM interval and cannot inspect the incoming schema.
+-        Constraint::clear_weight_op_caches();
+-        Constraint::clear_stale_weights();
++        glrmask::ConstraintInner::clear_weight_op_caches();
++        glrmask::ConstraintInner::clear_stale_weights();
+         Ok(())
+     }
+ 
+@@ -212,7 +217,7 @@ impl Engine for GlrMaskEngine {
+             anyhow::bail!("GLRMask grammar must use its declared start rule");
+         }
+         match grammar.format.as_str() {
+-            "glrm" => self.compile_grammar(Grammar::from_glrm(&grammar.source)),
++            "glrm" => self.compile_grammar(Grammar::from_glrm(&migrate_legacy_glrm(&grammar.source))),
+             "lark" => self.compile_grammar(Grammar::from_lark(&grammar.source)),
+             other => anyhow::bail!("unsupported native GLRMask grammar format {other:?}"),
+         }
+@@ -221,7 +226,8 @@ impl Engine for GlrMaskEngine {
+     fn start<'a>(&'a self, built: &'a Self::Built) -> Result<Self::State<'a>> {
+         Ok(GlrMaskState {
+             state: built.start(),
+-            mask: vec![0; built.mask_len()],
++            _built: std::marker::PhantomData,
++            mask: vec![0; built.mask_bit_len().div_ceil(32)],
+         })
+     }
+ }
+@@ -273,3 +279,62 @@ fn main() -> Result<()> {
+     write_zstd_json(&args.output, &run)?;
+     Ok(())
+ }
++
++/// Rewrites pre-1.0 GLRM syntax (`::=`, `[..]/utf8`, `[^]/utf8`, bare byte classes) to 1.0; quoted literals and comments are kept.
++fn migrate_legacy_glrm(text: &str) -> String {
++    if !text.contains("::=") {
++        return text.to_owned();
++    }
++    let c: Vec<char> = text.chars().collect();
++    let starts = |i: usize, s: &str| s.chars().enumerate().all(|(k, ch)| c.get(i + k) == Some(&ch));
++    let mut out = String::with_capacity(text.len() + 1024);
++    let mut i = 0;
++    while i < c.len() {
++        let ch = c[i];
++        if ch == '\'' || ch == '"' {
++            let mut j = i + 1;
++            while j < c.len() && c[j] != ch {
++                j += if c[j] == '\\' { 2 } else { 1 };
++            }
++            let end = (j + 1).min(c.len());
++            out.extend(&c[i..end]);
++            i = end;
++        } else if ch == '/' && c.get(i + 1) == Some(&'/') {
++            let mut j = i;
++            while j < c.len() && c[j] != '\n' {
++                j += 1;
++            }
++            out.extend(&c[i..j]);
++            i = j;
++        } else if starts(i, "::=") {
++            out.push('=');
++            i += 3;
++        } else if ch == '[' {
++            let mut j = i + 1;
++            while j < c.len() && c[j] != ']' {
++                j += if c[j] == '\\' { 2 } else { 1 };
++            }
++            let end = (j + 1).min(c.len());
++            let class: String = c[i..end].iter().collect();
++            if starts(end, "/utf8") && class == "[^]" {
++                // Any character: 1.0 has no empty negated class.
++                out.push_str("/./s");
++                i = end + 5;
++            } else if starts(end, "/utf8") {
++                out.push('/');
++                out.push_str(&class);
++                out.push('/');
++                i = end + 5;
++            } else {
++                out.push_str("b/");
++                out.push_str(&class);
++                out.push('/');
++                i = end;
++            }
++        } else {
++            out.push(ch);
++            i += 1;
++        }
++    }
++    out
++}
+diff --git a/tools/final_jsb/run_native.sh b/tools/final_jsb/run_native.sh
+index 2d5780e8..02a75a76 100644
+--- a/tools/final_jsb/run_native.sh
++++ b/tools/final_jsb/run_native.sh
+@@ -238,7 +238,7 @@ for framework in "${frameworks[@]}"; do
+     case "$framework" in
+         glrmask|glrmask_dynamic|dualmask_o2) executable=final-jsb-glrmask; revision=$glr_revision ;;
+         llguidance) executable=final-jsb-llguidance; revision=f0971424ec072d3e4d4196bcc7f31a2f60527df9 ;;
+-        xgrammar2) executable=final-jsb-xgrammar; revision=97787376faee5ed8466cfad57c99855e4ce2f6aa ;;
++        xgrammar2) executable=final-jsb-xgrammar; revision=8f9a1279fdbed47739bd75b4099d1d059a1ce3e0 ;;
+     esac
+     run+=(--runner "$framework=$bin/$executable$suffix" --revision "$framework=$revision")
+ done
+diff --git a/tools/final_jsb/xgrammar_runner/build.rs b/tools/final_jsb/xgrammar_runner/build.rs
+index d6e53d24..2fb66f85 100644
+--- a/tools/final_jsb/xgrammar_runner/build.rs
++++ b/tools/final_jsb/xgrammar_runner/build.rs
+@@ -4,8 +4,8 @@ use std::{
+     process::Command,
+ };
+ 
+-const REVISION: &str = "97787376faee5ed8466cfad57c99855e4ce2f6aa";
+-const VERSION: &str = "0.2.8";
++const REVISION: &str = "8f9a1279fdbed47739bd75b4099d1d059a1ce3e0";
++const VERSION: &str = "0.2.9";
+ 
+ fn run(command: &mut Command) {
+     let display = format!("{command:?}");
+@@ -33,6 +33,14 @@ fn git_output(source: &Path, args: &[&str]) -> String {
+         .to_owned()
+ }
+ 
++/// Windows canonical paths are verbatim (`\\?\C:\...`); CMake globs find no sources under them.
++fn plain_path(path: PathBuf) -> PathBuf {
++    match path.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
++        Some(rest) if !rest.starts_with("UNC\\") => PathBuf::from(rest),
++        _ => path,
++    }
++}
++
+ fn main() {
+     for variable in [
+         "CFA_XGRAMMAR_SOURCE_DIR",
+@@ -55,14 +63,14 @@ fn main() {
+                 "--depth",
+                 "1",
+                 "--branch",
+-                "v0.2.8",
++                &format!("v{VERSION}"),
+                 "--recurse-submodules",
+                 "--shallow-submodules",
+                 "https://github.com/mlc-ai/xgrammar.git",
+             ])
+             .arg(&source));
+     }
+-    let source = source.canonicalize().expect("XGrammar source directory");
++    let source = plain_path(source.canonicalize().expect("XGrammar source directory"));
+     let revision = git_output(&source, &["rev-parse", "HEAD"]);
+     assert_eq!(
+         revision, REVISION,
+@@ -82,28 +90,33 @@ fn main() {
+         .map(PathBuf::from)
+         .unwrap_or_else(|| output.join("xgrammar-build"));
+     fs::create_dir_all(&build).expect("create XGrammar build directory");
+-    // v0.2.8's source config unconditionally sets Python bindings ON and
++    // v0.2.8+ source config unconditionally sets Python bindings ON and
+     // shadows -D. A build-local config is its supported highest-priority input.
+     fs::write(build.join("config.cmake"), "set(XGRAMMAR_BUILD_PYTHON_BINDINGS OFF)\nset(XGRAMMAR_BUILD_CXX_TESTS OFF)\nset(XGRAMMAR_ENABLE_INTERNAL_CHECK OFF)\nset(XGRAMMAR_ENABLE_CPPTRACE OFF)\n").expect("write C++-only config");
++    // Windows: MSVC (Visual Studio generator, Release = /O2 /Ob2 /DNDEBUG, /MD like Rust). Linux: Ninja as before.
++    let windows = env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows");
++    let generator: &[&str] = if windows {
++        &["-G", "Visual Studio 17 2022", "-A", "x64"]
++    } else {
++        &["-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_CXX_FLAGS=-fno-lto"]
++    };
+     run(Command::new("cmake")
+         .arg("-S")
+         .arg(&source)
+         .arg("-B")
+         .arg(&build)
+-        .args([
+-            "-G",
+-            "Ninja",
+-            "-DCMAKE_BUILD_TYPE=Release",
+-            "-DCMAKE_CXX_FLAGS=-fno-lto",
+-        ]));
++        .args(generator));
+     let jobs = env::var("CFA_XGRAMMAR_BUILD_JOBS").unwrap_or_else(|_| "2".into());
+     run(Command::new("cmake").arg("--build").arg(&build).args([
++        "--config",
++        "Release",
+         "--target",
+         "xgrammar",
+         "--parallel",
+         &jobs,
+     ]));
+-    let archive = build.join("libxgrammar.a");
++    let lib_dir = if windows { build.join("Release") } else { build.clone() };
++    let archive = lib_dir.join(if windows { "xgrammar.lib" } else { "libxgrammar.a" });
+     assert!(
+         archive.is_file(),
+         "CMake did not create {}",
+@@ -117,9 +130,11 @@ fn main() {
+         .include(source.join("3rdparty/dlpack/include"))
+         .file("bridge.cc")
+         .compile("cfa_xgrammar_bridge");
+-    println!("cargo:rustc-link-search=native={}", build.display());
++    println!("cargo:rustc-link-search=native={}", lib_dir.display());
+     println!("cargo:rustc-link-lib=static=xgrammar");
+-    println!("cargo:rustc-link-lib=pthread");
++    if !windows {
++        println!("cargo:rustc-link-lib=pthread");
++    }
+     println!("cargo:rustc-env=CFA_XGRAMMAR_REVISION={REVISION}");
+     println!("cargo:rustc-env=CFA_XGRAMMAR_VERSION={VERSION}");
+ }
