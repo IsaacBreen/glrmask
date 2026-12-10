@@ -290,8 +290,7 @@ impl WasmGrammar {
 
     pub fn compile(&self, vocab: &WasmVocab, mode: f64) -> Result<WasmConstraint, JsValue> {
         call(|| {
-            let m = g::Module::new(&*self.inner.get()?);
-            let c = m.compile_with(&*vocab.inner.get()?, compile_options(mode)?)?;
+            let c = self.inner.get()?.compile_with(&*vocab.inner.get()?, compile_options(mode)?)?;
             Ok(WasmConstraint {
                 inner: Handle::new(Arc::new(c)),
             })
@@ -429,10 +428,10 @@ pub struct WasmModule {
 #[wasm_bindgen]
 impl WasmModule {
     #[wasm_bindgen(js_name = fromGrammar)]
-    pub fn from_grammar(value: &WasmGrammar) -> Result<WasmModule, JsValue> {
+    pub fn from_grammar(value: &WasmGrammar, vocab: &WasmVocab) -> Result<WasmModule, JsValue> {
         call(|| {
             Ok(Self {
-                inner: Handle::new(g::Module::new(&*value.inner.get()?)),
+                inner: Handle::new(g::Module::new(&*value.inner.get()?, &*vocab.inner.get()?)),
             })
         })
     }
@@ -504,20 +503,18 @@ impl WasmModule {
         call(|| Ok(externs_to_flat(self.inner.get()?.externs().unbound().iter())))
     }
 
-    pub fn precompile(&self, vocab: &WasmVocab, mode: f64) -> Result<(), JsValue> {
+    pub fn precompile(&self, mode: f64) -> Result<(), JsValue> {
         call(|| {
             let options = compile_options(mode)?;
-            let vocab = vocab.inner.get()?;
-            self.inner.get_mut()?.precompile_with(&vocab, options)?;
+            self.inner.get_mut()?.precompile_with(options)?;
             Ok(())
         })
     }
 
-    pub fn compile(&self, vocab: &WasmVocab, mode: f64) -> Result<WasmConstraint, JsValue> {
+    pub fn compile(&self, mode: f64) -> Result<WasmConstraint, JsValue> {
         call(|| {
             let options = compile_options(mode)?;
-            let vocab = vocab.inner.get()?;
-            let c = self.inner.get()?.compile_with(&vocab, options)?;
+            let c = self.inner.get()?.compile_with(options)?;
             Ok(WasmConstraint {
                 inner: Handle::new(Arc::new(c)),
             })
@@ -528,10 +525,10 @@ impl WasmModule {
         call(|| Ok(self.inner.get()?.save()))
     }
 
-    pub fn load(bytes: &[u8]) -> Result<WasmModule, JsValue> {
+    pub fn load(bytes: &[u8], vocab: &WasmVocab) -> Result<WasmModule, JsValue> {
         call(|| {
             Ok(Self {
-                inner: Handle::new(g::Module::load(bytes)?),
+                inner: Handle::new(g::Module::load(bytes, &*vocab.inner.get()?)?),
             })
         })
     }

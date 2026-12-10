@@ -4,10 +4,10 @@ async function example() {
   await init(new Uint8Array());
   using vocab = new Vocab([[0, new Uint8Array([97])]]);
   using grammar = Grammar.fromGlrm('extern token T start s nt s = T');
-  using module = new Module(grammar);
+  using module = new Module(grammar, vocab);
   using tokens = new TokenSet([0]);
   module.bind('T', tokens);
-  using constraint: Constraint = await module.compile(vocab, { maskStrategy: MaskStrategy.FastMasks });
+  using constraint: Constraint = await module.compile({ maskStrategy: MaskStrategy.FastMasks });
   using state = constraint.start();
   const mask: Uint32Array = state.mask();
   state.fillMask(mask);

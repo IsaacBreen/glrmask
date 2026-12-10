@@ -146,7 +146,7 @@ function bytes(value) {
 
 function checkedOptions(value, allowed) {
   if (value === undefined) return {};
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+  if (value === null || typeof value !== 'object' || Array.isArray(value) || value instanceof Owned) {
     throw new TypeError('Options must be an object');
   }
   for (const name of Object.keys(value)) {
@@ -360,10 +360,12 @@ export class Expr extends Owned {
 }
 
 export class Module extends Owned {
-  constructor(value, nativeHandle) {
-    if (value === key) { super(key, nativeHandle); return; }
+  constructor(value, vocab) {
+    // wrap() passes the key and a native handle.
+    if (value === key) { super(key, vocab); return; }
     if (!(value instanceof Grammar)) throw new TypeError('Module expects a Grammar');
-    super(key, invoke(() => WasmModule.fromGrammar(handle(value, Grammar))));
+    if (!(vocab instanceof Vocab)) throw new TypeError('Module expects a Vocab');
+    super(key, invoke(() => WasmModule.fromGrammar(handle(value, Grammar), handle(vocab, Vocab))));
   }
   clone() { return wrap(Module, invoke(() => handle(this, Module).clone())); }
   bind(name, value) {
@@ -391,18 +393,18 @@ export class Module extends Owned {
     const rawAll = invoke(() => target.externs());
     return formatExterns(rawAll, invoke(() => target.unboundExterns()));
   }
-  async precompile(vocab, options) {
+  async precompile(options) {
     const s = compileSettings(options);
-    await invokeAsync(() => handle(this, Module).precompile(handle(vocab, Vocab), s.mode));
+    await invokeAsync(() => handle(this, Module).precompile(s.mode));
   }
-  async compile(vocab, options) {
+  async compile(options) {
     const s = compileSettings(options);
-    return wrap(Constraint, await invokeAsync(() => handle(this, Module).compile(handle(vocab, Vocab), s.mode)));
+    return wrap(Constraint, await invokeAsync(() => handle(this, Module).compile(s.mode)));
   }
   async save() { return invokeAsync(() => handle(this, Module).save()); }
-  static async load(data) {
+  static async load(data, vocab) {
     bytes(data);
-    return wrap(Module, await invokeAsync(() => WasmModule.load(data)));
+    return wrap(Module, await invokeAsync(() => WasmModule.load(data, handle(vocab, Vocab))));
   }
 }
 

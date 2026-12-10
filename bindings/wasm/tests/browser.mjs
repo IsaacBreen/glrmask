@@ -23,7 +23,7 @@ npm(['install','--ignore-scripts','--no-audit','--no-fund','--no-save','./'+pack
 const entries=Array.from({length:256},(_,i)=>[i,Uint8Array.of(i)]);
 const schema={type:'object',properties:{ok:{type:'boolean'}},required:['ok'],additionalProperties:false};
 const vocab=new native.Vocab(entries),grammar=native.Grammar.fromJsonSchema(schema),constraint=await grammar.compile(vocab);
-const nativeModule=new native.Module(native.Grammar.fromGlrm('extern token T start s nt s = T'));
+const nativeModule=new native.Module(native.Grammar.fromGlrm('extern token T start s nt s = T'),vocab);
 nativeModule.bind('T',new native.TokenSet([97]));
 await put('native.constraint',await constraint.save());await put('native.module',await nativeModule.save());
 const b=new TextEncoder().encode('{"ok": true}'),state=constraint.start(),expected=[];
@@ -39,8 +39,8 @@ function smoke(w){
  const clone=s.clone();clone.dispose();clone.dispose();
  try{clone.mask();throw Error('disposed did not throw')}catch(e){check(e.kind==='invalid_input','disposed kind '+e)}
  const a=w.Expr.literal('a'),z=w.Expr.literal('b'),e=w.Expr.choice(a,z),cg=w.Grammar.fromExpr(e),cc=await cg.compile(v),cs=cc.start();check(cs.commitToken(97),'choice');
- const mg=w.Grammar.fromGlrm('extern token T start s nt s = T'),m=new w.Module(mg),t=new w.TokenSet([97]);m.bind('T',t);
- const mc=await m.compile(v),ms=mc.start();check(ms.commitToken(97),'module');
+ const mg=w.Grammar.fromGlrm('extern token T start s nt s = T'),m=new w.Module(mg,v),t=new w.TokenSet([97]);m.bind('T',t);
+ const mc=await m.compile(),ms=mc.start();check(ms.commitToken(97),'module');
  for(const x of [ms,mc,t,m,mg,cs,cc,cg,e,a,z,s,c,g,v])x.dispose();
  return w.version;
  })();
@@ -80,16 +80,16 @@ try{
  const c=await w.Constraint.load(new Uint8Array(await(await fetch('/native.constraint')).arrayBuffer()),v),s=c.start();
  for(let i=0;i<b.length;i++){if(JSON.stringify(Array.from(s.mask()))!==JSON.stringify(expected[i])||!s.commitToken(b[i]))throw Error('native parity')}
  if(!s.isAccepting())throw Error('native accept');
- const nm=await w.Module.load(new Uint8Array(await(await fetch('/native.module')).arrayBuffer()));
- if(!(await nm.compile(v)).start().commitToken(97))throw Error('native module');
+ const nm=await w.Module.load(new Uint8Array(await(await fetch('/native.module')).arrayBuffer()),v);
+ if(!(await nm.compile()).start().commitToken(97))throw Error('native module');
  const fresh=await w.Grammar.fromJsonSchema(schema).compile(v);
- const mod=new w.Module(w.Grammar.fromGlrm('extern token T start s nt s = T'));mod.bind('T',new w.TokenSet([97]));
+ const mod=new w.Module(w.Grammar.fromGlrm('extern token T start s nt s = T'),v);mod.bind('T',new w.TokenSet([97]));
  const worker=await new Promise((resolve,reject)=>{const worker=new Worker('/worker.js',{type:'module'});worker.onmessage=e=>{worker.terminate();resolve(e.data)};worker.onerror=reject});
- const large=new w.Module(w.Grammar.fromExpr(w.Expr.literal(new Uint8Array(150000).fill(97)))); return {constraint:Array.from(await fresh.save()),module:Array.from(await mod.save()),large:Array.from(await large.save()),worker};
+ const large=new w.Module(w.Grammar.fromExpr(w.Expr.literal(new Uint8Array(150000).fill(97))),v); return {constraint:Array.from(await fresh.save()),module:Array.from(await mod.save()),large:Array.from(await large.save()),worker};
  },{expected,b:Array.from(b),schema});
- assert.equal(result.worker,native.version); assert(result.large.length>131072); assert(await native.Module.load(Uint8Array.from(result.large)));
+ assert.equal(result.worker,native.version); assert(result.large.length>131072); assert(await native.Module.load(Uint8Array.from(result.large),vocab));
  const back=await native.Constraint.load(Uint8Array.from(result.constraint),vocab),bs=back.start();assert(bs.commitBytes(new TextEncoder().encode('{"ok": false}'))&&bs.isAccepting());
- const bm=await native.Module.load(Uint8Array.from(result.module));assert((await bm.compile(vocab)).start().commitToken(97));
+ const bm=await native.Module.load(Uint8Array.from(result.module),vocab);assert((await bm.compile()).start().commitToken(97));
  assert.deepEqual(errors,[]);console.log(name,'worker + native/WASM bidirectional serialization PASS');
  }finally{await browser.close()}
  }
