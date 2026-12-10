@@ -174,9 +174,9 @@ const parent = Grammar.fromGlrm(`
   start call
   nt call = "<weather>" ARGS "</weather>"
 `);
-const call = new Module(parent);
+const call = new Module(parent, vocab);
 call.bind('ARGS', weather);
-const constraint = await call.compile(vocab);
+const constraint = await call.compile();
 ```
 
 <details>
@@ -205,9 +205,9 @@ const parent = Grammar.fromGlrm(`
   start call
   nt call = "<weather>" ARGS "</weather>"
 `);
-const call = new Module(parent);
+const call = new Module(parent, vocab);
 call.bind('ARGS', weather);
-const constraint = await call.compile(vocab);
+const constraint = await call.compile();
 const state = constraint.start();
 if (!state.commitBytes(Buffer.from('<weather>{"city": "Perth"}</weather>')) || !state.isAccepting()) throw new Error('composition failed');
 ```
@@ -274,12 +274,11 @@ const bytes = await constraint.save();
 const restored = await Constraint.load(bytes, vocab);
 
 const moduleBytes = await call.save();
-const module = await Module.load(moduleBytes);
+const module = await Module.load(moduleBytes, vocab);
 ```
 
-Saved bytes are the same in every binding, so a constraint saved from Python loads in Node. A saved constraint doesn't
-include its vocabulary: pass the same vocabulary to `load`, which checks that it matches exactly. A saved module records
-the vocabulary its precompiled parts were built for; `compile` and `precompile` check it. Saved bytes are only guaranteed to load in
+Saved bytes are the same in every binding, so a constraint saved from Python loads in Node. Saved constraints and modules don't include
+their vocabulary: pass the same vocabulary to `load`, which checks that it matches exactly. Saved bytes are only guaranteed to load in
 the same GLRMask version on the same architecture, so keep the grammar source to compile again after an upgrade. Don't
 load saved bytes from untrusted sources.
 

@@ -23,9 +23,9 @@ let parent = Grammar::from_glrm(r#"
     start call
     nt call = "<weather>" ARGS "</weather>"
 "#)?;
-let mut call = Module::new(&parent);
+let mut call = Module::new(&parent, &vocab);
 call.bind("ARGS", &weather)?;
-let constraint = call.compile(&vocab)?;
+let constraint = call.compile()?;
 # let mut state = constraint.start();
 # assert!(state.commit_bytes(b"<weather>{\"city\": \"Perth\"}</weather>"));
 # assert!(state.is_accepting());

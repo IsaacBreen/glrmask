@@ -26,9 +26,9 @@ auto parent = Grammar::from_glrm(R"(
     start call
     nt call = "<weather>" ARGS "</weather>"
 )");
-Module call(parent);
+Module call(parent, vocab);
 call.bind("ARGS", weather);
-auto constraint = call.compile(vocab);
+auto constraint = call.compile();
 // [hidden]
 auto state = constraint.start();
 if (!state.commit_bytes(R"(<weather>{"city": "Perth"}</weather>)") || !state.is_accepting()) return 1;

@@ -23,9 +23,9 @@ const parent = Grammar.fromGlrm(`
   start call
   nt call = "<weather>" ARGS "</weather>"
 `);
-const call = new Module(parent);
+const call = new Module(parent, vocab);
 call.bind('ARGS', weather);
-const constraint = await call.compile(vocab);
+const constraint = await call.compile();
 // [hidden]
 const state = constraint.start();
 if (!state.commitBytes(Buffer.from('<weather>{"city": "Perth"}</weather>')) || !state.isAccepting()) throw new Error('composition failed');

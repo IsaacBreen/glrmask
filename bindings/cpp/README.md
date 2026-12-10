@@ -180,9 +180,9 @@ auto parent = Grammar::from_glrm(R"(
     start call
     nt call = "<weather>" ARGS "</weather>"
 )");
-Module call(parent);
+Module call(parent, vocab);
 call.bind("ARGS", weather);
-auto constraint = call.compile(vocab);
+auto constraint = call.compile();
 ```
 
 <details>
@@ -214,9 +214,9 @@ auto parent = Grammar::from_glrm(R"(
     start call
     nt call = "<weather>" ARGS "</weather>"
 )");
-Module call(parent);
+Module call(parent, vocab);
 call.bind("ARGS", weather);
-auto constraint = call.compile(vocab);
+auto constraint = call.compile();
 auto state = constraint.start();
 if (!state.commit_bytes(R"(<weather>{"city": "Perth"}</weather>)") || !state.is_accepting()) return 1;
 }
@@ -289,12 +289,11 @@ auto bytes = constraint.save();
 auto restored = glrmask::Constraint::load(bytes, vocab);
 
 auto module_bytes = call.save();
-auto module = glrmask::Module::load(module_bytes);
+auto module = glrmask::Module::load(module_bytes, vocab);
 ```
 
-Saved bytes are the same in every binding, so a constraint saved from Python loads in C++. A saved constraint doesn't
-include its vocabulary: pass the same vocabulary to `load`, which checks that it matches exactly. A saved module records
-the vocabulary its precompiled parts were built for; `compile` and `precompile` check it. Saved bytes are only guaranteed to load in
+Saved bytes are the same in every binding, so a constraint saved from Python loads in C++. Saved constraints and modules don't include
+their vocabulary: pass the same vocabulary to `load`, which checks that it matches exactly. Saved bytes are only guaranteed to load in
 the same GLRMask version on the same architecture, so keep the grammar source to compile again after an upgrade. Don't
 load saved bytes from untrusted sources.
 

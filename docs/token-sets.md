@@ -14,9 +14,9 @@ grammar = glrmask.Grammar.from_glrm('''
     start reply
     nt reply = /[a-z ]*/ | BEGIN_CALL "weather"
 ''')
-module = glrmask.Module(grammar)
+module = glrmask.Module(grammar, vocab)
 module.bind("BEGIN_CALL", glrmask.TokenSet([begin_call]))
-state = module.compile(vocab).start()
+state = module.compile().start()
 assert state.commit_token(begin_call)
 assert state.commit_bytes(b"weather")
 ```

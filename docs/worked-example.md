@@ -78,14 +78,14 @@ def main():
         start reply
         nt reply = THINK_START "\n" ANY{{0,{N}}} THINK_END "\n\n" ANSWER END_TURN
     """)
-    module = Module(grammar)
+    module = Module(grammar, vocab)
     module.bind("THINK_START", TokenSet([think_start]))
     module.bind("ANY", TokenSet(token_ranges(byte_map)))
     module.bind("THINK_END", TokenSet([think_end]))
     module.bind("ANSWER", Grammar.from_json_schema(json.dumps(schema)))
     module.bind("END_TURN", TokenSet([end_turn]))
     started = time.perf_counter()
-    state = module.compile(vocab, mask_strategy=MaskStrategy.FAST_COMPILE).start()
+    state = module.compile(mask_strategy=MaskStrategy.FAST_COMPILE).start()
     print(f"compile: {time.perf_counter() - started:.3f}s", flush=True)
 
     messages = [{"role": "user", "content":
