@@ -2943,9 +2943,9 @@ mod tests {
         let err = Grammar::from_glrm(source).unwrap_err().to_string();
         assert!(err.contains("extern declarations are only allowed at the top level"), "{err}");
 
-        let leaf = Module::new(&Grammar::from_ebnf(r#"start ::= "a""#).unwrap());
+        let leaf = Module::new(&Grammar::from_ebnf(r#"start ::= "a""#).unwrap(), &vocab);
         let bound = Grammar::from_glrm("glrm 1; start s; extern grammar `wrapper::leaf`; nt s = `wrapper::leaf`;")
-            .and_then(|g| Module::new(&g).bind("wrapper::leaf", leaf));
+            .and_then(|g| Module::new(&g, &vocab).bind("wrapper::leaf", leaf));
         assert!(bound.is_err(), "a qualified extern path must be rejected");
     }
 

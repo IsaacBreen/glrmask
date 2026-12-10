@@ -2237,14 +2237,14 @@ mod tests {
             let start = stop + 1;
             let mut m = Module::new(&Grammar::glrm(
                 "glrm 1; start document; extern token START; extern token ANY; extern token STOP; extern grammar ANSWER; nt document = START ANY{0,4} STOP ANSWER;"
-            ));
+            ), &vocab);
             m.bind("START", TokenSet::new([start])).unwrap();
             m.bind("ANY", TokenSet::new(ids.iter().copied())).unwrap();
             m.bind("STOP", TokenSet::new([stop])).unwrap();
             m.bind("ANSWER", Grammar::glrm("glrm 1; start answer; nt answer = \"x\";")).unwrap();
             let mut all_masks = None;
             for strategy in [MaskStrategy::FAST_COMPILE, MaskStrategy::FAST_MASKS, MaskStrategy::AUTO] {
-                let c = m.compile_with(&vocab, CompileOptions::default().mask_strategy(strategy.clone())).unwrap();
+                let c = m.compile_with(CompileOptions::default().mask_strategy(strategy.clone())).unwrap();
                 let loaded = crate::Constraint::load(&c.save(), &vocab).unwrap();
                 for constraint in [&c, &loaded] {
                     let mut state = constraint.start();

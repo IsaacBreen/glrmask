@@ -15310,10 +15310,10 @@ WS: /[ \t]+/
         // widths differ by construction. This must not trip a width assertion.
         let mut host = crate::Module::new(&Grammar::from_glrm(
             r#"glrm 1; start start; extern grammar child; nt start = "a" child "b";"#,
-        ).unwrap());
+        ).unwrap(), &vocab);
         host.bind("child", Grammar::from_ebnf(r#"start ::= "ab""#).unwrap())
             .unwrap();
-        let mut composed = host.compile_inner(&vocab).expect("composed child compile");
+        let mut composed = host.compile_inner().expect("composed child compile");
         assert_matches_reference(&mut composed, "composed child");
 
         // The same shape with a token extern bound to a TokenSet: the child leaf
@@ -15321,9 +15321,9 @@ WS: /[ \t]+/
         // composed parser.
         let mut host = crate::Module::new(&Grammar::from_glrm(
             r#"glrm 1; start root; extern token T; nt root = T;"#,
-        ).unwrap());
+        ).unwrap(), &vocab);
         host.bind("T", crate::TokenSet::new([1])).unwrap();
-        let mut composed = host.compile_inner(&vocab).expect("composed token-set compile");
+        let mut composed = host.compile_inner().expect("composed token-set compile");
         assert_matches_reference(&mut composed, "composed token set");
     }
 }

@@ -5991,35 +5991,6 @@ impl Constraint {
         })
     }
 
-    /// Loads a vocabulary-free body without supplying a vocabulary.
-    ///
-    /// Prepared artifacts use this to defer rehydration until `compile` or
-    /// `precompile`. The returned fingerprint is the only vocabulary
-    /// information the body carries.
-    pub(crate) fn load_deferred_body<'b>(
-        bytes: impl Into<Cow<'b, [u8]>>,
-        closed_root: bool,
-    ) -> crate::Result<(Self, [u8; 32])> {
-        let bytes = bytes.into();
-        let budget = LoadBudget::new(bytes.len());
-        Self::load_deferred_budgeted(bytes, closed_root, &budget)
-    }
-
-    pub(crate) fn load_deferred_budgeted<'b>(
-        bytes: impl Into<Cow<'b, [u8]>>, closed_root: bool, budget: &LoadBudget,
-    ) -> crate::Result<(Self, [u8; 32])> {
-        crate::with_deep_stack(|| {
-            let (body, recorded) = Self::decode_artifact_envelope(bytes.into())?;
-            let mut constraint = if closed_root {
-                Self::load_with_vocab_policy(body, None, budget)?
-            } else {
-                Self::load_body_with_vocab_policy(body, None, budget)?
-            };
-            constraint.pending_vocab_fingerprint = Some(recorded);
-            Ok((constraint, recorded))
-        })
-    }
-
     fn decode_artifact_envelope<'b>(
         bytes: Cow<'b, [u8]>,
     ) -> crate::Result<(Cow<'b, [u8]>, [u8; 32])> {

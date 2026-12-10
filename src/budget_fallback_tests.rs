@@ -494,9 +494,9 @@ fn auto_decline_with_a_retained_child_reports_the_decline() {
         rules: &[(0, &[-1]), (0, &[-2, -3])],
     };
     let vocab = fuzz_vocab();
-    let mut child = Module::new(&Grammar::from_lark(&lark(CHILD)).unwrap());
+    let mut child = Module::new(&Grammar::from_lark(&lark(CHILD)).unwrap(), &vocab);
     child
-        .precompile_with(&vocab, MaskMode::ParserDwa.compile_options())
+        .precompile_with(MaskMode::ParserDwa.compile_options())
         .expect("precompile the retained child");
     let child_builds = static_build_probe::builds(&child);
 
@@ -504,11 +504,11 @@ fn auto_decline_with_a_retained_child_reports_the_decline() {
         r#"glrm 1; start start; extern grammar child; nt start = "a" child;"#,
     )
     .unwrap();
-    let mut parent = Module::new(&parent_source);
+    let mut parent = Module::new(&parent_source, &vocab);
     parent.bind("child", child.clone()).unwrap();
     parent.force_parser_dwa_decline();
     let error = parent
-        .compile_inner_with(&vocab, MaskMode::Auto.compile_options())
+        .compile_inner_with(MaskMode::Auto.compile_options())
         .expect_err("Auto must report the parent's decline");
     assert!(error.is_strategy_decline(), "Auto returned a non-decline error: {error}");
     assert_eq!(

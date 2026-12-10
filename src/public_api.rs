@@ -483,11 +483,6 @@ pub struct PreparedGrammar {
     /// Authored interface, independent of optimization and runtime reachability.
     slot_kinds: Arc<BTreeMap<String, ExternKind>>,
     slot_spans: Arc<BTreeMap<String,glrmask_grammar::SourceSpan>>,
-    /// Vocabulary-free artifact bytes retained by a deferred Module load.
-    /// `compile`/`precompile` rehydrates from these with the supplied vocabulary.
-    pub(crate) retained_artifact: Option<Arc<[u8]>>,
-    /// Fingerprint recorded by `retained_artifact`.
-    pub(crate) retained_vocab_fingerprint: Option<[u8; 32]>,
 }
 
 /// Unstable spelling retained only for repository tooling. The public type is
@@ -906,7 +901,7 @@ impl Grammar {
 
     /// Compiles the grammar into a constraint.
     pub fn compile(&self, vocab: &Vocab) -> Result<Constraint> {
-        Module::new(self).compile(vocab)
+        Module::new(self, vocab).compile()
     }
 
     /// Like `compile()`, with `options`.
@@ -915,15 +910,15 @@ impl Grammar {
         vocab: &Vocab,
         options: CompileOptions,
     ) -> Result<Constraint> {
-        Module::new(self).compile_with(vocab, options)
+        Module::new(self, vocab).compile_with(options)
     }
 
     pub(crate) fn compile_inner(&self, vocab: &Vocab) -> Result<RuntimeConstraint> {
-        Module::new(self).compile_inner(vocab)
+        Module::new(self, vocab).compile_inner()
     }
 
     pub(crate) fn compile_inner_with(&self, vocab: &Vocab, options: CompileOptions) -> Result<RuntimeConstraint> {
-        Module::new(self).compile_inner_with(vocab, options)
+        Module::new(self, vocab).compile_inner_with(options)
     }
 
     #[cfg(any(test, feature = "internal-api"))]
@@ -1237,8 +1232,6 @@ impl Grammar {
             boundary_trigger: options.boundary_trigger.unwrap_or_default(),
             slot_kinds,
             slot_spans,
-            retained_artifact: None,
-            retained_vocab_fingerprint: None,
         };
         module.validate_local_slot_manifest(vocab)?;
         let module=Arc::new(module);
@@ -1511,7 +1504,7 @@ impl Grammar {
     }
 
     pub(crate) fn from_expr_ref(expr: &Expr) -> Result<Grammar> {
-        let module = Module::from_expr(expr, false)?;
+        let module = Module::from_expr(expr, module::source_only_vocab(), false)?;
         module.to_source()
     }
 
@@ -2353,7 +2346,7 @@ impl SpecGrammarBinding<'_> {
             Ok(())
         } else {
             Err(Error::VocabMismatch(format!(
-                "the module bound to extern {name:?} was precompiled for a different vocabulary",
+                "the module bound to extern {name:?} is for a different vocabulary",
             )))
         }
     }
@@ -3087,7 +3080,7 @@ impl PreparedGrammar {
         let vocab = constraint_vocab(self.inner.as_ref());
         let binding = match value {
             UnlinkedValue::Prepared(child) => {
-                if !child.targets_vocab(&vocab){return Err(Error::VocabMismatch("the bound modules were precompiled for different vocabularies".into()));}
+                if !child.targets_vocab(&vocab){return Err(Error::VocabMismatch("the bound modules are for different vocabularies".into()));}
                 let _=graph::prepared_first(&child)?;
                 ModuleBinding::Module(child)
             }
@@ -3099,7 +3092,7 @@ impl PreparedGrammar {
                 self.require_direct_slot(name)?;
                 if !static_constraint_targets(child, &vocab) {
                     return Err(Error::VocabMismatch(format!(
-                        "the module bound to extern {name:?} was precompiled for a different vocabulary",
+                        "the module bound to extern {name:?} is for a different vocabulary",
                     )));
                 }
                 ModuleBinding::Constraint(Arc::new(child.clone()))
@@ -3108,7 +3101,7 @@ impl PreparedGrammar {
                 self.require_direct_slot(name)?;
                 if !static_constraint_targets(child.as_ref(), &vocab) {
                     return Err(Error::VocabMismatch(format!(
-                        "the module bound to extern {name:?} was precompiled for a different vocabulary",
+                        "the module bound to extern {name:?} is for a different vocabulary",
                     )));
                 }
                 ModuleBinding::Constraint(child)
@@ -3283,7 +3276,7 @@ impl PreparedGrammar {
     /// definitions share its caches. Open externs and shared definitions are
     /// preserved.
     pub fn load<'b>(bytes: impl Into<std::borrow::Cow<'b, [u8]>>, vocab: &Vocab) -> Result<Self> {
-        with_deep_stack(|| prepared_artifact::load(bytes.into().as_ref(), Some(vocab)))
+        with_deep_stack(|| prepared_artifact::load(bytes.into().as_ref(), vocab))
     }
 
 }
@@ -7280,9 +7273,10 @@ mod tiny_cfg_compile_blowup_tests {
     fn compile(case: &Case, strategy: MaskMode) -> RuntimeConstraint {
         let source = lark(case);
         let grammar = Grammar::from_lark(&source).unwrap();
-        let module = Module::new(&grammar);
+        let vocab = vocabulary();
+        let module = Module::new(&grammar, &vocab);
         module
-            .compile_inner_with(&vocabulary(), strategy.compile_options())
+            .compile_inner_with(strategy.compile_options())
             .unwrap()
     }
 
@@ -7347,9 +7341,9 @@ mod module_build_overhead_tests {
         let standalone = Module::from_expr(&Expr::sequence([
             Expr::from(grammar.clone()),
             Expr::from(TokenSet::new([0u32])),
-        ]), true)
+        ]), &vocab, true)
         .expect("root expression")
-        .compile_inner(&vocab)
+        .compile_inner()
         .expect("module build");
         assert!(
             matches!(standalone.boundary_trigger, crate::runtime::BoundaryTrigger::TokenSet(_)),
@@ -7378,9 +7372,9 @@ mod module_build_overhead_tests {
             Module::from_expr(&Expr::sequence([
                 Expr::from(grammar.clone()),
                 Expr::from(TokenSet::new([0u32])),
-            ]), true)
+            ]), &vocab, true)
             .expect("root expression")
-            .compile_inner(&vocab)
+            .compile_inner()
             .expect("warmup module build");
         }
 
@@ -7404,9 +7398,9 @@ mod module_build_overhead_tests {
             Module::from_expr(&Expr::sequence([
                 Expr::from(grammar.clone()),
                 Expr::from(TokenSet::new([0u32])),
-            ]), true)
+            ]), &vocab, true)
             .expect("root expression")
-            .compile_inner(&vocab)
+            .compile_inner()
             .expect("module build");
             module_ms.push(started.elapsed().as_secs_f64() * 1000.0);
         }
@@ -7443,12 +7437,13 @@ mod mask_strategy_configuration_tests {
         vocab
     }
 
-    fn composed_module(child: &Grammar) -> Module {
+    fn composed_module(child: &Grammar, vocab: &Vocab) -> Module {
         let mut parent = Module::new(
             &Grammar::from_glrm(
                 r#"glrm 1; start start; extern grammar child; nt start = "x" child "y";"#,
             )
             .unwrap(),
+            vocab,
         );
         parent.bind("child", child).unwrap();
         parent
@@ -7543,16 +7538,17 @@ mod mask_strategy_configuration_tests {
                 r#"glrm 1; start root; extern grammar C; nt root = "x" C "y";"#,
             )
             .unwrap(),
+            &vocab,
         );
         parent.bind("C", child).unwrap();
         let unmerged = parent
-            .compile_inner_with(&vocab, MaskMode::A.compile_options())
+            .compile_inner_with(MaskMode::A.compile_options())
             .expect("unmerged TokenTrie compile");
         let merged = parent
-            .compile_inner_with(&vocab, MaskMode::C.compile_options())
+            .compile_inner_with(MaskMode::C.compile_options())
             .expect("merged compile");
         let merged_lr = parent
-            .compile_inner_with(&vocab, MaskMode::D.compile_options())
+            .compile_inner_with(MaskMode::D.compile_options())
             .expect("merged LR compile");
         assert!(merged.runtime_is_grammar_quotiented(), "C flattened composition must be quotiented");
         assert!(merged_lr.runtime_is_grammar_quotiented(), "D flattened composition must be quotiented");
@@ -7593,15 +7589,15 @@ mod mask_strategy_configuration_tests {
         // A second composition, with an ordinary child grammar.
         let vocab = merged_vocab();
         let child = Grammar::from_ebnf(r#"start ::= "a" | "b""#).unwrap();
-        let parent = composed_module(&child);
+        let parent = composed_module(&child, &vocab);
         let unmerged = parent
-            .compile_inner_with(&vocab, MaskMode::A.compile_options())
+            .compile_inner_with(MaskMode::A.compile_options())
             .expect("unmerged TokenTrie compile");
         let merged = parent
-            .compile_inner_with(&vocab, MaskMode::C.compile_options())
+            .compile_inner_with(MaskMode::C.compile_options())
             .expect("merged compile");
         let merged_lr = parent
-            .compile_inner_with(&vocab, MaskMode::D.compile_options())
+            .compile_inner_with(MaskMode::D.compile_options())
             .expect("merged LR compile");
         assert!(merged.runtime_is_grammar_quotiented());
         assert!(merged_lr.runtime_is_grammar_quotiented());
@@ -7622,18 +7618,20 @@ mod mask_strategy_configuration_tests {
         let mut middle = Module::new(
             &Grammar::from_glrm(r#"glrm 1; start root; extern grammar leaf; nt root = "(" leaf ")";"#)
                 .unwrap(),
+            &nested_vocab,
         );
         middle.bind("leaf", leaf).unwrap();
         let mut top = Module::new(
             &Grammar::from_glrm(r#"glrm 1; start root; extern grammar middle; nt root = "x" middle "y";"#)
                 .unwrap(),
+            &nested_vocab,
         );
         top.bind("middle", middle).unwrap();
         let unmerged = top
-            .compile_inner_with(&nested_vocab, MaskMode::A.compile_options())
+            .compile_inner_with(MaskMode::A.compile_options())
             .unwrap();
         let merged_lr = top
-            .compile_inner_with(&nested_vocab, MaskMode::D.compile_options())
+            .compile_inner_with(MaskMode::D.compile_options())
             .unwrap();
         assert!(merged_lr.runtime_is_grammar_quotiented());
         assert_inputs_match(&merged_lr, &unmerged, &[&[], &[0], &[0, 5], &[4, 0], &[0, 7, 3]]);
@@ -7650,16 +7648,16 @@ mod mask_strategy_configuration_tests {
     fn merged_request_over_retained_parts_keeps_them_and_matches_unmerged() {
         let vocab = merged_vocab();
         let child = Grammar::from_ebnf(r#"start ::= "a" | "b""#).unwrap();
-        let mut parent = composed_module(&child);
+        let mut parent = composed_module(&child, &vocab);
         parent
-            .precompile_with(&vocab, MaskMode::ParserDwa.compile_options())
+            .precompile_with(MaskMode::ParserDwa.compile_options())
             .unwrap();
         let unmerged = parent
-            .compile_inner_with(&vocab, MaskMode::A.compile_options())
+            .compile_inner_with(MaskMode::A.compile_options())
             .unwrap();
         for mode in [MaskMode::C, MaskMode::D] {
             let merged = parent
-                .compile_inner_with(&vocab, mode.compile_options())
+                .compile_inner_with(mode.compile_options())
                 .unwrap();
             assert_inputs_match(&merged, &unmerged, &[&[], &[0], &[0, 1], &[0, 3], &[3, 0], &[4, 0]]);
         }
@@ -7682,17 +7680,18 @@ mod mask_strategy_configuration_tests {
                     r#"glrm 1; start root; extern grammar L; extern grammar J; nt root = "x" L "y" | J;"#,
                 )
                 .unwrap(),
+                &vocab,
             );
             parent.bind("L", lark.clone()).unwrap();
             parent.bind("J", json.clone()).unwrap();
             parent
         };
         let unmerged = build()
-            .compile_inner_with(&vocab, MaskMode::A.compile_options())
+            .compile_inner_with(MaskMode::A.compile_options())
             .unwrap();
         for mode in [MaskMode::C, MaskMode::D] {
             let merged = build()
-                .compile_inner_with(&vocab, mode.compile_options())
+                .compile_inner_with(mode.compile_options())
                 .unwrap();
             assert!(
                 merged.runtime_is_grammar_quotiented(),

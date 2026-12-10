@@ -94,7 +94,7 @@ fn minimal_right_recursion_grammar_without_a_base_case_can_never_finish() {
     let vocab = Vocab::from_entries_unchecked(vec![(0, b"a".to_vec()), (1, b"b".to_vec()), (2, b"c".to_vec())]);
     let grammar = Grammar::from_lark(GRAMMAR).unwrap();
     for strategy in MaskMode::ALL {
-        let error = Module::new(&grammar).compile_inner_with(&vocab, strategy.compile_options()).unwrap_err();
+        let error = Module::new(&grammar, &vocab).compile_inner_with(strategy.compile_options()).unwrap_err();
         assert_eq!(error.kind(), crate::ErrorKind::Compilation, "{strategy:?}");
         assert!(error.to_string().contains("can never finish"), "{strategy:?}: {error}");
     }
@@ -110,9 +110,9 @@ fn minimal_right_recursion_grammar_compiles_and_masks_match_the_language() {
     ]);
     let grammar = Grammar::from_lark(FINISHING_GRAMMAR).unwrap();
     for strategy in MaskMode::ALL {
-        let module = Module::new(&grammar);
+        let module = Module::new(&grammar, &vocab);
         let constraint = module
-            .compile_inner_with(&vocab, strategy.compile_options())
+            .compile_inner_with(strategy.compile_options())
             .unwrap();
 
         for word in words() {

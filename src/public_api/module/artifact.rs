@@ -4,7 +4,7 @@ use crate::artifact_load::LoadBudget;
 use bincode::Options;
 use serde::{Serialize, Deserialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-const MAGIC: &[u8; 8] = b"GLRASM04";
+const MAGIC: &[u8; 8] = b"GLRASM05";
 const MAX_BYTES: u64 = 1 << 30;
 
 #[derive(Serialize, Deserialize)]
@@ -32,7 +32,6 @@ enum Value {
 #[derive(Serialize, Deserialize)]
 struct Instance {
     source: u32,
-    precompiled_vocab: Option<[u8; 32]>,
     #[serde(deserialize_with = "artifact_limits::items")]
     prepared: Vec<(u8, u32)>,
     #[serde(deserialize_with = "artifact_limits::items")]
@@ -51,6 +50,7 @@ struct Preparation {
 
 #[derive(Serialize, Deserialize)]
 struct Manifest {
+    vocab: [u8; 32],
     #[serde(deserialize_with = "artifact_limits::nodes")]
     sources: Vec<Source>,
     #[serde(deserialize_with = "artifact_limits::nodes")]
@@ -135,12 +135,12 @@ pub(super) fn save(root: &Module) -> Vec<u8> {
         instance_ids.insert(Arc::as_ptr(node) as usize, instances.len() as u32);
         instances.push(Instance {
             source: source_id,
-            precompiled_vocab: node.precompiled_vocab,
             prepared: preps,
             bindings,
         });
     }
     let manifest = Manifest {
+        vocab: crate::compiler::compile::vocab_fingerprint(&root.vocab),
         sources,
         prepared,
         instances,
@@ -173,7 +173,7 @@ fn decode_source(value: Source) -> Result<Grammar> {
     Ok(Grammar::new(source))
 }
 
-pub(super) fn load(data: &[u8], supplied: Option<&Vocab>) -> Result<Module> {
+pub(super) fn load(data: &[u8], vocab: &Vocab) -> Result<Module> {
     if data.len() < 16 || &data[..8] != MAGIC { return Err(err("they aren't a saved module, or were saved by another GLRMask version")); }
     let size = u64::from_le_bytes(data[8..16].try_into().unwrap());
     if size > MAX_BYTES || size != data.len() as u64 - 16 { return Err(err("invalid or excessive Module artifact length")); }
@@ -183,6 +183,9 @@ pub(super) fn load(data: &[u8], supplied: Option<&Vocab>) -> Result<Module> {
     let manifest: Manifest = bincode::DefaultOptions::new().with_fixint_encoding().with_limit(size)
         .deserialize_from(&mut cursor).map_err(|e| err(format!("invalid Module manifest: {e}")))?;
     if cursor.position() != size { return Err(err("Slice had bytes remaining after deserialization")); }
+    if manifest.vocab != crate::compiler::compile::vocab_fingerprint(vocab) {
+        return Err(Error::VocabMismatch("the module was saved with a different vocabulary".to_owned()));
+    }
     if manifest.instances.is_empty() || manifest.instances.len() > graph::MAX_NODES || manifest.sources.is_empty()
         || manifest.sources.len() > graph::MAX_NODES || manifest.prepared.len() > graph::MAX_NODES {
         return Err(err("invalid or excessive Module graph size"));
@@ -240,7 +243,7 @@ pub(super) fn load(data: &[u8], supplied: Option<&Vocab>) -> Result<Module> {
 
     let sources = manifest.sources.into_iter().map(|s| decode_source(s).map(Arc::new)).collect::<Result<Vec<_>>>()?;
     let prepared = manifest.prepared.into_iter().map(|p| {
-        let mut prepared = prepared_artifact::load_budgeted(&p.bytes, supplied, &budget.child()?)?;
+        let mut prepared = prepared_artifact::load_budgeted(&p.bytes, vocab, &budget.child()?)?;
         if let Some(mut tokens) = p.token_set {
             tokens.sort_unstable();
             tokens.dedup();
@@ -263,12 +266,8 @@ pub(super) fn load(data: &[u8], supplied: Option<&Vocab>) -> Result<Module> {
             let value = match value {
                 Value::Module(i) => BoundValue::Module(instances[i as usize].clone()),
                 Value::Exact(e) => BoundValue::TokenSet(decode_exact(e)?),
-                Value::Compiled(bytes) => {
-                    // Embedded constraints keep the envelope `Constraint::save` gave them.
-                    let body = crate::artifact_load::open(crate::artifact_load::ArtifactKind::Constraint, bytes.as_slice())?;
-                    let (_, fingerprint) = RuntimeConstraint::load_deferred_budgeted(body, true, &budget.child()?)?;
-                    BoundValue::Compiled(CompiledPart::Deferred { bytes: bytes.into(), fingerprint })
-                },
+                // Embedded constraints keep the envelope `Constraint::save` gave them.
+                Value::Compiled(bytes) => BoundValue::Compiled(Constraint::load(&bytes, vocab)?.into()),
             };
             bindings.insert(name, value);
         }
@@ -276,7 +275,6 @@ pub(super) fn load(data: &[u8], supplied: Option<&Vocab>) -> Result<Module> {
             node: Arc::new(Node {
                 source,
                 prepared: retained_map,
-                precompiled_vocab: node.precompiled_vocab,
                 bindings,
                 certificate: Arc::new(OnceLock::new()),
                 #[cfg(test)]
@@ -284,6 +282,7 @@ pub(super) fn load(data: &[u8], supplied: Option<&Vocab>) -> Result<Module> {
                 #[cfg(test)]
                 force_parser_dwa_decline: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             }),
+            vocab: vocab.clone(),
         };
         if !module.node.prepared.is_empty() || !module.node.bindings.is_empty() {
             let declared = module.node.source.declarations().map_err(|e| err(e.to_string()))?;
@@ -318,7 +317,6 @@ pub(super) fn load(data: &[u8], supplied: Option<&Vocab>) -> Result<Module> {
     }
     let root = instances.pop().ok_or_else(|| err("empty Module artifact"))?;
     root.check_limits().map_err(|e| err(e.to_string()))?;
-    root.validate_targets(supplied).map_err(|e| err(e.to_string()))?;
     Ok(root)
 }
 
@@ -337,55 +335,56 @@ mod tests {
         bytes.extend(body);
         seal(ArtifactKind::Module, &bytes)
     }
-    fn fixture() -> Module {
-        let mut m = Module::new(&Grammar::from_glrm("glrm 1; start s; extern grammar child; nt s = child;").unwrap());
+    fn fixture(vocab: &Vocab) -> Module {
+        let mut m = Module::new(&Grammar::from_glrm("glrm 1; start s; extern grammar child; nt s = child;").unwrap(), vocab);
         m.bind("child", Grammar::from_ebnf("start ::= \"a\"").unwrap()).unwrap();
         m
     }
     #[test]
     fn corrupt_graphs_and_retained_option_claims_are_rejected_before_linking() {
-        let mut module = fixture();
         let v = Vocab::from_entries_unchecked(vec![(0, b"a".to_vec())]);
-        module.precompile(&v).unwrap();
+        let mut module = fixture(&v);
+        module.precompile().unwrap();
         let bytes = module.save();
         let mut m = read(&bytes);
         m.instances.last_mut().unwrap().bindings[0].1 = Value::Module(1);
-        assert!(Module::load(&write(&m)).is_err());
+        assert!(Module::load(&write(&m), &v).is_err());
         let mut m = read(&bytes);
         m.instances.last_mut().unwrap().prepared[0].1 = 99;
-        assert!(Module::load(&write(&m)).is_err());
+        assert!(Module::load(&write(&m), &v).is_err());
         let mut m = read(&bytes);
         m.instances.last_mut().unwrap().source = 999;
-        assert!(Module::load(&write(&m)).is_err());
+        assert!(Module::load(&write(&m), &v).is_err());
         let mut m = read(&bytes);
         let binding = m.instances.last_mut().unwrap().bindings.pop().unwrap();
         m.instances.last_mut().unwrap().bindings.push((binding.0.clone(), Value::Module(0)));
         m.instances.last_mut().unwrap().bindings.push((binding.0, Value::Module(0)));
-        assert!(Module::load(&write(&m)).is_err());
+        assert!(Module::load(&write(&m), &v).is_err());
         let mut m = read(&bytes);
         m.prepared[0].bytes.truncate(20);
-        assert!(Module::load(&write(&m)).is_err());
+        assert!(Module::load(&write(&m), &v).is_err());
     }
     #[test]
     fn token_set_ranges_are_validated() {
         let v = Vocab::from_entries_unchecked(vec![(0, b"a".to_vec())]);
-        let mut module = Module::new(&Grammar::from_glrm("glrm 1; start s; extern token mark; nt s = mark;").unwrap());
+        let mut module = Module::new(&Grammar::from_glrm("glrm 1; start s; extern token mark; nt s = mark;").unwrap(), &v);
         module.bind("mark", TokenSet::new([7])).unwrap();
         let bytes = module.save();
         let mut m = read(&bytes);
         if let Value::Exact(e) = &mut m.instances[0].bindings[0].1 { e.ranges = vec![(7, 7), (7, 7)]; }
-        assert!(Module::load(&write(&m)).is_err());
+        assert!(Module::load(&write(&m), &v).is_err());
 
     }
     #[test]
     fn tiny_manifests_cannot_claim_unbounded_vector_allocations() {
-        for offset in [0, 8, 16, 24] {
-            let mut body = vec![0u8; 32];
+        let v = Vocab::from_entries_unchecked(vec![(0, b"a".to_vec())]);
+        for offset in [32, 40, 48, 56] {
+            let mut body = vec![0u8; 64];
             body[offset..offset + 8].copy_from_slice(&u64::MAX.to_le_bytes());
             let mut bytes = MAGIC.to_vec();
             bytes.extend_from_slice(&(body.len() as u64).to_le_bytes());
             bytes.extend(body);
-            let error = Module::load(&seal(ArtifactKind::Module, &bytes)).unwrap_err().to_string();
+            let error = Module::load(&seal(ArtifactKind::Module, &bytes), &v).unwrap_err().to_string();
             assert!(
                 error.contains("excessive artifact element count")
                     || error.contains("Slice had bytes remaining after deserialization"),
@@ -394,30 +393,29 @@ mod tests {
         }
         let mut bytes = MAGIC.to_vec();
         bytes.extend_from_slice(&u64::MAX.to_le_bytes());
-        assert!(Module::load(&bytes).is_err());
+        assert!(Module::load(&bytes, &v).is_err());
     }
     #[test]
     fn corrupt_key_2_body_is_rejected() {
         let v = Vocab::from_entries_unchecked(vec![(0, b"a".to_vec())]);
-        let mut shell = Module::new(&Grammar::from_ebnf("start ::= \"a\"").unwrap());
+        let mut shell = Module::new(&Grammar::from_ebnf("start ::= \"a\"").unwrap(), &v);
         shell
             .precompile_with(
-                &v,
                 CompileOptions::default()
                     .internal_mask_strategy(InternalMaskStrategy::TokenTrie(
                         TokenTrie::new().parser_backend(ParserBackend::TemplateDfa),
                     )),
             )
             .unwrap();
-        let mut static_part = Module::new(&Grammar::from_ebnf("start ::= \"a\"").unwrap());
+        let mut static_part = Module::new(&Grammar::from_ebnf("start ::= \"a\"").unwrap(), &v);
         static_part
-            .precompile_with(&v, CompileOptions::default().internal_mask_strategy(InternalMaskStrategy::ParserDwa))
+            .precompile_with(CompileOptions::default().internal_mask_strategy(InternalMaskStrategy::ParserDwa))
             .unwrap();
         let static_bytes = read(&static_part.save()).prepared[0].bytes.clone();
         let mut manifest = read(&shell.save());
         assert_eq!(manifest.prepared[0].engine, 2);
         manifest.prepared[0].bytes = static_bytes;
-        let error = Module::load(&write(&manifest)).unwrap_err().to_string();
+        let error = Module::load(&write(&manifest), &v).unwrap_err().to_string();
         assert!(
             error.contains("corrupt module: a TokenTrie part has the wrong runtime"),
             "{error}",
@@ -427,9 +425,9 @@ mod tests {
     #[test]
     fn relabelled_lr_as_native_and_immutable_local_bindings_are_rejected() {
         let v = Vocab::from_entries_unchecked(vec![(0, b"a".to_vec())]);
-        let mut module = Module::new(&Grammar::from_ebnf("start ::= \"a\"").unwrap());
+        let mut module = Module::new(&Grammar::from_ebnf("start ::= \"a\"").unwrap(), &v);
         module
-            .precompile_with(&v, CompileOptions::default().internal_mask_strategy(InternalMaskStrategy::ParserDwa))
+            .precompile_with(CompileOptions::default().internal_mask_strategy(InternalMaskStrategy::ParserDwa))
             .unwrap();
         let mut m = read(&module.save());
         let inner = crate::import::compile_dynamic_named_single_with_backend(
@@ -448,15 +446,13 @@ mod tests {
             boundary_trigger: BoundaryTriggerDetail::None,
             slot_kinds: Arc::new(BTreeMap::new()),
             slot_spans: Arc::new(BTreeMap::new()),
-            retained_artifact: None,
-            retained_vocab_fingerprint: None,
         };
         m.prepared[0].bytes = non_native.save();
-        let error = Module::load(&write(&m)).unwrap_err().to_string();
+        let error = Module::load(&write(&m), &v).unwrap_err().to_string();
         assert!(error.contains("corrupt module: a precompiled part has an LR table"), "{error}");
         let mut m = read(&module.save());
         m.instances[0].source = 1;
         m.sources.push(Source::Ebnf("start ::= \"b\"".into()));
-        assert!(Module::load(&write(&m)).is_err(), "preparation must match its immutable source reference");
+        assert!(Module::load(&write(&m), &v).is_err(), "preparation must match its immutable source reference");
     }
 }

@@ -4391,16 +4391,16 @@ mod tests {
         source
     }
 
-    fn selected10_module(tools: usize, _vocab: &Vocab) -> crate::Result<crate::Module> {
+    fn selected10_module(tools: usize, vocab: &Vocab) -> crate::Result<crate::Module> {
         let mut dispatch =
-            crate::Module::new(&crate::Grammar::from_glrm(&selected10_dispatcher_source(tools))?);
+            crate::Module::new(&crate::Grammar::from_glrm(&selected10_dispatcher_source(tools))?, vocab);
         for (index, (_, file)) in SELECTED10_TOOLS.iter().take(tools).enumerate() {
             dispatch.bind(
                 &format!("TOOL_ARGS_SLOT_{index}"),
-                crate::Module::new(&crate::Grammar::json_schema(&selected10_schema_source(file))),
+                crate::Module::new(&crate::Grammar::json_schema(&selected10_schema_source(file)), vocab),
             )?;
         }
-        let mut core = crate::Module::new(&crate::Grammar::from_glrm(SELECTED10_MODULE_CORE)?);
+        let mut core = crate::Module::new(&crate::Grammar::from_glrm(SELECTED10_MODULE_CORE)?, vocab);
         core.bind("PROGRAMMATIC_TOOL_SUFFIX", dispatch)?;
         Ok(core)
     }
@@ -4551,7 +4551,7 @@ mod tests {
         let started = Instant::now();
         let compiled = selected10_module(SELECTED10_TOOLS.len(), &vocab)
             .expect("build nested module")
-            .compile_inner(&vocab)
+            .compile_inner()
             .expect("nested Module compile");
         eprintln!(
             "SELECTED10_PUBLIC compile_s={:.3} bytes={}",

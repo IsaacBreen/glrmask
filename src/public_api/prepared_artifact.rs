@@ -180,12 +180,12 @@ pub(super) fn save(root: &PreparedGrammar) -> Vec<u8> {
     result
 }
 
-pub(super) fn load(data: &[u8], supplied: Option<&Vocab>) -> Result<PreparedGrammar> {
+pub(super) fn load(data: &[u8], vocab: &Vocab) -> Result<PreparedGrammar> {
     let budget = LoadBudget::new(data.len());
-    load_budgeted(data, supplied, &budget)
+    load_budgeted(data, vocab, &budget)
 }
 
-pub(super) fn load_budgeted(data: &[u8], supplied: Option<&Vocab>, budget: &LoadBudget) -> Result<PreparedGrammar> {
+pub(super) fn load_budgeted(data: &[u8], vocab: &Vocab, budget: &LoadBudget) -> Result<PreparedGrammar> {
     use bincode::Options;
     budget.charge(data.len()).map_err(error)?;
     if data.starts_with(b"GLRMOD") && !data.starts_with(MAGIC) {
@@ -194,6 +194,9 @@ pub(super) fn load_budgeted(data: &[u8], supplied: Option<&Vocab>, budget: &Load
     if data.len() < HEADER || !data.starts_with(MAGIC) { return Err(error("invalid prepared-grammar artifact header")); }
     let mut recorded_fingerprint = [0u8; FINGERPRINT_LEN];
     recorded_fingerprint.copy_from_slice(&data[16..HEADER]);
+    if recorded_fingerprint != crate::compiler::compile::vocab_fingerprint(vocab) {
+        return Err(Error::VocabMismatch("the prepared grammar was saved with a different vocabulary".to_owned()));
+    }
     let manifest_len = u64::from_le_bytes(data[8..16].try_into().unwrap());
     if data.len()>1<<30 || manifest_len>1<<30 {return Err(error("excessive prepared artifact length"));}
     let start = usize::try_from(manifest_len).ok().and_then(|n|n.checked_add(HEADER))
@@ -223,17 +226,7 @@ pub(super) fn load_budgeted(data: &[u8], supplied: Option<&Vocab>, budget: &Load
     let mut definitions=Vec::<Arc<RuntimeConstraint>>::with_capacity(slices.len());
     for (definition,range) in manifest.definitions.iter().zip(slices) {
         let bytes=&data[range];
-        let inner=match supplied {
-            Some(vocab) => RuntimeConstraint::load_body_external_budgeted(bytes, vocab, &budget.child()?)?,
-            None => {
-                let (inner, fingerprint) =
-                    RuntimeConstraint::load_deferred_budgeted(bytes, definition.runnable, &budget.child()?)?;
-                if fingerprint != recorded_fingerprint {
-                    return Err(error("prepared definition targets a different vocabulary"));
-                }
-                inner
-            }
-        };
+        let inner=RuntimeConstraint::load_body_external_budgeted(bytes, vocab, &budget.child()?)?;
         if definition.runnable {
             if !definition.exact_only_token_ids.is_empty() { return Err(error("runnable definition has duplicate event-domain metadata")); }
             if !inner.late_grammar_slots.is_empty() {
@@ -288,8 +281,7 @@ pub(super) fn load_budgeted(data: &[u8], supplied: Option<&Vocab>, budget: &Load
         let slot_kinds = instance.slot_kinds.into_iter().map(|(name, kind)| (name, kind.into())).collect();
         let slot_spans = instance.slot_spans.into_iter().map(|(name, span)| (name, span.into())).collect();
         instances.push(Arc::new(PreparedGrammar {inner:definitions[def].clone(),bindings,boundary_trigger,
-            slot_kinds:Arc::new(slot_kinds),slot_spans:Arc::new(slot_spans),analysis:graph::empty_cache(),event_adapters:event_caches[def].clone(),
-            retained_artifact: None, retained_vocab_fingerprint: None}));
+            slot_kinds:Arc::new(slot_kinds),slot_spans:Arc::new(slot_spans),analysis:graph::empty_cache(),event_adapters:event_caches[def].clone()}));
         heights.push(height);edges.push(children);
     }
     let mut reached=vec![false;instances.len()];let mut pending=vec![instances.len()-1];
@@ -297,12 +289,7 @@ pub(super) fn load_budgeted(data: &[u8], supplied: Option<&Vocab>, budget: &Load
     if reached.iter().any(|seen|!seen) { return Err(error("unreachable instances in prepared artifact")); }
     let root=instances.pop().unwrap();
     root.validate_slot_manifest()?;
-    let mut root=Arc::try_unwrap(root).unwrap_or_else(|root|root.as_ref().clone());
-    if supplied.is_none() {
-        root.retained_artifact = Some(Arc::from(data));
-        root.retained_vocab_fingerprint = Some(recorded_fingerprint);
-    }
-    Ok(root)
+    Ok(Arc::try_unwrap(root).unwrap_or_else(|root|root.as_ref().clone()))
 }
 
 #[cfg(test)]
@@ -342,11 +329,11 @@ mod tests {
             |m|m.instances.last_mut().unwrap().slot_spans.get_mut("CHILD").unwrap().line=0,
         ];
         for (index,mutation) in mutations.into_iter().enumerate() {
-            assert!(load(&corrupt(&bytes,mutation),None).is_err(),"corruption {index}");
+            assert!(load(&corrupt(&bytes,mutation),&v).is_err(),"corruption {index}");
         }
         for end in [0, HEADER - 1, HEADER, bytes.len() - 1] {
-            assert!(load(&bytes[..end], None).is_err(), "nested truncation at {end}");
+            assert!(load(&bytes[..end], &v).is_err(), "nested truncation at {end}");
         }
-        assert!(load(&bytes,None).is_ok(), "{:?}", load(&bytes,None).err());
+        assert!(load(&bytes,&v).is_ok(), "{:?}", load(&bytes,&v).err());
     }
 }
