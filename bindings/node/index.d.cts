@@ -90,25 +90,25 @@ export declare class TokenSet implements Disposable {
   [Symbol.dispose](): void;
 }
 
-/** A partially compiled grammar. */
+/** A partially compiled grammar for one vocabulary. */
 export declare class Module implements Disposable {
   private readonly __moduleBrand: void;
 
-  /** Creates a module from a grammar, with all its externs unbound. */
-  constructor(grammar: Grammar);
+  /** Creates a module for `vocab` from a grammar, with all its externs unbound. */
+  constructor(grammar: Grammar, vocab: Vocab);
   /** All extern declarations, including bound externs. */
   readonly externs: Externs;
 
-  /** Binds an extern by name. */
+  /** Binds an extern by name. Fails if the value belongs to another vocabulary. */
   bind(name: string, value: ExprPart): void;
-  /** Compiles as much of the module as possible. Later `precompile` and `compile` calls must use the same `vocab`. */
-  precompile(vocab: Vocab, options?: CompileOptions): Promise<void>;
+  /** Compiles as much of the module as possible. */
+  precompile(options?: CompileOptions): Promise<void>;
   /** Finishes compiling the module and returns the constraint. */
-  compile(vocab: Vocab, options?: CompileOptions): Promise<Constraint>;
+  compile(options?: CompileOptions): Promise<Constraint>;
   /** Serializes the module, including any precompiled work. */
   save(): Promise<Uint8Array>;
-  /** Loads a saved module. May fail if saved by a different GLRMask version. */
-  static load(data: Uint8Array): Promise<Module>;
+  /** Loads a saved module. May fail if saved by a different GLRMask version. Fails if `vocab` differs from the one it was saved with. */
+  static load(data: Uint8Array, vocab: Vocab): Promise<Module>;
 
   /** Creates a snapshot with independent bindings. */
   clone(): Module;

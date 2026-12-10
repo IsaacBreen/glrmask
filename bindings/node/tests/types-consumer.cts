@@ -8,10 +8,10 @@ const exact: api.TokenSet = api.TokenSet.fromRanges([{start:0,end:2}]);
 const range: api.TokenRange = {start:0,end:2};
 const g: api.Grammar = api.Grammar.fromLark('start: "a"');
 const trie: api.MaskStrategy = api.MaskStrategy.FastCompile;
-const endModule = new api.Module(api.Grammar.fromGlrm('extern grammar VALUE start root nt root = VALUE'));
+const endModule = new api.Module(api.Grammar.fromGlrm('extern grammar VALUE start root nt root = VALUE'), v);
 endModule.bind('VALUE',api.Expr.sequence(g, new api.TokenSet([99])));
-const c = await endModule.compile(v, {maskStrategy: trie});
-const direct = new api.Module(api.Grammar.fromGlrm('extern grammar VALUE start root nt root = VALUE'));
+const c = await endModule.compile({maskStrategy: trie});
+const direct = new api.Module(api.Grammar.fromGlrm('extern grammar VALUE start root nt root = VALUE'), v);
 direct.bind('VALUE', c);
 const s = c.start(); const words: Uint32Array = s.mask(); s.fillMask(words); s.commitToken(0);
 const accepted: boolean = s.isAccepting();
@@ -36,19 +36,19 @@ const kind: api.ErrorKind = err.kind;
 void err.code;
 void [range, accepted, kind];
 
-const precompiled = new api.Module(g); await precompiled.precompile(v, {maskStrategy: api.MaskStrategy.FastMasks});
-const precompiledAsync: Promise<void> = precompiled.precompile(v);
+const precompiled = new api.Module(g, v); await precompiled.precompile({maskStrategy: api.MaskStrategy.FastMasks});
+const precompiledAsync: Promise<void> = precompiled.precompile();
 // @ts-expect-error Grammar no longer has precompile.
 g.precompile(v);
 void [precompiled, precompiledAsync];
 
-const module = new api.Module(g);
+const module = new api.Module(g, v);
 const expr = api.Expr.sequence(g, module, api.Expr.choice(g));
 const entry: api.Extern|undefined = module.externs.get('slot');
-await module.precompile(v, {maskStrategy: api.MaskStrategy.FastCompile});
+await module.precompile({maskStrategy: api.MaskStrategy.FastCompile});
 const independent: api.Module = module.clone();
-const result: api.Constraint = await independent.compile(v, {maskStrategy: api.MaskStrategy.FastCompile});
-const savedModule: Uint8Array = await module.save(); await api.Module.load(savedModule);
+const result: api.Constraint = await independent.compile({maskStrategy: api.MaskStrategy.FastCompile});
+const savedModule: Uint8Array = await module.save(); await api.Module.load(savedModule, v);
 // @ts-expect-error Strings are not valid parts in Expr.choice.
 api.Expr.choice('invalid');
 // @ts-expect-error Token IDs must be wrapped in TokenSet.

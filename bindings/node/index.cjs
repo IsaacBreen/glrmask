@@ -43,7 +43,7 @@ function bytes(value) {
 }
 function checkedOptions(value, allowed) {
   if (value === undefined) return {};
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) throw new TypeError('Options must be an object');
+  if (value === null || typeof value !== 'object' || Array.isArray(value) || value instanceof Owned) throw new TypeError('Options must be an object');
   for (const name of Object.keys(value)) if (!allowed.includes(name)) throw new TypeError(`Unknown option: ${name}`);
   return value;
 }
@@ -153,9 +153,9 @@ class Grammar extends Owned {
   }
   async compile(vocab, options) {
     const s = compileSettings(options);
-    const mod = new Module(this);
+    const mod = new Module(this, vocab);
     try {
-      return wrap(Constraint, await invokeAsync(() => handle(mod, Module).compile(handle(vocab, Vocab), s.mode)));
+      return wrap(Constraint, await invokeAsync(() => handle(mod, Module).compile(s.mode)));
     } finally {
       mod.dispose();
     }
@@ -210,10 +210,12 @@ class Expr extends Owned {
 }
 
 class Module extends Owned {
-  constructor(value, nativeHandle) {
-    if (value === key) { super(key, nativeHandle); return; }
+  constructor(value, vocab) {
+    // wrap() passes the key and a native handle.
+    if (value === key) { super(key, vocab); return; }
     if (!(value instanceof Grammar)) throw new TypeError('Module expects a Grammar');
-    super(key, invoke(() => native.NativeModule.fromGrammar(handle(value, Grammar))));
+    if (!(vocab instanceof Vocab)) throw new TypeError('Module expects a Vocab');
+    super(key, invoke(() => native.NativeModule.fromGrammar(handle(value, Grammar), handle(vocab, Vocab))));
   }
 
   clone() { return wrap(Module, invoke(() => handle(this, Module).clone())); }
@@ -245,20 +247,20 @@ class Module extends Owned {
     return formatExterns(rawAll, invoke(() => target.unboundExterns()));
   }
 
-  async precompile(vocab, options) {
+  async precompile(options) {
     const s = compileSettings(options);
-    await invokeAsync(() => handle(this, Module).precompile(handle(vocab, Vocab), s.mode));
+    await invokeAsync(() => handle(this, Module).precompile(s.mode));
   }
 
-  async compile(vocab, options) {
+  async compile(options) {
     const s = compileSettings(options);
-    return wrap(Constraint, await invokeAsync(() => handle(this, Module).compile(handle(vocab, Vocab), s.mode)));
+    return wrap(Constraint, await invokeAsync(() => handle(this, Module).compile(s.mode)));
   }
 
   async save() { return invokeAsync(() => handle(this, Module).save()); }
 
-  static async load(data) {
-    bytes(data); return wrap(Module, await invokeAsync(() => native.loadModule(data)));
+  static async load(data, vocab) {
+    bytes(data); return wrap(Module, await invokeAsync(() => native.loadModule(data, handle(vocab, Vocab))));
   }
 }
 

@@ -172,8 +172,8 @@ impl NativeGrammar {
     #[napi]
     pub fn compile(&self, vocab: &NativeVocab, mode: f64) -> napi::Result<AsyncTask<CompileTask>> {
         call(|| {
-            let m = g::Module::new(&*live(&self.inner)?);
-            Ok(AsyncTask::new(CompileTask { module: m, vocab: live(&vocab.inner)?.clone(), options: grammar_compile_options(mode)? }))
+            let m = g::Module::new(&*live(&self.inner)?, &*live(&vocab.inner)?);
+            Ok(AsyncTask::new(CompileTask { module: m, options: grammar_compile_options(mode)? }))
         })
     }
 }
@@ -240,12 +240,12 @@ impl NativeState {
     }
 }
 
-pub struct CompileTask { module: g::Module, vocab: g::Vocab, options: g::CompileOptions }
+pub struct CompileTask { module: g::Module, options: g::CompileOptions }
 #[napi]
 impl Task for CompileTask {
     type Output = Arc<g::Constraint>;
     type JsValue = NativeConstraint;
-    fn compute(&mut self) -> napi::Result<Self::Output> { call(|| Ok(Arc::new(self.module.compile_with(&self.vocab, self.options.clone())?))) }
+    fn compute(&mut self) -> napi::Result<Self::Output> { call(|| Ok(Arc::new(self.module.compile_with(self.options.clone())?))) }
     fn resolve(&mut self, _: Env, value: Self::Output) -> napi::Result<Self::JsValue> { Ok(NativeConstraint { inner: Handle::new(value) }) }
 }
 

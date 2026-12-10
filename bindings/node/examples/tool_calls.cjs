@@ -12,25 +12,25 @@ async function main() {
     properties: { city: { type: 'string' } },
     required: ['city'],
     additionalProperties: false,
-  }));
+  }), vocab);
   const search = new Module(Grammar.fromJsonSchema({
     type: 'object',
     properties: { query: { type: 'string' } },
     required: ['query'],
     additionalProperties: false,
-  }));
-  await weather.precompile(vocab);
-  await search.precompile(vocab);
+  }), vocab);
+  await weather.precompile();
+  await search.precompile();
 
   const call = new Module(Grammar.fromGlrm(`
     extern grammar WEATHER_ARGS
     extern grammar SEARCH_ARGS
     start call
     nt call = "<weather>" WEATHER_ARGS "</weather>" | "<search>" SEARCH_ARGS "</search>"
-  `));
+  `), vocab);
   call.bind("WEATHER_ARGS", weather);
   call.bind("SEARCH_ARGS", search);
-  const constraint = await call.compile(vocab);
+  const constraint = await call.compile();
 
   const accepted = constraint.start();
   if (!accepted.commitBytes(Buffer.from('<weather>{"city": "Perth"}</weather>')) || !accepted.isAccepting()) {

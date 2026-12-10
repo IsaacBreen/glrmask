@@ -51,17 +51,17 @@ for(const {label:maskStrategy,options} of strategies) {
     assert.ok(!s.isAccepting());assert.ok(allowed(s.mask(),1));assert.ok(s.commitBytes(Buffer.from([0xa9])));assert.ok(s.isAccepting());
     const host=Grammar.fromGlrm('glrm 1; start root; extern token T; nt root = T;');
     for(const id of [31,40,99]) {
-      const m=new Module(host);
+      const m=new Module(host,v);
       m.bind('T',new TokenSet([id]));
-      const e=(await m.compile(v,{...options})).start();
+      const e=(await m.compile({...options})).start();
       assert.ok(allowed(e.mask(),id));assert.ok(!allowed(e.mask(),32));assert.ok(e.commitToken(id));assert.ok(e.isAccepting());
     }
   });
   test(`${maskStrategy}: end-token policy is separate from acceptance`,async()=>{
     const v=new Vocab([[0,b('a')]]);
-    const m=new Module(Grammar.fromGlrm('extern grammar VALUE start root nt root = VALUE'));
+    const m=new Module(Grammar.fromGlrm('extern grammar VALUE start root nt root = VALUE'), v);
     m.bind('VALUE',Expr.sequence(Grammar.fromLark('start: "a"'),new TokenSet([99])));
-    const s=(await m.compile(v,{...options})).start();
+    const s=(await m.compile({...options})).start();
     assert.ok(!allowed(s.mask(),99));assert.ok(s.commitToken(0));assert.ok(!s.isAccepting());assert.ok(allowed(s.mask(),99));
     assert.ok(s.commitToken(99));assert.ok(s.isAccepting());assert.ok(s.mask().every(w=>w===0));
     assert.ok(s.clone().isAccepting());assert.equal(s.commitToken(99),false);
@@ -102,7 +102,7 @@ test('token sets normalize ranges and expose no inspection accessors',async()=>{
 test('async work snapshots sources and vocabulary before disposal',async()=>{
   const v=vocab(),g=simple();const p=g.compile(v);g.dispose();v.dispose();
   const c=await p;assert.ok(allowed(c.start().mask(),31));
-  const v2=vocab(),m2=new Module(simple());const p2=m2.compile(v2);m2.dispose();v2.dispose();
+  const v2=vocab(),m2=new Module(simple(),v2);const p2=m2.compile();m2.dispose();v2.dispose();
   assert.ok(allowed((await p2).start().mask(),31));
 });
 
@@ -216,9 +216,9 @@ test('named Lark special tokens use explicit mappings, not byte aliases',async()
   const v=new Vocab([[0,b('a')],[1,b('a')]]);
   for(const {label:maskStrategy,options} of strategies) {
     const g=Grammar.fromLark('start: <|begin|> <|body|>');
-    const m=new Module(g);
+    const m=new Module(g,v);
     m.bind('begin',new TokenSet([99]));m.bind('body',new TokenSet([1]));
-    const s=(await m.compile(v,{...options})).start();assert.ok(allowed(s.mask(),99));assert.ok(s.commitToken(99));
+    const s=(await m.compile({...options})).start();assert.ok(allowed(s.mask(),99));assert.ok(s.commitToken(99));
     assert.ok(allowed(s.mask(),1));assert.ok(!allowed(s.mask(),0));assert.ok(s.commitToken(1));assert.ok(s.isAccepting());
     assert.deepEqual(Array.from(g.externs.keys()),['begin','body']);
     assert.equal(g.externs.get('begin').kind,'token');
@@ -288,9 +288,9 @@ test('mask bit extent includes gaps, empty and non-word-aligned domains',async()
 
 test('forced byte query stops at choices, acceptance and exact events',async()=>{
   const v=new Vocab([[0,b('a')],[1,b('b')],[2,b('c')],[9,b('')]]);
-  const m=new Module(Grammar.fromGlrm('extern token MARK start r nt r="a" MARK ("b"|"c")'));
+  const m=new Module(Grammar.fromGlrm('extern token MARK start r nt r="a" MARK ("b"|"c")'), v);
   m.bind('MARK',new TokenSet([9]));
-  const s=(await m.compile(v)).start();
+  const s=(await m.compile()).start();
   const before=s.mask();
   assert.deepEqual(s.forcedBytes(),new Uint8Array([97]));
   assert.deepEqual(s.mask(),before);
@@ -326,7 +326,7 @@ test('rejected commits terminate live states for every strategy',async()=>{
 
 test('removed record bind and null mask strategy are rejected',async()=>{
   const g=Grammar.fromGlrm('extern grammar A start r nt r=A');
-  const m=new Module(g);
+  const m=new Module(g,vocab());
   for(const obj of [g,m]) assert.throws(()=>obj.bind({A:simple()}),TypeError);
   await assert.rejects(async()=>simple().compile(vocab(),{maskStrategy:null}),TypeError);
 });
@@ -334,11 +334,11 @@ test('removed record bind and null mask strategy are rejected',async()=>{
 
 test('commit outcome reports post-state viability',async()=>{
   const v=new Vocab([[0,b('a')],[1,b('b')],[2,b('z')],[3,b('')]]);
-  const empty=new Module(Grammar.fromGlrm('extern token T start root nt root=T'));
+  const empty=new Module(Grammar.fromGlrm('extern token T start root nt root=T'), v);
   empty.bind('T',new TokenSet([]));
   for(const {options} of strategies){
-    for(const [m,isEmpty] of [[new Module(simple()),false],[empty,true]]){
-      const c=(await m.compile(v,options));
+    for(const [m,isEmpty] of [[new Module(simple(),v),false],[empty,true]]){
+      const c=(await m.compile(options));
       assert.equal(c.start().isTerminated(),isEmpty);
       for(const prefix of ['','a','ab','z']){
         for(const [method,inputs] of [['commitToken',[0,1,2,3,999,0xffffffff]],['commitBytes',['','a','b','z','ab'].map(b)]]){
@@ -377,19 +377,19 @@ test('error categories match cross-binding table', async () => {
   assert.throws(() => Grammar.fromGlrm('start s nt s = )'), isKind('syntax'));
   {
     const g = Grammar.fromGlrm('start s extern token E nt s = E');
-    assert.throws(() => new Module(g).bind('missing', new TokenSet([0])), isKind('invalid_input'));
+    assert.throws(() => new Module(g, v1).bind('missing', new TokenSet([0])), isKind('invalid_input'));
   }
   {
     let expr = Expr.literal(b('a'));
     for (let i = 0; i < 70; i++) expr = Expr.sequence(expr);
     assert.throws(() => Grammar.fromExpr(expr), isKind('resource_limit'));
   }
-  await assert.rejects(() => Module.load(b('bad')), isKind('serialization'));
+  await assert.rejects(() => Module.load(b('bad'), v1), isKind('serialization'));
   {
-    const m = new Module(Grammar.fromLark('start: "a"'));
-    await m.precompile(v1);
-    await assert.rejects(() => m.compile(v2), isKind('vocab_mismatch'));
-    const s = (await m.compile(v1)).start();
+    const m = new Module(Grammar.fromLark('start: "a"'), v1);
+    await m.precompile();
+    await assert.rejects(async () => Module.load(await m.save(), v2), isKind('vocab_mismatch'));
+    const s = (await m.compile()).start();
     assert.throws(() => s.fillMask(new Uint32Array(0)), isKind('buffer_too_small'));
   }
 });

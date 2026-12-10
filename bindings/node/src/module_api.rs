@@ -63,8 +63,8 @@ impl NativeModule {
 #[napi]
 impl NativeModule {
     #[napi(factory)]
-    pub fn from_grammar(value: &NativeGrammar) -> napi::Result<Self> {
-        call(|| Ok(Self::new(g::Module::new(&*live(&value.inner)?))))
+    pub fn from_grammar(value: &NativeGrammar, vocab: &NativeVocab) -> napi::Result<Self> {
+        call(|| Ok(Self::new(g::Module::new(&*live(&value.inner)?, &*live(&vocab.inner)?))))
     }
     #[napi]
     pub fn clone(&self) -> napi::Result<Self> { call(|| Ok(Self::new(self.snapshot()?))) }
@@ -123,24 +123,22 @@ impl NativeModule {
     }
 
     #[napi]
-    pub fn precompile(&self, vocab: &NativeVocab, mode: f64) -> napi::Result<AsyncTask<ModulePrecompileTask>> {
+    pub fn precompile(&self, mode: f64) -> napi::Result<AsyncTask<ModulePrecompileTask>> {
         call(|| {
             let target = live(&self.inner)?;
             Ok(AsyncTask::new(ModulePrecompileTask {
                 module: target.module.clone(),
                 revision: target.revision,
                 owner: self.inner.clone(),
-                vocab: live(&vocab.inner)?.clone(),
                 options: Self::options(mode)?,
             }))
         })
     }
 
     #[napi]
-    pub fn compile(&self, vocab: &NativeVocab, mode: f64) -> napi::Result<AsyncTask<ModuleCompileTask>> {
+    pub fn compile(&self, mode: f64) -> napi::Result<AsyncTask<ModuleCompileTask>> {
         call(|| Ok(AsyncTask::new(ModuleCompileTask {
             module: self.snapshot()?,
-            vocab: live(&vocab.inner)?.clone(),
             options: Self::options(mode)?,
         })))
     }
@@ -151,21 +149,21 @@ impl NativeModule {
     }
 }
 
-pub struct ModuleCompileTask { module: g::Module, vocab: g::Vocab, options: g::CompileOptions }
+pub struct ModuleCompileTask { module: g::Module, options: g::CompileOptions }
 #[napi]
 impl Task for ModuleCompileTask {
     type Output = Arc<g::Constraint>;
     type JsValue = NativeConstraint;
-    fn compute(&mut self) -> napi::Result<Self::Output> { call(|| Ok(Arc::new(self.module.compile_with(&self.vocab, self.options.clone())?))) }
+    fn compute(&mut self) -> napi::Result<Self::Output> { call(|| Ok(Arc::new(self.module.compile_with(self.options.clone())?))) }
     fn resolve(&mut self, _: Env, value: Self::Output) -> napi::Result<Self::JsValue> { Ok(NativeConstraint { inner: Handle::new(value) }) }
 }
 
-pub struct ModulePrecompileTask { module: g::Module, vocab: g::Vocab, owner: Arc<Handle<ModuleSlot>>, revision: u64, options: g::CompileOptions }
+pub struct ModulePrecompileTask { module: g::Module, owner: Arc<Handle<ModuleSlot>>, revision: u64, options: g::CompileOptions }
 #[napi]
 impl Task for ModulePrecompileTask {
     type Output = g::Module;
     type JsValue = ();
-    fn compute(&mut self) -> napi::Result<Self::Output> { call(|| { self.module.precompile_with(&self.vocab, self.options.clone())?; Ok(self.module.clone()) }) }
+    fn compute(&mut self) -> napi::Result<Self::Output> { call(|| { self.module.precompile_with(self.options.clone())?; Ok(self.module.clone()) }) }
     fn resolve(&mut self, _: Env, value: Self::Output) -> napi::Result<()> {
         call(|| {
             let mut target = live(&self.owner)?;
@@ -177,18 +175,18 @@ impl Task for ModulePrecompileTask {
     }
 }
 
-pub struct LoadModuleTask { bytes: Vec<u8> }
+pub struct LoadModuleTask { bytes: Vec<u8>, vocab: g::Vocab }
 #[napi]
 impl Task for LoadModuleTask {
     type Output = g::Module;
     type JsValue = NativeModule;
     fn compute(&mut self) -> napi::Result<Self::Output> {
-        call(|| Ok(g::Module::load(self.bytes.as_slice())?))
+        call(|| Ok(g::Module::load(self.bytes.as_slice(), &self.vocab)?))
     }
     fn resolve(&mut self, _: Env, value: Self::Output) -> napi::Result<NativeModule> { Ok(NativeModule::new(value)) }
 }
 
 #[napi]
-pub fn load_module(env: Env, bytes: Unknown<'_>) -> napi::Result<AsyncTask<LoadModuleTask>> {
-    call(|| Ok(AsyncTask::new(LoadModuleTask { bytes: arrays::bytes(&env, &bytes)? })))
+pub fn load_module(env: Env, bytes: Unknown<'_>, vocab: &NativeVocab) -> napi::Result<AsyncTask<LoadModuleTask>> {
+    call(|| Ok(AsyncTask::new(LoadModuleTask { bytes: arrays::bytes(&env, &bytes)?, vocab: live(&vocab.inner)?.clone() })))
 }
