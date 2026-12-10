@@ -369,13 +369,13 @@ class Module : public detail::Owned<glrmask_module, glrmask_module_free, glrmask
     using Base = detail::Owned<glrmask_module, glrmask_module_free, glrmask_module_clone>;
     explicit Module(glrmask_module* p) : Base(p) {}
     friend class Grammar;
-    static glrmask_module* create(const Grammar& grammar) {
-        glrmask_module* p = nullptr; detail::check(glrmask_module_new(grammar.native_handle(), &p)); return p;
+    static glrmask_module* create(const Grammar& grammar, const Vocab& vocab) {
+        glrmask_module* p = nullptr; detail::check(glrmask_module_new(grammar.native_handle(), vocab.native_handle(), &p)); return p;
     }
 public:
 
-    /// Creates a module from a grammar, with all its externs unbound.
-    explicit Module(const Grammar& grammar) : Base(create(grammar)) {}
+    /// Creates a module for `vocab` from a grammar, with all its externs unbound. The module keeps its own reference to `vocab`.
+    Module(const Grammar& grammar, const Vocab& vocab) : Base(create(grammar, vocab)) {}
 
     /// All extern declarations, including bound externs.
     Externs externs() const {
@@ -408,13 +408,13 @@ public:
         detail::check(glrmask_module_bind_token_set(native_handle(), name.data(), name.size(), value.native_handle()));
     }
 
-    /// Compiles as much of the module as possible. Later `precompile` and `compile` calls must use the same `vocab`.
-    void precompile(const Vocab& vocab, const CompileOptions& options = {}) {
+    /// Compiles as much of the module as possible.
+    void precompile(const CompileOptions& options = {}) {
         const glrmask_compile_options native = detail::native_compile_options(options);
-        detail::check(glrmask_module_precompile(native_handle(), vocab.native_handle(), &native));
+        detail::check(glrmask_module_precompile(native_handle(), &native));
     }
     /// Finishes compiling the module and returns the constraint.
-    Constraint compile(const Vocab& vocab, const CompileOptions& options = {}) const;
+    Constraint compile(const CompileOptions& options = {}) const;
 
 
     /// Serializes the module, including any precompiled work.
@@ -422,11 +422,11 @@ public:
         glrmask_bytes* p = nullptr; detail::check(glrmask_module_save(native_handle(), &p)); return detail::take_bytes(p);
     }
 
-    /// Loads a saved module. May fail if saved by a different GLRMask version.
-    static Module load(const Bytes& bytes) { return load(bytes.data(), bytes.size()); }
-    /// Loads a saved module. May fail if saved by a different GLRMask version.
-    static Module load(const std::uint8_t* bytes, std::size_t size) {
-        glrmask_module* p = nullptr; detail::check(glrmask_module_load(bytes, size, &p)); return Module(p);
+    /// Loads a saved module. May fail if saved by a different GLRMask version. Fails if `vocab` differs from the one it was saved with.
+    static Module load(const Bytes& bytes, const Vocab& vocab) { return load(bytes.data(), bytes.size(), vocab); }
+    /// Loads a saved module. May fail if saved by a different GLRMask version. Fails if `vocab` differs from the one it was saved with.
+    static Module load(const std::uint8_t* bytes, std::size_t size, const Vocab& vocab) {
+        glrmask_module* p = nullptr; detail::check(glrmask_module_load(bytes, size, vocab.native_handle(), &p)); return Module(p);
     }
 };
 
@@ -509,9 +509,9 @@ inline Constraint Grammar::compile(const Vocab& vocab, const CompileOptions& opt
     const auto native = detail::native_compile_options(options); glrmask_constraint* p = nullptr;
     detail::check(glrmask_grammar_compile(native_handle(), vocab.native_handle(), &native, &p)); return Constraint(p);
 }
-inline Constraint Module::compile(const Vocab& vocab, const CompileOptions& options) const {
+inline Constraint Module::compile(const CompileOptions& options) const {
     const auto native = detail::native_compile_options(options); glrmask_constraint* p = nullptr;
-    detail::check(glrmask_module_compile(native_handle(), vocab.native_handle(), &native, &p)); return Constraint(p);
+    detail::check(glrmask_module_compile(native_handle(), &native, &p)); return Constraint(p);
 }
 inline ConstraintState Constraint::start() const {
     glrmask_state* p = nullptr; detail::check(glrmask_constraint_start(native_handle(), &p)); return ConstraintState(p);

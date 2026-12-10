@@ -59,8 +59,9 @@ free!(glrmask_expr_free, glrmask_expr);
 clone_handle!(glrmask_module_clone, glrmask_module);
 clone_handle!(glrmask_expr_clone, glrmask_expr);
 
-#[unsafe(no_mangle)] pub unsafe extern "C" fn glrmask_module_new(p: *const glrmask_grammar, out: *mut *mut glrmask_module) -> i32 {
-    ffi(|| unsafe { produce(out, || Ok(glrmask_module(g::Module::new(&read(p)?.0)))) })
+#[unsafe(no_mangle)] pub unsafe extern "C" fn glrmask_module_new(p: *const glrmask_grammar, v: *const glrmask_vocab, out: *mut *mut glrmask_module) -> i32 {
+    // The module keeps its own reference to the vocabulary.
+    ffi(|| unsafe { produce(out, || Ok(glrmask_module(g::Module::new(&read(p)?.0, &read(v)?.0)))) })
 }
 
 macro_rules! bind_handle {($name:ident,$child:ty)=>{
@@ -77,21 +78,19 @@ bind_handle!(glrmask_module_bind_token_set, glrmask_token_set);
 }
 
 
-#[unsafe(no_mangle)] pub unsafe extern "C" fn glrmask_module_precompile(p: *mut glrmask_module, v: *const glrmask_vocab, o: *const glrmask_compile_options) -> i32 {
+#[unsafe(no_mangle)] pub unsafe extern "C" fn glrmask_module_precompile(p: *mut glrmask_module, o: *const glrmask_compile_options) -> i32 {
     ffi(|| unsafe {
-        let vocab = read(v)?.0.clone();
         let options = root_options(o)?;
-        write(p)?.0.precompile_with(&vocab, options)?;
+        write(p)?.0.precompile_with(options)?;
         Ok(())
     })
 }
 
-#[unsafe(no_mangle)] pub unsafe extern "C" fn glrmask_module_compile(p: *const glrmask_module, v: *const glrmask_vocab, o: *const glrmask_compile_options, out: *mut *mut glrmask_constraint) -> i32 {
+#[unsafe(no_mangle)] pub unsafe extern "C" fn glrmask_module_compile(p: *const glrmask_module, o: *const glrmask_compile_options, out: *mut *mut glrmask_constraint) -> i32 {
     ffi(|| unsafe { produce(out, || {
         let m = &read(p)?.0;
-        let vocab = &read(v)?.0;
         let opt = root_options(o)?;
-        Ok(glrmask_constraint(Arc::new(m.compile_with(vocab, opt)?)))
+        Ok(glrmask_constraint(Arc::new(m.compile_with(opt)?)))
     }) })
 }
 
@@ -123,8 +122,8 @@ bind_handle!(glrmask_module_bind_token_set, glrmask_token_set);
     ffi(|| unsafe { produce(out, || Ok(glrmask_bytes(read(p)?.0.save()))) })
 }
 
-#[unsafe(no_mangle)] pub unsafe extern "C" fn glrmask_module_load(bytes: *const u8, n: usize, out: *mut *mut glrmask_module) -> i32 {
-    ffi(|| unsafe { produce(out, || Ok(glrmask_module(g::Module::load(input(bytes, n)?)?))) })
+#[unsafe(no_mangle)] pub unsafe extern "C" fn glrmask_module_load(bytes: *const u8, n: usize, v: *const glrmask_vocab, out: *mut *mut glrmask_module) -> i32 {
+    ffi(|| unsafe { produce(out, || Ok(glrmask_module(g::Module::load(input(bytes, n)?, &read(v)?.0)?))) })
 }
 
 unsafe fn parse_expr_part(item: &glrmask_expr_part) -> Result<g::Expr> {

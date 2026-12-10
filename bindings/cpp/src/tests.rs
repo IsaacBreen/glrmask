@@ -13,21 +13,21 @@ fn c_abi_masks_and_commits_match_direct_rust_every_mode() {
         assert_eq!(glrmask_grammar_from_lark(source.as_ptr().cast(), source.len(), &mut grammar), 0);
         for strategy in [0,3,4] {
             let rust_g = g::Grammar::from_lark(source).unwrap();
-            let rust_m = g::Module::new(&rust_g);
+            let rust_m = g::Module::new(&rust_g, &rust_vocab);
             let rust_options = core::compile_options(
                 core::mask_strategy(strategy).unwrap(),
             );
-            let rust = rust_m.compile_with(&rust_vocab, rust_options).unwrap();
+            let rust = rust_m.compile_with(rust_options).unwrap();
             let mut reference = rust.start();
             let mut module = ptr::null_mut();
-            assert_eq!(glrmask_module_new(grammar, &mut module), 0);
+            assert_eq!(glrmask_module_new(grammar, vocab, &mut module), 0);
             let options = glrmask_compile_options {
                 struct_size: size_of::<glrmask_compile_options>(),
                 mask_strategy: strategy,
                 reserved: [0,0,0],
             };
             let (mut constraint, mut state) = (ptr::null_mut(), ptr::null_mut());
-            assert_eq!(glrmask_module_compile(module, vocab, &options, &mut constraint), 0);
+            assert_eq!(glrmask_module_compile(module, &options, &mut constraint), 0);
             assert_eq!(glrmask_constraint_start(constraint, &mut state), 0);
             glrmask_constraint_free(constraint);
             glrmask_module_free(module);
@@ -77,17 +77,17 @@ fn module_ffi_snapshots_expressions_storage_and_invalid_binds() {
         assert_eq!(glrmask_grammar_from_glrm(host.as_ptr().cast(), host.len(), &mut grammar), 0);
         assert_eq!(glrmask_grammar_from_lark(leaf.as_ptr().cast(), leaf.len(), &mut child), 0);
         let (mut parent, mut clone, mut prepared) = (ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
-        assert_eq!(glrmask_module_new(grammar, &mut parent), 0);
-        assert_eq!(glrmask_module_precompile(parent, vocab, ptr::null()), 0);
+        assert_eq!(glrmask_module_new(grammar, vocab, &mut parent), 0);
+        assert_eq!(glrmask_module_precompile(parent, ptr::null()), 0);
         assert_eq!(glrmask_module_clone(parent, &mut clone), 0);
 
-        assert_eq!(glrmask_module_new(child, &mut prepared), 0);
+        assert_eq!(glrmask_module_new(child, vocab, &mut prepared), 0);
         let parse_options = glrmask_compile_options {
             struct_size: size_of::<glrmask_compile_options>(),
             mask_strategy: 4,
             reserved: [0,0,0],
         };
-        assert_eq!(glrmask_module_precompile(prepared, vocab, &parse_options), 0);
+        assert_eq!(glrmask_module_precompile(prepared, &parse_options), 0);
 
         // Unknown extern
         assert_ne!(glrmask_module_bind_grammar(parent, c"missing".as_ptr(), 7, child), 0);
@@ -110,11 +110,11 @@ fn module_ffi_snapshots_expressions_storage_and_invalid_binds() {
         // Save & Load
         let mut artifact = ptr::null_mut(); assert_eq!(glrmask_module_save(parent, &mut artifact), 0);
         let (mut data, mut len) = (ptr::null(), 0); assert_eq!(glrmask_bytes_data(artifact, &mut data, &mut len), 0);
-        let mut loaded = ptr::null_mut(); assert_eq!(glrmask_module_load(data, len, &mut loaded), 0);
+        let mut loaded = ptr::null_mut(); assert_eq!(glrmask_module_load(data, len, vocab, &mut loaded), 0);
         glrmask_bytes_free(artifact); glrmask_module_free(parent); glrmask_module_free(prepared);
         glrmask_grammar_free(grammar); glrmask_grammar_free(child);
 
-        let mut constraint = ptr::null_mut(); assert_eq!(glrmask_module_compile(loaded, vocab, ptr::null(), &mut constraint), 0);
+        let mut constraint = ptr::null_mut(); assert_eq!(glrmask_module_compile(loaded, ptr::null(), &mut constraint), 0);
         let mut state = ptr::null_mut(); assert_eq!(glrmask_constraint_start(constraint, &mut state), 0);
         glrmask_constraint_free(constraint); glrmask_module_free(loaded);
         let mut words = [0u32; 1]; assert_eq!(glrmask_state_fill_mask(state, words.as_mut_ptr(), 1), 0); assert_ne!(words[0] & (1 << 3), 0);
@@ -161,7 +161,7 @@ fn older_shorter_compile_options_default_the_new_switches_to_zero() {
 
 #[test]
 fn status_codes_distinguish_error_kinds() {
-    assert_eq!(glrmask_abi_version(), 10);
+    assert_eq!(glrmask_abi_version(), 11);
     assert_eq!(status(core::ErrorKind::Syntax), 1);
     assert_eq!(status(core::ErrorKind::InvalidInput), 2);
     assert_eq!(status(core::ErrorKind::Compilation), 3);

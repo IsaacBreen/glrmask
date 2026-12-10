@@ -123,7 +123,7 @@ def main() -> None:
         assert not hasattr(library, "glrmask_state_commit_forced_tokens"), "Removed symbol is still exported"
         library.glrmask_abi_version.restype=ctypes.c_uint32
         library.glrmask_version.restype=ctypes.c_char_p
-        assert library.glrmask_abi_version()==10
+        assert library.glrmask_abi_version()==11
         assert library.glrmask_version().decode()==version
     if args.addon:
         verify_runtime_dependencies(args.addon.resolve(), args.platform)

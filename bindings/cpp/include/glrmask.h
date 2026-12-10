@@ -3,7 +3,7 @@
 
 #define GLRMASK_VERSION_STRING "1.0.0-rc.2"
 
-/* GLRMask C API, ABI revision 10.
+/* GLRMask C API, ABI revision 11.
  *
  * Lengths count elements, except where a name says bytes. Text is UTF-8 and
  * length-delimited; it doesn't need a NUL terminator. Vocabulary bytes may be
@@ -131,7 +131,7 @@ enum {
 };
 
 /// The ABI version these declarations describe; compare it with `glrmask_abi_version()`.
-#define GLRMASK_ABI_VERSION 10
+#define GLRMASK_ABI_VERSION 11
 /// The library's ABI version. It changes only when an existing function or struct changes.
 GLRMASK_API uint32_t glrmask_abi_version(void);
 /// The GLRMask version, as a static string.
@@ -171,8 +171,8 @@ GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_grammar_externs(const glrma
 /// Compiles the grammar into a constraint.
 GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_grammar_compile(const glrmask_grammar* grammar,const glrmask_vocab* vocab,const glrmask_compile_options* options,glrmask_constraint** out);
 
-/// Creates a module from a grammar, with all its externs unbound.
-GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_module_new(const glrmask_grammar* grammar,glrmask_module** out);
+/// Creates a module for `vocab` from a grammar, with all its externs unbound. The module keeps its own reference to `vocab`.
+GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_module_new(const glrmask_grammar* grammar,const glrmask_vocab* vocab,glrmask_module** out);
 GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_module_clone(const glrmask_module* module,glrmask_module** out);
 GLRMASK_API void glrmask_module_free(glrmask_module* module);
 /// Binds an extern by name.
@@ -185,18 +185,18 @@ GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_module_bind_constraint(glrm
 GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_module_bind_expr(glrmask_module* module,const char* name,size_t name_len,const glrmask_expr* value);
 /// Binds an extern by name.
 GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_module_bind_token_set(glrmask_module* module,const char* name,size_t name_len,const glrmask_token_set* value);
-/// Compiles as much of the module as possible. Later `precompile` and `compile` calls must use the same `vocab`.
-GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_module_precompile(glrmask_module* module,const glrmask_vocab* vocab,const glrmask_compile_options* options);
+/// Compiles as much of the module as possible.
+GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_module_precompile(glrmask_module* module,const glrmask_compile_options* options);
 /// Finishes compiling the module and returns the constraint.
-GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_module_compile(const glrmask_module* module,const glrmask_vocab* vocab,const glrmask_compile_options* options,glrmask_constraint** out);
+GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_module_compile(const glrmask_module* module,const glrmask_compile_options* options,glrmask_constraint** out);
 /// All extern declarations, including bound externs.
 GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_module_externs(const glrmask_module* module,glrmask_externs** out);
 /// Only externs that still need bindings.
 GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_module_unbound_externs(const glrmask_module* module,glrmask_externs** out);
 /// Serializes the module, including any precompiled work.
 GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_module_save(const glrmask_module* module,glrmask_bytes** out);
-/// Loads a saved module. May fail if saved by a different GLRMask version.
-GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_module_load(const uint8_t* bytes,size_t n,glrmask_module** out);
+/// Loads a saved module. May fail if saved by a different GLRMask version. Fails if `vocab` differs from the one it was saved with.
+GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_module_load(const uint8_t* bytes,size_t n,const glrmask_vocab* vocab,glrmask_module** out);
 
 /// Matches any one of `parts`.
 GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_expr_choice(const glrmask_expr_part* parts,size_t n,glrmask_expr** out);
