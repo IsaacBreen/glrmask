@@ -17,25 +17,25 @@ fn explicit_module_sets_use_actual_id_domain() {
     let v=Vocab::new(vec![(0,b"a".to_vec()),(1,b"a".to_vec()),(3,vec![])]).unwrap();
     for expected in [vec![1],vec![0,1],vec![3],vec![7],vec![]] {
         for mode in MODES {
-            let mut m=Module::new(&lark("start: <|event|>"));
+            let mut m=Module::new(&lark("start: <|event|>"), &v);
             m.bind("event",TokenSet::new(expected.clone())).unwrap();
-            let c=m.compile_with(&v,mode.compile_options()).unwrap().__into_inner();
+            let c=m.compile_with(mode.compile_options()).unwrap().__into_inner();
             assert_eq!((0..=10).filter(|&id|allowed(&c.start().mask(),id)).collect::<Vec<_>>(),expected,"{mode:?}");
             for &id in &expected {assert!(accepts(&c,&[id]));}
             let loaded=Constraint::load(c.save(),&v).unwrap();
             assert_eq!(loaded.start().mask(),c.start().mask());
         }
     }
-    let c=module_expr(TokenSet::new([7])).unwrap().compile(&v).unwrap().__into_inner();
+    let c=module_expr(TokenSet::new([7]), &v).unwrap().compile().unwrap().__into_inner();
     assert_eq!((0..=10).filter(|&id|allowed(&c.start().mask(),id)).collect::<Vec<_>>(),vec![7]);
 }
 #[test]
 fn empty_event_set_is_not_epsilon() {
     let v=words(&["x","xx"]);
     for mode in MODES {
-        let mut m=Module::new(&lark("start: <|event|> | \"x\""));
+        let mut m=Module::new(&lark("start: <|event|> | \"x\""), &v);
         m.bind("event",TokenSet::new([])).unwrap();
-        let c=m.compile_with(&v,mode.compile_options()).unwrap().__into_inner();
+        let c=m.compile_with(mode.compile_options()).unwrap().__into_inner();
         assert!(!c.start().is_accepting());assert!(accepts(&c,&[0]));assert!(!accepts(&c,&[1]));
     }
 }
@@ -48,9 +48,9 @@ fn named_tokens_are_token_externs_and_preserve_alias_identity() {
     assert_eq!(externs.len(),1);
     assert_eq!(externs.get("end").unwrap().kind(),glrmask::ExternKind::Token);
     for mode in MODES {
-        let mut m=Module::new(&g);
+        let mut m=Module::new(&g, &v);
         m.bind("end",TokenSet::new([1,4])).unwrap();
-        let c=m.compile_with(&v,mode.compile_options()).unwrap().__into_inner();
+        let c=m.compile_with(mode.compile_options()).unwrap().__into_inner();
         assert!(!allowed(&c.start().mask(),0));assert!(allowed(&c.start().mask(),1));assert!(allowed(&c.start().mask(),4));
     }
 }
@@ -121,9 +121,9 @@ fn ignored_terminals_remain_distinct_under_maximal_munch() {
     assert!(Grammar::from_lark("%ignore \"a\"\n%ignore /b*/\nstart: \"b\"").unwrap().compile(&v).is_err());
 }
 
-fn module_expr(value: impl Into<glrmask::Expr>) -> glrmask::Result<glrmask::Module> {
+fn module_expr(value: impl Into<glrmask::Expr>, vocab: &glrmask::Vocab) -> glrmask::Result<glrmask::Module> {
     let grammar = glrmask::Grammar::from_glrm("extern grammar VALUE start root nt root = VALUE")?;
-    let mut module = glrmask::Module::new(&grammar);
+    let mut module = glrmask::Module::new(&grammar, vocab);
     module.bind("VALUE", value)?;
     Ok(module)
 }

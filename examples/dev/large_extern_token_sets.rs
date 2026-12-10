@@ -43,14 +43,14 @@ extern grammar ANSWER
 extern token END_TURN
 start reply
 nt reply = THINK_START "\n" ANY{{0,{cap}}} THINK_END "\n\n" ANSWER END_TURN"#);
-                    let mut module = Module::new(&Grammar::from_glrm(&source).unwrap());
+                    let mut module = Module::new(&Grammar::from_glrm(&source).unwrap(), &vocab);
                     module.bind("THINK_START", TokenSet::new([think_start])).unwrap();
                     module.bind("ANY", TokenSet::new((0..set_size).filter(|&id| present(id)))).unwrap();
                     module.bind("THINK_END", TokenSet::new([think_end])).unwrap();
                     module.bind("ANSWER", Grammar::from_json_schema(r#"{"type":"object","properties":{"city":{"enum":["Perth","Sydney","Melbourne"]},"unit":{"enum":["celsius","fahrenheit"]}},"required":["city","unit"],"additionalProperties":false}"#).unwrap()).unwrap();
                     module.bind("END_TURN", TokenSet::new([end_turn])).unwrap();
                     let started = Instant::now();
-                    let c = module.compile_with(&vocab, CompileOptions::default().mask_strategy(strategy.clone())).unwrap();
+                    let c = module.compile_with(CompileOptions::default().mask_strategy(strategy.clone())).unwrap();
                     let compile_ms = started.elapsed().as_secs_f64() * 1000.0;
                     let started = Instant::now();
                     let mut s = c.start();

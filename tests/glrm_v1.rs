@@ -165,12 +165,11 @@ nt start = CONTROL payload;
         .bind_token("payload", [7]).unwrap()
         .build().unwrap();
     assert!(narrow.compile().unwrap_err().to_string().contains("is a grammar extern"));
-    let mut widened = glrmask::Module::new(&Grammar::from_glrm(source).unwrap());
+    let mut widened = glrmask::Module::new(&Grammar::from_glrm(source).unwrap(), &vocab);
     widened.bind("CONTROL", glrmask::TokenSet::new([7])).unwrap();
     widened.bind("payload", glrmask::TokenSet::new([7])).unwrap();
     for mode in MaskMode::ALL {
-        let constraint = widened.compile_with(
-            &vocab, mode.compile_options()).unwrap();
+        let constraint = widened.compile_with(mode.compile_options()).unwrap();
         let mut state = constraint.start();
         for _ in 0..2 {
             assert!(!state.is_accepting());

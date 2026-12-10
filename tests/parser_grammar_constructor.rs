@@ -252,13 +252,13 @@ fn exact_token_extern_mask_cache_agrees_with_commit_and_forcing() {
     let g = Grammar::from_glrm("glrm 1; start s; extern token mark; nt s = mark \"b\";").unwrap();
     for strategy in [InternalMaskStrategy::ParserDwa, InternalMaskStrategy::FAST_COMPILE] {
         let options = CompileOptions::default().internal_mask_strategy(strategy);
-        let mut bound = Module::new(&g);
+        let mut bound = Module::new(&g, &v);
         bound.bind("mark", TokenSet::new([70])).unwrap();
-        let direct = bound.compile_with(&v, options.clone()).unwrap().__into_inner();
-        let mut m = Module::new(&g);
-        m.precompile_with(&v, options.clone()).unwrap();
+        let direct = bound.compile_with(options.clone()).unwrap().__into_inner();
+        let mut m = Module::new(&g, &v);
+        m.precompile_with(options.clone()).unwrap();
         m.bind("mark", TokenSet::new([70])).unwrap();
-        let loaded = Module::load(&m.save()).unwrap().compile_with(&v, options).unwrap().__into_inner();
+        let loaded = Module::load(&m.save(), &v).unwrap().compile_with(options).unwrap().__into_inner();
         for c in [&direct, &loaded, &Constraint::load(direct.save(), &v).unwrap()] {
             let mut state = c.start();
             for wanted in [70, 1] {

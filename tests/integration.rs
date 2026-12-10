@@ -1505,9 +1505,9 @@ fn internal_ebnf_and_bound_lark_accept_special_tokens() {
 
     let lark = with_stable_ti_env(|| {
         let g = glrmask::Grammar::from_lark(r#"start: "a" <|event|> "b""#).unwrap();
-        let mut module = glrmask::Module::new(&g);
+        let mut module = glrmask::Module::new(&g, &vocab);
         module.bind("event", TokenSet::new([7])).unwrap();
-        module.compile(&vocab).unwrap().__into_inner()
+        module.compile().unwrap().__into_inner()
     });
     assert_special_token_sequence(&lark);
 }
@@ -2509,9 +2509,9 @@ fn commit_tokens_individually_and_post_end_commits_error() {
     let constraint = module_expr(glrmask::Expr::sequence([
         glrmask::Expr::from(glrmask::Grammar::ebnf(r#"start ::= "a" "b""#)),
         glrmask::Expr::from(glrmask::TokenSet::new([7])),
-    ]))
+    ]), &vocab)
     .unwrap()
-    .compile(&vocab)
+    .compile()
     .unwrap();
     let mut state = constraint.start();
     for id in [0, 1, 7] { assert!(state.commit_token(id)); }
@@ -2540,17 +2540,17 @@ fn constraint_artifacts_require_the_exact_vocabulary() {
 }
 
 #[test]
-fn module_retained_work_is_checked_against_the_compile_vocabulary() {
+fn module_load_checks_the_vocabulary() {
     let vocab = vocab(&["a", "b"]);
-    let mut module = glrmask::Module::new(&glrmask::Grammar::ebnf(r#"start ::= "a" "b""#));
-    module.precompile(&vocab).unwrap();
-    let loaded = glrmask::Module::load(&module.save()).unwrap();
+    let mut module = glrmask::Module::new(&glrmask::Grammar::ebnf(r#"start ::= "a" "b""#), &vocab);
+    module.precompile().unwrap();
+    let loaded = glrmask::Module::load(&module.save(), &vocab).unwrap();
     assert_eq!(
-        loaded.compile(&vocab).unwrap().start().mask(),
-        module.compile(&vocab).unwrap().start().mask(),
+        loaded.compile().unwrap().start().mask(),
+        module.compile().unwrap().start().mask(),
     );
     let wrong = Vocab::new(vec![(0, b"a".to_vec()), (1, b"c".to_vec())]).unwrap();
-    assert!(loaded.compile(&wrong).is_err());
+    assert!(glrmask::Module::load(&module.save(), &wrong).is_err());
 }
 
 #[test]
@@ -2567,9 +2567,9 @@ fn rejection_preserves_original_clone() {
     assert!(!original.is_accepting());
 }
 
-fn module_expr(value: impl Into<glrmask::Expr>) -> glrmask::Result<glrmask::Module> {
+fn module_expr(value: impl Into<glrmask::Expr>, vocab: &Vocab) -> glrmask::Result<glrmask::Module> {
     let grammar = glrmask::Grammar::from_glrm("extern grammar VALUE start root nt root = VALUE")?;
-    let mut module = glrmask::Module::new(&grammar);
+    let mut module = glrmask::Module::new(&grammar, vocab);
     module.bind("VALUE", value)?;
     Ok(module)
 }

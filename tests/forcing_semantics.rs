@@ -378,9 +378,9 @@ fn forced_bytes_long_run_in_chunks() {
 fn code_bound_token_set_with_unregistered_id_is_allowed_after_literal() {
     let vocab = Vocab::new(vec![(0, b"hello ".to_vec())]).unwrap();
     assert!(!vocab.contains_token_id(99));
-    let mut module = glrmask::Module::new(&Grammar::from_glrm("glrm 1; start root; extern token SPECIAL; nt root = \"hello \" SPECIAL;").unwrap());
+    let mut module = glrmask::Module::new(&Grammar::from_glrm("glrm 1; start root; extern token SPECIAL; nt root = \"hello \" SPECIAL;").unwrap(), &vocab);
     module.bind("SPECIAL", TokenSet::new([99])).unwrap();
-    let constraint = module.compile(&vocab).unwrap();
+    let constraint = module.compile().unwrap();
     assert!(constraint.mask_bit_len().div_ceil(32) * 32 > 99);
     let mut state = constraint.start();
     assert!(!allows(&state.mask(), 99));
@@ -411,10 +411,10 @@ fn acceptance_is_a_stop_choice_but_required_end_is_an_event() {
             (&optional, vec![9], vec![0]),
             (&finite, vec![9,10], vec![0]),
         ] {
-            let mut root = glrmask::Module::new(&Grammar::from_glrm("extern grammar BODY extern token END start root nt root = BODY END").unwrap());
+            let mut root = glrmask::Module::new(&Grammar::from_glrm("extern grammar BODY extern token END start root nt root = BODY END").unwrap(), &vocab);
             root.bind("BODY", body.clone()).unwrap();
             root.bind("END", TokenSet::new(ends.clone())).unwrap();
-            let c = root.compile_with(&vocab, mode.compile_options()).unwrap().__into_inner();
+            let c = root.compile_with(mode.compile_options()).unwrap().__into_inner();
             for c in [c.clone(), Constraint::load(c.save(), &vocab).unwrap()] {
                 let forced = checked_force(&c);
                 assert!(expected.starts_with(&forced), "{mode:?}, ends={ends:?}, forced={forced:?}");
@@ -439,8 +439,8 @@ fn acceptance_is_a_stop_choice_but_required_end_is_an_event() {
     }
 }
 
-fn with_end(body: &Grammar, ends: &[u32]) -> glrmask::Module {
-    let mut root = glrmask::Module::new(&Grammar::from_glrm("extern grammar BODY extern token END start root nt root = BODY END").unwrap());
+fn with_end(body: &Grammar, ends: &[u32], vocab: &Vocab) -> glrmask::Module {
+    let mut root = glrmask::Module::new(&Grammar::from_glrm("extern grammar BODY extern token END start root nt root = BODY END").unwrap(), vocab);
     root.bind("BODY", body.clone()).unwrap();
     root.bind("END", TokenSet::new(ends.iter().copied())).unwrap();
     root
@@ -467,7 +467,7 @@ fn caller_eos_equivalence_at_sampled_prefixes() {
             let options=CompileOptions::default().mask_strategy(strategy.clone());
             let b=body.compile_with(&vocab,options.clone()).unwrap();
             for ends in [&[130][..], &[130,160][..]] {
-                let a=with_end(&body,ends).compile_with(&vocab,options.clone()).unwrap();
+                let a=with_end(&body,ends,&vocab).compile_with(options.clone()).unwrap();
                 let words=a.mask_bit_len().div_ceil(32).max(b.mask_bit_len().div_ceil(32)).max(6);
                 for (a,b) in [(a.clone(),b.clone()),(glrmask::Constraint::load(&a.save(),&vocab).unwrap(),glrmask::Constraint::load(&b.save(),&vocab).unwrap())] {
                     for _ in 0..4 {

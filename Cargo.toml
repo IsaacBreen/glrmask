@@ -589,6 +589,10 @@ path = "tests/module_lifecycle_contract.rs"
 required-features = ["internal-api"]
 
 [[test]]
+name = "module_vocab"
+path = "tests/module_vocab.rs"
+
+[[test]]
 name = "public_thread_safety"
 path = "tests/public_thread_safety.rs"
 required-features = ["internal-api"]

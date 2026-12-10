@@ -54,8 +54,8 @@ fn lark_rule_that_can_never_finish_fails() {
 
 #[test]
 fn precompile_rejects_a_rule_that_can_never_finish() {
-    let mut module = Module::new(&Grammar::from_glrm(GLRM_DEAD_RULE).unwrap());
-    let error = module.precompile(&byte_vocab()).unwrap_err();
+    let mut module = Module::new(&Grammar::from_glrm(GLRM_DEAD_RULE).unwrap(), &byte_vocab());
+    let error = module.precompile().unwrap_err();
     assert_eq!(error.kind(), ErrorKind::Compilation, "{error}");
 }
 
@@ -88,9 +88,9 @@ fn grammars_that_match_nothing_compile_and_accept_nothing() {
     }
     // A whole grammar bound to nothing through an extern slot.
     for strategy in strategies() {
-        let mut module = Module::new(&Grammar::from_glrm("extern grammar E start s nt s = E;").unwrap());
+        let mut module = Module::new(&Grammar::from_glrm("extern grammar E start s nt s = E;").unwrap(), &vocab);
         module.bind("E", Expr::choice(Vec::<Expr>::new())).unwrap();
-        let constraint = module.compile_with(&vocab, with(&strategy)).unwrap();
+        let constraint = module.compile_with(with(&strategy)).unwrap();
         assert_accepts_nothing(&constraint, &format!("extern slot {strategy:?}"));
     }
 }
@@ -99,9 +99,9 @@ fn grammars_that_match_nothing_compile_and_accept_nothing() {
 fn an_extern_slot_bound_to_an_empty_choice_is_a_dead_branch() {
     let vocab = byte_vocab();
     for strategy in strategies() {
-        let mut module = Module::new(&Grammar::from_glrm("extern grammar E start s nt s = \"x\" | E \"y\";").unwrap());
+        let mut module = Module::new(&Grammar::from_glrm("extern grammar E start s nt s = \"x\" | E \"y\";").unwrap(), &vocab);
         module.bind("E", Expr::choice(Vec::<Expr>::new())).unwrap();
-        let constraint = module.compile_with(&vocab, with(&strategy)).unwrap();
+        let constraint = module.compile_with(with(&strategy)).unwrap();
         let mut state = constraint.start();
         let mask = state.mask();
         assert!(allowed(&mask, u32::from(b'x')), "{strategy:?}");
@@ -212,18 +212,18 @@ fn saved_bytes_carry_a_checked_envelope() {
     extended.push(0);
     assert_eq!(Constraint::load(&extended, &vocab).unwrap_err().kind(), ErrorKind::Serialization);
 
-    let module = Module::new(&Grammar::from_glrm("start s\nnt s = \"ab\"\n").unwrap());
+    let module = Module::new(&Grammar::from_glrm("start s\nnt s = \"ab\"\n").unwrap(), &vocab);
     let module_bytes = module.save();
     assert!(module_bytes.starts_with(b"GLRMSK01"));
-    assert!(Module::load(&module_bytes).is_ok());
+    assert!(Module::load(&module_bytes, &vocab).is_ok());
     // A constraint is not a module, and the other way round.
-    assert_eq!(Module::load(&bytes).unwrap_err().kind(), ErrorKind::Serialization);
+    assert_eq!(Module::load(&bytes, &vocab).unwrap_err().kind(), ErrorKind::Serialization);
     assert_eq!(Constraint::load(&module_bytes, &vocab).unwrap_err().kind(), ErrorKind::Serialization);
     for index in (0..module_bytes.len()).step_by(3) {
         let mut damaged = module_bytes.clone();
         damaged[index] ^= 0x01;
         assert_eq!(
-            Module::load(&damaged).unwrap_err().kind(),
+            Module::load(&damaged, &vocab).unwrap_err().kind(),
             ErrorKind::Serialization,
             "module flip at {index}"
         );

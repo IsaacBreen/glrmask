@@ -15,9 +15,9 @@ fn check_positive_word(lark: &str, bytes: &[u8], seed: u32) {
     ]).unwrap();
     let grammar = Grammar::from_lark(lark).unwrap();
     for mode in MaskMode::ALL {
-        let module = Module::new(&grammar);
+        let module = Module::new(&grammar, &vocab);
         let c = module
-            .compile_with(&vocab, mode.compile_options())
+            .compile_with(mode.compile_options())
             .unwrap_or_else(|e| panic!("seed {seed} mode {mode:?}: {e:?}"));
         let mut state = c.start();
         assert!(state.commit_bytes(bytes), "seed {seed} mode {mode:?} falsely rejected {bytes:?}");
@@ -198,10 +198,10 @@ fn check_positive_word(lark: &str, bytes: &[u8], seed: u32) {
             let eos_module = module_expr(Expr::sequence([
                 Expr::from(grammar.clone()),
                 Expr::from(TokenSet::new([99])),
-            ]))
+            ]), &vocab)
             .unwrap_or_else(|e| panic!("seed {seed} mode {mode:?}: EOS construction: {e:?}"));
             let with_eos = eos_module
-                .compile_with(&vocab, mode.compile_options())
+                .compile_with(mode.compile_options())
                 .unwrap_or_else(|e| panic!("seed {seed} mode {mode:?}: EOS compilation: {e:?}"));
             let reloaded_eos = glrmask::Constraint::load(&with_eos.save(), &vocab)
                 .unwrap_or_else(|e| panic!("seed {seed} mode {mode:?}: EOS reload: {e:?}"));
@@ -339,9 +339,9 @@ n3: "c" |  | n3 n0 "a" | n1 n2
     check_positive_word(lark, b"cccb", 3810);
 }
 
-fn module_expr(value: impl Into<glrmask::Expr>) -> glrmask::Result<glrmask::Module> {
+fn module_expr(value: impl Into<glrmask::Expr>, vocab: &Vocab) -> glrmask::Result<glrmask::Module> {
     let grammar = glrmask::Grammar::from_glrm("extern grammar VALUE start root nt root = VALUE")?;
-    let mut module = glrmask::Module::new(&grammar);
+    let mut module = glrmask::Module::new(&grammar, vocab);
     module.bind("VALUE", value)?;
     Ok(module)
 }

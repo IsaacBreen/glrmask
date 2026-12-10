@@ -10,10 +10,10 @@ fn syntax_error_message_has_location() {
 #[test]
 fn caller_errors_are_invalid_input() {
     let grammar = Grammar::from_glrm("start s extern token E nt s = E").unwrap();
-    assert_eq!(Module::new(&grammar).bind("missing", glrmask::TokenSet::new([0u32])).unwrap_err().kind(), ErrorKind::InvalidInput);
+    assert_eq!(Module::new(&grammar, &Vocab::new(vec![(0, b"a".to_vec())]).unwrap()).bind("missing", glrmask::TokenSet::new([0u32])).unwrap_err().kind(), ErrorKind::InvalidInput);
     let vocab = Vocab::new(vec![(0, b"a".to_vec())]).unwrap();
     assert_eq!(grammar.compile(&vocab).unwrap_err().kind(), ErrorKind::InvalidInput);
-    let mut grammar = Module::new(&grammar);
+    let mut grammar = Module::new(&grammar, &vocab);
     grammar.bind("E", glrmask::TokenSet::new([0u32])).unwrap();
     assert_eq!(grammar.bind("E", glrmask::TokenSet::new([0u32])).unwrap_err().kind(), ErrorKind::InvalidInput);
 }
@@ -27,7 +27,7 @@ fn nested_expression_is_a_resource_limit() {
 
 #[test]
 fn invalid_saved_bytes_are_serialization_error() {
-    assert_eq!(Module::load(&[1, 2, 3]).unwrap_err().kind(), ErrorKind::Serialization);
+    assert_eq!(Module::load(&[1, 2, 3], &Vocab::new(vec![(0, b"a".to_vec())]).unwrap()).unwrap_err().kind(), ErrorKind::Serialization);
 }
 
 #[test]

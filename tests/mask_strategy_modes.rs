@@ -131,23 +131,23 @@ fn d_is_lr_quotiented_and_matches_a_on_every_supported_frontend() {
 }
 
 #[test]
-fn lr_precompile_retains_only_the_vocab_fingerprint() {
+fn lr_precompile_retains_nothing() {
     for case in cases() {
         for mode in [MaskMode::A, MaskMode::D] {
-            let plain = Module::new(&case.grammar);
-            let mut precompiled = Module::new(&case.grammar);
+            let plain = Module::new(&case.grammar, &case.vocab);
+            let mut precompiled = Module::new(&case.grammar, &case.vocab);
             precompiled
-                .precompile_with(&case.vocab, mode.compile_options())
+                .precompile_with(mode.compile_options())
                 .unwrap_or_else(|error| panic!("{} {mode:?} precompile: {error}", case.name));
             assert_eq!(
                 precompiled.save().len(),
-                plain.save().len() + 32,
-                "{} {mode:?}: an LR TokenTrie precompile must retain only the vocabulary fingerprint",
+                plain.save().len(),
+                "{} {mode:?}: an LR TokenTrie precompile must not add to the saved module",
                 case.name,
             );
-            let from_plain = plain.compile_with(&case.vocab, mode.compile_options()).unwrap();
+            let from_plain = plain.compile_with(mode.compile_options()).unwrap();
             let from_pre = precompiled
-                .compile_with(&case.vocab, mode.compile_options())
+                .compile_with(mode.compile_options())
                 .unwrap();
             compare_exhaustive(&from_plain.start(), &from_pre.start(), 2, case.name);
         }
@@ -178,15 +178,16 @@ fn template_dfas_is_table_free_and_the_default_token_trie_keeps_its_table() {
                 r#"glrm 1; start start; extern grammar child; nt start = "(" child ")" | "x";"#,
             )
             .unwrap(),
+            &vocab,
         );
         host.bind("child", child.clone()).unwrap();
         host
     };
     let a = host()
-        .compile_with(&vocab, MaskMode::A.compile_options())
+        .compile_with(MaskMode::A.compile_options())
         .unwrap();
     let b = host()
-        .compile_with(&vocab, MaskMode::B.compile_options())
+        .compile_with(MaskMode::B.compile_options())
         .unwrap();
     assert_eq!(a.__inner().parser_backend(), ParserBackend::LrTable, "composed A must keep the LR table");
     assert_eq!(b.__inner().parser_backend(), ParserBackend::TemplateDfa, "composed B must be table-free");

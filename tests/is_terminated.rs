@@ -12,11 +12,11 @@ fn compile(grammar: &Grammar, vocab: &Vocab, strategy: MaskMode) -> Constraint {
         .unwrap().__into_inner()
 }
 
-fn with_end_token(body: &Grammar, id: u32) -> Module {
+fn with_end_token(body: &Grammar, id: u32, vocab: &Vocab) -> Module {
     module_expr(Expr::sequence([
         Expr::from(body),
         Expr::from(TokenSet::new([id])),
-    ]))
+    ]), vocab)
     .expect("end-token root expression")
 }
 
@@ -145,8 +145,8 @@ fn repetition_keeps_an_accepting_state_live() {
 fn end_token_root_terminates_only_after_the_end_token() {
     for strategy in STRATEGIES {
         let vocab = Vocab::new(vec![(0, b"a".to_vec())]).unwrap();
-        let grammar = with_end_token(&Grammar::from_ebnf(r#"start ::= "a""#).unwrap(), 99);
-        let constraint = grammar.compile_with(&vocab, strategy.compile_options()).unwrap();
+        let grammar = with_end_token(&Grammar::from_ebnf(r#"start ::= "a""#).unwrap(), 99, &vocab);
+        let constraint = grammar.compile_with(strategy.compile_options()).unwrap();
 
         let mut state = constraint.start();
         assert!(!state.is_terminated());
@@ -169,10 +169,10 @@ fn special_token_on_the_normal_path_keeps_the_state_live() {
         let grammar = Grammar::from_glrm(
             "glrm 1; start root; extern token eos; nt root = \"a\" eos;",
         ).unwrap();
-        let mut module = Module::new(&grammar);
+        let mut module = Module::new(&grammar, &vocab);
         module.bind("eos", TokenSet::new([99])).unwrap();
         let constraint = module
-            .compile_with(&vocab, strategy.compile_options())
+            .compile_with(strategy.compile_options())
             .unwrap();
 
         let mut state = constraint.start();
@@ -203,10 +203,10 @@ fn ignored_root_with_a_special_token_stays_live() {
                 nt root = "a" eos;
             "#,
         ).unwrap();
-        let mut module = Module::new(&grammar);
+        let mut module = Module::new(&grammar, &vocab);
         module.bind("eos", TokenSet::new([99])).unwrap();
         let constraint = module
-            .compile_with(&vocab, strategy.compile_options())
+            .compile_with(strategy.compile_options())
             .unwrap();
 
         let mut state = constraint.start();
@@ -238,7 +238,7 @@ fn oracle_agrees_with_commit_for_every_prefix() {
     let json_body = Grammar::from_lark(
         "start: \"{\" pair (\",\" pair)* \"}\"\npair: \"\\\"k\\\"\" \":\" (\"0\"|\"1\")\n%ignore /[ ]+/",
     ).unwrap();
-    let json_root = with_end_token(&json_body, 99);
+    let json_root = with_end_token(&json_body, 99, &json_vocab);
     let ignore_body = Grammar::from_lark("start: \"a\"\n%ignore /[ ]+/").unwrap();
 
     for strategy in STRATEGIES {
@@ -264,7 +264,7 @@ fn oracle_agrees_with_commit_for_every_prefix() {
             "ignore",
         );
         assert_oracle(
-            &json_root.compile_with(&json_vocab, strategy.compile_options()).unwrap().__into_inner(),
+            &json_root.compile_with(strategy.compile_options()).unwrap().__into_inner(),
             &json_vocab,
             &[99],
             br#"{"k":0,"k":1}"#,
@@ -359,9 +359,9 @@ fn empty_commits_preserve_state() {
 }
 
 
-fn module_expr(value: impl Into<glrmask::Expr>) -> glrmask::Result<glrmask::Module> {
+fn module_expr(value: impl Into<glrmask::Expr>, vocab: &glrmask::Vocab) -> glrmask::Result<glrmask::Module> {
     let grammar = glrmask::Grammar::from_glrm("extern grammar VALUE start root nt root = VALUE")?;
-    let mut module = glrmask::Module::new(&grammar);
+    let mut module = glrmask::Module::new(&grammar, vocab);
     module.bind("VALUE", value)?;
     Ok(module)
 }
@@ -438,12 +438,12 @@ fn commit_outcome_reports_post_state_viability() {
     use glrmask::{CompileOptions, MaskStrategy};
     let vocab = Vocab::new([(0, b"a".to_vec()), (1, b"b".to_vec()),
         (2, b"z".to_vec()), (3, Vec::new())]).unwrap();
-    let ordinary = Module::new(&Grammar::from_lark(r#"start: "a" "b""#).unwrap());
-    let mut empty = Module::new(&Grammar::from_glrm("extern token T start root nt root=T").unwrap());
+    let ordinary = Module::new(&Grammar::from_lark(r#"start: "a" "b""#).unwrap(), &vocab);
+    let mut empty = Module::new(&Grammar::from_glrm("extern token T start root nt root=T").unwrap(), &vocab);
     empty.bind("T", TokenSet::new([])).unwrap();
     for strategy in [MaskStrategy::AUTO, MaskStrategy::FAST_COMPILE, MaskStrategy::FAST_MASKS] {
         for (module, is_empty) in [(&ordinary, false), (&empty, true)] {
-            let c = module.compile_with(&vocab, CompileOptions::default().mask_strategy(strategy.clone())).unwrap();
+            let c = module.compile_with(CompileOptions::default().mask_strategy(strategy.clone())).unwrap();
             assert_eq!(c.start().is_terminated(), is_empty);
             for prefix in [b"".as_slice(), b"a", b"ab", b"z"] {
                 for id in [0, 1, 2, 3, 999, u32::MAX] {

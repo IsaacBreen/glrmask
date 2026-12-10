@@ -64,7 +64,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     for slots in [1,32,128,512] {
         let g = source(slots);
         let p = g.prepare(&v)?;
-        let g = Module::new(&g);
+        let g = Module::new(&g, &v);
         let names = (0..slots).map(|i|format!("E{i}")).collect::<Vec<_>>();
         for &threads in &workers {
             rows.push(measure("source_clone_one_bind", slots, threads, jobs, || {

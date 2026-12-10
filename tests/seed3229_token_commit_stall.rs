@@ -50,9 +50,9 @@ fn commit_tokens(
 ) -> Result<Option<bool>, String> {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
-        let module = Module::new(&Grammar::from_lark(lark).unwrap());
+        let module = Module::new(&Grammar::from_lark(lark).unwrap(), &vocab_fn());
         let constraint = module
-            .compile_with(&vocab_fn(), mode.compile_options())
+            .compile_with(mode.compile_options())
             .unwrap();
         let mut state = constraint.start();
         for &token in tokens {

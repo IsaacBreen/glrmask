@@ -123,10 +123,10 @@ fn documented_glrm_format_blocks_compile() {
     assert_eq!(sources.len(), 4);
     let vocab = bytes_vocab();
     let grammar = Grammar::from_glrm(sources[0]).expect("syntax showcase imports");
-    let mut module = glrmask::Module::new(&grammar);
+    let mut module = glrmask::Module::new(&grammar, &vocab);
     module.bind("GRAMMAR_SLOT", Grammar::from_glrm("start a; nt a = 'X';").unwrap()).unwrap();
     module.bind("TOKEN_SLOT", glrmask::TokenSet::new([33])).unwrap();
-    module.compile(&vocab).expect("compile entire syntax showcase");
+    module.compile().expect("compile entire syntax showcase");
     for (snippet, yes, no) in [
         ("start rule_diff; nt branches = ('a' | 'b') 'c' | 'd' | eps; nt rule_diff = branches - 'd';", "ac", "d"),
         ("start sep_any; nt sep_any = ',' ~ (('p' 'q')*);", "pq,pq", "p,q"),

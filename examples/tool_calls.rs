@@ -21,10 +21,10 @@ fn main() -> glrmask::Result<()> {
     // One token per byte.
     let vocab = Vocab::new((0..=255u32).map(|b| (b, vec![b as u8])).collect::<Vec<_>>()).unwrap();
 
-    let mut weather = Module::new(&Grammar::from_json_schema(WEATHER)?);
-    weather.precompile(&vocab)?;
-    let mut search = Module::new(&Grammar::from_json_schema(SEARCH)?);
-    search.precompile(&vocab)?;
+    let mut weather = Module::new(&Grammar::from_json_schema(WEATHER)?, &vocab);
+    weather.precompile()?;
+    let mut search = Module::new(&Grammar::from_json_schema(SEARCH)?, &vocab);
+    search.precompile()?;
 
     // The call format, with an extern for each tool's arguments.
     let mut call = Module::new(&Grammar::from_glrm(r#"
@@ -32,11 +32,11 @@ fn main() -> glrmask::Result<()> {
         extern grammar SEARCH_ARGS
         start call
         nt call = "<weather>" WEATHER_ARGS "</weather>" | "<search>" SEARCH_ARGS "</search>"
-    "#)?);
-    call.precompile(&vocab)?;
+    "#)?, &vocab);
+    call.precompile()?;
     call.bind("WEATHER_ARGS", &weather)?;
     call.bind("SEARCH_ARGS", &search)?;
-    let constraint = call.compile(&vocab)?;
+    let constraint = call.compile()?;
 
     let mut state = constraint.start();
     assert!(state.commit_bytes(br#"<weather>{"city": "Perth"}</weather>"#));

@@ -38,9 +38,8 @@ fn allowed(mask: &[u32], id: u32) -> bool {
 #[test]
 fn end_token_expression_fast_path_is_exact() {
     for strategy in [MaskStrategy::FAST_MASKS, MaskStrategy::FAST_COMPILE] {
-        let v = vocab();
         let c = root(body(), [99])
-            .compile_with(&v, strategy.compile_options())
+            .compile_with(strategy.compile_options())
             .unwrap();
         assert!(!c.has_child_components());
 
@@ -65,8 +64,7 @@ fn end_token_expression_fast_path_is_exact() {
 
 #[test]
 fn out_of_vocab_end_token_is_rejected() {
-    let v = vocab();
-    assert!(root(body(), [1000]).compile(&v).is_err());
+    assert!(root(body(), [1000]).compile().is_err());
 }
 
 #[test]
@@ -83,10 +81,10 @@ fn ignored_root_takes_the_normal_path_and_still_compiles() {
             nt root = child eos;
         "#,
     ).unwrap();
-    let mut m = Module::new(&g);
+    let mut m = Module::new(&g, &v);
     m.bind("child", body()).unwrap();
     m.bind("eos", TokenSet::new([99])).unwrap();
-    let c = m.compile(&v).unwrap();
+    let c = m.compile().unwrap();
     assert!(c.has_child_components());
 }
 
@@ -94,8 +92,8 @@ fn ignored_root_takes_the_normal_path_and_still_compiles() {
 fn bound_expression_over_precompiled_body_uses_the_fast_path() {
     let v = vocab();
     let g = Grammar::from_glrm("glrm 1; start root; extern grammar x; nt root = x;").unwrap();
-    let mut m = Module::new(&g);
-    let precompiled = Module::new(&body());
+    let mut m = Module::new(&g, &v);
+    let precompiled = Module::new(&body(), &v);
     m.bind(
         "x",
         Expr::sequence([
@@ -104,7 +102,7 @@ fn bound_expression_over_precompiled_body_uses_the_fast_path() {
         ]),
     )
     .unwrap();
-    let c = m.compile(&v).unwrap();
+    let c = m.compile().unwrap();
     assert!(!c.has_child_components());
     let mut state = c.start();
     assert!(state.commit_token(0));
@@ -115,8 +113,7 @@ fn bound_expression_over_precompiled_body_uses_the_fast_path() {
 
 #[test]
 fn empty_end_token_set_is_the_empty_language() {
-    let v = vocab();
-    match root(body(), std::iter::empty()).compile(&v) {
+    match root(body(), std::iter::empty()).compile() {
         Ok(c) => {
             let state = c.start();
             assert!(!state.is_accepting());
@@ -128,7 +125,7 @@ fn empty_end_token_set_is_the_empty_language() {
 
 fn module_expr(value: impl Into<glrmask::Expr>) -> glrmask::Result<glrmask::Module> {
     let grammar = glrmask::Grammar::from_glrm("extern grammar VALUE start root nt root = VALUE")?;
-    let mut module = glrmask::Module::new(&grammar);
+    let mut module = glrmask::Module::new(&grammar, &vocab());
     module.bind("VALUE", value)?;
     Ok(module)
 }
