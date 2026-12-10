@@ -1,8 +1,8 @@
 
 
-def _bound_snapshot(source, name, value):
+def _bound_snapshot(source, name, value, vocab):
     """Preserve fixture snapshots while exercising public single-item mutation."""
-    m = glrmask.Module(source) if isinstance(source, glrmask.Grammar) else source.copy()
+    m = glrmask.Module(source, vocab) if isinstance(source, glrmask.Grammar) else source.copy()
     assert m.bind(name, value) is None
     return m
 
@@ -40,8 +40,8 @@ def _grammar():
 def _final_constraint():
     vocab = _vocab()
     return (
-        _bound_snapshot(glrmask.Grammar.from_glrm(_grammar()), "END", glrmask.TokenSet([77, 78]))
-        .compile(vocab)
+        _bound_snapshot(glrmask.Grammar.from_glrm(_grammar()), "END", glrmask.TokenSet([77, 78]), vocab)
+        .compile()
     )
 
 
@@ -70,15 +70,15 @@ def test_named_external_terminal_binding_errors(bad_bindings):
     with pytest.raises(expected):
         for name, value in bad_bindings.items():
             ids = value if isinstance(value, list) else [value]
-            grammar = _bound_snapshot(grammar, name, glrmask.TokenSet(ids))
+            grammar = _bound_snapshot(grammar, name, glrmask.TokenSet(ids), vocab)
         grammar.compile(vocab)
 
 
 def test_empty_event_binding_recognizes_no_output():
     vocab = _vocab()
     for mode in MODES:
-        grammar = _bound_snapshot(glrmask.Grammar.from_glrm(_grammar()), "END", glrmask.TokenSet([]))
-        constraint = grammar.compile(vocab, **mode)
+        grammar = _bound_snapshot(glrmask.Grammar.from_glrm(_grammar()), "END", glrmask.TokenSet([]), vocab)
+        constraint = grammar.compile(**mode)
         state = constraint.start()
         assert not state.is_accepting()
         # The preceding literal can be a locally viable parser prefix. Empty

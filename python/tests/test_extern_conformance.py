@@ -11,11 +11,11 @@ STRATEGIES = [g.MaskStrategy.FAST_MASKS, g.MaskStrategy.FAST_COMPILE]
 
 
 def prepared(source, vocab, lifecycle, strategy):
-    module = g.Module(g.Grammar.from_glrm(source))
+    module = g.Module(g.Grammar.from_glrm(source), vocab)
     if lifecycle != 'prebound':
-        module.precompile(vocab, mask_strategy=strategy)
+        module.precompile(mask_strategy=strategy)
     if lifecycle == 'open-loaded':
-        module = g.Module.load(module.save())
+        module = g.Module.load(module.save(), vocab)
     return module
 
 
@@ -54,7 +54,7 @@ def test_shared_exact_event_preserves_both_continuations(kind, lifecycle, strate
     m = prepared(f'extern {kind} A; extern {kind} B; start s; nt s = A "x" | B "y";', v, lifecycle, strategy)
     m.bind('A', g.TokenSet([17]))
     m.bind('B', g.TokenSet([17]))
-    c = m.compile(v, mask_strategy=strategy)
+    c = m.compile(mask_strategy=strategy)
     verify(c, [], [17], False, [17])
     verify(c, [17], [0, 1], False, [])
     verify(c, [17, 0], [], True, [])
@@ -71,7 +71,7 @@ def test_zero_byte_event_and_empty_set_are_not_epsilon(kind, lifecycle, strategy
     m = prepared(source, v, lifecycle, strategy)
     empty = m.copy()
     m.bind('MARK', g.TokenSet([19]))
-    c = m.compile(v, mask_strategy=strategy)
+    c = m.compile(mask_strategy=strategy)
     verify(c, [], [19], False, [19, 0])
     verify(c, [19], [0], False, [0])
     verify(c, [19, 0], [], True, [])
@@ -81,7 +81,7 @@ def test_zero_byte_event_and_empty_set_are_not_epsilon(kind, lifecycle, strategy
     except g.GLRMaskError as e:
         assert e.code == 'InvalidInput'
         return
-    c = empty.compile(v, mask_strategy=strategy)
+    c = empty.compile(mask_strategy=strategy)
     verify(c, [], [], False, [])
 
 
@@ -94,13 +94,13 @@ def test_clone_bindings_and_scoped_children_do_not_leak(kind, lifecycle, strateg
     left, right = m.copy(), m.copy()
     left.bind('MARK', g.TokenSet([17]))
     right.bind('MARK', g.TokenSet([18]))
-    a, b = left.compile(v, mask_strategy=strategy), right.compile(v, mask_strategy=strategy)
+    a, b = left.compile(mask_strategy=strategy), right.compile(mask_strategy=strategy)
     verify(a, [], [17], False, [17])
     verify(b, [], [18], False, [18])
     parent = prepared('extern grammar LEFT; extern grammar RIGHT; start s; nt s = LEFT RIGHT;', v, lifecycle, strategy)
     parent.bind('LEFT', left)
     parent.bind('RIGHT', right)
-    c = parent.compile(v, mask_strategy=strategy)
+    c = parent.compile(mask_strategy=strategy)
     verify(c, [], [17], False, [17, 18])
     verify(c, [17], [18], False, [18])
     verify(c, [17, 18], [], True, [])
@@ -116,7 +116,7 @@ def test_nullable_payload_allows_exact_end_immediately(kind, lifecycle, strategy
     parent = prepared(f'extern grammar PAYLOAD; extern {kind} END; start s; nt s = PAYLOAD END;', v, lifecycle, strategy)
     parent.bind('PAYLOAD', g.Grammar.from_lark('start: "x"?'))
     parent.bind('END', g.TokenSet([19]))
-    c = parent.compile(v, mask_strategy=strategy)
+    c = parent.compile(mask_strategy=strategy)
     verify(c, [], [0, 19], False, [])
     verify(c, [0], [19], False, [19], conservative=True)
     verify(c, [19], [], True, [])

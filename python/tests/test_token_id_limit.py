@@ -20,7 +20,7 @@ def test_vocab_rejects_a_huge_id(token_id):
 
 @pytest.mark.parametrize("token_id", HUGE_IDS)
 def test_binding_a_huge_id_is_an_error(token_id):
-    module = glrmask.Module(token_extern())
+    module = glrmask.Module(token_extern(), glrmask.Vocab({0: b"a"}))
     with pytest.raises(glrmask.GLRMaskError, match="supported range") as exc:
         module.bind("E", glrmask.TokenSet([token_id]))
     assert exc.value.kind == "invalid_input"
@@ -39,7 +39,7 @@ def test_token_sets_reject_a_huge_id(token_id):
 
 def test_the_maximum_id_is_accepted():
     grammar = token_extern()
-    grammar = glrmask.Module(grammar)
+    grammar = glrmask.Module(grammar, glrmask.Vocab({0: b"a"}))
     grammar.bind("E", glrmask.TokenSet([MAX_TOKEN_ID]))
     assert glrmask.TokenSet([range(0, MAX_TOKEN_ID + 1)]) == glrmask.TokenSet(
         [range(0, MAX_TOKEN_ID + 1)]

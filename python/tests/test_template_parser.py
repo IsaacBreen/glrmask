@@ -1,12 +1,12 @@
 """Internal Python table-free tooling: masks are checked against literal languages."""
 
 
-def _bound_snapshot(source, name, value):
+def _bound_snapshot(source, name, value, vocab):
     """Preserve fixture snapshots while exercising public single-item mutation."""
     inner_val = value.grammar if isinstance(value, GrammarCalls) else value
     if isinstance(source, GrammarCalls):
         source = source.grammar
-    m = glrmask.Module(source) if isinstance(source, glrmask.Grammar) else source.copy()
+    m = glrmask.Module(source, vocab) if isinstance(source, glrmask.Grammar) else source.copy()
     assert m.bind(name, inner_val) is None
     return GrammarCalls(m)
 
@@ -26,8 +26,8 @@ class GrammarCalls:
     def __init__(self, grammar): self.grammar = grammar
     def compile(self, vocab, **options): return compile_grammar(self.grammar, vocab, **options)
     def prepare(self, vocab):
-        m = self.grammar if isinstance(self.grammar, glrmask.Module) else glrmask.Module(self.grammar)
-        m.precompile(vocab)
+        m = self.grammar if isinstance(self.grammar, glrmask.Module) else glrmask.Module(self.grammar, vocab)
+        m.precompile()
         return GrammarCalls(m)
     def save(self): return self.grammar.save()
 
@@ -45,11 +45,11 @@ def link_module(module, vocab, **options):
         options["mask_strategy"] = options.pop("optimization")
     end = options.pop("end_tokens", None)
     if end is not None:
-        root = glrmask.Module(glrmask.Grammar.from_glrm("start s extern grammar BODY extern token END nt s = BODY END"))
+        root = glrmask.Module(glrmask.Grammar.from_glrm("start s extern grammar BODY extern token END nt s = BODY END"), vocab)
         root.bind('BODY', module)
         root.bind('END', glrmask.TokenSet(end))
         module = root
-    return module.compile(vocab, **options)
+    return module.compile(**options)
 
 def grammar_from_lark(source): return GrammarCalls(glrmask.Grammar.from_lark(source))
 def grammar_from_glrm(source): return GrammarCalls(glrmask.Grammar.from_glrm(source))
@@ -237,11 +237,11 @@ def test_python_prepared_composition_uses_native_defaults(mode):
             assert restored.start().mask().tolist() == [1]
     prepared = body.prepare(vocab)
     parent = grammar_from_glrm('extern grammar C start root nt root = C').prepare(vocab)
-    for source in [prepared, glrmask.Module.load(prepared.save()),
-                   glrmask.Module.load(prepared.save())]:
+    for source in [prepared, glrmask.Module.load(prepared.save(), vocab),
+                   glrmask.Module.load(prepared.save(), vocab)]:
         child_bytes = source.save()
         for selection in [{}, {}]:
-            linked = link_module(_bound_snapshot(parent, "C", source), vocab, **mode)
+            linked = link_module(_bound_snapshot(parent, "C", source, vocab), vocab, **mode)
             assert source.save() == child_bytes
             for compiled in representations(linked, vocab):
                 assert glrmask._internal.parser_backend(compiled) == glrmask._internal.ParserBackend.TEMPLATE_DFA
@@ -266,7 +266,7 @@ def test_python_precompiled_nullable_composition_preserves_crossings_and_root_en
     child = grammar_from_lark('start: "a"?').prepare(vocab)
     parent = grammar_from_glrm(
         'glrm 1; start root; extern grammar C; nt root = "x" C "y";').prepare(vocab)
-    linked = link_module(_bound_snapshot(parent, "C", child), vocab, **mode,
+    linked = link_module(_bound_snapshot(parent, "C", child, vocab), vocab, **mode,
         end_tokens=[6])
     for compiled in representations(linked, vocab):
         state = compiled.start()
@@ -304,10 +304,10 @@ def test_python_projected_virtual_child_preserves_exact_limits_and_reload(mode):
     child = grammar_from_json_schema(json.dumps({
         "type": "string", "format": "uri", "minLength": 1, "maxLength": 5000,
     })).prepare(vocab)
-    child = glrmask.Module.load(child.save())
+    child = glrmask.Module.load(child.save(), vocab)
     parent = grammar_from_glrm(
         'glrm 1; start root; extern grammar C; nt root = "p" C "q";').prepare(vocab)
-    compiled = link_module(_bound_snapshot(parent, "C", child), vocab, **mode,
+    compiled = link_module(_bound_snapshot(parent, "C", child, vocab), vocab, **mode,
         end_tokens=[8])
     for compiled in representations(compiled, vocab):
         assert glrmask._internal.parser_backend(compiled) == glrmask._internal.ParserBackend.TEMPLATE_DFA
@@ -340,10 +340,10 @@ def test_python_nullable_lexical_body_survives_compiled_child_binding(mode):
     parent = grammar_from_glrm(
         'glrm 1; start root; extern grammar C; nt root = "x" C "y";').prepare(vocab)
     language = [b"xy", b"xay"]
-    for child in [prepared, glrmask.Module.load(prepared.save()),
-                  glrmask.Module.load(prepared.save())]:
+    for child in [prepared, glrmask.Module.load(prepared.save(), vocab),
+                  glrmask.Module.load(prepared.save(), vocab)]:
         child_bytes = child.save()
-        linked = link_module(_bound_snapshot(parent, "C", child), vocab,
+        linked = link_module(_bound_snapshot(parent, "C", child, vocab), vocab,
             **mode, end_tokens=[8])
         assert child.save() == child_bytes
         for compiled in representations(linked, vocab):

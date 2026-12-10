@@ -1,9 +1,9 @@
 """The released namespace exposes intent and persistence, not parser machinery."""
 
 
-def _bound_snapshot(source, name, value):
+def _bound_snapshot(source, name, value, vocab):
     """Preserve fixture snapshots while exercising public single-item mutation."""
-    m = glrmask.Module(source) if isinstance(source, glrmask.Grammar) else source.copy()
+    m = glrmask.Module(source, vocab) if isinstance(source, glrmask.Grammar) else source.copy()
     assert m.bind(name, value) is None
     return m
 
@@ -49,7 +49,7 @@ def test_parser_backend_selection_is_not_public():
 @pytest.mark.parametrize("mode", MODES)
 def test_save_flag_preserves_default_and_external_roundtrips(mode):
     vocab = glrmask.Vocab({0: b"a", 1: b"ab", 2: b"b", 3: b""})
-    constraint = _module_expr(glrmask.Expr.sequence(glrmask.Grammar.from_lark('start: "a" "b"?'), glrmask.TokenSet([3]))).compile(vocab, **mode)
+    constraint = _module_expr(glrmask.Expr.sequence(glrmask.Grammar.from_lark('start: "a" "b"?'), glrmask.TokenSet([3])), vocab).compile(**mode)
     assert not hasattr(constraint, "save_with_external_vocab")
     self_contained = constraint.save()
     assert self_contained == constraint.save()
@@ -81,15 +81,15 @@ def test_composed_grammar_with_automatic_boundaries(mode):
     vocab = glrmask.Vocab({0: b"x", 1: b"a", 2: b"y", 3: b"xay"})
     grammar = glrmask.Grammar.from_glrm(
         'glrm 1; start start; extern grammar child; nt start = "x" child "y";')
-    child = glrmask.Module(glrmask.Grammar.from_lark('start: "a"'))
-    module = glrmask.Module(grammar)
+    child = glrmask.Module(glrmask.Grammar.from_lark('start: "a"'), vocab)
+    module = glrmask.Module(grammar, vocab)
     with pytest.raises(glrmask.GLRMaskError, match="unbound"):
-        module.compile(vocab, **mode)
+        module.compile(**mode)
     with pytest.raises(TypeError):
-        module.compile(vocab, boundary_mask_strategy="EXACT")
-    restored = glrmask.Module.load(module.save())
+        module.compile(boundary_mask_strategy="EXACT")
+    restored = glrmask.Module.load(module.save(), vocab)
     restored.bind("child", child)
-    requested = restored.compile(vocab, **mode)
+    requested = restored.compile(**mode)
     assert token_allowed(requested.start().mask(), 3)
 
 
@@ -99,7 +99,7 @@ def test_acceptance_allows_continuation_and_caller_tracks_eos(mode):
     assert hasattr(glrmask.ConstraintState, "is_accepting")
     vocab = glrmask.Vocab({0: b"a", 1: b"b"})
     end_token_ids = {130}
-    compiled = _module_expr(glrmask.Expr.sequence(glrmask.Grammar.from_lark('start: "a" "b"?'), glrmask.TokenSet(list(end_token_ids)))).compile(vocab, **mode)
+    compiled = _module_expr(glrmask.Expr.sequence(glrmask.Grammar.from_lark('start: "a" "b"?'), glrmask.TokenSet(list(end_token_ids))), vocab).compile(**mode)
     for constraint in [compiled, glrmask.Constraint.load(compiled.save(), vocab),
                        glrmask.Constraint.load(compiled.save(), vocab)]:
         state = constraint.start()
@@ -127,8 +127,8 @@ def test_acceptance_allows_continuation_and_caller_tracks_eos(mode):
             assert not state.is_accepting() and token_allowed(state.mask(), 1) and token_allowed(state.mask(), 130)
 
 
-def _module_expr(value):
-    module = glrmask.Module(glrmask.Grammar.from_glrm("extern grammar VALUE start root nt root = VALUE"))
+def _module_expr(value, vocab):
+    module = glrmask.Module(glrmask.Grammar.from_glrm("extern grammar VALUE start root nt root = VALUE"), vocab)
     module.bind("VALUE", value)
     return module
 
@@ -137,11 +137,11 @@ def test_mask_strategy_signature_default_matches_native_default():
     from pydoc import render_doc
     vocab = glrmask.Vocab({0: b"a"})
     grammar = glrmask.Grammar.from_lark('start: "a"')
-    module = glrmask.Module(grammar)
+    module = glrmask.Module(grammar, vocab)
     for method in (glrmask.Grammar.compile, glrmask.Module.compile, glrmask.Module.precompile):
         assert inspect.signature(method).parameters["mask_strategy"].default == glrmask.MaskStrategy.AUTO
         assert "mask_strategy=MaskStrategy.AUTO" in render_doc(method)
     assert np.array_equal(grammar.compile(vocab).start().mask(),
                           grammar.compile(vocab, mask_strategy=glrmask.MaskStrategy.AUTO).start().mask())
-    assert module.precompile(vocab) is None
-    assert module.compile(vocab=vocab).start().commit_token(0)
+    assert module.precompile() is None
+    assert module.compile().start().commit_token(0)

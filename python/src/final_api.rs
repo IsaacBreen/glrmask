@@ -275,10 +275,7 @@ impl PyGrammar {
         let grammar = slf.try_borrow()?.inner.clone();
         let vocab = vocab.inner.clone();
         let options = canonical::compile_options(mask_strategy);
-        super::catch_python_panic(|| py.detach(move || {
-            let module = glrmask::Module::new(&grammar);
-            module.compile_with(&vocab, options)
-        }))?
+        super::catch_python_panic(|| py.detach(move || grammar.compile_with(&vocab, options)))?
         .map(constraint)
         .map_err(api_error)
     }

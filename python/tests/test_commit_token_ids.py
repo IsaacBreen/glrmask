@@ -42,10 +42,10 @@ def test_special_tokens_are_explicit():
             glrmask.Grammar.from_lark("start: " + atom)
 
     body = glrmask.Vocab({0: b"a", 1: b"a"})
-    module = glrmask.Module(glrmask.Grammar.from_lark("start: <|begin|> <|body|>"))
+    module = glrmask.Module(glrmask.Grammar.from_lark("start: <|begin|> <|body|>"), body)
     module.bind('begin', glrmask.TokenSet([99]))
     module.bind('body', glrmask.TokenSet([1]))
-    state = module.compile(body).start()
+    state = module.compile().start()
     assert token_allowed(state.mask(), 99) and not token_allowed(state.mask(), 0)
     assert state.commit_token(99)
     assert token_allowed(state.mask(), 1) and not token_allowed(state.mask(), 0)

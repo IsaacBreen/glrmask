@@ -18,21 +18,21 @@ def vocab():
 
 
 def test_rebinding_error():
-    m = glrmask.Module(glrmask.Grammar.from_glrm(TWO_EXTERNS))
+    m = glrmask.Module(glrmask.Grammar.from_glrm(TWO_EXTERNS), vocab())
     m.bind("A", glrmask.TokenSet([1]))
     with pytest.raises(glrmask.GLRMaskError, match="already bound"):
         m.bind("A", glrmask.TokenSet([1]))
 
 
 def test_qualified_paths_rejected():
-    m = glrmask.Module(glrmask.Grammar.from_glrm(HOST))
+    m = glrmask.Module(glrmask.Grammar.from_glrm(HOST), vocab())
     with pytest.raises(glrmask.GLRMaskError, match="there is no extern named"):
         m.bind("child::sub", glrmask.Grammar.from_lark('start: "a"'))
 
 
 def test_open_child_rejected():
-    open_child = glrmask.Module(glrmask.Grammar.from_glrm(MARK))
-    parent = glrmask.Module(glrmask.Grammar.from_glrm(HOST))
+    open_child = glrmask.Module(glrmask.Grammar.from_glrm(MARK), vocab())
+    parent = glrmask.Module(glrmask.Grammar.from_glrm(HOST), vocab())
     # Binding open child to parent raises ValueError
     with pytest.raises(glrmask.GLRMaskError, match="unbound externs"):
         parent.bind("child", open_child)
@@ -44,7 +44,7 @@ def test_open_child_rejected():
 
 
 def test_externs_mapping_semantics():
-    m = glrmask.Module(glrmask.Grammar.from_glrm(TWO_EXTERNS))
+    m = glrmask.Module(glrmask.Grammar.from_glrm(TWO_EXTERNS), vocab())
     externs = m.externs
     assert isinstance(externs, Mapping)
     assert len(externs) == 2
@@ -92,7 +92,7 @@ def test_externs_mapping_semantics():
 
 
 def test_copy_independence():
-    m = glrmask.Module(glrmask.Grammar.from_glrm(TWO_EXTERNS))
+    m = glrmask.Module(glrmask.Grammar.from_glrm(TWO_EXTERNS), vocab())
     assert not hasattr(m, "clone")
 
     copied = copy.copy(m)
@@ -107,9 +107,8 @@ def test_copy_independence():
 def test_compile_options_and_save_load_roundtrip():
     v = vocab()
     g = glrmask.Grammar.from_lark('start: "a"')
-    m = glrmask.Module(g)
+    m = glrmask.Module(g, v)
     m.precompile(
-        v,
         mask_strategy=glrmask.MaskStrategy.FAST_MASKS,
     )
 
@@ -118,11 +117,10 @@ def test_compile_options_and_save_load_roundtrip():
 
     # Save / load round-trip preserves retained work; options are supplied per compile.
     saved = m.save()
-    loaded = glrmask.Module.load(saved)
+    loaded = glrmask.Module.load(saved, v)
     assert loaded.compile(
-        v,
         mask_strategy=glrmask.MaskStrategy.FAST_COMPILE,
-    ).start().mask().tolist() == m.compile(v).start().mask().tolist()
+    ).start().mask().tolist() == m.compile().start().mask().tolist()
 
 
 def test_expr_literal_str_rejection_and_empty_choice():
@@ -155,8 +153,7 @@ def test_grammar_compile_sugar():
         v,
         mask_strategy=glrmask.MaskStrategy.FAST_MASKS,
     )
-    module_constraint = glrmask.Module(g).compile(
-        v,
+    module_constraint = glrmask.Module(g, v).compile(
         mask_strategy=glrmask.MaskStrategy.FAST_MASKS,
     )
     assert np.array_equal(sugar_constraint.start().mask(), module_constraint.start().mask())
@@ -173,19 +170,19 @@ def test_grammar_compile_sugar():
 def test_singleton_expression_binding_matches_direct():
     v = glrmask.Vocab({0: b"a"})
     g = glrmask.Grammar.from_lark('start: "a"')
-    m = glrmask.Module(g)
-    c = m.compile(v)
+    m = glrmask.Module(g, v)
+    c = m.compile()
     for value, kind, token in [(g, "grammar", 0), (m, "grammar", 0),
                                (c, "grammar", 0), (glrmask.Expr.literal(b"a"), "grammar", 0),
                                (glrmask.TokenSet([99]), "token", 99)]:
         host = glrmask.Grammar.from_glrm(f"extern {kind} T start root nt root=T")
-        direct = glrmask.Module(host)
+        direct = glrmask.Module(host, v)
         direct.bind("T", value)
         for expr in [glrmask.Expr.choice(value), glrmask.Expr.sequence(value)]:
-            wrapped = glrmask.Module(host)
+            wrapped = glrmask.Module(host, v)
             wrapped.bind("T", expr)
-            a = direct.compile(v).start()
-            b = wrapped.compile(v).start()
+            a = direct.compile().start()
+            b = wrapped.compile().start()
             assert list(a.mask()) == list(b.mask())
             assert a.commit_token(token) and b.commit_token(token)
             assert list(a.mask()) == list(b.mask())

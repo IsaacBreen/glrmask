@@ -103,9 +103,9 @@ parent = Grammar.from_glrm('''
     start call
     nt call = "<weather>" ARGS "</weather>"
 ''')
-call = Module(parent)
+call = Module(parent, vocab)
 call.bind("ARGS", weather)
-constraint = call.compile(vocab)
+constraint = call.compile()
 ```
 
 Compilation doesn't have to run on the inference machine. Constraints and modules have `save()` and `load()`, so either can be compiled on another machine and sent over as bytes.
@@ -215,28 +215,26 @@ class TokenSet:
 
 @final
 class Module:
-    """A partially compiled grammar."""
-    def __init__(self, source: Grammar, /) -> None:
-        """Creates a module from a grammar, with all its externs unbound."""
+    """A partially compiled grammar for one vocabulary."""
+    def __init__(self, grammar: Grammar, vocab: Vocab, /) -> None:
+        """Creates a module for `vocab` from a grammar, with all its externs unbound."""
         ...
     @property
     def externs(self) -> Externs:
         """All extern declarations, including bound externs."""
         ...
     def bind(self, name: str, value: Grammar | Module | Constraint | Expr | TokenSet, /) -> None:
-        """Binds an extern by name."""
+        """Binds an extern by name. Fails if the value belongs to another vocabulary."""
         ...
     def precompile(
         self,
-        vocab: Vocab,
         *,
         mask_strategy: MaskStrategy = MaskStrategy.AUTO,
     ) -> None:
-        """Compiles as much of the module as possible. Later `precompile` and `compile` calls must use the same `vocab`."""
+        """Compiles as much of the module as possible."""
         ...
     def compile(
         self,
-        vocab: Vocab,
         *,
         mask_strategy: MaskStrategy = MaskStrategy.AUTO,
     ) -> Constraint:
@@ -246,8 +244,8 @@ class Module:
         """Serializes the module, including any precompiled work."""
         ...
     @staticmethod
-    def load(data: bytes, /) -> Module:
-        """Loads a saved module. May fail if saved by a different GLRMask version."""
+    def load(data: bytes, vocab: Vocab, /) -> Module:
+        """Loads a saved module. May fail if saved by a different GLRMask version. Fails if `vocab` differs from the one it was saved with."""
         ...
     def copy(self) -> Module:
         """Creates a snapshot with independent bindings."""

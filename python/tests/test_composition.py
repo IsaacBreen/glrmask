@@ -12,10 +12,10 @@ import glrmask
 from mask_helpers import token_allowed, unpack_mask
 
 def _prepare_glrm(source, vocab, *, subgrammars=None):
-    parent = glrmask.Module(glrmask.Grammar.from_glrm(source))
+    parent = glrmask.Module(glrmask.Grammar.from_glrm(source), vocab)
     for name, child in (subgrammars or {}).items():
         parent.bind(name, child)
-    parent.precompile(vocab)
+    parent.precompile()
     return parent
 
 
@@ -23,13 +23,13 @@ def _glrm(source, vocab, *, subgrammars=None, end_tokens=None, mask_strategy=Non
     kwargs = {}
     m = _prepare_glrm(source, vocab, subgrammars=subgrammars)
     if end_tokens is not None:
-        root = glrmask.Module(glrmask.Grammar.from_glrm("start s extern grammar BODY extern token END nt s = BODY END"))
+        root = glrmask.Module(glrmask.Grammar.from_glrm("start s extern grammar BODY extern token END nt s = BODY END"), vocab)
         root.bind('BODY', m)
         root.bind('END', glrmask.TokenSet(end_tokens))
         m = root
     if mask_strategy is not None:
         kwargs["mask_strategy"] = mask_strategy
-    return m.compile(vocab, **kwargs)
+    return m.compile(**kwargs)
 
 
 def test_from_glrm_grammar_binds_typed_external_subgrammar() -> None:
@@ -190,7 +190,7 @@ def test_nested_nullable_external_subgrammar_survives_save_load() -> None:
         vocab,
         subgrammars={"leaf": leaf},
     )
-    middle = glrmask.Module.load(middle.save())
+    middle = glrmask.Module.load(middle.save(), vocab)
     composed = _glrm(
         '''
         glrm 1;
@@ -388,8 +388,8 @@ def test_compiled_parent_can_be_cached_and_rebound() -> None:
         start document;
         nt document = "x" | "<" payload ">";
         """
-    ))
-    parent.precompile(vocab)
+    ), vocab)
+    parent.precompile()
     child_a = _prepare_glrm(
         'glrm 1; start value; nt value = "a";',
         vocab,
@@ -399,8 +399,8 @@ def test_compiled_parent_can_be_cached_and_rebound() -> None:
         vocab,
     )
 
-    with_a = _bound_snapshot(parent, "payload", child_a).compile(vocab)
-    with_b = _bound_snapshot(parent, "payload", child_b).compile(vocab)
+    with_a = _bound_snapshot(parent, "payload", child_a).compile()
+    with_b = _bound_snapshot(parent, "payload", child_b).compile()
 
     state = with_a.start()
     assert state.commit_token(0)
@@ -414,8 +414,8 @@ def test_compiled_parent_can_be_cached_and_rebound() -> None:
     assert state.commit_token(1)
     assert state.is_accepting()
 
-    loaded_parent = glrmask.Module.load(parent.save())
-    loaded_with_a = _bound_snapshot(loaded_parent, "payload", child_a).compile(vocab)
+    loaded_parent = glrmask.Module.load(parent.save(), vocab)
+    loaded_with_a = _bound_snapshot(loaded_parent, "payload", child_a).compile()
     state = loaded_with_a.start()
     assert state.commit_token(0)
     assert state.commit_token(2)

@@ -205,8 +205,7 @@ pub(super) fn extract_expr_part(value: &Bound<'_, PyAny>) -> PyResult<glrmask::E
         return Ok(glrmask::Expr::from(mod_inner));
     }
     if let Ok(g) = value.extract::<PyRef<'_, PyGrammar>>() {
-        let m = glrmask::Module::new(&g.inner);
-        let unbound = m.externs().unbound();
+        let unbound = g.inner.externs().unbound();
         if !unbound.is_empty() {
             let names: Vec<String> = unbound.iter().map(|e| e.name().to_string()).collect();
             return Err(glrmask_error("invalid_input", format!(
@@ -294,7 +293,7 @@ impl PyExpr {
     }
 }
 
-/// A grammar you can compose with others and partly compile before its externs are bound.
+/// A partially compiled grammar for one vocabulary.
 #[pyclass(name = "Module", module = "glrmask", from_py_object)]
 #[derive(Clone)]
 pub(super) struct PyModule {
@@ -369,17 +368,20 @@ pub(super) fn compile_options(mask_strategy: super::PyMaskStrategy) -> glrmask::
 
 #[pymethods]
 impl PyModule {
-    /// Creates a module from a grammar, with all its externs unbound.
+    /// Creates a module for `vocab` from a grammar, with all its externs unbound.
     #[new]
-    #[pyo3(signature = (source, /))]
-    fn new(source: &Bound<'_, PyAny>) -> PyResult<Self> {
-        let grammar = source
+    #[pyo3(signature = (grammar, vocab, /))]
+    fn new(grammar: &Bound<'_, PyAny>, vocab: &Bound<'_, PyAny>) -> PyResult<Self> {
+        let grammar = grammar
             .extract::<PyRef<'_, PyGrammar>>()
             .map_err(|_| PyTypeError::new_err("Module expects Grammar"))?;
-        Ok(Self::from_inner(glrmask::Module::new(&grammar.inner)))
+        let vocab = vocab
+            .extract::<PyRef<'_, PyVocab>>()
+            .map_err(|_| PyTypeError::new_err("Module expects Vocab"))?;
+        Ok(Self::from_inner(glrmask::Module::new(&grammar.inner, &vocab.inner)))
     }
 
-    /// Binds an extern by name.
+    /// Binds an extern by name. Fails if the value belongs to another vocabulary.
     #[pyo3(signature = (name, value, /))]
     fn bind(slf: &Bound<'_, Self>, py: Python<'_>, name: String, value: &Bound<'_, PyAny>) -> PyResult<()> {
         let binding = extract_binding(value)?;
@@ -393,21 +395,19 @@ impl PyModule {
         Ok(())
     }
 
-    /// Compiles as much of the module as possible. Later `precompile` and `compile` calls must use the same `vocab`.
-    #[pyo3(signature = (vocab, *, mask_strategy = super::PyMaskStrategy::AUTO), text_signature = "($self, vocab, *, mask_strategy=...)")]
+    /// Compiles as much of the module as possible.
+    #[pyo3(signature = (*, mask_strategy = super::PyMaskStrategy::AUTO), text_signature = "($self, *, mask_strategy=...)")]
     fn precompile(
         slf: &Bound<'_, Self>,
         py: Python<'_>,
-        vocab: &PyVocab,
         mask_strategy: super::PyMaskStrategy,
     ) -> PyResult<()> {
-        let vocab = vocab.inner.clone();
         let options = compile_options(mask_strategy);
         let mut target = slf.try_borrow_mut()?;
         let mut next = target.snapshot();
         let next = super::super::catch_python_panic(|| py
             .detach(move || {
-                next.precompile_with(&vocab, options)?;
+                next.precompile_with(options)?;
                 Ok::<_, glrmask::Error>(next)
             }))?
             .map_err(api_error)?;
@@ -416,18 +416,16 @@ impl PyModule {
     }
 
     /// Finishes compiling the module and returns the constraint.
-    #[pyo3(signature = (vocab, *, mask_strategy = super::PyMaskStrategy::AUTO), text_signature = "($self, vocab, *, mask_strategy=...)")]
+    #[pyo3(signature = (*, mask_strategy = super::PyMaskStrategy::AUTO), text_signature = "($self, *, mask_strategy=...)")]
     fn compile(
         slf: &Bound<'_, Self>,
         py: Python<'_>,
-        vocab: &PyVocab,
         mask_strategy: super::PyMaskStrategy,
     ) -> PyResult<PyConstraint> {
         let snapshot = slf.try_borrow()?.snapshot();
-        let vocab = vocab.inner.clone();
         let options = compile_options(mask_strategy);
         let constraint = super::super::catch_python_panic(|| py
-            .detach(move || snapshot.compile_with(&vocab, options)))?
+            .detach(move || snapshot.compile_with(options)))?
             .map_err(api_error)?;
         Ok(super::constraint(constraint))
     }
@@ -471,12 +469,13 @@ impl PyModule {
         Ok(PyBytes::new(slf.py(), &bytes))
     }
 
-    /// Loads a saved module. May fail if saved by a different GLRMask version.
+    /// Loads a saved module. May fail if saved by a different GLRMask version. Fails if `vocab` differs from the one it was saved with.
     #[staticmethod]
-    #[pyo3(signature = (data, /))]
-    fn load(py: Python<'_>, data: &[u8]) -> PyResult<Self> {
+    #[pyo3(signature = (data, vocab, /))]
+    fn load(py: Python<'_>, data: &[u8], vocab: &PyVocab) -> PyResult<Self> {
         let data = data.to_vec();
-        super::super::catch_python_panic(|| py.detach(move || glrmask::Module::load(&data)))?
+        let vocab = vocab.inner.clone();
+        super::super::catch_python_panic(|| py.detach(move || glrmask::Module::load(&data, &vocab)))?
             .map(Self::from_inner)
             .map_err(api_error)
     }

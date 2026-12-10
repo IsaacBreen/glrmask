@@ -1,9 +1,9 @@
 """Token sets are model-ID sets, not byte strings or token sequences."""
 
 
-def _bound_snapshot(source, name, value):
+def _bound_snapshot(source, name, value, vocab):
     """Preserve fixture snapshots while exercising public single-item mutation."""
-    m = glrmask.Module(source) if isinstance(source, glrmask.Grammar) else source.copy()
+    m = glrmask.Module(source, vocab) if isinstance(source, glrmask.Grammar) else source.copy()
     assert m.bind(name, value) is None
     return m
 
@@ -62,10 +62,10 @@ def test_range_construction_normalizes():
     # A token set is IDs only; IDs the vocabulary does not define are allowed in
     # the set and simply never match any text.
     for value in [glrmask.TokenSet(range(4)), glrmask.TokenSet([range(1, 4)])]:
-        assert _bound_snapshot(grammar, "T", value).compile(v) is not None
+        assert _bound_snapshot(grammar, "T", value, v).compile() is not None
     assert glrmask.TokenSet([1, 1]) == glrmask.TokenSet([1])
-    assert _bound_snapshot(grammar, "T", glrmask.TokenSet([])).compile(v) is not None
-    assert _bound_snapshot(grammar, "T", glrmask.TokenSet([])).compile(v) is not None
+    assert _bound_snapshot(grammar, "T", glrmask.TokenSet([]), v).compile() is not None
+    assert _bound_snapshot(grammar, "T", glrmask.TokenSet([]), v).compile() is not None
     assert glrmask.TokenSet([range(0, 2), range(3, 4)]) == glrmask.TokenSet([0, 1, 3])
 
 
@@ -73,8 +73,8 @@ def test_range_construction_normalizes():
 def test_exact_ranges_preserve_id_identity_repetition_and_overlap(mode):
     v = vocab()
     source = "glrm 1; start start; extern token A; extern token B; nt start = A B;"
-    module = _bound_snapshot(_bound_snapshot(glrmask.Grammar.from_glrm(source), "A", glrmask.TokenSet(range(10, 31))), "B", glrmask.TokenSet([range(20, 41), range(70, 81)]))
-    c = module.compile(v, **mode)
+    module = _bound_snapshot(_bound_snapshot(glrmask.Grammar.from_glrm(source), "A", glrmask.TokenSet(range(10, 31)), v), "B", glrmask.TokenSet([range(20, 41), range(70, 81)]), v)
+    c = module.compile(**mode)
     for first in (10, 20, 30):
         state = c.start()
         assert accepted_ids(state) == set(range(10, 31))
@@ -88,16 +88,16 @@ def test_exact_ranges_preserve_id_identity_repetition_and_overlap(mode):
 
 def test_deferred_range_binding_and_serialization():
     v = vocab()
-    module = glrmask.Module(glrmask.Grammar.from_glrm(ONE))
-    module.precompile(v)
-    bound = _bound_snapshot(module, "T", glrmask.TokenSet([range(3, 9), range(90, 100)]))
+    module = glrmask.Module(glrmask.Grammar.from_glrm(ONE), v)
+    module.precompile()
+    bound = _bound_snapshot(module, "T", glrmask.TokenSet([range(3, 9), range(90, 100)]), v)
     expected = set(range(3, 9)) | set(range(90, 100))
-    loaded = glrmask.Module.load(bound.save())
+    loaded = glrmask.Module.load(bound.save(), v)
     for mode in MODES:
-        constraint = loaded.compile(v, **mode)
+        constraint = loaded.compile(**mode)
         assert accepted_ids(constraint.start()) == expected
     with pytest.raises(glrmask.GLRMaskError):
-        module.compile(v)
+        module.compile()
 
 
 @pytest.mark.parametrize("mode", MODES)
@@ -107,8 +107,8 @@ def test_128k_contiguous_and_nearly_all_token_sets(mode):
     v = glrmask.Vocab({i: b"" for i in range(n)})
     for tokens, excluded in [(glrmask.TokenSet(range(n)), None),
                              (glrmask.TokenSet([range(0, 65_535), range(65_536, n)]), 65_535)]:
-        module = _bound_snapshot(glrmask.Grammar.from_glrm(ONE), "T", tokens)
-        constraint = module.compile(v, **mode)
+        module = _bound_snapshot(glrmask.Grammar.from_glrm(ONE), "T", tokens, v)
+        constraint = module.compile(**mode)
         state = constraint.start()
         mask = unpack_mask(state.mask())
         assert int(mask.sum()) == n - (excluded is not None)
@@ -119,7 +119,7 @@ def test_128k_contiguous_and_nearly_all_token_sets(mode):
         assert state.is_accepting()
 
 
-def pointwise_token_grammar(ids):
+def pointwise_token_grammar(ids, vocab):
     """Independent singleton alternatives; deliberately do not use Vocab.tokens."""
     ids = list(ids)
     names = [f"E{i}" for i in range(len(ids))]
@@ -127,7 +127,7 @@ def pointwise_token_grammar(ids):
               + " nt item = " + " | ".join(names) + ";")
     grammar = glrmask.Grammar.from_glrm(source)
     for name, token in zip(names, ids):
-        grammar = _bound_snapshot(grammar, name, glrmask.TokenSet([token]))
+        grammar = _bound_snapshot(grammar, name, glrmask.TokenSet([token]), vocab)
     return grammar
 
 
@@ -143,17 +143,17 @@ def test_compact_ranges_match_pointwise_token_alternatives(mode, deferred):
     for expression in ["A B", "(A | B) A", '\"a\" A \"b\" | \"ab\" B',
                        "A? B+", "(A B)*"]:
         source = "glrm 1; start start; extern token A; extern token B; nt start = " + expression + ";"
-        compact = glrmask.Module(glrmask.Grammar.from_glrm(source))
-        pointwise = glrmask.Module(glrmask.Grammar.from_glrm(source.replace("extern token A;", "extern grammar A;").replace("extern token B;", "extern grammar B;")))
+        compact = glrmask.Module(glrmask.Grammar.from_glrm(source), v)
+        pointwise = glrmask.Module(glrmask.Grammar.from_glrm(source.replace("extern token A;", "extern grammar A;").replace("extern token B;", "extern grammar B;")), v)
         if deferred:
-            compact.precompile(v)
-            pointwise.precompile(v)
+            compact.precompile()
+            pointwise.precompile()
         for name, ranges in selections.items():
-            compact = _bound_snapshot(compact, name, glrmask.TokenSet(ranges))
-            oracle = pointwise_token_grammar(token for interval in ranges for token in interval)
-            pointwise = _bound_snapshot(pointwise, name, oracle)
-        actual = compact.compile(v, **mode)
-        expected = pointwise.compile(v, **mode)
+            compact = _bound_snapshot(compact, name, glrmask.TokenSet(ranges), v)
+            oracle = pointwise_token_grammar((token for interval in ranges for token in interval), v)
+            pointwise = _bound_snapshot(pointwise, name, oracle, v)
+        actual = compact.compile(**mode)
+        expected = pointwise.compile(**mode)
         # Exhaust every legal prefix through two model tokens, comparing the
         # full next-token mask and acceptance at every node.
         prefixes = [()]
@@ -179,10 +179,10 @@ def test_ambiguous_two_events_cannot_admit_a_third_token(mode, compact):
                                       5: b"x", 6: b"a", 7: b"", 8: b"b", 9: b"c",
                                       10: b"bb", 11: b"x"})
     grammar = glrmask.Grammar.from_glrm('glrm 1; start start; extern token A; extern token B; nt start = (A | B) (A | "a");')
-    grammar = glrmask.Module(grammar)
+    grammar = glrmask.Module(grammar, v)
     grammar.bind("A", glrmask.TokenSet(range(6)) if compact else glrmask.TokenSet([0]))
     grammar.bind("B", glrmask.TokenSet(range(3, 10)) if compact else glrmask.TokenSet([1]))
-    constraint = _module_expr(glrmask.Expr.sequence(grammar, glrmask.TokenSet([15]))).compile(v, **mode)
+    constraint = _module_expr(glrmask.Expr.sequence(grammar, glrmask.TokenSet([15])), v).compile(**mode)
     state = constraint.start()
     assert state.commit_token(0)
     assert state.commit_token(0)
@@ -200,10 +200,10 @@ def test_ambiguous_exact_byte_choices_stop_after_two_tokens(mode, a, b):
                                       8: b"b", 9: b"c", 10: b"bb", 11: b"x"})
     grammar = glrmask.Grammar.from_glrm(
         'glrm 1; start start; extern token A; extern token B; nt start = (A | B) (A | "a");')
-    grammar = glrmask.Module(grammar)
+    grammar = glrmask.Module(grammar, v)
     grammar.bind('A', glrmask.TokenSet(a))
     grammar.bind('B', glrmask.TokenSet(b))
-    constraint = _module_expr(glrmask.Expr.sequence(grammar, glrmask.TokenSet([15]))).compile(v, **mode)
+    constraint = _module_expr(glrmask.Expr.sequence(grammar, glrmask.TokenSet([15])), v).compile(**mode)
     state = constraint.start()
     assert state.commit_token(0)
     assert state.commit_token(0)
@@ -212,7 +212,7 @@ def test_ambiguous_exact_byte_choices_stop_after_two_tokens(mode, a, b):
     assert accepted_ids(state) == {15}
     assert not state.commit_token(0)
 
-def _module_expr(value):
-    module = glrmask.Module(glrmask.Grammar.from_glrm("extern grammar VALUE start root nt root = VALUE"))
+def _module_expr(value, vocab):
+    module = glrmask.Module(glrmask.Grammar.from_glrm("extern grammar VALUE start root nt root = VALUE"), vocab)
     module.bind("VALUE", value)
     return module

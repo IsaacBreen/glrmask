@@ -1,9 +1,9 @@
 """Canonical forcing, aliases, exact events and acceptance barriers."""
 
 
-def _bound_snapshot(source, name, value):
+def _bound_snapshot(source, name, value, vocab):
     """Preserve fixture snapshots while exercising public single-item mutation."""
-    m = glrmask.Module(source) if isinstance(source, glrmask.Grammar) else source.copy()
+    m = glrmask.Module(source, vocab) if isinstance(source, glrmask.Grammar) else source.copy()
     assert m.bind(name, value) is None
     return m
 
@@ -61,8 +61,8 @@ def test_spellingless_event_is_not_erased_from_byte_proof(mode):
     vocab = glrmask.Vocab({0:b"a", 1:b"b", 2:b"ab", 9:b""})
     grammar = _bound_snapshot(glrmask.Grammar.from_glrm(
         'extern token MARK; start root; nt root = "ab" | MARK;'
-    ), "MARK", glrmask.TokenSet([9]))
-    state = grammar.compile(vocab, **mode).start()
+    ), "MARK", glrmask.TokenSet([9]), vocab)
+    state = grammar.compile(**mode).start()
     assert token_allowed(state.mask(), 9)
     assert not hasattr(state, "forced")
     assert assert_read_only_and_replay(state) == b""
@@ -83,8 +83,8 @@ def test_shorter_token_boundary_preserves_exact_event_opportunity(mode, event_by
         {0:b"a", 1:b"b", 2:b"ab", 3:b"c", 9:event_bytes})
     grammar = _bound_snapshot(glrmask.Grammar.from_glrm(
         'extern token MARK; start root; nt root = "ab" | "a" MARK "c";'
-    ), "MARK", glrmask.TokenSet([9]))
-    compiled = grammar.compile(vocab, **mode)
+    ), "MARK", glrmask.TokenSet([9]), vocab)
+    compiled = grammar.compile(**mode)
     for constraint in [compiled, glrmask.Constraint.load(compiled.save(), vocab)]:
         state = constraint.start()
         assert token_allowed(state.mask(), 0) and token_allowed(state.mask(), 2)
@@ -100,7 +100,7 @@ def test_shorter_token_boundary_preserves_exact_event_opportunity(mode, event_by
 def test_long_token_cannot_cross_possible_root_acceptance(mode):
     vocab = glrmask.Vocab(
         {0:b"a", 1:b"b", 2:b"ab", 3:b"abc", 9:b""})
-    compiled = _module_expr(glrmask.Expr.sequence(glrmask.Grammar.from_lark('start: "a" | "ab"'), glrmask.TokenSet([9]))).compile(vocab, **mode)
+    compiled = _module_expr(glrmask.Expr.sequence(glrmask.Grammar.from_lark('start: "a" | "ab"'), glrmask.TokenSet([9])), vocab).compile(**mode)
     for constraint in [compiled, glrmask.Constraint.load(compiled.save(), vocab)]:
         state = constraint.start()
         assert assert_read_only_and_replay(state) == b"a"
@@ -117,9 +117,9 @@ def test_dual_byte_event_id_keeps_accepting_and_nonaccepting_successors(mode):
     grammar = glrmask.Grammar.from_glrm(
         'extern token MARK; start root; nt root = "ab" | "a" MARK "c";'
     )
-    grammar = glrmask.Module(grammar)
+    grammar = glrmask.Module(grammar, vocab)
     grammar.bind("MARK", glrmask.TokenSet([1]))
-    compiled = _module_expr(glrmask.Expr.sequence(grammar, glrmask.TokenSet([9]))).compile(vocab, **mode)
+    compiled = _module_expr(glrmask.Expr.sequence(grammar, glrmask.TokenSet([9])), vocab).compile(**mode)
     for constraint in [compiled, glrmask.Constraint.load(compiled.save(), vocab)]:
         state = constraint.start()
         assert assert_read_only_and_replay(state) == b"a"
@@ -149,7 +149,7 @@ def test_forced_bytes_long_run_and_commit_replay():
     assert not hasattr(state, "commit_forced_tokens")
 
 
-def _module_expr(value):
-    module = glrmask.Module(glrmask.Grammar.from_glrm("extern grammar VALUE start root nt root = VALUE"))
+def _module_expr(value, vocab):
+    module = glrmask.Module(glrmask.Grammar.from_glrm("extern grammar VALUE start root nt root = VALUE"), vocab)
     module.bind("VALUE", value)
     return module

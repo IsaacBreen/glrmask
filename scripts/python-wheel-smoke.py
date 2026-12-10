@@ -44,20 +44,20 @@ assert state.is_accepting()
 llama_vocab = glrmask.Vocab({0: b"a", 4: b"d"})
 control_module = glrmask.Module(glrmask.Grammar.from_glrm(
     'glrm 1; start start; extern token CONTROL; nt start = CONTROL;'
-))
+), llama_vocab)
 assert control_module.bind("CONTROL", glrmask.TokenSet([2])) is None
-control_constraint = control_module.compile(llama_vocab)
+control_constraint = control_module.compile()
 assert control_constraint.start().mask().tolist() == [4]
 
 # Token IDs depend on the model, so expressions containing them are bound on a Module.
 llama_module = glrmask.Module(glrmask.Grammar.from_glrm(
     'glrm 1; start start; extern grammar VALUE; nt start = VALUE;'
-))
+), llama_vocab)
 llama_module.bind("VALUE", glrmask.Expr.sequence(
     glrmask.Grammar.from_lark('start: "a"'),
     glrmask.TokenSet([3, 5]),
 ))
-llama_constraint = llama_module.compile(llama_vocab)
+llama_constraint = llama_module.compile()
 llama_state = llama_constraint.start()
 assert llama_state.mask().tolist() == [1]
 assert llama_state.commit_token(0)

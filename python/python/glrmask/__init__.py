@@ -103,9 +103,9 @@ parent = Grammar.from_glrm('''
     start call
     nt call = "<weather>" ARGS "</weather>"
 ''')
-call = Module(parent)
+call = Module(parent, vocab)
 call.bind("ARGS", weather)
-constraint = call.compile(vocab)
+constraint = call.compile()
 ```
 
 Compilation doesn't have to run on the inference machine. Constraints and modules have `save()` and `load()`, so either can be compiled on another machine and sent over as bytes.
@@ -140,8 +140,8 @@ from inspect import signature as _signature
 
 def _with_mask_strategy_default(native):
     @_wraps(native)
-    def method(self, /, vocab, *, mask_strategy=MaskStrategy.AUTO):
-        return native(self, vocab, mask_strategy=mask_strategy)
+    def method(self, /, *args, mask_strategy=MaskStrategy.AUTO):
+        return native(self, *args, mask_strategy=mask_strategy)
     sig = _signature(native)
     method.__signature__ = sig.replace(parameters=[
         p.replace(default=MaskStrategy.AUTO) if p.name == "mask_strategy" else p
