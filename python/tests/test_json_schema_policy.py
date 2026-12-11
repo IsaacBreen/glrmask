@@ -1,5 +1,8 @@
 """Exact-first acceptance policy through the public Python facade."""
 import json
+import os
+import subprocess
+import sys
 import pytest
 import glrmask
 
@@ -45,10 +48,20 @@ def test_metadata_is_opaque_and_constant_conditionals_exact():
     assert not accepts(c, 1)
 
 
-def test_removed_approximation_option_errors(monkeypatch):
-    monkeypatch.setenv("GLRMASK_JSON_SCHEMA_COERCE_ONE_OF_TO_ANY_OF", "1")
-    with pytest.raises(glrmask.GLRMaskError, match="approximation has been removed"):
-        compile_schema({"type": "string"})
+def test_removed_approximation_option_errors():
+    # GLRMask reads unstable options once per process, and only with GLRMASK_UNSTABLE_ENV=1, so use a new one.
+    code = (
+        "import glrmask\n"
+        "vocab = glrmask.Vocab({b: bytes([b]) for b in range(256)})\n"
+        "try:\n"
+        "    glrmask.Grammar.from_json_schema({'type': 'string'}).compile(vocab)\n"
+        "except glrmask.GLRMaskError as error:\n"
+        "    print(error.kind, error)\n"
+    )
+    env = {**os.environ, "GLRMASK_UNSTABLE_ENV": "1", "GLRMASK_JSON_SCHEMA_COERCE_ONE_OF_TO_ANY_OF": "1"}
+    result = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=120)
+    assert result.returncode == 0, result.stderr
+    assert "approximation has been removed" in result.stdout
 
 
 def test_allof_boolean_identity_and_string_type_guards():
