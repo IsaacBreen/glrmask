@@ -386,7 +386,7 @@ A `TokenSet` matches one of its token IDs, including special tokens with no byte
 
 ## Mask strategies
 
-`FAST_MASKS` gives faster masks and slower compilation. `FAST_COMPILE` gives faster compilation and slower masks. `AUTO`, the default, currently resolves to `FAST_MASKS`.
+`FAST_MASKS` (static) gives faster masks and slower compilation. `FAST_COMPILE` (dynamic) gives faster compilation and slower masks. `AUTO`, the default, currently resolves to `FAST_MASKS`.
 
 ## Grammar formats
 
@@ -419,6 +419,8 @@ Fallible operations report an error category with the same meaning across all bi
 | `vocab_mismatch` | A compiled artifact or module belongs to another vocabulary. |
 | `buffer_too_small` | The supplied output buffer is too small. |
 | `internal` | A bug in GLRMask. |
+
+Later releases may add error kinds. Handle kinds you don't know.
 
 ## Environment variables
 

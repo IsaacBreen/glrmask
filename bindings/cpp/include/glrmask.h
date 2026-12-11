@@ -56,7 +56,7 @@ extern "C" {
 /// Result of a fallible call. `GLRMASK_OK` means success; otherwise output handles
 /// are set to NULL and `glrmask_error_message()` describes the failure.
 typedef int32_t glrmask_status;
-/// Status values. On failure an output handle is NULL.
+/// Status values. On failure an output handle is NULL. More kinds may be added.
 /// Treat an unknown non-zero code as a failure.
 enum {
     GLRMASK_OK=0,
@@ -76,7 +76,7 @@ enum {
     GLRMASK_MASK_STRATEGY_FAST_COMPILE=1, ///< Faster compilation, slower masks.
     GLRMASK_MASK_STRATEGY_FAST_MASKS=2    ///< Faster masks, slower compilation.
 };
-/// What an extern can be bound to.
+/// What an extern can be bound to. More kinds may be added.
 enum {
     GLRMASK_EXTERN_TOKEN=0,    ///< A token set.
     GLRMASK_EXTERN_GRAMMAR=1   ///< A grammar, module, expression or token set.

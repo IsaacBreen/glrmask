@@ -221,7 +221,7 @@ impl PyGrammar {
         Self::new(source, SourceKind::Glrm)
     }
 
-    /// Parses a [JSON Schema](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.2/GUIDE.md#grammar-formats), given as JSON text or a dict.
+    /// Parses a [JSON Schema](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.2/GUIDE.md#grammar-formats), given as JSON text, a bool or a dict.
     #[staticmethod]
     #[pyo3(signature = (schema, /))]
     fn from_json_schema(schema: &Bound<'_, PyAny>) -> PyResult<Self> {

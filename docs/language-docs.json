@@ -22,7 +22,7 @@
     "Grammar": "A grammar, written as source text or built from an expression.",
     "Grammar.from_glrm": "Parses [GLRM](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.2/docs/glrm-format.md) source.",
     "Grammar.from_lark": "Parses [Lark](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.2/GUIDE.md#grammar-formats) source.",
-    "Grammar.from_json_schema": "Parses a [JSON Schema](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.2/GUIDE.md#grammar-formats), given as JSON text or a dict.",
+    "Grammar.from_json_schema": "Parses a [JSON Schema](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.2/GUIDE.md#grammar-formats), given as JSON text, a bool or a dict.",
     "Grammar.from_expr": "Builds a grammar from an `Expr`.",
     "Grammar.externs": "All extern declarations.",
     "Grammar.compile": "Compiles the grammar into a constraint.",
@@ -66,9 +66,9 @@
     "Externs.unbound": "Only externs that still need bindings.",
     "Extern": "A named placeholder in a grammar.",
     "Extern.name": "",
-    "Extern.kind": "",
+    "Extern.kind": "More kinds may be added.",
     "GLRMaskError": "An error raised by GLRMask.",
-    "GLRMaskError.kind": "The category of this error."
+    "GLRMaskError.kind": "The category of this error. More kinds may be added."
   },
   "python_releases": {
     "0.3": {
@@ -281,5 +281,5 @@
     "python": "https://glrmask.com/api/python/",
     "rust": "https://docs.rs/glrmask/latest/glrmask/"
   },
-  "content_sha256": "1486c14212a722e65996928b559b56cbdc40ad2f4b1addcac26ccbbbd11c7bd2"
+  "content_sha256": "870303e07dd2aecb5a949159ddfcfb7003e949d3390fe3d6060a9d9b1dabedcb"
 }

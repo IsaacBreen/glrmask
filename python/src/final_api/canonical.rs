@@ -25,6 +25,7 @@ impl PyExtern {
         &self.name
     }
 
+    /// More kinds may be added.
     #[getter]
     fn kind(&self) -> &str {
         &self.kind

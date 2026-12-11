@@ -144,7 +144,7 @@ export declare class ConstraintState implements Disposable {
 
   /** The allowed tokens, as packed uint32 words: token i is bit i % 32 of word Math.floor(i / 32). */
   mask(): Uint32Array;
-  /** Like `mask()`, but writes the words into `output`. Throws `GLRMaskError` with `kind === 'buffer_too_small'` if `output` has fewer than `Math.ceil(maskBitLength / 32)` elements. */
+  /** Like `mask()`, but writes the words into `output`. */
   fillMask(output: Uint32Array): void;
   /** The mask's length in bits (max token ID plus one). */
   readonly maskBitLength: number;
@@ -186,10 +186,11 @@ export interface Externs extends ReadonlyMap<string, Extern> {
 /** A named placeholder in a grammar. */
 export interface Extern {
   readonly name: string;
+  /** More kinds may be added. */
   readonly kind: 'token' | 'grammar';
 }
 
-/** What kind of error happened. */
+/** What kind of error happened. More kinds may be added. */
 export type ErrorKind =
   /** The grammar source (GLRM or Lark) or JSON Schema is malformed. */
   | 'syntax'

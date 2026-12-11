@@ -56,7 +56,7 @@ template<> struct hash<glrmask::MaskStrategy> {
 
 namespace glrmask {
 
-/// What an extern can be bound to.
+/// What an extern can be bound to. More kinds may be added.
 enum class ExternKind : std::uint32_t {
     /// A token set.
     Token = GLRMASK_EXTERN_TOKEN,
@@ -64,7 +64,7 @@ enum class ExternKind : std::uint32_t {
     Grammar = GLRMASK_EXTERN_GRAMMAR
 };
 
-/// The category of an error.
+/// The category of an error. More kinds may be added.
 enum class ErrorKind : std::int32_t {
     /// The grammar source (GLRM or Lark) or JSON Schema is malformed.
     Syntax = GLRMASK_ERROR_SYNTAX,
@@ -485,7 +485,7 @@ public:
     ///
     /// Throws `Error` if `word_count` is less than `(mask_bit_len() + 31) / 32`.
     void fill_mask(std::uint32_t* output, std::size_t word_count) const { detail::check(glrmask_state_fill_mask(native_handle(), output, word_count)); }
-    /// Like `mask()`, but writes the words into `output`. Throws `Error` if the buffer is too small.
+    /// Like `mask()`, but writes the words into `output`.
     void fill_mask(std::vector<std::uint32_t>& output) const { fill_mask(output.data(), output.size()); }
     /// The mask's length in bits (max token ID plus one).
     std::size_t mask_bit_len() const { std::size_t n = 0; detail::check(glrmask_state_mask_bit_len(native_handle(), &n)); return n; }

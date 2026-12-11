@@ -160,7 +160,7 @@ class Grammar:
         ...
     @staticmethod
     def from_json_schema(schema: str | bool | dict[str, Any], /) -> Grammar:
-        """Parses a [JSON Schema](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.2/GUIDE.md#grammar-formats), given as JSON text or a dict."""
+        """Parses a [JSON Schema](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.2/GUIDE.md#grammar-formats), given as JSON text, a bool or a dict."""
         ...
     @staticmethod
     def from_expr(expr: Expr, /) -> Grammar:
@@ -353,6 +353,7 @@ class Extern:
         ...
     @property
     def kind(self) -> Literal["token", "grammar"]:
+        """More kinds may be added."""
         ...
     def __repr__(self) -> str:
         ...
@@ -374,4 +375,4 @@ class GLRMaskError(Exception):
         "buffer_too_small",      # The supplied output buffer is too small.
         "internal",              # A bug in GLRMask.
     ]
-    """The category of this error."""
+    """The category of this error. More kinds may be added."""
