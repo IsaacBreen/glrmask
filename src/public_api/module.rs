@@ -166,6 +166,10 @@ impl CompiledPart {
         if !child.has_template_parser() {
             child.install_template_parser()?;
         }
+        // A top-level Dynamic compile defers its boundary token set to here.
+        if child.boundary_trigger.is_none() {
+            child.build_boundary_trigger(target_boundary()).map_err(Error::Compilation)?;
+        }
         if child.end_tokens.is_empty() { return Ok(child); }
         // Root end-token policy originated from an explicit trailing TokenSet.
         // At an embedded boundary it must consume that token before returning.
@@ -1016,7 +1020,9 @@ impl Module {
     }
 
     fn end_token_root_at(&self, depth: usize) -> Result<Option<(Module, Vec<u32>)>> {
-        if depth > 8 {
+        // Both shapes below need a bound ref. Without bindings, skip the source
+        // parse (about 65 ms of throwaway lowering on a large JSON Schema).
+        if depth > 8 || self.node.bindings.is_empty() {
             return Ok(None);
         }
         let Some(body) = self.node.source.single_rule_body() else {
@@ -1130,8 +1136,11 @@ impl Module {
         // EXPERIMENT: one route report per top-level Module compile.
         let experiment = crate::compiler::terminal_ended_rescue::RescueExperiment::read();
         if whole {
+            // The boundary token set is composition metadata: a top-level
+            // compile never reads it. Binding this constraint as a child builds
+            // it then (`CompiledPart::materialize`). On kb_1161 it cost 268 ms.
             let result = self.flatten_source()?.compile_requested_token_trie(
-                    vocab, BoundaryTriggerDetail::TokenSet,
+                    vocab, BoundaryTriggerDetail::None,
                     options.parser_backend(), options.merge_equivalent_tokens(),
                 ).and_then(|c| c.with_end_tokens(end_tokens));
             let result = result?;
