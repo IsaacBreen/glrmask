@@ -139,6 +139,12 @@ def test_expr_literal_str_rejection_and_empty_choice():
     with pytest.raises(TypeError, match="wrap them in a literal expression"):
         glrmask.Expr.sequence("x")
 
+    # A list or tuple of parts raises TypeError: parts are separate arguments
+    for build in (glrmask.Expr.choice, glrmask.Expr.sequence):
+        for parts in ([glrmask.Expr.literal("x")], (glrmask.Expr.literal("x"),)):
+            with pytest.raises(TypeError, match="separate arguments"):
+                build(parts)
+
     # Empty choice matches nothing, does not error
     empty_choice = glrmask.Expr.choice()
     assert isinstance(empty_choice, glrmask.Expr)

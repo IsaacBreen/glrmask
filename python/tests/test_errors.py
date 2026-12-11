@@ -36,7 +36,7 @@ def test_serialization():
 def test_resource_limit():
     expr = glrmask.Expr.literal("a")
     for _ in range(70):
-        expr = glrmask.Expr.sequence([expr])
+        expr = glrmask.Expr.sequence(expr)
     with pytest.raises(glrmask.GLRMaskError) as exc:
         glrmask.Grammar.from_expr(expr)
     assert exc.value.kind == "resource_limit"

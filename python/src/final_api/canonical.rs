@@ -235,24 +235,16 @@ pub(super) fn extract_expr_part(value: &Bound<'_, PyAny>) -> PyResult<glrmask::E
 }
 
 fn collect_parts(args: &Bound<'_, pyo3::types::PyTuple>) -> PyResult<Vec<glrmask::Expr>> {
-    let mut parts = Vec::new();
-    let items: Vec<Bound<'_, PyAny>> = if args.len() == 1 {
-        let first = args.get_item(0)?;
-        if first.is_instance_of::<pyo3::types::PyList>()
-            || first.is_instance_of::<pyo3::types::PyTuple>()
-        {
-            first.try_iter()?.collect::<PyResult<Vec<_>>>()?
-        } else {
-            vec![first]
-        }
-    } else {
-        args.iter().collect()
-    };
-
-    for item in items {
-        parts.push(extract_expr_part(&item)?);
-    }
-    Ok(parts)
+    args.iter()
+        .map(|item| {
+            if item.is_instance_of::<pyo3::types::PyList>() || item.is_instance_of::<pyo3::types::PyTuple>() {
+                return Err(PyTypeError::new_err(
+                    "pass parts as separate arguments, as in Expr.sequence(*parts)",
+                ));
+            }
+            extract_expr_part(&item)
+        })
+        .collect()
 }
 
 #[pymethods]
