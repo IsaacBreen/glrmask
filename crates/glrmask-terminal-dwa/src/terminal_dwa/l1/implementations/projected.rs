@@ -4282,6 +4282,27 @@ fn residual_finite_switch_states(input: BuildInput<'_>) -> usize {
         .unwrap_or(default)
 }
 
+/// Static's crossover: `residual_finite_switch_states`, plus a fan-out
+/// threshold for the partitions that have none.
+fn static_residual_finite_switch_states(input: BuildInput<'_>) -> usize {
+    let tuned = residual_finite_switch_states(input);
+    if tuned != usize::MAX
+        || input.subset_parent_order.is_some()
+        || input.partition_label == "single_terminal_global"
+    {
+        return tuned;
+    }
+    // Hand off only when the roots fan out far past the tokenizer (Kubernetes
+    // p4: 179k roots on 5.3k states, residual 105 ms against finite 22 ms).
+    // Ordinary residual roots stay within about 2x the tokenizer states, and
+    // the probe costs about 1 ms per 100k memberships.
+    let floor = glrmask_invariant::env::var("GLRMASK_L1_OTHER_RESIDUAL_FINITE_SWITCH_STATES")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(50_000usize);
+    floor.max(8 * input.tokenizer.num_states() as usize)
+}
+
 /// In-build handoff for partitions with no tuned crossover above. Without it a
 /// pathological residual ran to the 2M-state limit before finite took over
 /// (kb_1161 p4: 2.6M roots, ~880 ms discarded, then finite in ~65 ms). The
@@ -4379,7 +4400,7 @@ fn build_binary_impl(input: BuildInput<'_>, allow_finite_switch: bool) -> Option
         return None;
     }
     let total = Instant::now();
-    let finite_switch_states = if allow_finite_switch { residual_finite_switch_states(input) } else { usize::MAX };
+    let finite_switch_states = if allow_finite_switch { static_residual_finite_switch_states(input) } else { usize::MAX };
     let in_build_switch_states = if allow_finite_switch {
         finite_switch_states.min(residual_safety_switch_states(input))
     } else {
@@ -4608,13 +4629,9 @@ fn build_binary_impl(input: BuildInput<'_>, allow_finite_switch: bool) -> Option
         if allow_finite_switch {
             return build_finite_projected(input);
         }
-        // None denotes an empty relation, not a failed build. Finite projection
-        // may already have sent us here after its own budget was exhausted.
-        // Report a typed failure rather than retrying or returning partial data.
-        glrmask_invariant::__private::fail_compilation_resource_limit(format!(
-            "projected L1 partition {:?} has {} states, exceeding the single-partition state limit ({})",
-            input.partition_label, projected.configs.len(), limit,
-        ));
+        // Finite's own budget sent us here and residual is past its limit too.
+        // Finish on finite with no budget, which never returns here.
+        return build_finite_projected_unbounded(input);
     }
     let expanded = if direct_selected {
         projected.configs.len()
@@ -4638,12 +4655,8 @@ fn build_binary_impl(input: BuildInput<'_>, allow_finite_switch: bool) -> Option
                         if allow_finite_switch {
                             return build_finite_projected(input);
                         }
-                        // As at the roots check above: never re-enter finite
-                        // from its own budget fallback.
-                        glrmask_invariant::__private::fail_compilation_resource_limit(format!(
-                            "projected L1 partition {:?} has {} states, exceeding the single-partition state limit ({})",
-                            input.partition_label, projected.configs.len(), limit,
-                        ));
+                        // As at the roots check above.
+                        return build_finite_projected_unbounded(input);
                     }
                 }
             }

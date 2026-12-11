@@ -1453,6 +1453,10 @@ pub fn prepare_vocab_for_terminal_dwa(vocab: &Vocab) {
     classify::prepare_vocab_for_terminal_classification(vocab);
     l1::prepare_l1_identity_vocab_order(vocab);
     l1::prepare_l1_token_bounded_analysis_trie(vocab);
+    // The one-terminal global L1 (`single_terminal_global`) projects the full
+    // vocabulary. Without this it rebuilt the projection on every compile
+    // (about 52 ms on a 128k vocabulary).
+    l1::prepare_l1_finite_vocab_projection(vocab);
 
     if glrmask_invariant::env::var("GLRMASK_PARTITION_SCHEME").as_deref().unwrap_or("char_type") == "char_type" {
         // A grammar may or may not activate partition-local bounded-string
