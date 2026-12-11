@@ -131,7 +131,53 @@ pub(crate) enum BoundValue {
 #[derive(Debug, Clone)]
 pub enum CompiledPart {
     Ready(Arc<dyn RetainedConstraint>),
-    Deferred { bytes: Arc<[u8]>, fingerprint: [u8; 32] },
+    Deferred { bytes: Arc<[u8]>, fingerprint: [u8; 32], decoded: DecodedOnce<dyn RetainedConstraint> },
+}
+
+/// Saved bytes decoded once, for the one vocabulary they record. Clones share the result.
+pub struct DecodedOnce<T: ?Sized> {
+    slot: Arc<std::sync::Mutex<Option<Arc<T>>>>,
+    #[cfg(test)]
+    decodes: Arc<std::sync::atomic::AtomicUsize>,
+}
+impl<T: ?Sized> Clone for DecodedOnce<T> {
+    fn clone(&self) -> Self {
+        Self {
+            slot: Arc::clone(&self.slot),
+            #[cfg(test)]
+            decodes: Arc::clone(&self.decodes),
+        }
+    }
+}
+impl<T: ?Sized> Default for DecodedOnce<T> {
+    fn default() -> Self {
+        Self {
+            slot: Arc::new(std::sync::Mutex::new(None)),
+            #[cfg(test)]
+            decodes: Arc::default(),
+        }
+    }
+}
+impl<T: ?Sized> std::fmt::Debug for DecodedOnce<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("DecodedOnce")
+    }
+}
+impl<T: ?Sized> DecodedOnce<T> {
+    /// Returns the kept value, or runs `decode` and keeps its value. A failed decode is not kept.
+    fn get_or_decode(&self, decode: impl FnOnce() -> Result<Arc<T>>) -> Result<Arc<T>> {
+        let mut slot = self.slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(value) = slot.as_ref() {
+            return Ok(Arc::clone(value));
+        }
+        #[cfg(test)]
+        self.decodes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let value = decode()?;
+        *slot = Some(Arc::clone(&value));
+        Ok(value)
+    }
+    #[cfg(test)]
+    fn decodes(&self) -> usize { self.decodes.load(std::sync::atomic::Ordering::SeqCst) }
 }
 // Hide recursive GSS internals from downstream auto-trait resolution, just
 // as RetainedPreparation does. The compiler checks Send + Sync here once.
@@ -157,11 +203,20 @@ impl CompiledPart {
             Self::Deferred { bytes, .. } => bytes.to_vec(),
         }
     }
+    /// The bound constraint for `vocab`. Saved bytes are decoded at most once.
+    fn ready(&self, vocab: &Vocab) -> Result<Arc<dyn RetainedConstraint>> {
+        match self {
+            Self::Ready(c) => Ok(Arc::clone(c)),
+            Self::Deferred { bytes, fingerprint, decoded } => {
+                if *fingerprint != crate::compiler::compile::vocab_fingerprint(vocab) {
+                    return Err(Error::VocabMismatch("a bound constraint was compiled for a different vocabulary".to_owned()));
+                }
+                decoded.get_or_decode(|| Ok(Arc::new(Constraint::load(bytes, vocab)?) as Arc<dyn RetainedConstraint>))
+            }
+        }
+    }
     fn materialize(&self, vocab: &Vocab, boundary_strategy: InternalBoundaryMaskStrategy) -> Result<RuntimeConstraint> {
-        let mut child = match self {
-            Self::Ready(c) => c.constraint().runtime().clone(),
-            Self::Deferred { bytes, .. } => Constraint::load(bytes, vocab)?.runtime().clone(),
-        };
+        let mut child = self.ready(vocab)?.constraint().runtime().clone();
         child.materialize_composition_link_metadata_for_compilation().map_err(Error::Compilation)?;
         if !child.has_template_parser() {
             child.install_template_parser()?;
@@ -213,6 +268,8 @@ pub(crate) trait RetainedPreparation: Send + Sync + std::fmt::Debug {
     /// Rehydrates a vocabulary-free retained body, or returns an equivalent
     /// already-bound preparation.
     fn rehydrate_vocab(&self, vocab: &Vocab) -> Result<Arc<dyn RetainedPreparation>>;
+    #[cfg(test)]
+    fn decodes(&self) -> Option<usize> { None }
 }
 impl RetainedPreparation for PreparedGrammar {
     fn prepared(&self) -> &PreparedGrammar { self }
@@ -235,6 +292,32 @@ pub(crate) fn retain_local(prepared: PreparedGrammar) -> Arc<dyn RetainedPrepara
     Arc::new(prepared)
 }
 
+/// A retained body loaded without its vocabulary. The first use with the
+/// vocabulary decodes it, and later uses reuse that result.
+#[derive(Debug)]
+pub(crate) struct LoadedPreparation {
+    prepared: PreparedGrammar,
+    decoded: DecodedOnce<dyn RetainedPreparation>,
+}
+impl RetainedPreparation for LoadedPreparation {
+    fn prepared(&self) -> &PreparedGrammar { &self.prepared }
+    fn rehydrate_vocab(&self, vocab: &Vocab) -> Result<Arc<dyn RetainedPreparation>> {
+        if self.prepared.retained_vocab_fingerprint != Some(crate::compiler::compile::vocab_fingerprint(vocab)) {
+            return Err(Error::VocabMismatch("the module was precompiled for a different vocabulary".to_owned()));
+        }
+        self.decoded.get_or_decode(|| self.prepared.rehydrate_vocab(vocab))
+    }
+    #[cfg(test)]
+    fn decodes(&self) -> Option<usize> { Some(self.decoded.decodes()) }
+}
+/// Retains a loaded body. One that still needs its vocabulary is decoded at most once.
+pub(crate) fn retain_loaded(prepared: PreparedGrammar) -> Arc<dyn RetainedPreparation> {
+    if prepared.retained_artifact.is_none() {
+        return retain_local(prepared);
+    }
+    Arc::new(LoadedPreparation { prepared, decoded: DecodedOnce::default() })
+}
+
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Certificate {
     height: usize,
@@ -245,11 +328,17 @@ pub(crate) struct Certificate {
 }
 impl Certificate {
     fn target(&mut self, vocab: &Vocab) -> Result<()> {
-        self.target_fingerprint(crate::compiler::compile::vocab_fingerprint(vocab))
+        let fingerprint = crate::compiler::compile::vocab_fingerprint(vocab);
+        if self.target.is_some_and(|v| v != fingerprint) {
+            return Err(Error::VocabMismatch(
+                "the module belongs to a different vocabulary, set by precompile or by a bound constraint or precompiled module".to_owned(),
+            ));
+        }
+        self.target_fingerprint(fingerprint)
     }
     fn target_fingerprint(&mut self, fingerprint: [u8; 32]) -> Result<()> {
         if self.target.is_some_and(|v| v != fingerprint) {
-            return Err(Error::VocabMismatch("the bound modules were precompiled for different vocabularies".to_owned()));
+            return Err(Error::VocabMismatch("parts of the module belong to different vocabularies".to_owned()));
         }
         if self.target.is_none() {
             // The first supplied vocabulary must validate every pending token
@@ -549,7 +638,13 @@ impl Module {
 
         let previous = self.certificate()?;
         let mut certificate = previous.as_ref().clone();
-        certificate.value(&value)?;
+        certificate.value(&value).map_err(|error| {
+            if error.kind() == crate::ErrorKind::VocabMismatch {
+                Error::VocabMismatch(format!("the value bound to extern {name:?} belongs to a different vocabulary than the module"))
+            } else {
+                error
+            }
+        })?;
         let counts = |v: Option<&BoundValue>| -> Result<(u128, u128)> {
             if let Some(BoundValue::Module(m)) = v {
                 let c = m.certificate()?;
@@ -760,6 +855,14 @@ impl Module {
             prepared.prepared().retained_artifact.is_some()
         })) {
             *self = self.rehydrate_retained(vocab)?;
+        }
+        // Saved constraints are decoded here once, and every later compile reuses them.
+        for module in self.index()? {
+            for value in module.node.bindings.values() {
+                if let BoundValue::Compiled(part) = value {
+                    part.ready(vocab)?;
+                }
+            }
         }
         let modules = self.index()?;
         let requested = options.engine()?;
@@ -1531,6 +1634,73 @@ mod precompile_boundary_tests {
             crate::runtime::BoundaryTrigger::TokenSet(tokens) => Some(Arc::clone(tokens)),
             _ => None,
         }
+    }
+
+    fn decode_counts(module: &Module) -> Vec<usize> {
+        let mut counts = Vec::new();
+        for m in module.index().unwrap() {
+            counts.extend(m.node.prepared.values().filter_map(|p| p.decodes()));
+            for value in m.node.bindings.values() {
+                if let BoundValue::Compiled(CompiledPart::Deferred { decoded, .. }) = value {
+                    counts.push(decoded.decodes());
+                }
+            }
+        }
+        counts
+    }
+
+    #[test]
+    fn a_loaded_module_decodes_its_saved_work_once() {
+        let vocab = vocab();
+        let child = Grammar::from_glrm(r#"start root; nt root = "x";"#).unwrap().compile(&vocab).unwrap();
+        let mut parent = Module::new(&Grammar::from_glrm("extern grammar child start root nt root = child").unwrap());
+        parent.precompile(&vocab).unwrap();
+        parent.bind("child", Expr::from(&child)).unwrap();
+        let bytes = parent.save();
+        let run = |module: &Module| {
+            let mut state = module.compile(&vocab).unwrap().start();
+            assert!(state.commit_token(0));
+            assert!(state.is_accepting());
+        };
+
+        // Without precompile, the first compile decodes each saved part and keeps it.
+        let loaded = Module::load(&bytes).unwrap();
+        assert!(matches!(loaded.node.bindings.get("child"), Some(BoundValue::Compiled(CompiledPart::Deferred { .. }))));
+        let counts = decode_counts(&loaded);
+        assert!(!counts.is_empty() && counts.iter().all(|&n| n == 0), "{counts:?}");
+        for _ in 0..3 {
+            run(&loaded);
+        }
+        let counts = decode_counts(&loaded);
+        assert!(counts.iter().all(|&n| n == 1), "{counts:?}");
+
+        // precompile decodes everything, bound constraints included; compile then decodes nothing.
+        let mut loaded = Module::load(&bytes).unwrap();
+        let before = loaded.clone();
+        loaded.precompile(&vocab).unwrap();
+        let counts = decode_counts(&before);
+        assert!(!counts.is_empty() && counts.iter().all(|&n| n == 1), "{counts:?}");
+        for _ in 0..3 {
+            run(&loaded);
+        }
+        assert_eq!(decode_counts(&before), counts);
+    }
+
+    #[test]
+    fn vocabulary_mismatch_messages_name_the_cause() {
+        let vocab = vocab();
+        let other = Vocab::from_entries_unchecked(vec![(0, b"x".to_vec()), (1, b"z".to_vec())]);
+        other.prepare_for_compile();
+        let foreign = Grammar::from_glrm(r#"start root; nt root = "x";"#).unwrap().compile(&other).unwrap();
+        let mut parent = Module::new(&Grammar::from_glrm("extern grammar child start root nt root = child").unwrap());
+        parent.precompile(&vocab).unwrap();
+        let error = parent.clone().bind("child", Expr::from(&foreign)).expect_err("a constraint for another vocabulary");
+        assert_eq!(error.kind(), crate::ErrorKind::VocabMismatch);
+        let message = error.to_string();
+        assert!(message.contains("child") && message.contains("belongs to a different vocabulary than the module"), "{message}");
+        let error = parent.compile(&other).expect_err("compile for another vocabulary");
+        assert_eq!(error.kind(), crate::ErrorKind::VocabMismatch);
+        assert!(error.to_string().contains("the module belongs to a different vocabulary"), "{error}");
     }
 
     #[test]

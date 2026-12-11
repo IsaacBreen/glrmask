@@ -247,7 +247,7 @@ pub(super) fn load(data: &[u8], supplied: Option<&Vocab>) -> Result<Module> {
             Arc::make_mut(&mut prepared.inner).boundary_trigger =
                 crate::runtime::BoundaryTrigger::TokenSet(Arc::from(tokens.into_boxed_slice()));
         }
-        Ok(retain_local(prepared))
+        Ok(retain_loaded(prepared))
     }).collect::<Result<Vec<_>>>()?;
 
     let mut instances = Vec::<Module>::new();
@@ -267,7 +267,7 @@ pub(super) fn load(data: &[u8], supplied: Option<&Vocab>) -> Result<Module> {
                     // Embedded constraints keep the envelope `Constraint::save` gave them.
                     let body = crate::artifact_load::open(crate::artifact_load::ArtifactKind::Constraint, bytes.as_slice())?;
                     let (_, fingerprint) = RuntimeConstraint::load_deferred_budgeted(body, true, &budget.child()?)?;
-                    BoundValue::Compiled(CompiledPart::Deferred { bytes: bytes.into(), fingerprint })
+                    BoundValue::Compiled(CompiledPart::Deferred { bytes: bytes.into(), fingerprint, decoded: Default::default() })
                 },
             };
             bindings.insert(name, value);

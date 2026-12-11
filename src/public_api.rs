@@ -2353,7 +2353,7 @@ impl SpecGrammarBinding<'_> {
             Ok(())
         } else {
             Err(Error::VocabMismatch(format!(
-                "the module bound to extern {name:?} was precompiled for a different vocabulary",
+                "the value bound to extern {name:?} belongs to a different vocabulary",
             )))
         }
     }
@@ -3099,7 +3099,7 @@ impl PreparedGrammar {
                 self.require_direct_slot(name)?;
                 if !static_constraint_targets(child, &vocab) {
                     return Err(Error::VocabMismatch(format!(
-                        "the module bound to extern {name:?} was precompiled for a different vocabulary",
+                        "the value bound to extern {name:?} belongs to a different vocabulary",
                     )));
                 }
                 ModuleBinding::Constraint(Arc::new(child.clone()))
@@ -3108,7 +3108,7 @@ impl PreparedGrammar {
                 self.require_direct_slot(name)?;
                 if !static_constraint_targets(child.as_ref(), &vocab) {
                     return Err(Error::VocabMismatch(format!(
-                        "the module bound to extern {name:?} was precompiled for a different vocabulary",
+                        "the value bound to extern {name:?} belongs to a different vocabulary",
                     )));
                 }
                 ModuleBinding::Constraint(child)
