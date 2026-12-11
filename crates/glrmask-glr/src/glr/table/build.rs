@@ -4038,7 +4038,10 @@ fn build_legacy_row_bisim_table(
     }
 
     let core_keys_started_at = profile_enabled.then(glrmask_invariant::Instant::now);
-    let core_keys = item_sets.par_iter().map(lr1_core_key).collect::<Vec<_>>();
+    // Sequential on purpose: keys cost microseconds per set, and a parallel
+    // join here let this critical-path thread steal unrelated L1 work while
+    // waiting (o9843: 408 ms in this line with 12 threads, 0.07 ms with one).
+    let core_keys = item_sets.iter().map(lr1_core_key).collect::<Vec<_>>();
     let core_keys_ms = core_keys_started_at
         .map(|started_at| started_at.elapsed().as_secs_f64() * 1000.0);
     let merge_started_at = profile_enabled.then(glrmask_invariant::Instant::now);
