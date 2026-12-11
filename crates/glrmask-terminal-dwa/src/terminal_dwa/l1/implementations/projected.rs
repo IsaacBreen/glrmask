@@ -4571,6 +4571,12 @@ fn build_binary_impl(input: BuildInput<'_>, allow_finite_switch: bool) -> Option
         .and_then(|value| value.parse().ok())
         .unwrap_or(2_000_000usize);
     if !direct_selected && projected_limit_exceeded(input, projected.configs.len(), limit) {
+        // Partitions without a tuned residual/finite crossover (e.g. p4 on
+        // kb_1161) first meet the finite kernel here, as the vocab-only path
+        // does. Its own budget sends it back without the switch.
+        if allow_finite_switch {
+            return build_finite_projected(input);
+        }
         // None denotes an empty relation, not a failed build. Finite projection
         // may already have sent us here after its own budget was exhausted.
         // Report a typed failure rather than retrying or returning partial data.
