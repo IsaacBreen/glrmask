@@ -4589,31 +4589,22 @@ fn build_runtime_state_predecessors(
         predecessors_for_state.dedup();
     }
 
-    // Phase 2: Replacement and pop >= 1 edges propagate via fixed point.
-    let propagate_to_dst = |dst: u32, incoming: &[u32], preds: &mut [PredecessorSet]| -> bool {
-        if (dst as usize) >= preds.len() || incoming.is_empty() {
-            return false;
-        }
-        let destination_preds = &mut preds[dst as usize];
-        let before = destination_preds.len();
-        destination_preds.extend_from_slice(incoming);
-        destination_preds.sort_unstable();
-        destination_preds.dedup();
-        destination_preds.len() != before
-    };
-
-    // Phase 2 walks depth-k predecessor sets straight from the live rows. The
-    // scratch is one bit per state, so it stays O(states); allocate it only
-    // when phase 1 saw a deep shift.
-    let mut walk_scratch =
-        has_deep_shifts.then(|| PredecessorWalkScratch::new(table.num_states as usize));
-
-    let mut changed = true;
-    while changed {
-        changed = false;
+    // Phase 2: replacement and pop >= 1 edges propagate to their least fixed
+    // point. Constraints: preds[dst] ⊇ preds[src] for every replace edge, and
+    // preds[dst] ⊇ depth(src, pop) for every deep (pop > 1) shift. The edges
+    // are collected once; a worklist re-propagates only states whose sets
+    // grew, and deep edges are re-walked until a full pass adds nothing. Every
+    // order reaches the same least fixed point as the old round-robin passes.
+    let num_states = predecessors.len();
+    let mut replace_successors = vec![Vec::<u32>::new(); num_states];
+    let mut deep_edges = Vec::<(u32, u32, u32)>::new();
+    {
+        let mut add_replace = |src: usize, dst: u32| {
+            if (dst as usize) < num_states {
+                replace_successors[src].push(dst);
+            }
+        };
         for src in 0..table.num_states as usize {
-            let src_preds = predecessors[src].clone();
-
             for (tid, action) in table.action[src].iter() {
                 match action {
                     // Ordinary replacement inherits the popped state's source
@@ -4622,37 +4613,25 @@ fn build_runtime_state_predecessors(
                     Action::Shift(dst, true)
                         if !table.forwarded_shifts.contains(&(src as u32, tid)) =>
                     {
-                        changed |= propagate_to_dst(*dst, &src_preds, &mut predecessors);
+                        add_replace(src, *dst);
                     }
                     Action::Split { shift: Some((dst, true)), .. }
                         if !table.forwarded_shifts.contains(&(src as u32, tid)) =>
                     {
-                        changed |= propagate_to_dst(*dst, &src_preds, &mut predecessors);
+                        add_replace(src, *dst);
                     }
                     Action::ReplaceShifts(targets) => {
                         for &dst in targets.iter() {
-                            changed |= propagate_to_dst(dst, &src_preds, &mut predecessors);
+                            add_replace(src, dst);
                         }
                     }
                     Action::StackShifts(shifts) => {
                         for shift in shifts {
                             if let Some(&dst) = shift.pushes.first() {
                                 if shift.pop == 1 {
-                                    changed |= propagate_to_dst(dst, &src_preds, &mut predecessors);
-                                } else if shift.pop > 1 {
-                                    // Phase 1 sets `has_deep_shifts` for every pop > 1
-                                    // shift, so the scratch exists for exactly the calls
-                                    // that need it.
-                                    let scratch = walk_scratch
-                                        .as_mut()
-                                        .expect("deep shifts allocate the walk scratch in phase 1");
-                                    let at_depth = states_at_predecessor_depth(
-                                        src as u32,
-                                        shift.pop,
-                                        &predecessors,
-                                        scratch,
-                                    );
-                                    changed |= propagate_to_dst(dst, &at_depth, &mut predecessors);
+                                    add_replace(src, dst);
+                                } else if shift.pop > 1 && (dst as usize) < num_states {
+                                    deep_edges.push((src as u32, shift.pop, dst));
                                 }
                             }
                         }
@@ -4661,21 +4640,9 @@ fn build_runtime_state_predecessors(
                         for shift in shifts {
                             if let Some(&dst) = shift.pushes.first() {
                                 if shift.pop == 1 {
-                                    changed |= propagate_to_dst(dst, &src_preds, &mut predecessors);
-                                } else if shift.pop > 1 {
-                                    // Phase 1 sets `has_deep_shifts` for every pop > 1
-                                    // shift, so the scratch exists for exactly the calls
-                                    // that need it.
-                                    let scratch = walk_scratch
-                                        .as_mut()
-                                        .expect("deep shifts allocate the walk scratch in phase 1");
-                                    let at_depth = states_at_predecessor_depth(
-                                        src as u32,
-                                        shift.pop,
-                                        &predecessors,
-                                        scratch,
-                                    );
-                                    changed |= propagate_to_dst(dst, &at_depth, &mut predecessors);
+                                    add_replace(src, dst);
+                                } else if shift.pop > 1 && (dst as usize) < num_states {
+                                    deep_edges.push((src as u32, shift.pop, dst));
                                 }
                             }
                         }
@@ -4683,16 +4650,100 @@ fn build_runtime_state_predecessors(
                     _ => {}
                 }
             }
-
             for &(dst, replace) in table.goto[src].values() {
                 if replace {
-                    changed |= propagate_to_dst(dst, &src_preds, &mut predecessors);
+                    add_replace(src, dst);
                 }
             }
         }
     }
+    for successors in &mut replace_successors {
+        successors.sort_unstable();
+        successors.dedup();
+    }
+
+    // Deep edges walk depth-k predecessor sets straight from the live rows.
+    // The scratch is one bit per state, so it stays O(states); allocate it
+    // only when phase 1 saw a deep shift.
+    let mut walk_scratch =
+        has_deep_shifts.then(|| PredecessorWalkScratch::new(table.num_states as usize));
+
+    let mut queued = vec![true; num_states];
+    let mut queue = (0..num_states as u32).collect::<VecDeque<u32>>();
+    loop {
+        while let Some(src) = queue.pop_front() {
+            queued[src as usize] = false;
+            if replace_successors[src as usize].is_empty() || predecessors[src as usize].is_empty() {
+                continue;
+            }
+            let src_preds = predecessors[src as usize].clone();
+            for &dst in &replace_successors[src as usize] {
+                if merge_sorted_predecessors(&mut predecessors[dst as usize], &src_preds)
+                    && !queued[dst as usize]
+                {
+                    queued[dst as usize] = true;
+                    queue.push_back(dst);
+                }
+            }
+        }
+        let mut deep_changed = false;
+        for &(src, pop, dst) in &deep_edges {
+            // Phase 1 sets `has_deep_shifts` for every pop > 1 shift, so the
+            // scratch exists for exactly the edges that need it.
+            let scratch = walk_scratch
+                .as_mut()
+                .expect("deep shifts allocate the walk scratch in phase 1");
+            let at_depth = states_at_predecessor_depth(src, pop, &predecessors, scratch);
+            if merge_sorted_predecessors(&mut predecessors[dst as usize], &at_depth) {
+                deep_changed = true;
+                if !queued[dst as usize] {
+                    queued[dst as usize] = true;
+                    queue.push_back(dst);
+                }
+            }
+        }
+        if !deep_changed {
+            break;
+        }
+    }
 
     predecessors
+}
+
+/// Unions sorted, deduplicated `incoming` into sorted, deduplicated `dst`.
+/// Returns whether `dst` grew.
+fn merge_sorted_predecessors(dst: &mut PredecessorSet, incoming: &[u32]) -> bool {
+    let mut cursor = 0usize;
+    let first_missing = incoming.iter().position(|&value| {
+        while cursor < dst.len() && dst[cursor] < value {
+            cursor += 1;
+        }
+        cursor == dst.len() || dst[cursor] != value
+    });
+    let Some(first_missing) = first_missing else {
+        return false;
+    };
+    let mut merged = PredecessorSet::with_capacity(dst.len() + incoming.len() - first_missing);
+    let (mut left, mut right) = (0usize, first_missing);
+    // Everything in incoming before `first_missing` is already in `dst`.
+    while left < dst.len() && right < incoming.len() {
+        let (a, b) = (dst[left], incoming[right]);
+        if a < b {
+            merged.push(a);
+            left += 1;
+        } else if b < a {
+            merged.push(b);
+            right += 1;
+        } else {
+            merged.push(a);
+            left += 1;
+            right += 1;
+        }
+    }
+    merged.extend_from_slice(&dst[left..]);
+    merged.extend_from_slice(&incoming[right..]);
+    *dst = merged;
+    true
 }
 
 fn control_elimination_failure(
