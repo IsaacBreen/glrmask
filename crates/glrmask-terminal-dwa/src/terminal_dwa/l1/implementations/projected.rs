@@ -4282,6 +4282,31 @@ fn residual_finite_switch_states(input: BuildInput<'_>) -> usize {
         .unwrap_or(default)
 }
 
+/// In-build handoff for partitions with no tuned crossover above. Without it a
+/// pathological residual ran to the 2M-state limit before finite took over
+/// (kb_1161 p4: 2.6M roots, ~880 ms discarded, then finite in ~65 ms). The
+/// check runs while roots and states are built, so ordinary partitions pay no
+/// precheck. 200k matches the vocab-only safety ceiling below.
+fn residual_safety_switch_states(input: BuildInput<'_>) -> usize {
+    if input.subset_parent_order.is_some() || input.partition_label == "single_terminal_global" {
+        return usize::MAX;
+    }
+    glrmask_invariant::env::var("GLRMASK_L1_RESIDUAL_SAFETY_SWITCH_STATES")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(200_000)
+}
+
+fn residual_finite_switch(input: BuildInput<'_>, phase: &str, states: usize, threshold: usize) -> Option<LocalIdMapTerminalDwa> {
+    if glrmask_invariant::env::var_os("GLRMASK_PROFILE_L1_IMPLEMENTATIONS").is_some() {
+        eprintln!(
+            "[glrmask/profile][l1_residual_finite_switch] partition={} projected_states={} threshold={} phase={} action=finite",
+            input.partition_label, states, threshold, phase,
+        );
+    }
+    build_finite_projected(input)
+}
+
 /// Vocab-only equivalence has a materially different residual/finite crossover
 /// from Static because it never materializes the projected transition artifact.
 /// Keep Static's established handoffs above unchanged and apply the larger
@@ -4355,6 +4380,11 @@ fn build_binary_impl(input: BuildInput<'_>, allow_finite_switch: bool) -> Option
     }
     let total = Instant::now();
     let finite_switch_states = if allow_finite_switch { residual_finite_switch_states(input) } else { usize::MAX };
+    let in_build_switch_states = if allow_finite_switch {
+        finite_switch_states.min(residual_safety_switch_states(input))
+    } else {
+        usize::MAX
+    };
     let setup_started = Instant::now();
     let use_finite_precheck = allow_finite_switch && glrmask_invariant::env::var("GLRMASK_L1_RESIDUAL_FINITE_PRECHECK")
         .map(|value| {
@@ -4517,54 +4547,55 @@ fn build_binary_impl(input: BuildInput<'_>, allow_finite_switch: bool) -> Option
         // `initial_state_map` is already an exact certified quotient for this
         // L1 branch. Construct projected rows only for quotient representatives,
         // then fan their sparse memberships back to the raw coordinate.
+        // Each root row interns its configs, so the handoff can stop a
+        // pathological root set part-way instead of after it is complete.
         let root_rows = if let Some(state_map) = input.initial_state_map {
             debug_assert_eq!(
                 state_map.original_to_internal.len(),
                 input.tokenizer.num_states() as usize
             );
-            let representative_rows = state_map
-                .representative_original_ids
-                .iter()
-                .map(|&raw| {
-                    assert_ne!(raw, u32::MAX, "L1 state quotient has an unmapped representative");
-                    projected.root_sparse_row(raw)
-                })
-                .collect::<Vec<_>>();
-            state_map
-                .original_to_internal
-                .iter()
-                .enumerate()
-                .map(|(raw, &class)| {
-                    if class == u32::MAX {
-                        if input.initial_state_domain_is_exact {
-                            Vec::new()
-                        } else {
-                            projected.root_sparse_row(raw as u32)
-                        }
+            let mut representative_rows =
+                Vec::with_capacity(state_map.representative_original_ids.len());
+            for &raw in &state_map.representative_original_ids {
+                assert_ne!(raw, u32::MAX, "L1 state quotient has an unmapped representative");
+                representative_rows.push(projected.root_sparse_row(raw));
+                if projected.configs.len() > in_build_switch_states {
+                    return residual_finite_switch(input, "roots", projected.configs.len(), in_build_switch_states);
+                }
+            }
+            let mut rows = Vec::with_capacity(state_map.original_to_internal.len());
+            for (raw, &class) in state_map.original_to_internal.iter().enumerate() {
+                if class == u32::MAX {
+                    if input.initial_state_domain_is_exact {
+                        rows.push(Vec::new());
                     } else {
-                        representative_rows[class as usize].clone()
+                        rows.push(projected.root_sparse_row(raw as u32));
+                        if projected.configs.len() > in_build_switch_states {
+                            return residual_finite_switch(input, "roots", projected.configs.len(), in_build_switch_states);
+                        }
                     }
-                })
-                .collect::<Vec<_>>()
+                } else {
+                    rows.push(representative_rows[class as usize].clone());
+                }
+            }
+            rows
         } else {
-            (0..input.tokenizer.num_states())
-                .map(|raw| projected.root_sparse_row(raw))
-                .collect::<Vec<_>>()
+            let mut rows = Vec::with_capacity(input.tokenizer.num_states() as usize);
+            for raw in 0..input.tokenizer.num_states() {
+                rows.push(projected.root_sparse_row(raw));
+                if projected.configs.len() > in_build_switch_states {
+                    return residual_finite_switch(input, "roots", projected.configs.len(), in_build_switch_states);
+                }
+            }
+            rows
         };
         SparseRoots::from_rows(root_rows)
     };
     let projected_roots_ms = projected_roots_started.elapsed().as_secs_f64() * 1000.0;
+    let root_configs = projected.configs.len();
     let projected_expand_started = Instant::now();
-    if !direct_selected && projected.configs.len() > finite_switch_states {
-        if glrmask_invariant::env::var_os("GLRMASK_PROFILE_L1_IMPLEMENTATIONS").is_some() {
-            eprintln!(
-                "[glrmask/profile][l1_residual_finite_switch] partition={} projected_states={} threshold={} phase=roots action=finite",
-                input.partition_label,
-                projected.configs.len(),
-                finite_switch_states,
-            );
-        }
-        return build_finite_projected(input);
+    if !direct_selected && projected.configs.len() > in_build_switch_states {
+        return residual_finite_switch(input, "roots", projected.configs.len(), in_build_switch_states);
     }
     let limit = glrmask_invariant::env::var("GLRMASK_L1_SINGLE_MAX_STATES")
         .ok()
@@ -4600,19 +4631,19 @@ fn build_binary_impl(input: BuildInput<'_>, allow_finite_switch: bool) -> Option
                 }
                 if projected.configs.len() > before {
                     queue.extend(before as u32..projected.configs.len() as u32);
-                    if projected.configs.len() > finite_switch_states {
-                        if glrmask_invariant::env::var_os("GLRMASK_PROFILE_L1_IMPLEMENTATIONS").is_some() {
-                            eprintln!(
-                                "[glrmask/profile][l1_residual_finite_switch] partition={} projected_states={} threshold={} action=finite",
-                                input.partition_label,
-                                projected.configs.len(),
-                                finite_switch_states,
-                            );
-                        }
-                        return build_finite_projected(input);
+                    if projected.configs.len() > in_build_switch_states {
+                        return residual_finite_switch(input, "expand", projected.configs.len(), in_build_switch_states);
                     }
                     if projected_limit_exceeded(input, projected.configs.len(), limit) {
-                        return build_finite_projected(input);
+                        if allow_finite_switch {
+                            return build_finite_projected(input);
+                        }
+                        // As at the roots check above: never re-enter finite
+                        // from its own budget fallback.
+                        glrmask_invariant::__private::fail_compilation_resource_limit(format!(
+                            "projected L1 partition {:?} has {} states, exceeding the single-partition state limit ({})",
+                            input.partition_label, projected.configs.len(), limit,
+                        ));
                     }
                 }
             }
@@ -4625,8 +4656,12 @@ fn build_binary_impl(input: BuildInput<'_>, allow_finite_switch: bool) -> Option
     let projected_ms = projected_started.elapsed().as_secs_f64() * 1000.0;
     if glrmask_invariant::env::var_os("GLRMASK_PROFILE_L1_IMPLEMENTATIONS").is_some() {
         eprintln!(
-            "[glrmask/profile][l1_projected_residual_breakdown] partition={} direct_terminal_residuals={} new_ms={:.3} roots_ms={:.3} expand_ms={:.3} total_project_ms={:.3}",
+            "[glrmask/profile][l1_projected_residual_breakdown] partition={} root_configs={} projected_states={} vocab_tokens={} tokenizer_states={} direct_terminal_residuals={} new_ms={:.3} roots_ms={:.3} expand_ms={:.3} total_project_ms={:.3}",
             input.partition_label,
+            root_configs,
+            projected.configs.len(),
+            input.vocab.len(),
+            input.tokenizer.num_states(),
             direct_selected,
             projected_new_ms,
             projected_roots_ms,
