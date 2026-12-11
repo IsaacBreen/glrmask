@@ -525,12 +525,48 @@ pub fn schema_to_named_grammar_for_runtime_dynamic(
     schema: &Value,
     vocab_partition: bool,
 ) -> Result<NamedGrammar, GlrMaskError> {
+    let (config, prune) = runtime_dynamic_config(vocab_partition);
+    Ok(schema_to_named_grammar_with_config_runtime_impl(schema, config, false, prune)?.grammar)
+}
+
+fn runtime_dynamic_config(vocab_partition: bool) -> (JsonSchemaConfig, bool) {
     let mut config = JsonSchemaConfig::from_env();
     config.lazy_ordinary_bounded_strings = true;
     config.split_pattern_property_prefix = true;
     config.sparse_large_optional_objects = !vocab_partition;
     let prune = glrmask_invariant::env::var_os("GLRMASK_DISABLE_EARLY_JSON_RULE_PRUNE").is_none();
-    Ok(schema_to_named_grammar_with_config_runtime_impl(schema, config, false, prune)?.grammar)
+    (config, prune)
+}
+
+/// A schema that passed every config-free import check, ready to lower.
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct LoadedSchema {
+    document: ast::SchemaDocument,
+    preflight_ms: f64,
+    load_ms: f64,
+}
+
+/// Runs the import checks and typed load that every lowering config shares.
+#[doc(hidden)]
+pub fn load_schema(schema: &Value) -> Result<LoadedSchema, GlrMaskError> {
+    load_schema_with_config(schema, &JsonSchemaConfig::from_env())
+}
+
+/// Same result as [`schema_to_named_grammar`] on the schema `loaded` came from.
+#[doc(hidden)]
+pub fn lower_loaded_schema(loaded: &LoadedSchema) -> Result<NamedGrammar, GlrMaskError> {
+    Ok(lower_loaded_schema_profiled(loaded, JsonSchemaConfig::from_env(), false, false, None)?.grammar)
+}
+
+/// Same result as [`schema_to_named_grammar_for_runtime_dynamic`] on the schema `loaded` came from.
+#[doc(hidden)]
+pub fn lower_loaded_schema_for_runtime_dynamic(
+    loaded: &LoadedSchema,
+    vocab_partition: bool,
+) -> Result<NamedGrammar, GlrMaskError> {
+    let (config, prune) = runtime_dynamic_config(vocab_partition);
+    Ok(lower_loaded_schema_profiled(loaded, config, false, prune, None)?.grammar)
 }
 
 /// Convert JSON Schema for the vocabulary-partitioned dynamic compiler.
@@ -804,14 +840,30 @@ fn schema_to_named_grammar_with_config_runtime_impl(
     collect_name_provenance: bool,
     early_prune: bool,
 ) -> Result<JsonSchemaNamedGrammar, GlrMaskError> {
-    let profile_enabled = glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
-        || glrmask_invariant::env::var_os("GLRMASK_PROFILE_DYNAMIC_TOP").is_some();
-    let total_started_at = profile_enabled.then(glrmask_invariant::Instant::now);
+    let total_started_at = json_schema_import_profile_enabled().then(glrmask_invariant::Instant::now);
+    let loaded = load_schema_with_config(schema, &config)?;
+    lower_loaded_schema_profiled(&loaded, config, collect_name_provenance, early_prune, total_started_at)
+}
+
+fn json_schema_import_profile_enabled() -> bool {
+    glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
+        || glrmask_invariant::env::var_os("GLRMASK_PROFILE_DYNAMIC_TOP").is_some()
+}
+
+fn one_of_policy_error() -> GlrMaskError {
+    error::SchemaImportError::at("#/oneOf",
+        "unsupported policy: oneOf approximation has been removed; use exact disjoint branches").into()
+}
+
+fn load_schema_with_config(
+    schema: &Value,
+    config: &JsonSchemaConfig,
+) -> Result<LoadedSchema, GlrMaskError> {
+    let profile_enabled = json_schema_import_profile_enabled();
     // Enforce policy before typed loading and optimizer shortcuts. Never rewrite
     // assertions inside annotation/instance payloads.
     if config.coerce_one_of_to_any_of {
-        return Err(error::SchemaImportError::at("#/oneOf",
-            "unsupported policy: oneOf approximation has been removed; use exact disjoint branches").into());
+        return Err(one_of_policy_error());
     }
     preflight::check_schema_size(schema).map_err(GlrMaskError::from)?;
     let dialect_schema = dialect::prepare_document(schema).map_err(GlrMaskError::from)?;
@@ -828,11 +880,34 @@ fn schema_to_named_grammar_with_config_runtime_impl(
     let load_ms = load_started_at
         .map(|started_at| started_at.elapsed().as_secs_f64() * 1000.0)
         .unwrap_or(0.0);
-    let lower_started_at = profile_enabled.then(glrmask_invariant::Instant::now);
+    Ok(LoadedSchema { document, preflight_ms, load_ms })
+}
+
+/// `total_started_at` is set when `loaded` was produced by this same call;
+/// a reused load reports zero preflight and load time.
+fn lower_loaded_schema_profiled(
+    loaded: &LoadedSchema,
+    config: JsonSchemaConfig,
+    collect_name_provenance: bool,
+    early_prune: bool,
+    total_started_at: Option<glrmask_invariant::Instant>,
+) -> Result<JsonSchemaNamedGrammar, GlrMaskError> {
+    if config.coerce_one_of_to_any_of {
+        return Err(one_of_policy_error());
+    }
+    let loaded_now = total_started_at.is_some();
+    let total_started_at = total_started_at
+        .or_else(|| json_schema_import_profile_enabled().then(glrmask_invariant::Instant::now));
+    let lower_started_at = total_started_at.map(|_| glrmask_invariant::Instant::now());
     let lowered = lower::lower_document_with_runtime_pruning(
-        &document, config, collect_name_provenance, early_prune,
+        &loaded.document, config, collect_name_provenance, early_prune,
     ).map_err(GlrMaskError::from)?;
     if let Some(total_started_at) = total_started_at {
+        let (preflight_ms, load_ms) = if loaded_now {
+            (loaded.preflight_ms, loaded.load_ms)
+        } else {
+            (0.0, 0.0)
+        };
         eprintln!(
             "[glrmask/profile][json_schema_import] preflight_ms={:.3} load_ms={:.3} lower_ms={:.3} total_ms={:.3}",
             preflight_ms,

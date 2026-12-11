@@ -387,6 +387,7 @@ fn own_local(grammar: &Grammar) -> Grammar {
         exact_value: grammar.exact_value.clone(),
         lark_document: grammar.lark_document.clone(),
         finish_check: grammar.finish_check.clone(),
+        validated_json_schema: grammar.validated_json_schema.clone(),
     }
 }
 

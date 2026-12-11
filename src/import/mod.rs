@@ -225,7 +225,17 @@ pub(crate) fn lower_factored_named_grammar(
     let parse_named_started_at = emit_import_phase_start("parse_named");
     let named = parse_named(source)?;
     emit_import_phase_end("parse_named", parse_named_started_at);
+    let grammar = lower_factored_parsed_named_grammar(named, transform, end_token_ids);
+    emit_import_phase_end("lower_factored_named_grammar", lower_started_at);
+    grammar
+}
 
+/// The part of `lower_factored_named_grammar` after `parse_named`.
+fn lower_factored_parsed_named_grammar(
+    named: ast::NamedGrammar,
+    transform: Option<NamedGrammarTransform>,
+    end_token_ids: &[u32],
+) -> crate::Result<GrammarDef> {
     let factor_started_at = emit_import_phase_start("factor_named_grammar");
     let mut factored = factor_named_grammar(named);
     emit_import_phase_end("factor_named_grammar", factor_started_at);
@@ -240,7 +250,6 @@ pub(crate) fn lower_factored_named_grammar(
     let ast_lower_started_at = emit_import_phase_start("ast_lower");
     let grammar = ast::lower(&factored);
     emit_import_phase_end("ast_lower", ast_lower_started_at);
-    emit_import_phase_end("lower_factored_named_grammar", lower_started_at);
     grammar.map_err(crate::error::from_grammar)
 }
 
@@ -379,9 +388,22 @@ fn compile_from_source(
     transform: Option<NamedGrammarTransform>,
     end_token_ids: &[u32],
 ) -> crate::Result<Constraint> {
+    compile_from_lowering(vocab, source_kind, default_table_construction, end_token_ids, || {
+        lower_factored_named_grammar(source, parse, transform, end_token_ids)
+    })
+}
+
+/// `compile_from_source` with the source-to-`GrammarDef` step supplied by the caller.
+fn compile_from_lowering(
+    vocab: &crate::Vocab,
+    source_kind: &str,
+    default_table_construction: GlrTableConstruction,
+    end_token_ids: &[u32],
+    lower: impl FnOnce() -> crate::Result<GrammarDef>,
+) -> crate::Result<Constraint> {
     let compile_from_source_started_at = emit_import_phase_start("compile_from_source");
     let parse_started_at = glrmask_invariant::Instant::now();
-    let grammar = lower_factored_named_grammar(source, parse, transform, end_token_ids)?;
+    let grammar = lower()?;
     let import_ms = parse_started_at.elapsed().as_secs_f64() * 1000.0;
     #[cfg(test)]
     record_static_template_input(&grammar);
@@ -1162,6 +1184,60 @@ pub(crate) fn parse_json_schema_to_named_dynamic(schema_json: &str) -> crate::Re
     named.map_err(crate::error::from_grammar)
 }
 
+/// A JSON Schema that `Grammar::from_json_schema` has fully imported once.
+/// The first static compile takes that lowering; a dynamic compile relowers
+/// only from the loaded schema.
+#[derive(Debug)]
+pub(crate) struct ValidatedJsonSchema {
+    loaded: glrmask_json_schema::__private::LoadedSchema,
+    static_named: std::sync::Mutex<Option<ast::NamedGrammar>>,
+}
+
+impl ValidatedJsonSchema {
+    /// Imports `schema_json` as `parse_json_schema_to_named` does; every import error surfaces here.
+    pub(crate) fn validate(schema_json: &str) -> crate::Result<Self> {
+        let json_parse_started_at = emit_import_phase_start("serde_json_from_str");
+        let schema: serde_json::Value = serde_json::from_str(schema_json)
+            .map_err(|e| crate::Error::Syntax(format!("invalid JSON: {e}")))?;
+        emit_import_phase_end("serde_json_from_str", json_parse_started_at);
+
+        let schema_to_named_started_at = emit_import_phase_start("schema_to_named_grammar");
+        let loaded = glrmask_json_schema::__private::load_schema(&schema)
+            .map_err(crate::error::from_grammar)?;
+        let named = glrmask_json_schema::__private::lower_loaded_schema(&loaded)
+            .map_err(crate::error::from_grammar)?;
+        emit_import_phase_end("schema_to_named_grammar", schema_to_named_started_at);
+        Ok(Self { loaded, static_named: std::sync::Mutex::new(Some(named)) })
+    }
+
+    /// Same result as `parse_json_schema_to_named` on the validated source.
+    pub(crate) fn static_named(&self) -> crate::Result<ast::NamedGrammar> {
+        let taken = self
+            .static_named
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(named) = taken {
+            return Ok(named);
+        }
+        let schema_to_named_started_at = emit_import_phase_start("schema_to_named_grammar");
+        let named = glrmask_json_schema::__private::lower_loaded_schema(&self.loaded);
+        emit_import_phase_end("schema_to_named_grammar", schema_to_named_started_at);
+        named.map_err(crate::error::from_grammar)
+    }
+
+    /// Same result as `parse_json_schema_to_named_dynamic` on the validated source.
+    pub(crate) fn runtime_dynamic_named(&self) -> crate::Result<ast::NamedGrammar> {
+        let schema_to_named_started_at = emit_import_phase_start("schema_to_named_grammar");
+        let named = glrmask_json_schema::__private::lower_loaded_schema_for_runtime_dynamic(
+            &self.loaded,
+            false,
+        );
+        emit_import_phase_end("schema_to_named_grammar", schema_to_named_started_at);
+        named.map_err(crate::error::from_grammar)
+    }
+}
+
 fn parse_json_schema_to_named_dynamic_vocab_partition(
     schema_json: &str,
 ) -> crate::Result<ast::NamedGrammar> {
@@ -1228,6 +1304,29 @@ impl Constraint {
     /// Compile a JSON Schema for `vocab`.
     pub(crate) fn from_json_schema(schema: &str, vocab: &crate::Vocab) -> crate::Result<Self> {
         Self::from_json_schema_with_end_tokens(schema, vocab, &[])
+    }
+
+    /// Compile a JSON Schema that `Grammar::from_json_schema` already imported.
+    pub(crate) fn from_validated_json_schema(
+        schema: &str,
+        validated: &ValidatedJsonSchema,
+        vocab: &crate::Vocab,
+    ) -> crate::Result<Self> {
+        with_large_import_stack(schema.len(), || {
+            crate::compiler::stages::id_map_and_terminal_dwa::l2p::with_ti_pool(|| {
+                compile_from_lowering(vocab, "json_schema", GlrTableConstruction::LegacyRowBisim, &[], || {
+                    let lower_started_at = emit_import_phase_start("lower_factored_named_grammar");
+                    let named = validated.static_named()?;
+                    let grammar = lower_factored_parsed_named_grammar(
+                        named,
+                        Some(prepare_json_schema_named),
+                        &[],
+                    );
+                    emit_import_phase_end("lower_factored_named_grammar", lower_started_at);
+                    grammar
+                })
+            })
+        })
     }
 
     /// Compile a JSON Schema and declare model end-token IDs.

@@ -58,6 +58,7 @@ pub mod __private {
         lower_exact_subtractions_enabled, prepare_named_grammar_for_lowering,
         schema_to_named_grammar_for_dynamic_with_name_provenance,
         schema_to_named_grammar_for_runtime_dynamic,
+        LoadedSchema, load_schema, lower_loaded_schema, lower_loaded_schema_for_runtime_dynamic,
         JsonNameDomain, JsonNamePredicateProvenance, JsonNameProvenanceSidecar,
         JsonNameRuleProvenance, JsonNameSuffix, JsonSchemaNamedGrammar,
         split_literal_terminals_enabled,

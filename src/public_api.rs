@@ -571,6 +571,8 @@ pub struct Grammar {
     exact_value: Option<TokenSet>,
     lark_document:Arc<OnceLock<std::result::Result<LarkDocument,Error>>>,
     finish_check: Arc<OnceLock<Result<()>>>,
+    /// The import `from_json_schema` already did, reused by the compile.
+    validated_json_schema: Option<Arc<crate::import::ValidatedJsonSchema>>,
 }
 
 fn unfinishable_message(name: &str, needs: &[String]) -> String {
@@ -679,8 +681,10 @@ impl Grammar {
 
     /// Parses a [JSON Schema](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.2/GUIDE.md#grammar-formats), given as JSON text.
     pub fn from_json_schema(source: &str) -> Result<Self> {
-        crate::import::parse_json_schema_to_named(source)?;
-        Ok(Self::new(GrammarSource::JsonSchema(Arc::from(source))))
+        let validated = crate::import::ValidatedJsonSchema::validate(source)?;
+        let mut grammar = Self::new(GrammarSource::JsonSchema(Arc::from(source)));
+        grammar.validated_json_schema = Some(Arc::new(validated));
+        Ok(grammar)
     }
 
     #[cfg(feature = "internal-api")]
@@ -694,7 +698,7 @@ impl Grammar {
     }
 
     fn new(source: GrammarSource) -> Self {
-        Self { source, module_snapshot: Arc::new(OnceLock::new()), bindings: OrdMap::new(), declarations_cache: Arc::new(OnceLock::new()), analysis: graph::empty_cache(), parsed_component: Arc::new(OnceLock::new()), exact_value: None, lark_document:Arc::new(OnceLock::new()), finish_check: Arc::new(OnceLock::new()) }
+        Self { source, module_snapshot: Arc::new(OnceLock::new()), bindings: OrdMap::new(), declarations_cache: Arc::new(OnceLock::new()), analysis: graph::empty_cache(), parsed_component: Arc::new(OnceLock::new()), exact_value: None, lark_document:Arc::new(OnceLock::new()), finish_check: Arc::new(OnceLock::new()), validated_json_schema: None }
     }
 
     pub(crate) fn single_rule_body(&self) -> Option<&crate::grammar::ast::GrammarExpr> {
@@ -1256,7 +1260,10 @@ impl Grammar {
             }
             GrammarSource::Lark(_) => self.resolve_lark(vocab)?.resolve_dynamic_source(vocab,embedded),
             GrammarSource::JsonSchema(source) => {
-                let mut named = crate::import::parse_json_schema_to_named_dynamic(source)?;
+                let mut named = match &self.validated_json_schema {
+                    Some(validated) => validated.runtime_dynamic_named()?,
+                    None => crate::import::parse_json_schema_to_named_dynamic(source)?,
+                };
                 if embedded {
                     named = crate::grammar::factoring::factor_named_grammar(named);
                     crate::import::prepare_dynamic_json_schema_named(&mut named)?;
@@ -2671,7 +2678,10 @@ fn compile_static_source(
     match &grammar.source {
         GrammarSource::Ebnf(source) => RuntimeConstraint::from_ebnf(source, vocab),
         GrammarSource::Lark(source) => RuntimeConstraint::from_lark(source, vocab),
-        GrammarSource::JsonSchema(source) => RuntimeConstraint::from_json_schema(source, vocab),
+        GrammarSource::JsonSchema(source) => match &grammar.validated_json_schema {
+            Some(validated) => RuntimeConstraint::from_validated_json_schema(source, validated, vocab),
+            None => RuntimeConstraint::from_json_schema(source, vocab),
+        },
         GrammarSource::Glrm(_) | GrammarSource::Constructed => {
             grammar.validate_exact_target(vocab)?;
             crate::import::compile_component_shell(grammar.component()?,vocab,token_bindings,false)
