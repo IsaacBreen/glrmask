@@ -3,7 +3,7 @@
 
 #define GLRMASK_VERSION_STRING "1.0.0-rc.2"
 
-/* GLRMask C API, ABI revision 10.
+/* GLRMask C API, ABI revision 11.
  *
  * Lengths count elements, except where a name says bytes. Text is UTF-8 and
  * length-delimited; it doesn't need a NUL terminator. Vocabulary bytes may be
@@ -66,15 +66,15 @@ enum {
     GLRMASK_ERROR_RESOURCE_LIMIT=4, ///< A resource limit, such as a size, memory or work budget, was exceeded.
     GLRMASK_ERROR_STRATEGY_UNSUPPORTED=5, ///< The chosen strategy can't handle this grammar; another strategy may work.
     GLRMASK_ERROR_SERIALIZATION=6, ///< Saved bytes are damaged or from another GLRMask version.
-    GLRMASK_ERROR_VOCAB_MISMATCH=10, ///< A compiled artifact or module belongs to another vocabulary.
+    GLRMASK_ERROR_VOCAB_MISMATCH=7, ///< A compiled artifact or module belongs to another vocabulary.
     GLRMASK_ERROR_BUFFER_TOO_SMALL=8, ///< The supplied output buffer is too small.
-    GLRMASK_ERROR_INTERNAL=7 ///< A bug in GLRMask.
+    GLRMASK_ERROR_INTERNAL=9 ///< A bug in GLRMask.
 };
 /// How masks are computed.
 enum {
     GLRMASK_MASK_STRATEGY_AUTO=0,         ///< The default. Currently resolves to `GLRMASK_MASK_STRATEGY_FAST_MASKS`.
-    GLRMASK_MASK_STRATEGY_FAST_COMPILE=3, ///< Faster compilation, slower masks.
-    GLRMASK_MASK_STRATEGY_FAST_MASKS=4    ///< Faster masks, slower compilation.
+    GLRMASK_MASK_STRATEGY_FAST_COMPILE=1, ///< Faster compilation, slower masks.
+    GLRMASK_MASK_STRATEGY_FAST_MASKS=2    ///< Faster masks, slower compilation.
 };
 /// What an extern can be bound to.
 enum {
@@ -126,12 +126,12 @@ enum {
     GLRMASK_PART_GRAMMAR=0,
     GLRMASK_PART_MODULE=1,
     GLRMASK_PART_EXPR=2,
-    GLRMASK_PART_TOKEN_SET=4,
-    GLRMASK_PART_CONSTRAINT=5
+    GLRMASK_PART_TOKEN_SET=3,
+    GLRMASK_PART_CONSTRAINT=4
 };
 
 /// The ABI version these declarations describe; compare it with `glrmask_abi_version()`.
-#define GLRMASK_ABI_VERSION 10
+#define GLRMASK_ABI_VERSION 11
 /// The library's ABI version. It changes only when an existing function or struct changes.
 GLRMASK_API uint32_t glrmask_abi_version(void);
 /// The GLRMask version, as a static string.

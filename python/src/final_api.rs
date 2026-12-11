@@ -16,15 +16,15 @@ pub(super) fn constraint(inner: glrmask::Constraint) -> PyConstraint {
 
 /// How masks are computed.
 #[allow(non_camel_case_types)]
-#[pyclass(name = "MaskStrategy", module = "glrmask", eq, eq_int, frozen, from_py_object)]
+#[pyclass(name = "MaskStrategy", module = "glrmask", eq, frozen, from_py_object)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum PyMaskStrategy {
     /// The default. Currently resolves to `FAST_MASKS`.
     AUTO = 0,
     /// Faster compilation, slower masks.
-    FAST_COMPILE = 3,
+    FAST_COMPILE = 1,
     /// Faster masks, slower compilation.
-    FAST_MASKS = 4,
+    FAST_MASKS = 2,
 }
 #[pymethods]
 impl PyMaskStrategy {

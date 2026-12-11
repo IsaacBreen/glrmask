@@ -133,8 +133,8 @@ unsafe fn parse_expr_part(item: &glrmask_expr_part) -> Result<g::Expr> {
             0 => Ok(g::Expr::from(read(item.handle.cast::<glrmask_grammar>())?.0.clone())),
             1 => Ok(g::Expr::from(read(item.handle.cast::<glrmask_module>())?.0.clone())),
             2 => Ok(read(item.handle.cast::<glrmask_expr>())?.0.clone()),
-            4 => Ok(g::Expr::from(read(item.handle.cast::<glrmask_token_set>())?.0.clone())),
-            5 => Ok(g::Expr::from(read(item.handle.cast::<glrmask_constraint>())?.0.as_ref())),
+            3 => Ok(g::Expr::from(read(item.handle.cast::<glrmask_token_set>())?.0.clone())),
+            4 => Ok(g::Expr::from(read(item.handle.cast::<glrmask_constraint>())?.0.as_ref())),
             _ => Err(Error::invalid("unknown part kind; expected a GLRMASK_PART_* value")),
         }
     }

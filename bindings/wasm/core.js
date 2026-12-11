@@ -163,8 +163,8 @@ export const MaskStrategy = Object.freeze({
 
 function parseStrategy(value, field) {
   if (value === undefined || value === 'auto') return 0;
-  if (value === 'fast_compile') return 3;
-  if (value === 'fast_masks') return 4;
+  if (value === 'fast_compile') return 1;
+  if (value === 'fast_masks') return 2;
   throw new TypeError(field + " must be 'auto', 'fast_compile' or 'fast_masks'");
 }
 

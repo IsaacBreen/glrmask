@@ -11,7 +11,7 @@ pub use glrmask;
 // C status codes are fixed by glrmask.h; a new kind needs a new status value there.
 #[repr(i32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ErrorKind { Syntax = 1, InvalidInput = 2, Compilation = 3, ResourceLimit = 4, StrategyUnsupported = 5, Serialization = 6, Internal = 7, BufferTooSmall = 8, VocabMismatch = 10 }
+pub enum ErrorKind { Syntax = 1, InvalidInput = 2, Compilation = 3, ResourceLimit = 4, StrategyUnsupported = 5, Serialization = 6, VocabMismatch = 7, BufferTooSmall = 8, Internal = 9 }
 
 #[derive(Debug)]
 pub struct Error { pub kind: ErrorKind, pub message: String, panicked: bool }
@@ -72,9 +72,9 @@ pub fn vocab(entries: Vec<(u32, Vec<u8>)>) -> Result<glrmask::Vocab> {
 pub fn mask_strategy(val: u32) -> Result<glrmask::MaskStrategy> {
     match val {
         0 => Ok(glrmask::MaskStrategy::AUTO),
-        3 => Ok(glrmask::MaskStrategy::FAST_COMPILE),
-        4 => Ok(glrmask::MaskStrategy::FAST_MASKS),
-        _ => Err(Error::invalid("unknown mask strategy; expected Auto (0), FastCompile (3) or FastMasks (4)")),
+        1 => Ok(glrmask::MaskStrategy::FAST_COMPILE),
+        2 => Ok(glrmask::MaskStrategy::FAST_MASKS),
+        _ => Err(Error::invalid("unknown mask strategy; expected Auto (0), FastCompile (1) or FastMasks (2)")),
     }
 }
 
@@ -153,7 +153,7 @@ mod tests {
     #[test]
     fn state_retains_owner_and_clones_independently() {
         let vocab = vocab(vec![(0,b"a".to_vec()), (1,b"b".to_vec()), (31,b"ab".to_vec()), (32,b"a".to_vec()), (65,b"z".to_vec())]).unwrap();
-        for mode in [0,3,4] {
+        for mode in [0,1,2] {
             let grammar = glrmask::Grammar::from_lark("start: \"a\" \"b\"").unwrap();
             let module = glrmask::Module::new(&grammar);
             let options = compile_options(

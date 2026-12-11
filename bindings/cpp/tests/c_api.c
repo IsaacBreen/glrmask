@@ -36,8 +36,8 @@ int main(void) {
         CHECK(strcmp(glrmask_error_message(),"reserved compile-options fields must be zero")==0);
     }
     {
-        /* The old strict codes are rejected, not silently reinterpreted. */
-        for (uint32_t old=1;old<=2;old++){
+        /* Unknown strategy codes are rejected, not silently reinterpreted. */
+        for (uint32_t old=3;old<=4;old++){
             glrmask_compile_options wrong; CHECK(glrmask_compile_options_init(&wrong,sizeof(wrong))==GLRMASK_OK);
             wrong.mask_strategy=old;
             CHECK(glrmask_grammar_compile(grammar,vocab,&wrong,&constraint)==GLRMASK_ERROR_INVALID_INPUT && constraint==NULL);
