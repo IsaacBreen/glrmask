@@ -185,9 +185,9 @@ GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_module_bind_constraint(glrm
 GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_module_bind_expr(glrmask_module* module,const char* name,size_t name_len,const glrmask_expr* value);
 /// Binds an extern by name.
 GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_module_bind_token_set(glrmask_module* module,const char* name,size_t name_len,const glrmask_token_set* value);
-/// Compiles as much of the module as possible. Later `precompile` and `compile` calls must use the same `vocab`.
+/// Compiles as much of the module as possible and ties it to `vocab`. Later `precompile` and `compile` calls must use the same `vocab`.
 GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_module_precompile(glrmask_module* module,const glrmask_vocab* vocab,const glrmask_compile_options* options);
-/// Finishes compiling the module and returns the constraint.
+/// Finishes compiling the module and returns the constraint. A module that isn't tied to a vocabulary stays untied.
 GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_module_compile(const glrmask_module* module,const glrmask_vocab* vocab,const glrmask_compile_options* options,glrmask_constraint** out);
 /// All extern declarations, including bound externs.
 GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_module_externs(const glrmask_module* module,glrmask_externs** out);

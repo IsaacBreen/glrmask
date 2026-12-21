@@ -408,12 +408,12 @@ public:
         detail::check(glrmask_module_bind_token_set(native_handle(), name.data(), name.size(), value.native_handle()));
     }
 
-    /// Compiles as much of the module as possible. Later `precompile` and `compile` calls must use the same `vocab`.
+    /// Compiles as much of the module as possible and ties it to `vocab`. Later `precompile` and `compile` calls must use the same `vocab`.
     void precompile(const Vocab& vocab, const CompileOptions& options = {}) {
         const glrmask_compile_options native = detail::native_compile_options(options);
         detail::check(glrmask_module_precompile(native_handle(), vocab.native_handle(), &native));
     }
-    /// Finishes compiling the module and returns the constraint.
+    /// Finishes compiling the module and returns the constraint. A module that isn't tied to a vocabulary stays untied.
     Constraint compile(const Vocab& vocab, const CompileOptions& options = {}) const;
 
 

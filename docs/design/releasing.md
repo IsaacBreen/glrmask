@@ -6,7 +6,7 @@ Release workflow: [`.github/workflows/release.yml`](../../.github/workflows/rele
 
 ## Before 1.0 final
 
-- [ ] Remove the release-candidate installation notes from the module documentation and shared guide sources, then regenerate the guides.
+- [x] Remove the release-candidate installation notes from the module documentation and shared guide sources, then regenerate the guides.
 
 ## What publishes, and what does not
 

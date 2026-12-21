@@ -28,7 +28,11 @@ mask_on_device = bitmask.to(device, non_blocking=True)
 
 A grammar extern accepts a grammar, module, constraint, expression or token set. A token extern accepts only a token set. Each extern is bound once; copy a module to use different bindings. Bindings capture the supplied values. A model token can span the boundary between grammar parts.
 
-`precompile(vocab)` compiles as much of a module as possible with its current bindings. Precompiled work is tied to the vocabulary. Modules can be saved with unbound externs and loaded later.
+`precompile(vocab)` compiles as much of a module as possible with its current bindings and ties the module to `vocab`, whatever the mask strategy. Binding a constraint, or a module that is already tied, ties the module the same way. After that, every `precompile` and `compile` must use the same vocabulary. `compile(vocab)` on a module that isn't tied leaves it untied, so one neutral module can compile for several vocabularies. Copy it before you precompile it for one of them.
+
+A bound token set holds token IDs only. Its IDs must mean the same tokens in every vocabulary you compile the module for.
+
+Modules can be saved with unbound externs and loaded later. A server loads a saved module and precompiles it once at start-up, then compiles from it.
 
 Combine parts using `Expr.choice`, `Expr.sequence` and `Expr.literal`. Use `Grammar.from_expr` for expressions made entirely of grammar and literal parts; bind expressions containing compiled parts or token sets on a module.
 

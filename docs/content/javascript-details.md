@@ -43,6 +43,12 @@ const grammar = Grammar.fromExpr(Expr.sequence(Expr.literal('Answer: '), reply))
 
 Grammar expressions must not contain modules, constraints or token sets, even indirectly. Bind model-specific values on a Module.
 
+`precompile(vocab)` compiles as much of a module as possible with its current bindings and ties the module to `vocab`, whatever the mask strategy. Binding a constraint, or a module that is already tied, ties the module the same way. After that, every `precompile` and `compile` must use the same vocabulary. `compile(vocab)` on a module that isn't tied leaves it untied, so one neutral module can compile for several vocabularies. `clone()` it before you precompile it for one of them.
+
+A bound token set holds token IDs only. Its IDs must mean the same tokens in every vocabulary you compile the module for.
+
+Modules can be saved with unbound externs and loaded later. A server loads a saved module and precompiles it once at start-up, then compiles from it.
+
 ## Mask strategies
 
 `compile` and `precompile` take `{maskStrategy}`.
@@ -92,6 +98,7 @@ const restored = await Constraint.load(bytes, vocab);
 
 const moduleBytes = await call.save();
 const module = await Module.load(moduleBytes);
+await module.precompile(vocab);
 ```
 
 Saved bytes are the same in every binding, so a constraint saved from Python loads in Node. A saved constraint doesn't

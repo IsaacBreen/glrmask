@@ -232,7 +232,7 @@ class Module:
         *,
         mask_strategy: MaskStrategy = MaskStrategy.AUTO,
     ) -> None:
-        """Compiles as much of the module as possible. Later `precompile` and `compile` calls must use the same `vocab`."""
+        """Compiles as much of the module as possible and ties it to `vocab`. Later `precompile` and `compile` calls must use the same `vocab`."""
         ...
     def compile(
         self,
@@ -240,7 +240,7 @@ class Module:
         *,
         mask_strategy: MaskStrategy = MaskStrategy.AUTO,
     ) -> Constraint:
-        """Finishes compiling the module and returns the constraint."""
+        """Finishes compiling the module and returns the constraint. A module that isn't tied to a vocabulary stays untied."""
         ...
     def save(self) -> bytes:
         """Serializes the module, including any precompiled work."""

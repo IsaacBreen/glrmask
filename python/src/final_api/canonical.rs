@@ -386,7 +386,7 @@ impl PyModule {
         Ok(())
     }
 
-    /// Compiles as much of the module as possible. Later `precompile` and `compile` calls must use the same `vocab`.
+    /// Compiles as much of the module as possible and ties it to `vocab`. Later `precompile` and `compile` calls must use the same `vocab`.
     #[pyo3(signature = (vocab, *, mask_strategy = super::PyMaskStrategy::AUTO), text_signature = "($self, vocab, *, mask_strategy=...)")]
     fn precompile(
         slf: &Bound<'_, Self>,
@@ -408,7 +408,7 @@ impl PyModule {
         Ok(())
     }
 
-    /// Finishes compiling the module and returns the constraint.
+    /// Finishes compiling the module and returns the constraint. A module that isn't tied to a vocabulary stays untied.
     #[pyo3(signature = (vocab, *, mask_strategy = super::PyMaskStrategy::AUTO), text_signature = "($self, vocab, *, mask_strategy=...)")]
     fn compile(
         slf: &Bound<'_, Self>,

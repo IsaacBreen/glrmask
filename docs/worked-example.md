@@ -4,7 +4,7 @@ Generate a weather request with [Qwen3.5-0.8B](https://huggingface.co/Qwen/Qwen3
 
 Install Python 3.10+ dependencies (tested with GLRMask 1.0.0rc1 and Transformers 5.24.1):
 
-    pip install --pre glrmask "transformers>=5.24.1" torch numpy jsonschema gguf accelerate
+    pip install glrmask "transformers>=5.24.1" torch numpy jsonschema gguf accelerate
 
 The example downloads the official tokenizer and a [533 MB quantized GGUF](https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF). On CPU, Transformers can dequantize the weights to float32 in memory.
 
