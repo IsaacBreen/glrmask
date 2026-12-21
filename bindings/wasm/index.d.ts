@@ -36,11 +36,11 @@ export interface CompileOptions {
 export declare class Grammar implements Disposable {
   private constructor();
   private readonly __grammarBrand: void;
-  /** Parses [GLRM](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.3/docs/glrm-format.md) source. */
+  /** Parses [GLRM](https://github.com/IsaacBreen/glrmask/blob/v1.0.0/docs/glrm-format.md) source. */
   static fromGlrm(source: string): Grammar;
-  /** Parses [Lark](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.3/GUIDE.md#grammar-formats) source. */
+  /** Parses [Lark](https://github.com/IsaacBreen/glrmask/blob/v1.0.0/GUIDE.md#grammar-formats) source. */
   static fromLark(source: string): Grammar;
-  /** Parses a [JSON Schema](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.3/GUIDE.md#grammar-formats), given as JSON text, a boolean or an object. */
+  /** Parses a [JSON Schema](https://github.com/IsaacBreen/glrmask/blob/v1.0.0/GUIDE.md#grammar-formats), given as JSON text, a boolean or an object. */
   static fromJsonSchema(schema: string | boolean | object): Grammar;
   /** Builds a grammar from an `Expr`. */
   static fromExpr(expr: Expr): Grammar;

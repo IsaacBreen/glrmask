@@ -293,11 +293,11 @@ class Grammar : public detail::Owned<glrmask_grammar, glrmask_grammar_free, glrm
         glrmask_grammar* p = nullptr; detail::check(parse(text.data(), text.size(), &p)); return Grammar(p);
     }
 public:
-    /// Parses [GLRM](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.3/docs/glrm-format.md) source.
+    /// Parses [GLRM](https://github.com/IsaacBreen/glrmask/blob/v1.0.0/docs/glrm-format.md) source.
     static Grammar from_glrm(std::string_view text) { return source(glrmask_grammar_from_glrm, text); }
-    /// Parses [Lark](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.3/GUIDE.md#grammar-formats) source.
+    /// Parses [Lark](https://github.com/IsaacBreen/glrmask/blob/v1.0.0/GUIDE.md#grammar-formats) source.
     static Grammar from_lark(std::string_view text) { return source(glrmask_grammar_from_lark, text); }
-    /// Parses a [JSON Schema](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.3/GUIDE.md#grammar-formats), given as JSON text.
+    /// Parses a [JSON Schema](https://github.com/IsaacBreen/glrmask/blob/v1.0.0/GUIDE.md#grammar-formats), given as JSON text.
     static Grammar from_json_schema(std::string_view text) { return source(glrmask_grammar_from_json_schema, text); }
 
     /// Builds a grammar from an `Expr`.

@@ -214,14 +214,14 @@ impl Drop for PyGrammar {
 
 #[pymethods]
 impl PyGrammar {
-    /// Parses [GLRM](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.3/docs/glrm-format.md) source.
+    /// Parses [GLRM](https://github.com/IsaacBreen/glrmask/blob/v1.0.0/docs/glrm-format.md) source.
     #[staticmethod]
     #[pyo3(signature = (source, /))]
     fn from_glrm(source: String) -> PyResult<Self> {
         Self::new(source, SourceKind::Glrm)
     }
 
-    /// Parses a [JSON Schema](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.3/GUIDE.md#grammar-formats), given as JSON text, a bool or a dict.
+    /// Parses a [JSON Schema](https://github.com/IsaacBreen/glrmask/blob/v1.0.0/GUIDE.md#grammar-formats), given as JSON text, a bool or a dict.
     #[staticmethod]
     #[pyo3(signature = (schema, /))]
     fn from_json_schema(schema: &Bound<'_, PyAny>) -> PyResult<Self> {
@@ -238,7 +238,7 @@ impl PyGrammar {
         Self::new(source, SourceKind::JsonSchema)
     }
 
-    /// Parses [Lark](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.3/GUIDE.md#grammar-formats) source.
+    /// Parses [Lark](https://github.com/IsaacBreen/glrmask/blob/v1.0.0/GUIDE.md#grammar-formats) source.
     #[staticmethod]
     #[pyo3(signature = (source, /))]
     fn from_lark(source: String) -> PyResult<Self> {
