@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 project(glrmask VERSION 1.0.0 LANGUAGES C CXX)
-set(GLRMASK_VERSION_STRING "1.0.0-rc.2")
+set(GLRMASK_VERSION_STRING "1.0.0")
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
 option(GLRMASK_SHARED "Use the Rust shared library instead of the static library" OFF)

@@ -425,7 +425,7 @@ fn main() -> glrmask::Result<()> {
 
 Compilation doesn't have to run on the inference machine. Constraints and modules have `save()` and `load()`, so either can be compiled on another machine and sent over as bytes.
 
-See the [guide](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.2/GUIDE.md#composing-grammars) for the API.
+See the [guide](https://github.com/IsaacBreen/glrmask/blob/v1.0.0/GUIDE.md#composing-grammars) for the API.
 
 ## How it works
 

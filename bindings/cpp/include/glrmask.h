@@ -1,7 +1,7 @@
 #ifndef GLRMASK_H
 #define GLRMASK_H
 
-#define GLRMASK_VERSION_STRING "1.0.0-rc.2"
+#define GLRMASK_VERSION_STRING "1.0.0"
 
 /* GLRMask C API, ABI revision 11.
  *

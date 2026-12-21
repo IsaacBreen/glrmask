@@ -1,10 +1,12 @@
 # Changelog
 
-## 1.0.0 (unreleased)
+## 1.0.0
 
 ### API surface
 
+- A Module is built from a grammar alone. `precompile` and `compile` take the vocabulary.
 - Expressions and bindings accept tokens only as a `TokenSet`. Grammar bindings and expressions reject model-specific TokenSets, including nested expressions. Bind them on a Module.
+- Python `Expr.sequence` and `Expr.choice` take their parts as separate arguments.
 - Binding externs is exclusively a Module operation in all languages.
 - Vocab has one constructor from IDs to bytes. Rust `Vocab::new` takes any `(u32, bytes)` iterator and returns `Result`; duplicate IDs or IDs above the maximum return `InvalidInput` instead of panicking. Python uses `Vocab({id: bytes})`; `from_dict`, `from_id_to_bytes`, `from_llama_cpp` and `llama_cpp_end_token_ids` are removed.
 - Rust token-set ranges are half-open.
@@ -36,9 +38,9 @@
 
 ### C ABI and C++
 
-- C ABI revision 7 removes batch token commitment; revision 6 rejects the old hard-selector codes and reserves the former tuning fields. C and C++ no longer expose direct Grammar token-set binding.
+- C ABI revision 11. Batch token commitment is removed, the old hard-selector codes are rejected and the former tuning fields are reserved. C and C++ no longer expose direct Grammar token-set binding.
 - C single-token and byte commits return `bool`, batch commits return a count, and `GLRMASK_REJECTED` is removed.
-- C status codes are 0 (OK), 1 (Syntax), 2 (InvalidInput), 3 (Compilation), 4 (ResourceLimit), 5 (StrategyUnsupported), 6 (Serialization), 7 (Internal), 8 (BufferTooSmall) and 9 (Closed).
+- C status codes are 0 (OK), 1 (Syntax), 2 (InvalidInput), 3 (Compilation), 4 (ResourceLimit), 5 (StrategyUnsupported), 6 (Serialization), 7 (VocabMismatch), 8 (BufferTooSmall) and 9 (Internal).
 
 ### Stability policy
 
