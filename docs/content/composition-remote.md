@@ -1,1 +1,1 @@
-Compilation doesn't have to run on the inference machine. Constraints and modules have `save()` and `load()`, so either can be compiled on another machine and sent over as bytes.
+Compilation doesn't have to run on the inference machine. Constraints and modules can be compiled on a dedicated machine and sent over as bytes.

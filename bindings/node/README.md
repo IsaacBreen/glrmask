@@ -10,7 +10,7 @@ GLRMask supports general context-free grammars, including ambiguous ones. It acc
 
 ## Installation
 
-`@glrmask/node` runs the GLRMask engine as a Node.js addon. It needs Node.js 22 or newer, and includes prebuilt binaries for Windows x64 and arm64, macOS x64 and arm64, and Linux x64 and arm64 (glibc or musl).
+`@glrmask/node` runs the GLRMask engine as a Node.js addon. It includes prebuilt binaries for Windows x64 and arm64, macOS x64 and arm64, and Linux x64 and arm64 (glibc or musl).
 
 ```sh
 npm install @glrmask/node

@@ -77,8 +77,8 @@ def installation(language, release=None):
                     'Configure with `-DCMAKE_PREFIX_PATH=/absolute/path/to/glrmask`. C consumers link '
                     '`glrmask::c` and include `glrmask.h`. C++ consumers need C++17 and CMake 3.20 or '
                     'newer. To build from source instead, see [Building from source](#building-from-source).')
-        return ('`@glrmask/node` runs the GLRMask engine as a Node.js addon. It needs Node.js 22 or '
-                'newer, and includes prebuilt binaries for Windows x64 and arm64, macOS x64 and arm64, '
+        return ('`@glrmask/node` runs the GLRMask engine as a Node.js addon. It includes '
+                'prebuilt binaries for Windows x64 and arm64, macOS x64 and arm64, '
                 'and Linux x64 and arm64 (glibc or musl).\n\n'
                 '```sh\nnpm install @glrmask/node\n```\n\n'
                 'The package provides CommonJS, ESM and TypeScript entry points.')
