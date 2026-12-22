@@ -178,4 +178,6 @@ guide when available, otherwise the immutable package tag's binding README.
 API signatures continue to come from rustdoc, Python stubs and native headers
 or TypeScript declarations; generation copies reviewed prose without inventing it.
 
+`docs/api-openings` holds the opening the website shows above the JavaScript, C++ and C references. The website reads it at the pinned revision. The Python and Rust openings come from their module docstrings.
+
 The language payload includes hashes of the generated native guides. A native-only documentation correction therefore advances the website revision pin; unrelated core changes leave it unchanged.

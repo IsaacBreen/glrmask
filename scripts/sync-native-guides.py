@@ -4,6 +4,9 @@
 Shared introduction and usage come from docs/content. Each language supplies its
 own installation text, quickstart and details. Published 0.3 guides reuse the
 shared introduction and the released usage recorded in python-api-releases.json.
+
+docs/api-openings holds what the website shows above the JavaScript, C++ and C
+references, built from the same content.
 """
 import argparse
 import json
@@ -64,19 +67,22 @@ def usage(release=None):
     return data[release]['usage'].strip()
 
 
+def cmake_installation(target):
+    return (f'Each [GitHub release]({REPO}/releases) includes static and shared libraries for '
+            'Windows x64 and arm64 (MSVC), macOS x64 and arm64, and Linux x64 and arm64 (glibc or musl). '
+            'Extract the archive for your platform, then:\n\n'
+            '```cmake\n'
+            f'find_package(glrmask {PACKAGE_MINOR} CONFIG REQUIRED)\n'
+            f'target_link_libraries(application PRIVATE {target})\n'
+            '```\n\n'
+            'Configure with `-DCMAKE_PREFIX_PATH=/absolute/path/to/glrmask`.')
+
+
 def installation(language, release=None):
     if release is None:
         if language == 'cpp':
-            return (f'Each [GitHub release]({REPO}/releases) includes static and shared libraries for '
-                    'Windows x64 and arm64 (MSVC), macOS x64 and arm64 (macOS 11 or newer), and Linux x64 and '
-                    'arm64 (glibc 2.28 or newer, or musl). Extract the archive for your platform, then:\n\n'
-                    '```cmake\n'
-                    f'find_package(glrmask {PACKAGE_MINOR} CONFIG REQUIRED)\n'
-                    'target_link_libraries(application PRIVATE glrmask::glrmask)\n'
-                    '```\n\n'
-                    'Configure with `-DCMAKE_PREFIX_PATH=/absolute/path/to/glrmask`. C consumers link '
-                    '`glrmask::c` and include `glrmask.h`. C++ consumers need C++17 and CMake 3.20 or '
-                    'newer. To build from source instead, see [Building from source](#building-from-source).')
+            return (cmake_installation('glrmask::glrmask') + ' C consumers link `glrmask::c` and include '
+                    '`glrmask.h`. To build from source instead, see [Building from source](#building-from-source).')
         return ('`@glrmask/node` runs the GLRMask engine as a Node.js addon. It includes '
                 'prebuilt binaries for Windows x64 and arm64, macOS x64 and arm64, '
                 'and Linux x64 and arm64 (glibc or musl).\n\n'
@@ -116,7 +122,36 @@ def document(language, release=None):
         '## Quickstart\n\n' + quickstart,
         learn_more(language, release), details,
     ]) + '\n'
-    return text if release else text.replace(REPO + '/blob/main/', REPO + '/blob/v' + PACKAGE_VERSION + '/')
+    return text if release else released_links(text)
+
+
+def released_links(text):
+    return text.replace(REPO + '/blob/main/', REPO + '/blob/v' + PACKAGE_VERSION + '/')
+
+
+def opening(language):
+    """What the website shows above a language's API reference."""
+    if language == 'c':
+        sections = [
+            read('introduction'),
+            '## Installation\n\n' + cmake_installation('glrmask::c') + ' Include `glrmask.h`.',
+            f'## Quickstart\n\nThe C++ API wraps this one, and its [quickstart]({WEBSITE}/api/cpp/#quickstart) and '
+            f'[composition example]({WEBSITE}/api/cpp/#composing-grammars) show the same steps.',
+            f'## Learn more\n\n[Full guide]({REPO}/blob/main/GUIDE.md) · '
+            f'[C++ and C guide]({REPO}/blob/main/bindings/cpp/README.md)',
+        ]
+    else:
+        guide = f'{REPO}/blob/main/bindings/{"cpp" if language == "cpp" else "node"}/README.md'
+        sections = [
+            read('introduction'),
+            '## Installation\n\n' + installation(language).replace('(#building-from-source)', f'({guide}#building-from-source)'),
+            '## Usage\n\n' + usage(),
+            '## Quickstart\n\n' + expandable_example(read(language + '-quickstart')),
+            '## Composing grammars\n\n' + '\n\n'.join([
+                read('composition'), expandable_example(read(language + '-composition')), read('composition-remote')]),
+            f'## Learn more\n\n[Full guide]({REPO}/blob/main/GUIDE.md) · [{LANGUAGES[language]["title"]} guide]({guide})',
+        ]
+    return released_links('\n\n'.join([NOTICE, *sections]) + '\n')
 
 
 def outputs():
@@ -124,6 +159,8 @@ def outputs():
         ROOT / 'bindings' / 'cpp' / 'README.md': document('cpp'),
         ROOT / 'bindings' / 'node' / 'README.md': document('javascript'),
     }
+    for language in ['javascript', 'cpp', 'c']:
+        files[ROOT / 'docs' / 'api-openings' / (language + '.md')] = opening(language)
     for release in ['0.3']:
         for language in LANGUAGES:
             files[RELEASES / release / (language + '.md')] = document(language, release)
@@ -138,10 +175,10 @@ def validate(files):
     assert 'PreparedGrammar' in release_text, 'Published 0.3 guide must document PreparedGrammar'
     assert 'Optimization' in release_text, 'Published 0.3 guide must document Optimization'
     for path, content in files.items():
-        assert content.startswith('# '), f'Missing title: {path}'
+        assert content.startswith(NOTICE if 'api-openings' in path.parts else '# '), f'Missing title: {path}'
         intro = read('introduction')
         if 'releases' not in path.parts:
-            intro = intro.replace(REPO + '/blob/main/', REPO + '/blob/v' + PACKAGE_VERSION + '/')
+            intro = released_links(intro)
         assert intro in content, f'Missing shared introduction: {path}'
 
 
