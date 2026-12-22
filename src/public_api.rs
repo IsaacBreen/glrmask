@@ -280,48 +280,18 @@ impl Externs {
     }
 
     /// All externs.
-    pub fn iter(&self) -> ExternIter<'_> { ExternIter(self.entries.iter()) }
+    pub fn iter(&self) -> std::slice::Iter<'_, Extern> { self.entries.iter() }
 }
-
-/// A borrowed iterator over externs.
-#[derive(Clone, Debug)]
-pub struct ExternIter<'a>(std::slice::Iter<'a, Extern>);
-
-impl<'a> Iterator for ExternIter<'a> {
-    type Item = &'a Extern;
-    fn next(&mut self) -> Option<Self::Item> { self.0.next() }
-    fn size_hint(&self) -> (usize, Option<usize>) { self.0.size_hint() }
-}
-impl DoubleEndedIterator for ExternIter<'_> {
-    fn next_back(&mut self) -> Option<Self::Item> { self.0.next_back() }
-}
-impl ExactSizeIterator for ExternIter<'_> {}
-impl std::iter::FusedIterator for ExternIter<'_> {}
-
-/// An owning iterator over externs.
-#[derive(Clone, Debug)]
-pub struct ExternIntoIter(std::vec::IntoIter<Extern>);
-
-impl Iterator for ExternIntoIter {
-    type Item = Extern;
-    fn next(&mut self) -> Option<Self::Item> { self.0.next() }
-    fn size_hint(&self) -> (usize, Option<usize>) { self.0.size_hint() }
-}
-impl DoubleEndedIterator for ExternIntoIter {
-    fn next_back(&mut self) -> Option<Self::Item> { self.0.next_back() }
-}
-impl ExactSizeIterator for ExternIntoIter {}
-impl std::iter::FusedIterator for ExternIntoIter {}
 
 impl IntoIterator for Externs {
     type Item = Extern;
-    type IntoIter = ExternIntoIter;
-    fn into_iter(self) -> Self::IntoIter { ExternIntoIter(self.entries.into_iter()) }
+    type IntoIter = std::vec::IntoIter<Extern>;
+    fn into_iter(self) -> Self::IntoIter { self.entries.into_iter() }
 }
 
 impl<'a> IntoIterator for &'a Externs {
     type Item = &'a Extern;
-    type IntoIter = ExternIter<'a>;
+    type IntoIter = std::slice::Iter<'a, Extern>;
     fn into_iter(self) -> Self::IntoIter { self.iter() }
 }
 
