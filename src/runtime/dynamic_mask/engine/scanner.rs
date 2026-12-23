@@ -8,6 +8,7 @@
 mod plain;
 mod settle;
 
+use rayon::prelude::*;
 use smallvec::SmallVec;
 
 pub(super) use plain::PLAIN_GROUPS;
@@ -289,6 +290,73 @@ fn renumber(state: u32, initial: u32) -> u32 {
     }
 }
 
+/// Times the making of a plan, when that is profiled.
+struct Clock {
+    last: Option<glrmask_invariant::Instant>,
+    laps: String,
+}
+
+impl Clock {
+    fn new() -> Self {
+        Self {
+            last: super::profiled().then(glrmask_invariant::Instant::now),
+            laps: String::new(),
+        }
+    }
+
+    fn lap(&mut self, what: &str) {
+        if let Some(last) = &mut self.last {
+            let us = last.elapsed().as_secs_f64() * 1e6;
+            self.laps += &format!(" {what}_us={us:.1}");
+            *last = glrmask_invariant::Instant::now();
+        }
+    }
+
+    fn report(self, plan: &Plan, states: u32) {
+        if self.last.is_some() {
+            eprintln!(
+                "[glrmask/profile][dynamic_engine] plan lexer_states={states} added={} shapes={} targets={} sets={}{}",
+                plan.states.len() - states as usize,
+                plan.shapes.shapes.len(),
+                plan.targets.len(),
+                plan.several.len(),
+                self.laps,
+            );
+        }
+    }
+}
+
+/// The states that lead to each state.
+struct Sources {
+    starts: Vec<u32>,
+    sources: Vec<u32>,
+}
+
+impl Sources {
+    /// From pairs of a state and one that leads to it.
+    fn new(states: usize, ways: impl Iterator<Item = (u32, u32)> + Clone) -> Self {
+        let mut starts = vec![0u32; states + 1];
+        for (to, _) in ways.clone() {
+            starts[to as usize + 1] += 1;
+        }
+        for at in 1..starts.len() {
+            starts[at] += starts[at - 1];
+        }
+        let mut next = starts.clone();
+        let mut sources = vec![0u32; starts[states] as usize];
+        for (to, from) in ways {
+            sources[next[to as usize] as usize] = from;
+            next[to as usize] += 1;
+        }
+        Self { starts, sources }
+    }
+
+    fn of(&self, state: u32) -> &[u32] {
+        let (start, end) = (self.starts[state as usize], self.starts[state as usize + 1]);
+        &self.sources[start as usize..end as usize]
+    }
+}
+
 /// Reads the lexer's rows into a plan.
 #[derive(Default)]
 struct Rows {
@@ -419,11 +487,108 @@ impl Sets {
     }
 }
 
+/// So many states are worth a thread.
+const PART_STATES: u32 = 256;
+
+/// The states of a lexer from one number to another.
+struct Part {
+    rows: Rows,
+    sets: Sets,
+    states: Vec<Stored>,
+    /// No state in it is known to lead on without a byte or to a virtual state.
+    scalar: bool,
+    /// The bytes fall into few enough classes.
+    fits: bool,
+}
+
+impl Part {
+    fn read(
+        tokenizer: &Tokenizer, counters: &Counters, ignored: u32, numbers: std::ops::Range<u32>,
+    ) -> Self {
+        let initial = tokenizer.initial_state();
+        let count = tokenizer.num_states();
+        let mut rows = Rows { single: vec![NONE; 256], ..Rows::default() };
+        let mut sets = Sets::default();
+        let mut states = Vec::with_capacity(numbers.len());
+        let (mut scalar, mut fits) = (true, true);
+        for number in numbers {
+            let state = renumber(number, initial);
+            if number != RESET
+                && !counters.lexers.iter().any(|lexer| lexer.root_state() == state)
+            {
+                scalar &= !tokenizer.state_has_epsilon_transitions(state);
+                tokenizer.each_transition_run(state, |first, last, to| {
+                    scalar &= to < count;
+                    if fits {
+                        fits = rows.run(first, last, renumber(to, initial));
+                    }
+                });
+            }
+            if !fits {
+                break;
+            }
+            let (shape, targets) = rows.end();
+            let ended = tokenizer.matched_terminal_bitset(state).words();
+            let ahead = tokenizer.possible_future_terminals(state).words();
+            let (ended, ends_ignored) = sets.store(ended, ignored);
+            let (ahead, ignored_ahead) = sets.store(ahead, ignored);
+            states.push(Stored {
+                shape,
+                targets,
+                ended,
+                ahead,
+                settled: number,
+                slack: NO_LIMIT,
+                plain: 0,
+                phase: 0,
+                ends_ignored,
+                ignored_ahead,
+            });
+        }
+        Self { rows, sets, states, scalar, fits }
+    }
+
+    /// Add the states that come next. All numbers become what they would be had
+    /// they been read together.
+    fn append(&mut self, next: Self) {
+        self.scalar &= next.scalar;
+        self.fits &= next.fits;
+        let shapes = next.rows.made_from.iter().map(|&(start, end)| {
+            self.rows.row.extend_from_slice(&next.rows.runs[start as usize..end as usize]);
+            let shape = self.rows.shape();
+            self.rows.row.clear();
+            shape
+        });
+        let shapes = shapes.collect::<Vec<_>>();
+        let sets = next.sets.several.iter().map(|&(start, end)| {
+            self.sets.number(&next.sets.words[start as usize..end as usize]) | SEVERAL
+        });
+        let sets = sets.collect::<Vec<_>>();
+        let set = |stored: u32| {
+            if stored == NONE || stored & SEVERAL == 0 {
+                stored
+            } else {
+                sets[(stored & !SEVERAL) as usize]
+            }
+        };
+        let targets = self.rows.targets.len() as u32;
+        self.rows.targets.extend_from_slice(&next.rows.targets);
+        self.states.extend(next.states.iter().map(|state| Stored {
+            shape: shapes[state.shape as usize],
+            targets: targets + state.targets,
+            ended: set(state.ended),
+            ahead: set(state.ahead),
+            ..*state
+        }));
+    }
+}
+
 impl Plan {
     /// An error says what the walk does not take in this constraint.
     pub(crate) fn new(
         constraint: &Constraint, vocab: &DynamicMaskVocab,
     ) -> Result<Self, &'static str> {
+        let mut clock = Clock::new();
         let tokenizer = mask_lexer(constraint, vocab);
         for (unsupported, what) in [
             (constraint.uses_compact_segmented_parser_runtime(), "segmented parser"),
@@ -470,51 +635,31 @@ impl Plan {
             let place = roots.iter().position(|&root| root == lexer.root_state());
             roots.swap_remove(place.ok_or("counted lexer below another state")?);
         }
-        let scalar = if counters.lexers.is_empty() {
-            !tokenizer.has_epsilon_transitions() || tokenizer.has_scalar_deterministic_dispatch()
-        } else {
-            tokenizer.is_scalar_from(&roots)
-        };
-        if !scalar {
-            return Err("nondeterministic lexer");
-        }
-
+        clock.lap("checks");
         let ignored = constraint.ignore_terminal.unwrap_or(NONE);
         let initial = tokenizer.initial_state();
         let count = tokenizer.num_states();
-        let mut rows = Rows { single: vec![NONE; 256], ..Rows::default() };
-        let mut sets = Sets::default();
-        let mut stored = Vec::with_capacity(count as usize);
-        for number in 0..count {
-            let state = renumber(number, initial);
-            let mut fits = true;
-            if number != RESET
-                && !counters.lexers.iter().any(|lexer| lexer.root_state() == state)
-            {
-                tokenizer.each_transition_run(state, |first, last, to| {
-                    fits &= rows.run(first, last, renumber(to, initial));
-                });
-            }
-            if !fits {
-                return Err("too many classes of bytes");
-            }
-            let (shape, targets) = rows.end();
-            let ended = tokenizer.matched_terminal_bitset(state).words();
-            let ahead = tokenizer.possible_future_terminals(state).words();
-            let (ended, ends_ignored) = sets.store(ended, ignored);
-            let (ahead, ignored_ahead) = sets.store(ahead, ignored);
-            stored.push(Stored {
-                shape,
-                targets,
-                ended,
-                ahead,
-                settled: number,
-                slack: NO_LIMIT,
-                plain: 0,
-                phase: 0,
-                ends_ignored,
-                ignored_ahead,
-            });
+        let read = |numbers| Part::read(tokenizer, &counters, ignored, numbers);
+        let parts = (count / PART_STATES).min(rayon::current_num_threads() as u32).min(16);
+        let Part { mut rows, sets, states: stored, scalar, fits } = if parts < 2 {
+            read(0..count)
+        } else {
+            let size = count.div_ceil(parts);
+            let parts = (0..parts)
+                .into_par_iter()
+                .map(|part| read((part * size).min(count)..((part + 1) * size).min(count)))
+                .collect::<Vec<_>>();
+            let mut parts = parts.into_iter();
+            let mut all = parts.next().expect("two parts or more");
+            parts.for_each(|part| all.append(part));
+            all
+        };
+        if !fits {
+            return Err("too many classes of bytes");
+        }
+        // A state that nothing leads to may be anything.
+        if !scalar && !tokenizer.is_scalar_from(&roots) {
+            return Err("nondeterministic lexer");
         }
         let mut plan = Self {
             shapes: Shapes::default(),
@@ -529,7 +674,9 @@ impl Plan {
             reach: vocab.max_token_byte_len(),
             counters: Counters::default(),
         };
+        clock.lap("rows");
         plan.settle();
+        clock.lap("settle");
 
         // The first bytes, now that all states have their numbers.
         let mut by_byte = vec![Vec::<Start>::new(); 256];
@@ -586,7 +733,10 @@ impl Plan {
         (reset.shape, reset.targets) = (shape, places + targets);
         plan.shapes = rows.shapes;
         plan.counters = counters;
+        clock.lap("starts");
         plan.follow_plain_text();
+        clock.lap("plain");
+        clock.report(&plan, count);
         Ok(plan)
     }
 

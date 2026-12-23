@@ -14,7 +14,7 @@
 use rustc_hash::FxHashMap;
 
 use super::super::table::list_key;
-use super::{NO_LIMIT, NONE, Plan, RESET, Stored};
+use super::{NO_LIMIT, NONE, Plan, RESET, Sources, Stored};
 
 /// So many states that lead to the same kinds make that their kind's way.
 const MANY: u32 = 8;
@@ -72,14 +72,26 @@ impl Plan {
         let mut group_of = vec![0u32; kinds.len()];
         for round in 0.. {
             let mut groups = Vec::<Group>::new();
+            // The first group of each kind, which most of its states are in, and
+            // the others.
+            let mut firsts = vec![(0, NONE); count];
             let mut known = FxHashMap::<(u32, u64), u32>::default();
             for (state, number) in (0..kinds.len() as u32).zip(&mut group_of) {
                 let kind = kinds[state as usize];
                 let row = list_key(self.row_of(state).iter().map(|&to| kind_of(kinds, to)));
-                *number = *known.entry((kind, row)).or_insert_with(|| {
+                let mut group = || {
                     groups.push(Group { kind, states: 0, first: state });
                     groups.len() as u32 - 1
-                });
+                };
+                let first = &mut firsts[kind as usize];
+                *number = if first.1 == NONE {
+                    *first = (row, group());
+                    first.1
+                } else if first.0 == row {
+                    first.1
+                } else {
+                    *known.entry((kind, row)).or_insert_with(group)
+                };
                 groups[*number as usize].states += 1;
             }
             // The largest group of each kind.
@@ -129,28 +141,15 @@ impl Plan {
         if found.is_empty() {
             return slack;
         }
-        // The states that lead to each state.
-        let mut starts = vec![0u32; kinds.len() + 1];
-        for &to in self.targets.iter().filter(|&&to| to != NONE) {
-            starts[to as usize + 1] += 1;
-        }
-        for at in 1..starts.len() {
-            starts[at] += starts[at - 1];
-        }
-        let mut next = starts.clone();
-        let mut sources = vec![0u32; starts[kinds.len()] as usize];
-        for state in 0..kinds.len() as u32 {
-            for &to in self.row_of(state).iter().filter(|&&to| to != NONE) {
-                sources[next[to as usize] as usize] = state;
-                next[to as usize] += 1;
-            }
-        }
+        let ways = (0..kinds.len() as u32).flat_map(|state| {
+            self.row_of(state).iter().filter(|&&to| to != NONE).map(move |&to| (to, state))
+        });
+        let sources = Sources::new(kinds.len(), ways);
         let mut at = 0;
         while let Some(&state) = found.get(at) {
             at += 1;
             let more = (slack[state as usize] + 1).min(NO_LIMIT - 1);
-            let (start, end) = (starts[state as usize], starts[state as usize + 1]);
-            for &source in &sources[start as usize..end as usize] {
+            for &source in sources.of(state) {
                 if slack[source as usize] == NO_LIMIT {
                     slack[source as usize] = more;
                     found.push(source);

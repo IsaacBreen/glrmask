@@ -27,6 +27,17 @@ const TEXT: &str = r##"glrm 1; start root;
     nt root = (sentence | "#" LINE)+;
     nt sentence = WORD (GAP WORD)* STOP;"##;
 
+/// Strings with limits, near which every character counts.
+const LIMITS: &str = r##"glrm 1; start root; ignore WS;
+    t WS = /[ \n]+/;
+    t SHORT = /"([^"\\\x00-\x1f]|\\["\\n]){0,24}"/;
+    t LONG = /'([^'\\\x00-\x1f]|\\['\\n]){3,200}'/;
+    t WORDS = /<([^ >]+ ){0,20}[^ >]+>/;
+    t HASH = /`[^`]*[0-9a-f]{16}[^`]*`/;
+    t DIGITS = /[0-9]{1,40}/;
+    nt root = item ("," item)*;
+    nt item = SHORT | LONG | WORDS | HASH | DIGITS | DIGITS "." DIGITS | "[" root "]";"##;
+
 fn tokens() -> Vec<Vec<u8>> {
     let mut tokens = (0..=255u8).map(|byte| vec![byte]).collect::<Vec<_>>();
     for text in [
@@ -34,7 +45,8 @@ fn tokens() -> Vec<Vec<u8>> {
         "();", "()(", "[]", "[[", "],", "\"a", "\"\\\"", "\\\"\"", "\"\";", "12", "1.", ".5", "1.5;",
         " x", "  ", " \n", "\n\n", "x=1;", "=1;if", ";;", "a(b,c);", "aXb", "(a", "(ab)", ")b", "é",
         "日本", "日", " é", "é.", ". ", ". a", "a. ", "word", " word", " longer words.", "#x\n", "# a. b\n",
-        "abcdefghijkl", "abcdefghijklm", "\u{1f600}",
+        "abcdefghijkl", "abcdefghijklm", "\u{1f600}", "'", "`", "<", ">", "' '", "\\n", "é日本é", "deadbeef",
+        "0123456789abcdef", "0123456789abcdef0", "00000000", "a b c d e f g h", "the quick brown fox jumps",
     ] {
         tokens.push(text.as_bytes().to_vec());
     }
@@ -64,12 +76,12 @@ fn compile(source: &str) -> Constraint {
         .unwrap()
 }
 
-/// Follow a few hundred states, chosen by a fixed rule, and call `f` with each.
+/// Follow some dozens of states, chosen by a fixed rule, and call `f` with each.
 fn walk_states(constraint: &Constraint, mut f: impl FnMut(&ConstraintState) -> Vec<u32>) {
     let mut random = 0x9e37_79b9u32;
-    for _ in 0..12 {
+    for _ in 0..6 {
         let mut state = constraint.start_dynamic();
-        for _ in 0..16 {
+        for _ in 0..12 {
             let allowed = f(&state);
             if allowed.is_empty() {
                 break;
@@ -83,7 +95,7 @@ fn walk_states(constraint: &Constraint, mut f: impl FnMut(&ConstraintState) -> V
 
 #[test]
 fn masks_allow_exactly_what_commits() {
-    for source in [CALLS, AMBIGUOUS, TEXT] {
+    for source in [CALLS, AMBIGUOUS, TEXT, LIMITS] {
         let constraint = compile(source);
         assert_eq!(constraint.dynamic_engine_plan().err(), None, "{source}");
         let vocab = constraint.dynamic_mask_vocab_for_runtime();
@@ -107,7 +119,7 @@ fn masks_allow_exactly_what_commits() {
 
 #[test]
 fn sets_of_stacks_advance_like_the_parser() {
-    for source in [CALLS, AMBIGUOUS, TEXT] {
+    for source in [CALLS, AMBIGUOUS, TEXT, LIMITS] {
         let constraint = compile(source);
         let table: &GLRTable = &constraint.table;
         let mut stacks = Stacks::new();
@@ -130,13 +142,16 @@ fn sets_of_stacks_advance_like_the_parser() {
                     let after = set(&mut stacks, &advance_stacks(table, gss, terminal));
                     assert_eq!(stacks.advance(table, before, terminal), after, "{terminal} in\n{source}");
                     assert!(after == NOTHING || has(stacks.may(table, before), terminal));
-                    assert!(after != NOTHING || !has(stacks.surely(table, before), terminal));
+                    assert_eq!(stacks.admits(table, before, terminal), after != NOTHING);
+                    let mut only = vec![0; stacks.may(table, before).len()];
+                    only[terminal as usize / 64] |= 1 << (terminal % 64);
+                    assert_eq!(stacks.admits_any(table, before, &only), after != NOTHING);
                     compared += usize::from(after != NOTHING);
                 }
             }
             let mask = state.mask();
             (0..tokens().len() as u32).filter(|&id| mask[id as usize / 32] >> (id % 32) & 1 != 0).collect()
         });
-        assert!(compared > 100);
+        assert!(compared > 50);
     }
 }

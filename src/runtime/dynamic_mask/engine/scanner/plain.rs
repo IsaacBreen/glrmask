@@ -8,7 +8,7 @@
 //! text can lead to are known when the constraint is made, and with them how many
 //! bytes can be read before one could be lost.
 
-use super::{Bytes, GROUP_BYTES, NONE, Plan, REST_BYTES, RESET, Shape, within};
+use super::{Bytes, GROUP_BYTES, NONE, Plan, REST_BYTES, RESET, Shape, Sources, within};
 use crate::runtime::compact_walk::{ASCII_GROUP, ASCII_GROUPS, lead_phase, phase_rest};
 
 /// The groups of plain characters.
@@ -133,8 +133,7 @@ impl Plan {
         }
         // Those lost at once make the states before them lost a byte later, and
         // so on, up to the length of a token.
-        ways.sort_unstable();
-        ways.dedup();
+        let sources = Sources::new(plain.len(), ways.iter().copied());
         let mut found = Vec::new();
         for &(to, from) in &ways {
             if plain[to as usize] == LOST && plain[from as usize] == ANY {
@@ -146,8 +145,7 @@ impl Plan {
         while let Some(&to) = found.get(at) {
             at += 1;
             let more = (plain[to as usize] + 1).min(ANY - 1);
-            let start = ways.partition_point(|&(known, _)| known < to);
-            for &(_, from) in ways[start..].iter().take_while(|&&(known, _)| known == to) {
+            for &from in sources.of(to) {
                 if plain[from as usize] == ANY {
                     plain[from as usize] = more;
                     found.push(from);
