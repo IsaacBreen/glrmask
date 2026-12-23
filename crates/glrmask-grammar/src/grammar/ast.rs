@@ -19,7 +19,10 @@ use crate::grammar::flat::{
 };
 use crate::grammar::expr_nfa::ExprNFA;
 
+mod expr_numbers;
 pub mod parser_grammar;
+
+pub use expr_numbers::number_terminal_exprs;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Quantifier {
@@ -3186,6 +3189,14 @@ pub fn validate_shortest_operands(grammar: &NamedGrammar) -> Result<(), GlrMaskE
 pub fn resolved_named_terminal_exprs(
     grammar: &NamedGrammar,
 ) -> Result<BTreeMap<String, Expr>, GlrMaskError> {
+    resolved_terminal_exprs_where(grammar, |_| true)
+}
+
+/// [`resolved_named_terminal_exprs`] for the rules whose names are `wanted`.
+pub fn resolved_terminal_exprs_where(
+    grammar: &NamedGrammar,
+    wanted: impl Fn(&str) -> bool,
+) -> Result<BTreeMap<String, Expr>, GlrMaskError> {
     let terminal_bodies = grammar
         .rules
         .iter()
@@ -3198,7 +3209,7 @@ pub fn resolved_named_terminal_exprs(
     for rule in grammar
         .rules
         .iter()
-        .filter(|rule| rule.is_terminal && !rule.is_internal)
+        .filter(|rule| rule.is_terminal && !rule.is_internal && wanted(&rule.name))
     {
         if matches!(rule.expr, GrammarExpr::SpecialToken(_) | GrammarExpr::SpecialTokenRange(_, _) | GrammarExpr::MarkerProbe(_)) {
             continue;
