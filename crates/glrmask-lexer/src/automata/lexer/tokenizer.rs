@@ -10,6 +10,9 @@ use serde::ser::{SerializeSeq, SerializeStruct};
 use serde::{Deserialize, Serialize, Serializer};
 use smallvec::SmallVec;
 
+mod transition_runs;
+pub use transition_runs::TransitionRuns;
+
 use super::dfa::DFA;
 use super::runtime_unit_repeat::{
     VirtualZeroMinUnitRepeatMaskProjection, VirtualZeroMinUnitRepeatRuntime,
@@ -13637,48 +13640,6 @@ impl Tokenizer {
                 .map_or(TokenizerTransitionsIterInner::Empty, |state| {
                     TokenizerTransitionsIterInner::Dense(state.transitions.iter())
                 }),
-        }
-    }
-
-    /// Call `f` with the first byte, the last byte and the target of every run of
-    /// bytes that lead from `state` to one place, in order. For states of the
-    /// automaton itself, not for virtual ones.
-    pub fn each_transition_run(&self, state: u32, f: impl FnMut(u8, u8, u32)) {
-        fn runs(transitions: impl Iterator<Item = (u8, u32)>, mut f: impl FnMut(u8, u8, u32)) {
-            let mut run = None::<(u8, u8, u32)>;
-            for (byte, target) in transitions {
-                match &mut run {
-                    Some((_, last, to)) if *to == target && *last + 1 == byte => *last = byte,
-                    _ => {
-                        if let Some((first, last, to)) = run.replace((byte, byte, target)) {
-                            f(first, last, to);
-                        }
-                    }
-                }
-            }
-            if let Some((first, last, to)) = run {
-                f(first, last, to);
-            }
-        }
-        if let Some((bytes, targets)) =
-            self.packed_runtime_transitions.as_ref().and_then(|packed| packed.row(state))
-        {
-            let target = |index| targets.get(index).expect("a row has a target for each byte");
-            return runs(bytes.iter().enumerate().map(|(index, &byte)| (byte, target(index))), f);
-        }
-        if self.packed_runtime_transition_segment_for_state(state).is_some() {
-            return runs(self.transitions_from(state), f);
-        }
-        if self.compressed_segment_for_state(state).is_some()
-            || self.packed_compressed_segment_for_state(state).is_some()
-        {
-            let mut row = [u32::MAX; 256];
-            self.fill_transition_row(state, &mut row);
-            let row = row.iter().zip(0..=u8::MAX).map(|(&target, byte)| (byte, target));
-            return runs(row.filter(|&(_, target)| target != u32::MAX), f);
-        }
-        if let Some(state) = self.dfa.states().get(state as usize) {
-            runs(state.transitions.iter().map(|(byte, &target)| (byte, target)), f);
         }
     }
 

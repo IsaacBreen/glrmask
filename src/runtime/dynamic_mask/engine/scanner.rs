@@ -537,6 +537,7 @@ impl Part {
         let mut rows = Rows { single: vec![NONE; 256], ..Rows::default() };
         let mut sets = Sets::default();
         let mut states = Vec::with_capacity(numbers.len());
+        let mut transitions = tokenizer.transition_runs();
         let (mut scalar, mut fits) = (true, true);
         for number in numbers {
             let state = renumber(number, initial);
@@ -544,7 +545,7 @@ impl Part {
                 && !counters.lexers.iter().any(|lexer| lexer.root_state() == state)
             {
                 scalar &= !tokenizer.state_has_epsilon_transitions(state);
-                tokenizer.each_transition_run(state, |first, last, to| {
+                transitions.each(state, |first, last, to| {
                     scalar &= to < count;
                     if fits {
                         fits = rows.run(first, last, renumber(to, initial));
@@ -705,8 +706,9 @@ impl Plan {
                 });
             }
         }
+        let mut transitions = tokenizer.transition_runs();
         for &root in &roots {
-            tokenizer.each_transition_run(root, |first, last, to| {
+            transitions.each(root, |first, last, to| {
                 let state = plan.committed(renumber(to, initial));
                 let Stored { ended, ahead, ends_ignored, ignored_ahead, .. } =
                     plan.states[state as usize];
