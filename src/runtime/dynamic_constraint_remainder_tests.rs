@@ -181,7 +181,7 @@ fn dynamic_envelope_is_byte_identical_to_previous_assembly() {
 fn uniquely_owned_cached_transfer_is_moved_by_into_saved() {
     let vocab = vocab();
     let mut dynamic = compile_dynamic(&vocab);
-    dynamic.cache_external_vocab_artifact_for_save();
+    dynamic.cache_external_vocab_artifact_for_save(None);
 
     let cached = dynamic.external_vocab_artifact_cache.as_ref().unwrap();
     assert_eq!(Arc::strong_count(cached), 1);
@@ -200,7 +200,7 @@ fn uniquely_owned_cached_transfer_is_moved_by_into_saved() {
 fn shared_cached_transfer_is_copied_without_invalidating_the_other_owner() {
     let vocab = vocab();
     let mut dynamic = compile_dynamic(&vocab);
-    dynamic.cache_external_vocab_artifact_for_save();
+    dynamic.cache_external_vocab_artifact_for_save(None);
     let other = dynamic.clone();
     let expected = other.save_without_vocab();
     let saved = dynamic.into_saved();

@@ -8115,6 +8115,14 @@ impl Constraint {
     }
 
     pub(crate) fn rebuild_dynamic_runtime_caches(&mut self) {
+        self.rebuild_dynamic_runtime_caches_beside(|_, _| {});
+    }
+
+    /// The same, with other work that needs the lexer and its finite copy in the
+    /// vocabulary, but none of these caches, done while they are made.
+    pub(crate) fn rebuild_dynamic_runtime_caches_beside(
+        &mut self, work: impl FnOnce(&Self, &DynamicMaskVocab) + Send,
+    ) {
         self.prepared_dynamic_execution_vocab = Default::default();
         self.dynamic_engine = Default::default();
         self.rebuild_token_mask_domain();
@@ -8221,9 +8229,13 @@ impl Constraint {
         let engine_first = ordinary_eager
             && !recursive_provider
             && dynamic_mask_vocab.trie.compact_walk().is_some();
+        let mut work = Some(work);
         if engine_first {
             self.prepare_dynamic_mask_runtime_artifacts(&mut dynamic_mask_vocab);
-            self.make_dynamic_engine_plan(&dynamic_mask_vocab);
+            rayon::join(
+                || self.make_dynamic_engine_plan(&dynamic_mask_vocab),
+                || work.take().expect("not done yet")(self, &dynamic_mask_vocab),
+            );
         }
         let engine_ready = engine_first
             && crate::runtime::dynamic_mask::dynamic_engine_enabled()
@@ -8302,8 +8314,9 @@ impl Constraint {
         // cost milliseconds on pathological schemas. Deferring it would turn
         // build work into an unaccounted first-mask latency spike and make
         // warmup semantics affect measured TBM.
-        if !engine_first {
+        if let Some(work) = work.take() {
             self.prepare_dynamic_mask_runtime_artifacts(&mut dynamic_mask_vocab);
+            work(self, &dynamic_mask_vocab);
         }
         let has_dense_mask_projection =
             dynamic_mask_vocab.has_dense_mask_tokenizer_projection();
