@@ -6,6 +6,7 @@ use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 use rayon::prelude::*;
 
 use crate::GlrMaskError;
+use crate::automata::lexer::added_back::without_added_back;
 use crate::automata::lexer::ast::Expr;
 use crate::automata::lexer::compile::compile_expression_labeled_nfa;
 use crate::automata::lexer::DFA as LexerDFA;
@@ -4115,6 +4116,27 @@ fn lower_with_resolved_terminal_exprs_impl(
             lexer_partitions
                 .entry(terminal_id)
                 .or_insert_with(|| default_partition.clone());
+        }
+    }
+
+    // Everything after this reads the terminals: write them the short way first.
+    let shorter = without_added_back(lowerer.terminals.iter().filter_map(|terminal| {
+        match terminal {
+            Terminal::Expr { expr, .. } => Some(expr),
+            _ => None,
+        }
+    }));
+    if !shorter.is_empty() {
+        let mut exprs = lowerer
+            .terminals
+            .iter_mut()
+            .filter_map(|terminal| match terminal {
+                Terminal::Expr { expr, .. } => Some(expr),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        for (index, expr) in shorter {
+            *exprs[index] = expr;
         }
     }
 

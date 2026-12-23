@@ -1,3 +1,4 @@
+pub(crate) mod added_back;
 pub(crate) mod ast;
 pub(crate) mod compile;
 mod determinize;
