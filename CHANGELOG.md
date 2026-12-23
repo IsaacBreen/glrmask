@@ -53,6 +53,7 @@ From 1.0, GLRMask follows semantic versioning. A 1.x release won't break the pub
 ### Fixes
 
 - A repeat inside a choice no longer goes on after the other options: `"a" ("b" | "c"*)` accepted `abc`. Wherever a group with a bare `*` or `+` option was part of something longer, masks allowed too much.
+- `x{2,}` no longer lifts the limit of every other bounded repeat of `x` in the grammar: next to it, `x{0,1}` accepted any number.
 
 ## 0.5.0
 

@@ -934,6 +934,9 @@ struct Lowerer<'a> {
     /// Shared cache for repeat-max nonterminals, keyed by (symbol, max).
     /// Used by LeftBalanced/Balanced shapes for O(log N) range decomposition.
     repeat_max_cache: BTreeMap<(Symbol, usize), NonterminalID>,
+    /// Shared cache for "any number of", keyed by symbol. Never one of the
+    /// bounded nonterminals above: those keep their bound for every user.
+    repeat_any_cache: BTreeMap<Symbol, NonterminalID>,
     /// Shared cache for repeat-min1-max nonterminals, keyed by (symbol, max).
     /// repeat_min1_max_N matches exactly 1..N elements (N >= 1).
     repeat_min1_max_cache: BTreeMap<(Symbol, usize), NonterminalID>,
@@ -1052,6 +1055,7 @@ impl<'a> Lowerer<'a> {
             repeat_exact_cache: BTreeMap::new(),
             repeat_range_cache: BTreeMap::new(),
             repeat_max_cache: BTreeMap::new(),
+            repeat_any_cache: BTreeMap::new(),
             repeat_min1_max_cache: BTreeMap::new(),
             direct_regular_automaton: None,
             parser_cfg_shape: None,
@@ -1974,6 +1978,21 @@ impl<'a> Lowerer<'a> {
         }
     }
 
+    /// Returns a nonterminal matching any number of `symbol`s, none included.
+    fn repeat_any_nonterminal(&mut self, symbol: &Symbol) -> NonterminalID {
+        if let Some(&nonterminal) = self.repeat_any_cache.get(symbol) {
+            return nonterminal;
+        }
+        let nonterminal = self.fresh_nonterminal();
+        self.repeat_any_cache.insert(symbol.clone(), nonterminal);
+        self.rules.push(Rule { lhs: nonterminal, rhs: Vec::new() });
+        self.rules.push(Rule {
+            lhs: nonterminal,
+            rhs: self.repeat_rhs(nonterminal, symbol.clone()),
+        });
+        nonterminal
+    }
+
     fn emit_repeat_range(
         &mut self,
         lhs: NonterminalID,
@@ -1993,14 +2012,7 @@ impl<'a> Lowerer<'a> {
             return Ok(());
         }
 
-        let suffix_nt = self.repeat_range_nonterminal(&symbol, 0, 1, shape);
-        // Replace the finite optional suffix with a proper Kleene tail.
-        self.rules.push(Rule { lhs: suffix_nt, rhs: Vec::new() });
-        self.rules.push(Rule {
-            lhs: suffix_nt,
-            rhs: self.repeat_rhs(suffix_nt, symbol.clone()),
-        });
-
+        let suffix_nt = self.repeat_any_nonterminal(&symbol);
         if min == 0 {
             self.rules.push(Rule { lhs, rhs: vec![Symbol::Nonterminal(suffix_nt)] });
         } else {

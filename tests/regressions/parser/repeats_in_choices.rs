@@ -1,8 +1,10 @@
-//! A repeat inside a choice repeats only itself.
+//! A repeat inside a choice, or next to a bounded repeat of the same thing,
+//! repeats only itself.
 //!
-//! `"a" ("b" | "c"*)` once accepted `abc`, in every import format, for static
-//! and dynamic masks alike. `glrmask-grammar` checks the lowered rules of more
-//! expressions (`language_tests.rs`); this follows the masks.
+//! `"a" ("b" | "c"*)` once accepted `abc`, and `"b" "a"{2,} | "c" "a"?` once
+//! accepted `caa`. Both let too much through in every import format, for static
+//! and dynamic masks alike. `glrmask-grammar` checks the lowered rules of many
+//! more expressions (`language_tests.rs`); this follows the masks.
 
 use std::collections::BTreeSet;
 
@@ -79,4 +81,11 @@ fn a_repeat_in_a_choice_goes_on_only_after_itself() {
 fn it_was_right_without_a_neighbour_or_as_its_own_rule() {
     lark(r#"start: "b" | "c"*"#, &["", "b", "c", "cc", "ccc", "cccc", "ccccc"]);
     lark("start: \"a\" x\nx: \"b\" | \"c\"*", &STAR);
+}
+
+#[test]
+fn an_open_repeat_does_not_open_a_bounded_one() {
+    let glrm_source = "start s; nt s = 'b' 'a'{2,} | 'c' 'a'{0,1};";
+    let expected = ["baa", "baaa", "baaaa", "c", "ca"];
+    glrm(glrm_source, &expected);
 }
