@@ -7,7 +7,7 @@ use regex_syntax::Parser;
 use crate::import::ast::{GrammarExpr, Quantifier};
 
 use super::ast::StringSchema;
-use super::config::{JsonSchemaConfig, QuoteMerge};
+use super::config::QuoteMerge;
 use super::error::{ImportResult, SchemaImportError};
 use super::split_literal_terminals_enabled;
 use super::{
@@ -30,10 +30,6 @@ use super::pattern_splitting::{
 
 
 const PROGRAMMATIC_JS_WS_REGEX: &str = r"[ \t\n\r]*";
-fn use_lazy_ordinary_bounded_string(config: &JsonSchemaConfig) -> bool {
-    config.lazy_ordinary_bounded_strings
-}
-
 /// Recognize the deliberately small subset of regex syntax whose decoded
 /// string language is exactly one printable ASCII value. This is used only for
 /// schema-level reasoning over already-decoded JSON values; lexical lowering
@@ -268,9 +264,6 @@ impl<'a> Lowerer<'a> {
         if schema.max_length.is_some_and(|max| max < schema.min_length) {
             return Ok(never());
         }
-        let should_terminalize_length = schema.max_length.is_none_or(|max_length| {
-            !self.should_split_ordinary_bounded_string(schema.min_length, max_length)
-        });
         let has_recognized_format = schema.pattern.is_none()
             && recognized_string_format_body_regex_for_lowering(schema.format.as_deref()).is_some();
         if schema.pattern.is_some() || has_recognized_format {
@@ -316,7 +309,9 @@ impl<'a> Lowerer<'a> {
                     // exact lazy bounded-residual runtime, so keep the pattern and its length
                     // envelope inside one semantic terminal instead. Exposing 64-byte chunks to
                     // the parser makes a mid-string mask walk almost the entire model vocabulary.
-                    if !use_lazy_ordinary_bounded_string(&lowerer.config)
+                    let plan = lowerer.anchored_prefix_any_suffix_bounded_pattern_plan(schema);
+                    if !matches!(plan, Ok(None))
+                        && !lowerer.lazy_ordinary_bounded_strings()
                         && let Some(expr) = lowerer
                             .lower_anchored_prefix_any_suffix_bounded_pattern_expr(schema)?
                     {
@@ -342,17 +337,19 @@ impl<'a> Lowerer<'a> {
                 },
             );
         }
+        let should_terminalize_length = schema.max_length.is_none_or(|max_length| {
+            !self.should_split_ordinary_bounded_string(schema.min_length, max_length)
+        });
         if (schema.min_length != 0 || schema.max_length.is_some()) && should_terminalize_length {
             let name = self.fresh_rule_name(if schema.max_length.is_some() {
                 "json_string_constrained_bounded"
             } else {
                 "json_string_constrained"
             });
-            let expr = if schema
-                .max_length
-                .is_some_and(|max| use_lazy_ordinary_bounded_string(&self.config))
+            let expr = if schema.max_length.is_some()
                 && schema.pattern.is_none()
                 && schema.format.is_none()
+                && self.lazy_ordinary_bounded_strings()
             {
                 self.lower_lazy_ordinary_bounded_string_terminal_expr(schema)
             } else {
@@ -364,12 +361,10 @@ impl<'a> Lowerer<'a> {
         self.lower_string_expr(schema)
     }
 
-    pub fn lower_inline_bounded_array_string_item_expr(
-        &mut self,
-        schema: &super::ast::Schema,
-    ) -> ImportResult<Option<(GrammarExpr, JsonTerminalPartitionClass)>> {
+    /// The string assertions of an array item that takes nothing but strings.
+    pub fn plain_string_array_item(schema: &super::ast::Schema) -> Option<&StringSchema> {
         let super::ast::SchemaKind::Assertions(assertions) = &schema.kind else {
-            return Ok(None);
+            return None;
         };
         if assertions.enum_values.is_some()
             || assertions.const_value.is_some()
@@ -379,7 +374,7 @@ impl<'a> Lowerer<'a> {
             || !assertions.one_of.is_empty()
             || !assertions.all_of.is_empty()
         {
-            return Ok(None);
+            return None;
         }
         // String keywords are annotations for non-string values unless the
         // schema explicitly restricts the item family to strings.  Do not
@@ -390,9 +385,16 @@ impl<'a> Lowerer<'a> {
                     .iter()
                     .all(|schema_type| *schema_type == super::ast::SchemaType::String)
         }) {
-            return Ok(None);
+            return None;
         }
-        let Some(string) = &assertions.string else {
+        assertions.string.as_ref()
+    }
+
+    pub fn lower_inline_bounded_array_string_item_expr(
+        &mut self,
+        schema: &super::ast::Schema,
+    ) -> ImportResult<Option<(GrammarExpr, JsonTerminalPartitionClass)>> {
+        let Some(string) = Self::plain_string_array_item(schema) else {
             return Ok(None);
         };
 
@@ -427,7 +429,7 @@ impl<'a> Lowerer<'a> {
         if string.max_length.is_some()
             && string.pattern.is_none()
             && string.format.is_none()
-            && use_lazy_ordinary_bounded_string(&self.config)
+            && self.lazy_ordinary_bounded_strings()
         {
             // A lazy bounded string is a semantic lexer terminal in dynamic
             // mode. Do not inline its intersection into an enclosing array
@@ -998,8 +1000,8 @@ impl<'a> Lowerer<'a> {
         if schema.pattern.is_none()
             && let Some(max_length) = schema.max_length
         {
-            if use_lazy_ordinary_bounded_string(&self.config)
-                && schema.format.is_none()
+            if schema.format.is_none()
+                && self.lazy_ordinary_bounded_strings()
             {
                 return Ok(self.lower_lazy_ordinary_bounded_string_terminal_expr(schema));
             }
@@ -1583,8 +1585,8 @@ impl<'a> Lowerer<'a> {
     }
 
     fn should_split_ordinary_bounded_string(&self, min: usize, max: usize) -> bool {
-        !use_lazy_ordinary_bounded_string(&self.config)
-            && self.should_split_bounded_string(min, max)
+        self.should_split_bounded_string(min, max)
+            && !self.lazy_ordinary_bounded_strings()
     }
 
     fn should_split_bounded_string(&self, min: usize, max: usize) -> bool {
@@ -1853,11 +1855,12 @@ impl<'a> Lowerer<'a> {
         }
         let patterned_or_formatted = schema.pattern.is_some()
             || recognized_string_format_body_regex_for_lowering(schema.format.as_deref()).is_some();
-        if self.config.split_pattern_property_prefix
-            && schema.pattern.is_some()
+        if schema.pattern.is_some()
+            && !self.repeated_pattern_property_keys.is_empty()
             && self
                 .repeated_pattern_property_keys
                 .contains(&JsonPatternPartitionKey::from(schema))
+            && self.split_pattern_property_prefix()
         {
             return Ok(seq(vec![
                 self.lower_literal_key_colon_with_prefix(prefix, key),
@@ -4961,10 +4964,9 @@ mod tests {
     use super::{
         clamp_absolute_single_fixed_width_repetition, preprocess_ascii_shorthand,
         plain_fully_anchored_ascii_literal, quoted_string_body_regex,
-        string_pattern_as_body_regex, use_lazy_ordinary_bounded_string, FixedWidthRepeatClamp,
+        string_pattern_as_body_regex, FixedWidthRepeatClamp,
         JsonStringCompatMode, JsonStringContext, TEST_COMPAT_MODE,
     };
-    use crate::json_schema::config::JsonSchemaConfig;
 
     #[test]
     fn publication_runner_name_is_not_misclassified_as_test_binary() {
@@ -4987,14 +4989,6 @@ mod tests {
             Some(JsonStringCompatMode::JsonSchema),
         );
         assert_eq!(super::explicit_compat_mode_from_value(None), None);
-    }
-
-    #[test]
-    fn lazy_ordinary_bounded_strings_are_enabled_independent_of_bound() {
-        let mut config = JsonSchemaConfig::default();
-        assert!(!use_lazy_ordinary_bounded_string(&config));
-        config.lazy_ordinary_bounded_strings = true;
-        assert!(use_lazy_ordinary_bounded_string(&config));
     }
 
     #[test]

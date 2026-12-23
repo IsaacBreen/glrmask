@@ -11,6 +11,8 @@ pub struct JsonSchemaConfig {
     pub coerce_one_of_to_any_of: bool,
     pub repeat_chunk_size: usize,
     pub string_repeat_chunk_size: usize,
+    // The three options that only dynamic lowering sets. Lowering reads them
+    // through the methods of the same names on `Lowerer`, which take note.
     /// Dynamic compilation can keep an ordinary bounded JSON string as one
     /// quoted terminal and let the lazy lexer own the bounded-repeat residual.
     /// Static compilation retains chunking to protect eager automaton builds.

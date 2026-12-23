@@ -3013,8 +3013,8 @@ impl<'a> Lowerer<'a> {
         let graph_build_started_at = profile_started_at.map(|_| glrmask_invariant::Instant::now());
         let mut builder = ExprNfaBuilder::new();
         let optional_count = items.iter().filter(|item| !item.required).count();
-        let sparse_direct_nfa = self.config.sparse_large_optional_objects
-            && optional_count >= SPARSE_FIXED_OBJECT_MIN_OPTIONAL_PROPERTIES;
+        let sparse_direct_nfa = optional_count >= SPARSE_FIXED_OBJECT_MIN_OPTIONAL_PROPERTIES
+            && self.sparse_large_optional_objects();
         if tail_pair.is_none() && !sparse_direct_nfa {
             if !self.llguidance_compat_enabled()
                 && (2..=EXACT_UNORDERED_SMALL_OBJECT_MAX_ITEMS).contains(&items.len())

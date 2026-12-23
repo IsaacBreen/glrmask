@@ -1185,12 +1185,13 @@ pub(crate) fn parse_json_schema_to_named_dynamic(schema_json: &str) -> crate::Re
 }
 
 /// A JSON Schema that `Grammar::from_json_schema` has fully imported once.
-/// The first static compile takes that lowering; a dynamic compile relowers
-/// only from the loaded schema.
+/// The first compile that can use that lowering takes it: any static one, and a
+/// dynamic one if the schema has nothing that dynamic lowering treats
+/// differently. Others lower the loaded schema again.
 #[derive(Debug)]
 pub(crate) struct ValidatedJsonSchema {
     loaded: glrmask_json_schema::__private::LoadedSchema,
-    static_named: std::sync::Mutex<Option<ast::NamedGrammar>>,
+    lowered: std::sync::Mutex<Option<glrmask_json_schema::__private::LoweredSchema>>,
 }
 
 impl ValidatedJsonSchema {
@@ -1204,30 +1205,38 @@ impl ValidatedJsonSchema {
         let schema_to_named_started_at = emit_import_phase_start("schema_to_named_grammar");
         let loaded = glrmask_json_schema::__private::load_schema(&schema)
             .map_err(crate::error::from_grammar)?;
-        let named = glrmask_json_schema::__private::lower_loaded_schema(&loaded)
+        let lowered = glrmask_json_schema::__private::lower_loaded_schema(&loaded)
             .map_err(crate::error::from_grammar)?;
         emit_import_phase_end("schema_to_named_grammar", schema_to_named_started_at);
-        Ok(Self { loaded, static_named: std::sync::Mutex::new(Some(named)) })
+        Ok(Self { loaded, lowered: std::sync::Mutex::new(Some(lowered)) })
+    }
+
+    fn take_lowered(
+        &self,
+        fits: impl Fn(&glrmask_json_schema::__private::LoweredSchema) -> bool,
+    ) -> Option<glrmask_json_schema::__private::LoweredSchema> {
+        self.lowered
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take_if(|lowered| fits(lowered))
     }
 
     /// Same result as `parse_json_schema_to_named` on the validated source.
     pub(crate) fn static_named(&self) -> crate::Result<ast::NamedGrammar> {
-        let taken = self
-            .static_named
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
-        if let Some(named) = taken {
-            return Ok(named);
+        if let Some(lowered) = self.take_lowered(|_| true) {
+            return Ok(lowered.into_static());
         }
         let schema_to_named_started_at = emit_import_phase_start("schema_to_named_grammar");
-        let named = glrmask_json_schema::__private::lower_loaded_schema(&self.loaded);
+        let lowered = glrmask_json_schema::__private::lower_loaded_schema(&self.loaded);
         emit_import_phase_end("schema_to_named_grammar", schema_to_named_started_at);
-        named.map_err(crate::error::from_grammar)
+        lowered.map(|lowered| lowered.into_static()).map_err(crate::error::from_grammar)
     }
 
     /// Same result as `parse_json_schema_to_named_dynamic` on the validated source.
     pub(crate) fn runtime_dynamic_named(&self) -> crate::Result<ast::NamedGrammar> {
+        if let Some(lowered) = self.take_lowered(|lowered| lowered.serves_runtime_dynamic()) {
+            return Ok(lowered.into_runtime_dynamic());
+        }
         let schema_to_named_started_at = emit_import_phase_start("schema_to_named_grammar");
         let named = glrmask_json_schema::__private::lower_loaded_schema_for_runtime_dynamic(
             &self.loaded,
