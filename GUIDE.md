@@ -403,8 +403,9 @@ In GLRM, Lark and expressions, a rule that can never finish, such as `nt dead = 
 - **Extra properties are allowed** unless the schema sets `"additionalProperties": false`.
 - **`format` is not enforced.** `{"type": "string", "format": "date"}` accepts any string.
 - Properties come in schema order. Extra properties come after the declared ones.
+- **The layout is fixed.** There is one space after each `,` and `:`, and no other whitespace, as in `{"a": 1, "b": 2}`. Committing JSON in another layout is rejected.
 
-See [JSON Schema](docs/json-schema.md) for `pattern`, schemas that match nothing, and new behaviour.
+See [JSON Schema](docs/json-schema.md) for the exact form, `pattern`, schemas that match nothing, and new behaviour.
 
 See the [GLRM format](docs/glrm-format.md) and [Lark dialect](docs/lark-dialect.md) for grammar syntax and extensions.
 

@@ -31,8 +31,9 @@ assert state.commit_bytes(b"weather")
 | C | `glrmask_token_set_new` | `glrmask_token_set_from_ranges`, with `{start, end}` |
 | C++ | `TokenSet({1, 2, 3})` | `TokenSet::from_ranges({{0, 10}})` |
 
-C and C++ use `{start, end}` with `end` excluded, as in every language. Ranges may overlap or touch, and a range that
-is empty or reversed adds nothing. Repeated IDs count once.
+C and C++ use `{start, end}` with `end` excluded, as in every language. Ranges may overlap or touch, and an
+empty range adds nothing. A reversed range, such as 5 to 2, also adds nothing in Rust and Python. In Node.js, C and C++ it
+fails with `invalid_input`. Repeated IDs count once.
 
 For large sets, use ranges. A set of all but one of 131,072 tokens is two ranges, and costs the same to compile and run
 as any other two ranges; built from IDs, it means reading 131,071 IDs first.
