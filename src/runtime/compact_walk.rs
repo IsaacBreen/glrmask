@@ -11,6 +11,8 @@ use super::artifact::DynamicMaskTrie;
 pub(crate) const TOKEN: u32 = 1 << 16;
 /// [`HEADER`] words about the subtree below follow this edge's word.
 pub(crate) const BIG: u32 = 1 << 17;
+/// No edge follows below this one.
+pub(crate) const LEAF: u32 = 1 << 18;
 /// Words below the edge, token ends below it, then its [needs](`needs_depth`)
 /// as two words, low half first.
 pub(crate) const HEADER: usize = 4;
@@ -127,7 +129,8 @@ pub(crate) struct CompactPart {
 
 #[derive(Debug)]
 pub(crate) struct CompactWalk {
-    /// `byte | depth << 8 | TOKEN | BIG` per edge, with a header after a BIG one.
+    /// `byte | depth << 8 | TOKEN | BIG | LEAF` per edge, with a header after a
+    /// BIG one.
     pub(crate) words: Box<[u32]>,
     pub(crate) parts: Box<[CompactPart]>,
     /// The part of the walk below each first byte; empty for a trie with
@@ -240,7 +243,8 @@ impl CompactWalk {
                 u32::from(edge.byte)
                     | u32::from(edge.depth) << 8
                     | if edge.token { TOKEN } else { 0 }
-                    | if big { BIG } else { 0 },
+                    | if big { BIG } else { 0 }
+                    | if edge.end as usize == index + 1 { LEAF } else { 0 },
             );
             if big {
                 let end = edge.end as usize;

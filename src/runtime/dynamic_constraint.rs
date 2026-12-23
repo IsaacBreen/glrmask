@@ -1027,6 +1027,7 @@ impl DynamicConstraint {
             special_token_terminals,
             dynamic_mask_vocab,
             prepared_dynamic_execution_vocab: std::sync::OnceLock::new(),
+            dynamic_engine: std::sync::OnceLock::new(),
             empty_byte_token_ids,
             possible_matches: BTreeMap::new(),
             possible_matches_complete: false,

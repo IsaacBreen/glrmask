@@ -10910,6 +10910,8 @@ pub struct ConstraintData {
     pub(crate) dynamic_mask_vocab: DynamicMaskVocab,
     /// Eager execution vocabulary for the selected dynamic walker.
     pub(crate) prepared_dynamic_execution_vocab: OnceLock<DynamicMaskVocab>,
+    /// What the dynamic mask engine needs to know before its first walk.
+    pub(crate) dynamic_engine: OnceLock<Result<Arc<super::dynamic_mask::DynamicEnginePlan>, &'static str>>,
     /// Original IDs with an empty byte spelling. Derived at compile/load,
     /// never by constructing the full vocabulary trie on a mask call. Shared
     /// with clones; special-token admission is checked against the live state.
@@ -11294,6 +11296,8 @@ pub(crate) struct ConstraintSerde {
     /// possible-matches table encounters a token-start exclusion.
     #[serde(skip, default)]
     pub(crate) prepared_dynamic_execution_vocab: OnceLock<DynamicMaskVocab>,
+    #[serde(skip, default)]
+    pub(crate) dynamic_engine: OnceLock<Result<Arc<super::dynamic_mask::DynamicEnginePlan>, &'static str>>,
     #[serde(skip, default)]
     pub(crate) empty_byte_token_ids: Arc<[u32]>,
 

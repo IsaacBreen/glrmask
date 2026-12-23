@@ -6273,6 +6273,7 @@ fn compile_prepared_with_profile_and_table_construction(
             special_token_terminals,
             dynamic_mask_vocab,
             prepared_dynamic_execution_vocab: std::sync::OnceLock::new(),
+            dynamic_engine: std::sync::OnceLock::new(),
             empty_byte_token_ids: crate::compiler::compile::vocab_empty_byte_token_ids(vocab),
             possible_matches: possible_matches.into_artifact(),
             possible_matches_complete,

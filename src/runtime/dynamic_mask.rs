@@ -32,8 +32,11 @@ use super::artifact::{
 use super::state::ConstraintState;
 
 mod boundary_cache;
+mod engine;
 mod full_walk_dense;
 mod recursive_provider;
+
+pub(crate) use engine::Plan as DynamicEnginePlan;
 
 type ParserStacks = LeveledGSS<u32, ()>;
 
@@ -9595,6 +9598,26 @@ fn fill_mask_dynamic_impl(
         && !cache_key_only
         && !cache_lookup_only)
         .then(glrmask_invariant::Instant::now);
+    let store = |mask: &[u32]| {
+        let probation_if_absent = cache_miss_started.is_some_and(|started| {
+            started.elapsed().as_micros() < u128::from(cache_min_store_us)
+        });
+        if !cache_key_only && !cache_lookup_only
+            && let Some((hash, ref query)) = lookup_query
+        {
+            vocab.cache_mask(query.to_owned_state_key(), hash, mask, probation_if_absent);
+        }
+    };
+
+    if !additive_static_baseline
+        && !profile
+        && engine::enabled()
+        && engine::try_fill(state, vocab, deadline, buf)?
+    {
+        state.or_live_special_and_clear_late(buf);
+        store(buf);
+        return Ok(());
+    }
 
     let exact_initial_tsid = state.constraint.tokenizer.initial_state();
     let initial_tsid = vocab.mask_runtime_state(exact_initial_tsid);
@@ -10133,20 +10156,7 @@ fn fill_mask_dynamic_impl(
                 total_started_at.map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0),
             );
         }
-        let probation_if_absent = cache_miss_started.is_some_and(|started| {
-            started.elapsed().as_micros() < u128::from(cache_min_store_us)
-        });
-        if !cache_key_only && !cache_lookup_only
-            && let Some((hash, ref query)) = lookup_query
-        {
-            let cache_key = query.to_owned_state_key();
-            vocab.cache_mask(
-                cache_key,
-                hash,
-                buf,
-                probation_if_absent,
-            );
-        }
+        store(buf);
         return Ok(());
     }
 

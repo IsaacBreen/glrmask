@@ -19137,6 +19137,7 @@ fn build_composed_constraint_unfinalized(
         special_token_terminals,
         dynamic_mask_vocab,
         prepared_dynamic_execution_vocab: OnceLock::new(),
+        dynamic_engine: OnceLock::new(),
         empty_byte_token_ids: crate::compiler::compile::vocab_empty_byte_token_ids(vocab),
         // Constraint composition is not allowed to rely on the legacy dynamic
         // possible-matches fallback. This is the exact transported and

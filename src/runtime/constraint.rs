@@ -69,6 +69,7 @@ use super::artifact::{
 };
 pub(crate) use super::artifact::Constraint;
 pub(crate) use super::mask_mapping::{DeltaReplayProfileStats, DenseToBufProfileStats};
+use super::dynamic_mask::DynamicEnginePlan;
 use super::mask_mapping::FinalMaskMapping;
 use super::state::{ConstraintState, StateMaskCache};
 
@@ -8033,9 +8034,31 @@ impl Constraint {
             ));
     }
 
+    /// Work out what the dynamic mask engine needs, so that no mask has to.
+    fn prepare_dynamic_engine(&self) {
+        if self.uses_dynamic_runtime() {
+            self.prepare_dynamic_mask_vocabulary();
+            self.dynamic_engine.get_or_init(|| {
+                DynamicEnginePlan::new(self, self.dynamic_mask_vocab_for_runtime()).map(Arc::new)
+            });
+        }
+    }
+
+    /// What the dynamic mask engine needs, or why it does not take this
+    /// constraint.
+    #[inline]
+    pub(crate) fn dynamic_engine_plan(&self) -> Result<&DynamicEnginePlan, &'static str> {
+        match self.dynamic_engine.get() {
+            Some(Ok(plan)) => Ok(plan),
+            Some(Err(why)) => Err(why),
+            None => Err("not prepared"),
+        }
+    }
+
     /// Prepare shared immutable reset metadata at compile/load publication.
     /// The narrow builder visits reset and one-byte targets, not every state.
     pub(crate) fn prepare_commit_reset_frontier(&self) {
+        self.prepare_dynamic_engine();
         if self.tokenizer.cached_initial_byte_frontiers().is_some() { return; }
         let reset = self.tokenizer.initial_state();
         if !self.tokenizer.state_has_epsilon_transitions(reset) { return; }
@@ -8052,6 +8075,7 @@ impl Constraint {
 
     pub(crate) fn rebuild_dynamic_runtime_caches(&mut self) {
         self.prepared_dynamic_execution_vocab = Default::default();
+        self.dynamic_engine = Default::default();
         self.rebuild_token_mask_domain();
         self.tokenizer_has_epsilon_transitions = self.tokenizer.has_epsilon_transitions();
         if !self.has_template_parser() && (self.table.unconditional_advance.len() != self.parser_symbol_count() as usize
@@ -9885,6 +9909,7 @@ impl Constraint {
         prepared_template_indices: Option<FastTemplateDfasByTerminal>,
     ) {
         self.prepared_dynamic_execution_vocab = Default::default();
+        self.dynamic_engine = Default::default();
         self.rebuild_token_mask_domain();
         let mut packed_weight_token_sets =
             crate::automata::weighted::dwa::take_packed_decode_token_set_inventory();
