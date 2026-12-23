@@ -4218,10 +4218,17 @@ impl Constraint {
         let mut empty = vec![0u32; len];
         let mut special_ids = vec![0u32; len];
         let mut max_byte_len = 0;
-        for (id, bytes) in self.token_bytes_iter() {
-            max_byte_len = max_byte_len.max(bytes.len());
-            set_original_mask_bit(&mut known, id);
-            if bytes.is_empty() { set_original_mask_bit(&mut empty, id); }
+        if let Some(vocab) = self.token_bytes_vocab() {
+            let words = crate::compiler::compile::vocab_token_words(vocab);
+            known[..words.known.len()].copy_from_slice(&words.known);
+            empty[..words.empty.len()].copy_from_slice(&words.empty);
+            max_byte_len = words.max_byte_len;
+        } else {
+            for (id, bytes) in self.token_bytes_iter() {
+                max_byte_len = max_byte_len.max(bytes.len());
+                set_original_mask_bit(&mut known, id);
+                if bytes.is_empty() { set_original_mask_bit(&mut empty, id); }
+            }
         }
         if self.packed_token_bytes.is_some() {
             for (&id, bytes) in self.token_bytes.iter() {
