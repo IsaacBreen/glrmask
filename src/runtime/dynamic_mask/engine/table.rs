@@ -33,6 +33,12 @@ pub(super) fn list_key(items: impl Iterator<Item = u64>) -> u64 {
     })
 }
 
+impl Default for Table {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Table {
     pub(super) fn new() -> Self {
         Self {

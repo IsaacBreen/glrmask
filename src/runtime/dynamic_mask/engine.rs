@@ -1,9 +1,9 @@
 //! The dynamic mask: one walk over the vocabulary, straight from the state's
 //! lexer states and parser stacks.
 //!
-//! A branch is one way to read the bytes so far: a set of parser stacks and a
-//! scan (a lexer state with its pending guards). A frontier is the set of all
-//! branches alive after some bytes. Many tokens lead to the same few frontiers,
+//! A branch is one way to read the bytes so far: a set of parser stacks, a lexer
+//! state and the guards pending. A frontier is the set of all branches alive
+//! after some bytes. Many tokens lead to the same few frontiers,
 //! so each distinct one is numbered and gets a row of 256 cells, one per next
 //! byte. A byte already seen at a frontier costs one load.
 //!
@@ -12,9 +12,10 @@
 //!
 //! - [`Stacks`] keeps each set of stacks once, so equal parsers are equal
 //!   numbers however they were reached.
-//! - [`Scanner`] knows which bytes a scan does not tell apart.
+//! - [`Scanner`] knows which bytes a lexer state does not tell apart.
 //! - A branch is stepped once per class of such bytes, and a cell is filled for
-//!   every byte that all branches of its frontier treat alike.
+//!   every byte that all branches of its frontier treat alike. Guards are read
+//!   on their own, so branches that differ in nothing else share their steps.
 //! - An edge without edges below it only asks whether anything survives, so it
 //!   never makes a frontier.
 //! - A subtree is skipped whole when nothing survives above it, or when one
@@ -34,11 +35,11 @@ use std::mem::MaybeUninit;
 use super::*;
 use crate::compiler::glr::table::GLRTable;
 use crate::runtime::compact_walk::{
-    ASCII_GROUPS, BIG, CompactPart, CompactWalk, HEADER, HEIGHT, LEAF, MULTIBYTE, NEEDS, PHASE,
-    TOKEN, needs_depth,
+    ASCII_GROUPS, BIG, CompactPart, CompactWalk, HEADER, LEAF, MULTIBYTE, NEEDS, PHASE, TOKEN,
+    needs_depth,
 };
 pub(crate) use scanner::Plan;
-use scanner::{Bytes, NO_LIMIT, NONE, PASSED, RESET, Scanner, State, Terminals, has};
+use scanner::{Bytes, NO_LIMIT, NONE, PASSED, RESET, Scanner, State, Terminals, has, intersect};
 use stacks::{NOTHING, Set, Stacks};
 use table::{Table, list_key, pair};
 
@@ -65,10 +66,13 @@ const STEP_UNKNOWN: u32 = u32::MAX;
 #[derive(Clone, Copy)]
 struct Branch {
     parser: Set,
-    scan: u32,
-    /// The scan's byte map, `NONE` until the branch is stepped.
-    map: u32,
-    /// The first of its steps, one per class of the map.
+    lexer: u32,
+    guard: u32,
+    /// The same branch without guards, which is the one that is stepped.
+    plain: u32,
+    /// The lexer state's shape, `NONE` until the branch is stepped.
+    shape: u32,
+    /// The first of its steps, one per class of the shape.
     steps: u32,
 }
 
@@ -132,16 +136,21 @@ struct Memory {
     stacks: Stacks,
     scanner: scanner::Memory,
     branches: Vec<Branch>,
-    branch_ids: Table,
+    /// Branches without guards by parser and lexer state, and the others by the
+    /// one without and the guards.
+    plain_ids: Table,
+    guarded_ids: Table,
     /// A number of `found` for each class of each stepped branch.
     steps: Vec<u32>,
+    /// What steps lead to with more guards pending.
+    guarded_steps: Table,
     /// What steps lead to. The first is the empty list.
     found: Vec<List>,
     lists: Vec<u32>,
     frontiers: Vec<(u32, u32)>,
     frontier_ids: Table,
     /// How high a subtree each frontier can go without counts in, and the
-    /// frontier it is then. Kept only when the lexer counts.
+    /// frontier it is then.
     settled: Vec<(u8, u16)>,
     proofs: Vec<Proof>,
     /// `MAX_FRONTIERS` rows. A row is written when its frontier is numbered.
@@ -161,8 +170,10 @@ impl Memory {
             stacks: Stacks::new(),
             scanner: scanner::Memory::new(),
             branches: Vec::new(),
-            branch_ids: Table::new(),
+            plain_ids: Table::new(),
+            guarded_ids: Table::new(),
             steps: Vec::new(),
+            guarded_steps: Table::new(),
             found: Vec::new(),
             lists: Vec::new(),
             frontiers: Vec::new(),
@@ -179,8 +190,10 @@ impl Memory {
 
     fn clear(&mut self) {
         self.branches.clear();
-        self.branch_ids.clear();
+        self.plain_ids.clear();
+        self.guarded_ids.clear();
         self.steps.clear();
+        self.guarded_steps.clear();
         self.found.clear();
         self.lists.clear();
         self.frontiers.clear();
@@ -209,6 +222,8 @@ struct Counts {
 
 struct Walk<'a> {
     table: &'a GLRTable,
+    /// The terminal the parser never sees, or `NONE`.
+    ignored: u32,
     scanner: Scanner<'a>,
     memory: &'a mut Memory,
     deadline: Option<Instant>,
@@ -259,28 +274,51 @@ impl Walk<'_> {
 
     /// The number of a branch.
     fn branch(&mut self, parser: Set, lexer: u32, guard: u32) -> u32 {
-        let scan = self.scanner.scan(lexer, guard);
-        let key = pair(parser, scan);
-        if let Some(branch) = self.memory.branch_ids.get(key) {
+        let key = pair(parser, lexer);
+        let plain = self.memory.plain_ids.get(key).unwrap_or_else(|| {
+            self.memory.stacks.prepare(self.table, parser);
+            let plain = self.memory.branches.len() as u32;
+            self.memory.branches.push(Branch {
+                parser,
+                lexer,
+                guard: PASSED,
+                plain,
+                shape: NONE,
+                steps: 0,
+            });
+            self.memory.plain_ids.insert(key, plain);
+            plain
+        });
+        self.guarded(plain, guard)
+    }
+
+    /// The number of a branch, given the one without guards.
+    #[inline]
+    fn guarded(&mut self, plain: u32, guard: u32) -> u32 {
+        if guard == PASSED {
+            return plain;
+        }
+        let key = pair(plain, guard);
+        if let Some(branch) = self.memory.guarded_ids.get(key) {
             return branch;
         }
-        self.memory.stacks.prepare(self.table, parser);
-        self.memory.branches.push(Branch { parser, scan, map: NONE, steps: 0 });
+        let branch = Branch { guard, ..self.memory.branches[plain as usize] };
+        self.memory.branches.push(branch);
         let branch = self.memory.branches.len() as u32 - 1;
-        self.memory.branch_ids.insert(key, branch);
+        self.memory.guarded_ids.insert(key, branch);
         branch
     }
 
     /// Everything that follows when a branch's lexer arrives in `lexer`: the
-    /// terminals that end there, and going on. `guard` is what is pending.
-    fn arrive(&mut self, parser: Set, lexer: u32, guard: u32, reached: &mut Vec<u32>) {
-        let state = self.scanner.states[lexer as usize];
+    /// terminals that end there, and going on.
+    fn arrive(&mut self, parser: Set, lexer: u32, reached: &mut Vec<u32>) {
+        let state = self.scanner.state(lexer);
         if state.ends_ignored {
-            reached.push(self.branch(parser, RESET, guard));
+            reached.push(self.branch(parser, RESET, PASSED));
         }
         match state.ended {
             Terminals::None => {}
-            Terminals::One(terminal) => self.end(parser, lexer, &state, terminal, guard, reached),
+            Terminals::One(terminal) => self.end(parser, lexer, &state, terminal, reached),
             Terminals::Several(words) => {
                 for (index, word) in words.iter().enumerate() {
                     let may = self.memory.stacks.may(self.table, parser);
@@ -288,21 +326,21 @@ impl Walk<'_> {
                     while rest != 0 {
                         let terminal = index as u32 * 64 + rest.trailing_zeros();
                         rest &= rest - 1;
-                        if terminal != self.scanner.ignored {
-                            self.end(parser, lexer, &state, terminal, guard, reached);
+                        if terminal != self.ignored {
+                            self.end(parser, lexer, &state, terminal, reached);
                         }
                     }
                 }
             }
         }
         if lexer == RESET || self.wants(parser, &state) {
-            reached.push(self.branch(parser, lexer, guard));
+            reached.push(self.branch(parser, lexer, PASSED));
         }
     }
 
     /// `terminal` ends in `lexer`: the parser takes it and a new one starts.
     fn end(
-        &mut self, parser: Set, lexer: u32, state: &State<'_>, terminal: u32, guard: u32,
+        &mut self, parser: Set, lexer: u32, state: &State<'_>, terminal: u32,
         reached: &mut Vec<u32>,
     ) {
         let stacks = &mut self.memory.stacks;
@@ -315,43 +353,44 @@ impl Walk<'_> {
         }
         // Of two ends of one terminal, only the longer counts.
         let guard = if state.ahead.contains(terminal) {
-            self.scanner.guard_with(guard, lexer, terminal)
+            self.scanner.guard_with(PASSED, lexer, terminal)
         } else {
-            guard
+            PASSED
         };
         reached.push(self.branch(after, RESET, guard));
     }
 
     /// Whether anything follows when a branch's lexer arrives in `lexer`.
     fn lands(&mut self, parser: Set, lexer: u32) -> bool {
-        let state = self.scanner.states[lexer as usize];
+        let state = self.scanner.state(lexer);
         lexer == RESET
             || state.ends_ignored
             || self.wants(parser, &state)
             || self.admits(parser, state.ended)
     }
 
-    /// The first of a branch's steps and the first of its classes.
+    /// The place of a step of a branch without guards, and its class.
     #[inline(always)]
-    fn step_at(&mut self, branch: u32, byte: u8) -> (usize, usize) {
-        let mut known = self.memory.branches[branch as usize];
-        if known.map == NONE {
-            known = self.open(branch);
+    fn step_at(&mut self, plain: u32, byte: u8, alike: &mut Bytes) -> (usize, usize) {
+        let mut known = self.memory.branches[plain as usize];
+        if known.shape == NONE {
+            known = self.open(plain);
         }
-        let map = &self.scanner.memory.maps[known.map as usize];
-        let class = usize::from(map.class[usize::from(byte)]);
-        (known.steps as usize + class, map.first as usize + class)
+        let shape = self.scanner.shape(known.shape);
+        let class = usize::from(shape.class[usize::from(byte)]);
+        intersect(alike, self.scanner.bytes(shape, class));
+        (known.steps as usize + class, class)
     }
 
     #[inline(never)]
-    fn open(&mut self, branch: u32) -> Branch {
-        let mut known = self.memory.branches[branch as usize];
-        known.map = self.scanner.scan_map(known.scan);
+    fn open(&mut self, plain: u32) -> Branch {
+        let mut known = self.memory.branches[plain as usize];
+        (known.shape, _) = self.scanner.row(known.lexer);
         known.steps = self.memory.steps.len() as u32;
-        let classes = self.scanner.memory.maps[known.map as usize].classes as usize;
+        let classes = self.scanner.shape(known.shape).classes as usize;
         self.memory.steps.resize(known.steps as usize + classes, STEP_UNKNOWN);
         self.memory.steps[known.steps as usize] = NO_BRANCH;
-        self.memory.branches[branch as usize] = known;
+        self.memory.branches[plain as usize] = known;
         known
     }
 
@@ -359,58 +398,80 @@ impl Walk<'_> {
     /// that has something to do with what the parser takes, until it is true.
     #[inline(always)]
     fn any_arrival(
-        &mut self, parser: Set, lexer: u32, to: u32, mut f: impl FnMut(&mut Self, u32) -> bool,
+        &mut self, plain: u32, class: usize, mut f: impl FnMut(&mut Self, Set, u32) -> bool,
     ) -> bool {
+        let Branch { parser, lexer, .. } = self.memory.branches[plain as usize];
+        let (_, targets) = self.scanner.row(lexer);
+        let to = self.scanner.target(targets, class);
         if to == NONE {
             return false;
         }
         if lexer != RESET {
-            let state = self.scanner.state(to);
-            return f(self, state);
+            return f(self, parser, to);
         }
         let plan = self.scanner.plan;
         let (start, end) = plan.starts[to as usize];
-        for start in &plan.targets[start as usize..end as usize] {
-            if start.only != NONE
-                && start.only != self.scanner.ignored
-                && !has(self.memory.stacks.may(self.table, parser), start.only)
-            {
+        for start in &plan.arrivals[start as usize..end as usize] {
+            if start.only != NONE && !has(self.memory.stacks.may(self.table, parser), start.only) {
                 continue;
             }
-            let state = self.scanner.state(start.raw);
-            if f(self, state) {
+            if f(self, parser, start.state) {
                 return true;
             }
         }
         false
     }
 
-    /// Work out what a class of a branch leads to.
+    /// Work out what a class of a branch without guards leads to.
     #[inline(never)]
-    fn step(&mut self, branch: u32, class: usize) -> u32 {
+    fn step(&mut self, plain: u32, class: usize) -> u32 {
         self.counts.steps += 1;
-        let Branch { parser, scan, .. } = self.memory.branches[branch as usize];
-        let (lexer, _) = self.scanner.scan_parts(scan);
-        let scanner::Class { to, guard, .. } = self.scanner.memory.classes[class];
         let mut reached = std::mem::take(&mut self.memory.reached);
         reached.clear();
-        self.any_arrival(parser, lexer, to, |walk, state| {
-            walk.arrive(parser, state, guard, &mut reached);
+        self.any_arrival(plain, class, |walk, parser, state| {
+            walk.arrive(parser, state, &mut reached);
             false
         });
-        let step = if reached.is_empty() {
-            NO_BRANCH
-        } else {
-            reached.sort_unstable();
-            reached.dedup();
-            let start = self.memory.lists.len() as u32;
-            self.memory.lists.extend_from_slice(&reached);
-            let end = self.memory.lists.len() as u32;
-            self.memory.found.push(List { start, end, frontier: UNKNOWN });
-            self.memory.found.len() as u32 - 1
-        };
+        let step = self.found(&mut reached);
         self.memory.reached = reached;
         step
+    }
+
+    /// The step that leads to these branches.
+    fn found(&mut self, reached: &mut Vec<u32>) -> u32 {
+        if reached.is_empty() {
+            return NO_BRANCH;
+        }
+        reached.sort_unstable();
+        reached.dedup();
+        let start = self.memory.lists.len() as u32;
+        self.memory.lists.extend_from_slice(reached);
+        let end = self.memory.lists.len() as u32;
+        self.memory.found.push(List { start, end, frontier: UNKNOWN });
+        self.memory.found.len() as u32 - 1
+    }
+
+    /// What a step leads to when `guard` is pending afterwards as well.
+    fn guarded_step(&mut self, step: u32, guard: u32) -> u32 {
+        if step == NO_BRANCH || guard == PASSED {
+            return step;
+        }
+        let key = pair(step, guard);
+        if let Some(step) = self.memory.guarded_steps.get(key) {
+            return step;
+        }
+        let List { start, end, .. } = self.memory.found[step as usize];
+        let mut reached = std::mem::take(&mut self.memory.reached);
+        reached.clear();
+        for at in start..end {
+            let branch = self.memory.branches[self.memory.lists[at as usize] as usize];
+            let guard = self.scanner.both_guards(branch.guard, guard);
+            reached.push(self.guarded(branch.plain, guard));
+        }
+        let guarded = self.found(&mut reached);
+        self.memory.reached = reached;
+        self.memory.guarded_steps.insert(key, guarded);
+        guarded
     }
 
     /// The number of the frontier of these branches, `UNKNOWN` when there are
@@ -434,17 +495,15 @@ impl Walk<'_> {
         memory.frontiers.push((start, end));
         memory.proofs.push(Proof::NEW);
         memory.frontier_ids.insert(key, frontier as u32);
-        if self.scanner.plan.counts() {
-            let slack = memory.lists[start as usize..end as usize]
-                .iter()
-                .map(|&branch| {
-                    let scan = memory.branches[branch as usize].scan;
-                    self.scanner.states[self.scanner.scan_parts(scan).0 as usize].slack
-                })
-                .min()
-                .unwrap_or(NO_LIMIT);
-            memory.settled.push((if slack == NO_LIMIT { 0 } else { slack }, UNKNOWN));
-        }
+        let slack = memory.lists[start as usize..end as usize]
+            .iter()
+            .map(|&branch| {
+                let Branch { lexer, guard, .. } = memory.branches[branch as usize];
+                self.scanner.slack(lexer, guard)
+            })
+            .min()
+            .unwrap_or(NO_LIMIT);
+        memory.settled.push((if slack == NO_LIMIT { 0 } else { slack }, UNKNOWN));
         frontier as u16
     }
 
@@ -463,8 +522,8 @@ impl Walk<'_> {
         frontier
     }
 
-    /// The frontier as it is where no count can reach a limit.
-    #[inline]
+    /// The frontier as it is where no count can reach a limit. `UNKNOWN` when
+    /// the walk has to be given up.
     fn settle(&mut self, frontier: u16) -> u16 {
         let (_, known) = self.memory.settled[usize::from(frontier)];
         if known != UNKNOWN {
@@ -475,13 +534,16 @@ impl Walk<'_> {
         merged.clear();
         for at in start..end {
             let branch = self.memory.lists[at as usize];
-            let Branch { parser, scan, .. } = self.memory.branches[branch as usize];
-            let (lexer, guard) = self.scanner.scan_parts(scan);
-            let lexer = self.scanner.without_count(lexer);
+            let Branch { parser, lexer, guard, .. } = self.memory.branches[branch as usize];
+            let lexer = self.scanner.settled(lexer);
+            let guard = self.scanner.settled_guard(guard);
             merged.push(self.branch(parser, lexer, guard));
         }
         let settled = self.gather(&mut merged);
         self.memory.merged = merged;
+        if !self.sound() {
+            return UNKNOWN;
+        }
         self.memory.settled[usize::from(frontier)].1 = settled;
         settled
     }
@@ -516,17 +578,26 @@ impl Walk<'_> {
         let (mut live, mut last) = (0, NO_BRANCH);
         for at in start..end {
             let branch = self.memory.lists[at as usize];
-            let (slot, class) = self.step_at(branch, byte);
+            let Branch { plain, guard, .. } = self.memory.branches[branch as usize];
+            let mut pending = scanner::Pending::new();
+            if guard != PASSED {
+                let Some(left) = self.scanner.read_guards(guard, byte, &mut alike) else {
+                    continue;
+                };
+                pending = left;
+            }
+            let (slot, class) = self.step_at(plain, byte, &mut alike);
             let mut step = self.memory.steps[slot];
             if step >= STEP_ALIVE {
-                step = self.step(branch, class);
+                step = self.step(plain, class);
                 self.memory.steps[slot] = step;
-            }
-            for (alike, bytes) in alike.iter_mut().zip(self.scanner.memory.classes[class].bytes) {
-                *alike &= bytes;
             }
             if step == NO_BRANCH {
                 continue;
+            }
+            if !pending.is_empty() {
+                let guard = self.scanner.guard(&mut pending);
+                step = self.guarded_step(step, guard);
             }
             live += 1;
             for step in [last, step].into_iter().skip(usize::from(live != 2)) {
@@ -571,29 +642,31 @@ impl Walk<'_> {
         let mut alike = [u64::MAX; 4];
         for at in start..end {
             let branch = self.memory.lists[at as usize];
-            let (slot, class) = self.step_at(branch, byte);
-            if self.memory.steps[slot] == STEP_UNKNOWN {
-                let Branch { parser, scan, .. } = self.memory.branches[branch as usize];
-                let (lexer, _) = self.scanner.scan_parts(scan);
-                let to = self.scanner.memory.classes[class].to;
-                let lands = self.any_arrival(parser, lexer, to, |walk, state| {
-                    walk.lands(parser, state)
-                });
-                self.memory.steps[slot] = if lands { STEP_ALIVE } else { NO_BRANCH };
-            }
-            let bytes = self.scanner.memory.classes[class].bytes;
-            if self.memory.steps[slot] == NO_BRANCH {
-                for (alike, bytes) in alike.iter_mut().zip(bytes) {
-                    *alike &= bytes;
+            let Branch { plain, guard, .. } = self.memory.branches[branch as usize];
+            // The bytes that this branch does the same with.
+            let mut own = [u64::MAX; 4];
+            let mut lands = guard == PASSED
+                || self.scanner.read_guards(guard, byte, &mut own).is_some();
+            if lands {
+                let (slot, class) = self.step_at(plain, byte, &mut own);
+                if self.memory.steps[slot] == STEP_UNKNOWN {
+                    let lands = self.any_arrival(plain, class, |walk, parser, state| {
+                        walk.lands(parser, state)
+                    });
+                    self.memory.steps[slot] = if lands { STEP_ALIVE } else { NO_BRANCH };
                 }
+                lands = self.memory.steps[slot] != NO_BRANCH;
+            }
+            if !lands {
+                intersect(&mut alike, &own);
                 continue;
             }
             if !self.sound() {
                 return UNKNOWN;
             }
-            // This branch alone keeps all its class alive.
+            // It alone keeps them all alive.
             let row = self.row(from);
-            for (index, &word) in bytes.iter().enumerate() {
+            for (index, &word) in own.iter().enumerate() {
                 let mut rest = word;
                 while rest != 0 {
                     let cell = &mut row[index * 64 + rest.trailing_zeros() as usize];
@@ -681,7 +754,7 @@ impl Walk<'_> {
                     break true;
                 }
             };
-            let state = self.scanner.states[lexer as usize];
+            let state = self.scanner.state(lexer);
             if survived && self.wants(parser, &state) {
                 let proof = &mut self.memory.proofs[usize::from(frontier)];
                 proof.survives = survives;
@@ -704,16 +777,13 @@ impl Walk<'_> {
     /// no guard pending.
     #[inline]
     fn lone(&self, branch: u32) -> Option<(Set, u32)> {
-        let Branch { parser, scan, .. } = self.memory.branches[branch as usize];
-        let (lexer, guard) = self.scanner.scan_parts(scan);
+        let Branch { parser, lexer, guard, .. } = self.memory.branches[branch as usize];
         (guard == PASSED && lexer != RESET).then_some((parser, lexer))
     }
 
     /// Walk the edges of one part from the frontier `root`. `false` when the
-    /// walk has to be given up. `COUNTS` says whether the lexer counts.
-    fn run<const COUNTS: bool>(
-        &mut self, walk: &CompactWalk, part: &CompactPart, root: u16,
-    ) -> bool {
+    /// walk has to be given up.
+    fn run(&mut self, walk: &CompactWalk, part: &CompactPart, root: u16) -> bool {
         let words = &walk.words[..part.end as usize];
         assert!(self.memory.verdicts.len() > part.end_token as usize);
         let verdicts = self.memory.verdicts.as_mut_ptr();
@@ -745,15 +815,6 @@ impl Walk<'_> {
                         return false;
                     }
                 }
-                if COUNTS && word & LEAF == 0 {
-                    let (slack, _) = *self.memory.settled.get_unchecked(usize::from(cell));
-                    if word >> HEIGHT <= u32::from(slack) {
-                        cell = self.settle(cell);
-                        if cell == UNKNOWN || !self.sound() {
-                            return false;
-                        }
-                    }
-                }
                 *above.get_unchecked_mut(depth + 1) = cell;
                 // Overwritten by the next edge unless this one ends a token.
                 *verdicts.add(token) = u8::from(cell != DEAD);
@@ -767,6 +828,14 @@ impl Walk<'_> {
                     | u64::from(*words.get_unchecked(at + 3)) << 32;
                 at += HEADER;
                 if cell != DEAD {
+                    let (slack, _) = *self.memory.settled.get_unchecked(usize::from(cell));
+                    if needs_depth(needs) <= slack {
+                        cell = self.settle(cell);
+                        if cell == UNKNOWN {
+                            return false;
+                        }
+                        *above.get_unchecked_mut(depth + 1) = cell;
+                    }
                     let proof = *self.memory.proofs.get_unchecked(usize::from(cell));
                     let survives =
                         proof.covers(needs) || proof.may_cover(needs) && self.prove(cell, needs, len);
@@ -839,7 +908,7 @@ impl Walk<'_> {
         for (&raw, terminals) in guards.iter() {
             let lexer = self.scanner.committed_state(raw);
             for &terminal in terminals.iter() {
-                if self.scanner.states[lexer as usize].ahead.contains(terminal) {
+                if self.scanner.state(lexer).ahead.contains(terminal) {
                     guard = self.scanner.guard_with(guard, lexer, terminal);
                 }
             }
@@ -893,6 +962,7 @@ pub(super) fn try_fill(
     let scanner_memory = std::mem::replace(&mut memory.scanner, scanner::Memory::new());
     let mut walker = Walk {
         table: &constraint.table,
+        ignored: constraint.ignore_terminal.unwrap_or(NONE),
         scanner: Scanner::new(constraint, vocab, plan, scanner_memory),
         memory: &mut memory,
         deadline,
@@ -912,15 +982,10 @@ pub(super) fn try_fill(
                     Some((_, end)) if *end == part.first_token => *end = part.end_token,
                     _ => walked.push((part.first_token, part.end_token)),
                 }
-                if plan.counts() {
-                    walker.run::<true>(walk, part, root)
-                } else {
-                    walker.run::<false>(walk, part, root)
-                }
+                walker.run(walk, part, root)
             })
     });
     let Walk { scanner, late, counts, .. } = walker;
-    let (states, maps) = (scanner.states.len(), scanner.memory.maps.len());
     memory.scanner = scanner.into_memory();
     let walked_at = started.map(|started| started.elapsed());
     if complete {
@@ -929,7 +994,7 @@ pub(super) fn try_fill(
     if let (Some(started), Some(prepared), Some(walked_at)) = (started, prepared, walked_at) {
         let us = |time: Duration| time.as_secs_f64() * 1e6;
         eprintln!(
-            "[glrmask/profile][dynamic_engine] generation={} us={:.1} roots_us={:.1} walk_us={:.1} complete={complete} roots={} tokens={} frontiers={} misses={} leaf_misses={} steps={} branches={} proofs={} parsers={} lexer_states={states} maps={maps} spans={}",
+            "[glrmask/profile][dynamic_engine] generation={} us={:.1} roots_us={:.1} walk_us={:.1} complete={complete} roots={} tokens={} frontiers={} misses={} leaf_misses={} steps={} branches={} proofs={} parsers={} spans={}",
             state.generation(),
             us(started.elapsed()),
             us(prepared),
