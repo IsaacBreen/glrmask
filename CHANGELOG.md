@@ -50,6 +50,10 @@ From 1.0, GLRMask follows semantic versioning. A 1.x release won't break the pub
 
 - The grammar, vocabulary, lexer, GLR, JSON Schema, terminal-DWA, parser-DWA and DWA-merge sub-crates are at 0.6.0. The weight, weighted-automata and artifact crates are at 0.5.0, and the invariant and finite-automata crates at 0.4.0.
 
+### Fixes
+
+- A repeat inside a choice no longer goes on after the other options: `"a" ("b" | "c"*)` accepted `abc`. Wherever a group with a bare `*` or `+` option was part of something longer, masks allowed too much.
+
 ## 0.5.0
 
 - Replaced token forcing with the read-only `forced_bytes` query. The caller tokenizes and commits the result; exact token-set items are left to the caller.

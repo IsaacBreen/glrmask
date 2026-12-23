@@ -11,3 +11,5 @@ pub(crate) mod right_linear;
 
 #[cfg(all(test, feature = "internal-api"))]
 mod marker_tests;
+#[cfg(test)]
+mod language_tests;

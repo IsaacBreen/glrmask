@@ -314,6 +314,10 @@ path = "tests/regressions/parser/o13029_unit_inlining_false_negative.rs"
 name = "o15627_schema_gss_split_mre"
 path = "tests/regressions/parser/o15627_schema_gss_split.rs"
 
+[[test]]
+name = "repeats_in_choices"
+path = "tests/regressions/parser/repeats_in_choices.rs"
+
 # JSON Schema regressions keyed by corpus/problem ID.
 [[test]]
 name = "o17408_repro"

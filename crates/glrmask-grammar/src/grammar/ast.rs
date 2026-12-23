@@ -1391,7 +1391,7 @@ impl<'a> Lowerer<'a> {
                 });
             }
         } else {
-            self.emit_nonnullable_expr(nt, expr)?;
+            self.emit_nonnullable_expr(nt, expr, false)?;
         }
 
         Ok(Symbol::Nonterminal(nt))
@@ -1421,7 +1421,7 @@ impl<'a> Lowerer<'a> {
             | GrammarExpr::Intersect { .. } => self.nonnullable_terminal_symbol(expr),
             _ => {
                 let nt = self.fresh_nonterminal();
-                self.emit_nonnullable_expr(nt, expr)?;
+                self.emit_nonnullable_expr(nt, expr, false)?;
                 Ok(Some(Symbol::Nonterminal(nt)))
             }
         }
@@ -1459,14 +1459,22 @@ impl<'a> Lowerer<'a> {
         Ok(())
     }
 
+    /// Adds rules that let `lhs` derive `expr` without its empty string.
+    /// `shared` says that `lhs` derives something else too, as in `lower_expr`.
     fn emit_nonnullable_expr(
         &mut self,
         lhs: NonterminalID,
         expr: &GrammarExpr,
+        shared: bool,
     ) -> Result<(), GlrMaskError> {
         match expr {
+            GrammarExpr::Quantified(_, Quantifier::ZeroPlus | Quantifier::OnePlus) if shared => {
+                if let Some(repeat) = self.lower_nonnullable_expr_symbol(expr)? {
+                    self.rules.push(Rule { lhs, rhs: vec![repeat] });
+                }
+            }
             GrammarExpr::Grouped(inner) => {
-                self.emit_nonnullable_expr(lhs, inner)?;
+                self.emit_nonnullable_expr(lhs, inner, shared)?;
             }
             GrammarExpr::Ref(name) => {
                 let symbol = self.lower_nonnullable_named_rule(name)?;
@@ -1474,7 +1482,7 @@ impl<'a> Lowerer<'a> {
             }
             GrammarExpr::Exclude { .. } => {
                 if let Some(lowered) = self.exact_nonterminal_subtraction_expr(expr)? {
-                    self.emit_nonnullable_expr(lhs, &lowered)?;
+                    self.emit_nonnullable_expr(lhs, &lowered, shared)?;
                 } else if let Some(symbol) = self.nonnullable_terminal_symbol(expr)? {
                     self.rules.push(Rule { lhs, rhs: vec![symbol] });
                 }
@@ -1494,12 +1502,13 @@ impl<'a> Lowerer<'a> {
                 self.emit_nonnullable_sequence(lhs, parts)?;
             }
             GrammarExpr::Choice(options) => {
+                let shared = shared || options.len() > 1;
                 for option in options {
-                    self.emit_nonnullable_expr(lhs, option)?;
+                    self.emit_nonnullable_expr(lhs, option, shared)?;
                 }
             }
             GrammarExpr::Quantified(inner, Quantifier::Optional) => {
-                self.emit_nonnullable_expr(lhs, inner)?;
+                self.emit_nonnullable_expr(lhs, inner, shared)?;
             }
             GrammarExpr::Quantified(inner, Quantifier::ZeroPlus) | GrammarExpr::Quantified(inner, Quantifier::OnePlus) => {
                 if let Some(symbol) = self.lower_nonnullable_expr_symbol(inner)? {
@@ -2718,9 +2727,21 @@ impl<'a> Lowerer<'a> {
             return symbol.clone();
         }
 
-        fn emit(lowerer: &mut Lowerer, lhs: NonterminalID, expr: &GrammarExpr) -> Result<(), GlrMaskError> {
+        /// Adds rules that let `lhs` derive `expr`. `shared` says that `lhs`
+        /// derives something else too. A repeat then needs a nonterminal of its
+        /// own: `lhs -> lhs item` would also go on after the other alternatives.
+        fn emit(
+            lowerer: &mut Lowerer,
+            lhs: NonterminalID,
+            expr: &GrammarExpr,
+            shared: bool,
+        ) -> Result<(), GlrMaskError> {
             match expr {
-                GrammarExpr::Grouped(inner) => emit(lowerer, lhs, inner)?,
+                GrammarExpr::Quantified(_, Quantifier::ZeroPlus | Quantifier::OnePlus) if shared => {
+                    let repeat = lowerer.lower_expr(expr);
+                    lowerer.rules.push(Rule { lhs, rhs: vec![repeat] });
+                }
+                GrammarExpr::Grouped(inner) => emit(lowerer, lhs, inner, shared)?,
                 GrammarExpr::Sequence(parts) => {
                     let mut rhs = Vec::new();
                     for part in parts {
@@ -2729,6 +2750,7 @@ impl<'a> Lowerer<'a> {
                     lowerer.rules.push(Rule { lhs, rhs });
                 }
                 GrammarExpr::Choice(options) => {
+                    let shared = shared || options.len() > 1;
                     let shared_literals =
                         lowerer.try_emit_shared_literal_choice_subset(lhs, options)?;
                     for option in options {
@@ -2744,12 +2766,12 @@ impl<'a> Lowerer<'a> {
                                 continue;
                             }
                         }
-                        emit(lowerer, lhs, option)?;
+                        emit(lowerer, lhs, option, shared)?;
                     }
                 }
                 GrammarExpr::Quantified(inner, Quantifier::Optional) => {
                     lowerer.rules.push(Rule { lhs, rhs: Vec::new() });
-                    emit(lowerer, lhs, inner)?;
+                    emit(lowerer, lhs, inner, shared)?;
                 }
                 GrammarExpr::Quantified(inner, Quantifier::ZeroPlus) => {
                     let symbol = lowerer.lower_expr(inner);
@@ -2790,7 +2812,7 @@ impl<'a> Lowerer<'a> {
                 }
                 _ => {
                     if let Some(lowered) = lowerer.exact_nonterminal_subtraction_expr(expr)? {
-                        emit(lowerer, lhs, &lowered)?;
+                        emit(lowerer, lhs, &lowered, shared)?;
                         return Ok(());
                     }
                     let symbol = lowerer.lower_expr_terminalish(expr)?;
@@ -2804,7 +2826,7 @@ impl<'a> Lowerer<'a> {
         }
 
         let nonterminal = self.fresh_nonterminal();
-        emit(self, nonterminal, expr)
+        emit(self, nonterminal, expr, false)
             .expect("grammar lowering should not fail for internal expression emission");
         let symbol = Symbol::Nonterminal(nonterminal);
         if let Some(hash) = cache_hash {
