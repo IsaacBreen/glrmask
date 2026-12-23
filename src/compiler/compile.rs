@@ -46,6 +46,41 @@ pub(crate) fn vocab_empty_byte_token_ids(vocab: &crate::Vocab) -> std::sync::Arc
         .map_or(ids, |cached| std::sync::Arc::clone(&cached.ids))
 }
 
+/// Which token IDs a vocabulary has, as mask words, and its longest token.
+#[derive(Debug)]
+pub(crate) struct VocabTokenWords {
+    pub(crate) known: Box<[u32]>,
+    pub(crate) empty: Box<[u32]>,
+    pub(crate) max_byte_len: usize,
+}
+
+impl glrmask_vocab::__private::VocabDerivedArtifact for VocabTokenWords {}
+
+/// Every compile and load needs these words, several times over. The first one
+/// scans the vocabulary; `Vocab` clones then share the result.
+pub(crate) fn vocab_token_words(vocab: &crate::Vocab) -> std::sync::Arc<VocabTokenWords> {
+    if let Some(cached) = vocab.vocab_derived_cache_get::<VocabTokenWords>() {
+        return cached;
+    }
+    let len = vocab.entries_map().keys().next_back().map_or(0, |&id| id as usize / 32 + 1);
+    let mut words = VocabTokenWords {
+        known: vec![0; len].into_boxed_slice(),
+        empty: vec![0; len].into_boxed_slice(),
+        max_byte_len: 0,
+    };
+    for (id, bytes) in vocab.iter() {
+        let (word, bit) = (id as usize / 32, 1 << (id % 32));
+        words.known[word] |= bit;
+        if bytes.is_empty() {
+            words.empty[word] |= bit;
+        }
+        words.max_byte_len = words.max_byte_len.max(bytes.len());
+    }
+    let words = std::sync::Arc::new(words);
+    vocab.vocab_derived_cache_set(std::sync::Arc::clone(&words));
+    words
+}
+
 #[derive(Debug)]
 struct VocabContentDigest {
     digest: [u8; 32],

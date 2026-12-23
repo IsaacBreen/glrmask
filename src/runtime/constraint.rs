@@ -2272,6 +2272,15 @@ impl Constraint {
         self.token_bytes.as_ref() == vocab.entries_map()
     }
 
+    /// The bound `Vocab`, when it holds this constraint's token bytes. Whatever
+    /// follows from the bytes alone can then be kept in it and shared.
+    pub(crate) fn token_bytes_vocab(&self) -> Option<&crate::Vocab> {
+        self.late_bind_vocab.get().filter(|vocab| {
+            self.packed_token_bytes.is_none()
+                && Arc::ptr_eq(&self.token_bytes, &vocab.entries_arc())
+        })
+    }
+
     #[inline]
     pub(crate) fn token_bytes_for_id(&self, token_id: u32) -> Option<&[u8]> {
         self.packed_token_bytes

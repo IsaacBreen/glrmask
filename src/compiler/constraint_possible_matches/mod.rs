@@ -146,7 +146,8 @@ struct OrderedVocab {
 #[derive(Debug, Clone)]
 struct OrderedVocabTrieArtifacts {
     ordered_vocab: Arc<OrderedVocab>,
-    trie: Arc<VocabPrefixTree>,
+    /// Built on first use. Compiles need it; loading a static constraint does not.
+    trie: Arc<OnceLock<VocabPrefixTree>>,
     ordered_word_rows: Arc<OnceLock<crate::runtime::BoundaryOriginalWordRows>>,
     /// Fully materialized vocabulary-only dynamic-mask template. Constraint
     /// builds clone its immutable indexes into fresh runtime-local caches.
@@ -168,16 +169,27 @@ struct OrderedVocabTrieArtifacts {
 impl VocabDerivedArtifact for OrderedVocabTrieArtifacts {}
 
 impl OrderedVocabTrieArtifacts {
-    fn new(ordered_vocab: Arc<OrderedVocab>, trie: Arc<VocabPrefixTree>) -> Self {
+    fn new(ordered_vocab: OrderedVocab) -> Self {
         Self {
-            ordered_vocab,
-            trie,
+            ordered_vocab: Arc::new(ordered_vocab),
+            trie: Arc::new(OnceLock::new()),
             ordered_word_rows: Arc::new(OnceLock::new()),
             runtime_dynamic_vocab: Arc::new(OnceLock::new()),
             runtime_dynamic_vocab_llg: Arc::new(OnceLock::new()),
             llg_safe_slice_token_bytes: Arc::new(OnceLock::new()),
             llg_master_max_safe_chars: Arc::new(OnceLock::new()),
         }
+    }
+
+    fn trie(&self) -> &VocabPrefixTree {
+        self.trie.get_or_init(|| {
+            let started_at = Instant::now();
+            let trie = build_ordered_vocab_prefix_tree(&self.ordered_vocab);
+            if compile_profile_requested() {
+                eprintln!("[glrmask/profile][vocab_prefix_tree] ms={:.3}", elapsed_ms(started_at));
+            }
+            trie
+        })
     }
 }
 
@@ -219,7 +231,6 @@ struct OrderedVocabCacheProfile {
     probe_ns: u128,
     verify_ns: u128,
     ordered_vocab_build_ns: u128,
-    trie_build_ns: u128,
     cache_entries: usize,
     capacity: usize,
 }
@@ -411,12 +422,11 @@ fn emit_ordered_vocab_cache_profile(profile: OrderedVocabCacheProfile) {
         return;
     }
     eprintln!(
-        "[glrmask/profile][ordered_vocab_cache] status={} probe_ms={:.3} verify_ms={:.3} ordered_vocab_ms={:.3} vocab_prefix_tree_ms={:.3} cache_entries={} capacity={}",
+        "[glrmask/profile][ordered_vocab_cache] status={} probe_ms={:.3} verify_ms={:.3} ordered_vocab_ms={:.3} cache_entries={} capacity={}",
         profile.status.as_str(),
         profile.probe_ns as f64 / 1_000_000.0,
         profile.verify_ns as f64 / 1_000_000.0,
         profile.ordered_vocab_build_ns as f64 / 1_000_000.0,
-        profile.trie_build_ns as f64 / 1_000_000.0,
         profile.cache_entries,
         profile.capacity,
     );
@@ -428,19 +438,15 @@ fn get_ordered_vocab_trie_artifacts(
     let capacity = ordered_vocab_cache_capacity();
     if !ordered_vocab_cache_enabled() || capacity == 0 {
         let ordered_vocab_started_at = Instant::now();
-        let ordered_vocab = Arc::new(build_ordered_vocab(token_bytes));
+        let ordered_vocab = build_ordered_vocab(token_bytes);
         let ordered_vocab_build_ns = ordered_vocab_started_at.elapsed().as_nanos();
-        let trie_started_at = Instant::now();
-        let trie = Arc::new(build_ordered_vocab_prefix_tree(ordered_vocab.as_ref()));
-        let trie_build_ns = trie_started_at.elapsed().as_nanos();
         return (
-            OrderedVocabTrieArtifacts::new(ordered_vocab, trie),
+            OrderedVocabTrieArtifacts::new(ordered_vocab),
             OrderedVocabCacheProfile {
                 status: OrderedVocabCacheStatus::Disabled,
                 probe_ns: 0,
                 verify_ns: 0,
                 ordered_vocab_build_ns,
-                trie_build_ns,
                 cache_entries: 0,
                 capacity,
             },
@@ -483,7 +489,6 @@ fn get_ordered_vocab_trie_artifacts(
                     probe_ns: probe_started_at.elapsed().as_nanos(),
                     verify_ns,
                     ordered_vocab_build_ns: 0,
-                    trie_build_ns: 0,
                     cache_entries,
                     capacity,
                 },
@@ -492,19 +497,15 @@ fn get_ordered_vocab_trie_artifacts(
     }
 
     let ordered_vocab_started_at = Instant::now();
-    let ordered_vocab = Arc::new(build_ordered_vocab(token_bytes));
+    let ordered_vocab = build_ordered_vocab(token_bytes);
     let ordered_vocab_build_ns = ordered_vocab_started_at.elapsed().as_nanos();
-    let trie_started_at = Instant::now();
-    let trie = Arc::new(build_ordered_vocab_prefix_tree(ordered_vocab.as_ref()));
-    let trie_build_ns = trie_started_at.elapsed().as_nanos();
-    let source_original_to_ordered = ordered_vocab_cache_source_original_to_ordered(ordered_vocab.as_ref());
+    let artifacts = OrderedVocabTrieArtifacts::new(ordered_vocab);
     let entry = OrderedVocabCacheEntry {
         fingerprint,
-        source_original_to_ordered,
-        artifacts: OrderedVocabTrieArtifacts::new(
-            Arc::clone(&ordered_vocab),
-            Arc::clone(&trie),
+        source_original_to_ordered: ordered_vocab_cache_source_original_to_ordered(
+            &artifacts.ordered_vocab,
         ),
+        artifacts: artifacts.clone(),
     };
 
     let cache_entries = {
@@ -517,13 +518,12 @@ fn get_ordered_vocab_trie_artifacts(
     };
 
     (
-        OrderedVocabTrieArtifacts::new(ordered_vocab, trie),
+        artifacts,
         OrderedVocabCacheProfile {
             status: OrderedVocabCacheStatus::Miss,
             probe_ns: probe_started_at.elapsed().as_nanos(),
             verify_ns,
             ordered_vocab_build_ns,
-            trie_build_ns,
             cache_entries,
             capacity,
         },
@@ -547,7 +547,6 @@ fn get_ordered_vocab_trie_artifacts_for_vocab(
                 probe_ns: probe_started_at.elapsed().as_nanos(),
                 verify_ns: 0,
                 ordered_vocab_build_ns: 0,
-                trie_build_ns: 0,
                 cache_entries: 1,
                 capacity,
             },
@@ -555,12 +554,9 @@ fn get_ordered_vocab_trie_artifacts_for_vocab(
     }
 
     let ordered_vocab_started_at = Instant::now();
-    let ordered_vocab = Arc::new(build_ordered_vocab(vocab.entries_map()));
+    let ordered_vocab = build_ordered_vocab(vocab.entries_map());
     let ordered_vocab_build_ns = ordered_vocab_started_at.elapsed().as_nanos();
-    let trie_started_at = Instant::now();
-    let trie = Arc::new(build_ordered_vocab_prefix_tree(ordered_vocab.as_ref()));
-    let trie_build_ns = trie_started_at.elapsed().as_nanos();
-    let artifacts = OrderedVocabTrieArtifacts::new(ordered_vocab, trie);
+    let artifacts = OrderedVocabTrieArtifacts::new(ordered_vocab);
     vocab.vocab_derived_cache_set(Arc::new(artifacts.clone()));
 
     (
@@ -570,7 +566,6 @@ fn get_ordered_vocab_trie_artifacts_for_vocab(
             probe_ns: probe_started_at.elapsed().as_nanos(),
             verify_ns: 0,
             ordered_vocab_build_ns,
-            trie_build_ns,
             cache_entries: 1,
             capacity,
         },
@@ -588,7 +583,7 @@ pub(crate) fn prepared_proper_prefix_byte_candidates(
     // Sparse interface-exit queries benefit; avoid spending a complete scan's
     // worth of tree work and then sorting a dense result on broad queries.
     let limit = (vocab.len() / 4).max(64);
-    let ordered_ids = artifacts.trie.token_ids_with_proper_prefix_byte(bytes, limit)?;
+    let ordered_ids = artifacts.trie.get()?.token_ids_with_proper_prefix_byte(bytes, limit)?;
     // Byte-spelling aliases can make a sparse canonical query dense in the
     // original token domain. Preflight the full expansion before allocating.
     let mut count = 0usize;
@@ -3189,9 +3184,7 @@ fn prepared_runtime_dynamic_vocab(
         // walk revisit equivalent prefix structure. Keep the older partitioned
         // layout only as a diagnostic escape hatch for regression comparison.
         if crate::env::var_os("GLRMASK_LEGACY_PARTITIONED_DYNAMIC_MASK_TRIE").is_none() {
-            let runtime_trie = Arc::new(DynamicMaskTrie::from_vocab_prefix_tree(
-                artifacts.trie.as_ref(),
-            ));
+            let runtime_trie = Arc::new(DynamicMaskTrie::from_vocab_prefix_tree(artifacts.trie()));
             return Arc::new(DynamicMaskVocab::from_materialized_ordered(
                 runtime_trie,
                 Arc::clone(&artifacts.ordered_vocab.ordered_to_originals),
@@ -3781,8 +3774,7 @@ fn compute_constraint_possible_matches_with_artifacts(
     let (artifacts, ordered_vocab_cache_profile) = artifacts_and_profile;
     emit_ordered_vocab_cache_profile(ordered_vocab_cache_profile);
     let runtime_dynamic_vocab = lazy_runtime_dynamic_vocab_artifacts();
-    let ordered_vocab = artifacts.ordered_vocab;
-    let trie = artifacts.trie;
+    let ordered_vocab = &artifacts.ordered_vocab;
 
     let demand = delayed_terminal_demand(tokenizer);
     if demand.terminals.is_zero() {
@@ -3793,6 +3785,7 @@ fn compute_constraint_possible_matches_with_artifacts(
             elapsed_ms(pm_started_at),
         );
     }
+    let trie = artifacts.trie();
 
     let structured_dispatch = tokenizer.has_deterministic_dispatch();
     let scalar_dispatch = tokenizer.has_scalar_deterministic_dispatch();
@@ -4179,7 +4172,7 @@ fn compute_constraint_possible_matches_for_vocab_impl(
             compute_pm_vocab_equivalence_map(
                 tokenizer,
                 full_artifacts.ordered_vocab.as_ref(),
-                full_artifacts.trie.as_ref(),
+                full_artifacts.trie(),
             )
         } else {
             compute_pm_vocab_equivalence_map_fast(tokenizer, full_artifacts.ordered_vocab.as_ref())
@@ -4250,7 +4243,7 @@ pub(crate) fn compute_constraint_possible_matches_for_vocab_with_raw_byte_classe
 pub(crate) fn prepare_vocab_for_possible_matches(vocab: &Vocab) {
     // Cache the byte-sorted vocabulary and its prefix tree. Constraint
     // finalization prepares the packed fallback trie before serving.
-    let _ = get_ordered_vocab_trie_artifacts_for_vocab(vocab);
+    let _ = get_ordered_vocab_trie_artifacts_for_vocab(vocab).0.trie();
 }
 
 
@@ -4301,9 +4294,9 @@ mod tests {
         let before=vocab.compiler_cache_entry_count();
         assert!(prepared_proper_prefix_byte_candidates(&vocab,&query).is_none());
         assert_eq!(vocab.compiler_cache_entry_count(),before,"query must not shift cold work into preparation");
-        let ordered=Arc::new(build_ordered_vocab(vocab.entries_map()));
-        let trie=Arc::new(build_ordered_vocab_prefix_tree(&ordered));
-        vocab.vocab_derived_cache_set(Arc::new(OrderedVocabTrieArtifacts::new(ordered,trie)));
+        let artifacts=OrderedVocabTrieArtifacts::new(build_ordered_vocab(vocab.entries_map()));
+        artifacts.trie();
+        vocab.vocab_derived_cache_set(Arc::new(artifacts));
         assert_eq!(prepared_proper_prefix_byte_candidates(&vocab,&query),Some(vec![1_003,9_000_001]));
         assert_eq!(prepared_proper_prefix_byte_candidates(&vocab.clone(),&query),Some(vec![1_003,9_000_001]));
         query=[0;4];query[b'a' as usize>>6]|=1u64<<(b'a'&63);
@@ -4317,9 +4310,9 @@ mod tests {
     fn prepared_prefix_byte_query_declines_dense_original_alias_expansion() {
         let entries=(0..130u32).map(|i|(i*97+3,b"ab".to_vec())).collect::<Vec<_>>();
         let vocab=Vocab::from_entries_unchecked(entries);
-        let ordered=Arc::new(build_ordered_vocab(vocab.entries_map()));
-        let trie=Arc::new(build_ordered_vocab_prefix_tree(&ordered));
-        vocab.vocab_derived_cache_set(Arc::new(OrderedVocabTrieArtifacts::new(ordered,trie)));
+        let artifacts=OrderedVocabTrieArtifacts::new(build_ordered_vocab(vocab.entries_map()));
+        artifacts.trie();
+        vocab.vocab_derived_cache_set(Arc::new(artifacts));
         let mut query=[0u64;4];query[b'a' as usize>>6]|=1u64<<(b'a'&63);
         assert!(prepared_proper_prefix_byte_candidates(&vocab,&query).is_none(),
             "one canonical spelling must not hide an over-budget original-ID expansion");
@@ -4613,7 +4606,7 @@ mod tests {
         let raw_states = (0..tokenizer.num_states()).collect::<Vec<_>>();
         let sparse = collect_sparse_root_possible_matches(
             &tokenizer,
-            &artifacts.trie.root,
+            &artifacts.trie().root,
             &raw_states,
             None,
         );
@@ -4638,7 +4631,7 @@ mod tests {
         view_entries.dedup();
         let (powerset_rows, _) =
             collector::collect_possible_matches_interval_trie_class_build_precomputed(
-                &artifacts.trie.root,
+                &artifacts.trie().root,
                 &view_entries,
                 Some(&powerset.boundary_state),
                 powerset.num_states,
@@ -4686,7 +4679,7 @@ mod tests {
         let classes = compute_pm_vocab_equivalence_map(
             &tokenizer,
             full_artifacts.ordered_vocab.as_ref(),
-            full_artifacts.trie.as_ref(),
+            full_artifacts.trie(),
         );
 
         assert_ne!(

@@ -439,6 +439,10 @@ panic = "abort"
 strip = true
 
 [[test]]
+name = "load_cost"
+path = "tests/load_cost.rs"
+
+[[test]]
 name = "integer_multiple_exact"
 path = "tests/regressions/json_schema/integer_multiple_exact.rs"
 

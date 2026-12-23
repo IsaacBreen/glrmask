@@ -6091,13 +6091,12 @@ impl Constraint {
                 "root exact-only token domain overlaps byte vocabulary".to_owned(),
             ));
         }
-        if supplied_vocab.is_some() && !exact_ids.is_empty() {
-            let vocab = crate::Vocab::from_entries_unchecked(body.token_bytes_iter()
-                    .map(|(token_id, bytes)| (token_id, bytes.to_vec()))
-                    .collect());
-            body.bind_vocab_exact(&vocab)
-                .map_err(crate::Error::Serialization)?;
-        } else if supplied_vocab.is_none() {
+        if let Some(vocab) = supplied_vocab {
+            if !exact_ids.is_empty() {
+                body.bind_vocab_exact(vocab)
+                    .map_err(crate::Error::Serialization)?;
+            }
+        } else {
             body.pending_special_token_ids = Some(exact_ids);
         }
         body.with_end_tokens(&end_ids)
@@ -6959,6 +6958,10 @@ impl Constraint {
                 return Err(crate::Error::Serialization("external template core contains a duplicate vocabulary".into()));
             }
             constraint.token_bytes = vocab.entries_arc();
+            // Bind before anything derives a table from the vocabulary. The
+            // tables then live in the caller's `Vocab`, once, instead of being
+            // rebuilt by every load.
+            constraint.late_bind_vocab = std::sync::OnceLock::from(vocab.clone());
         }
         constraint.rebuild_token_mask_domain();
         Ok(DecodedNativeArtifactLoad {
@@ -7209,15 +7212,20 @@ impl Constraint {
         // packed/materialized inventory after all external sections load.
         // No vocabulary trie is built and it is not serialized a second time.
         if !deferred {
-            let mut empty_byte_token_ids = constraint.token_bytes_iter()
-                .filter_map(|(id, bytes)| bytes.is_empty().then_some(id))
-                .collect::<Vec<u32>>();
-            // The mask's interval filter needs a sorted unique index even when an
-            // indexed packed artifact supplied its token-byte rows out of order.
-            // Normalize once at load, never once per generated-token mask.
-            empty_byte_token_ids.sort_unstable();
-            empty_byte_token_ids.dedup();
-            constraint.empty_byte_token_ids = empty_byte_token_ids.into();
+            let empty_byte_token_ids = if let Some(vocab) = constraint.token_bytes_vocab() {
+                crate::compiler::compile::vocab_empty_byte_token_ids(vocab)
+            } else {
+                let mut ids = constraint.token_bytes_iter()
+                    .filter_map(|(id, bytes)| bytes.is_empty().then_some(id))
+                    .collect::<Vec<u32>>();
+                // The mask's interval filter needs a sorted unique index even when an
+                // indexed packed artifact supplied its token-byte rows out of order.
+                // Normalize once at load, never once per generated-token mask.
+                ids.sort_unstable();
+                ids.dedup();
+                ids.into()
+            };
+            constraint.empty_byte_token_ids = empty_byte_token_ids;
         }
         let rebuild_started = profile.then(glrmask_invariant::Instant::now);
         if !deferred {
