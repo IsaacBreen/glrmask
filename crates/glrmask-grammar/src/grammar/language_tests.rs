@@ -1,0 +1,245 @@
+//! Lowering must keep the language of every expression.
+//!
+//! Small expressions are lowered to flat rules, and every string of up
+//! to [`LONGEST`] letters is compared: the strings the expression describes
+//! (worked out here straight from what each operator means) against the strings
+//! the rules derive.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::grammar::ast::{lower, GrammarExpr, NamedGrammar, NamedRule, Quantifier};
+use crate::grammar::factoring::factor_named_grammar;
+use crate::grammar::flat::{GrammarDef, Symbol, Terminal};
+use crate::grammar::glrm::to_glrm_v1;
+use crate::grammar::named_simplify::simplify_named_grammar_expressions;
+
+const LONGEST: usize = 4;
+
+type Language = BTreeSet<Vec<u8>>;
+
+fn epsilon() -> Language {
+    Language::from([Vec::new()])
+}
+
+fn joined(left: &Language, right: &Language) -> Language {
+    let mut out = Language::new();
+    for a in left {
+        for b in right {
+            if a.len() + b.len() <= LONGEST {
+                out.insert([a.as_slice(), b].concat());
+            }
+        }
+    }
+    out
+}
+
+/// Between `min` and `max` copies.
+fn repeated(one: &Language, min: usize, max: Option<usize>) -> Language {
+    let mut copies = epsilon();
+    for _ in 0..min {
+        copies = joined(&copies, one);
+    }
+    let mut out = copies.clone();
+    // Copies that add no letters add no strings, so LONGEST more are enough.
+    for _ in min..max.unwrap_or(min + LONGEST).min(min + LONGEST) {
+        copies = joined(&copies, one);
+        out.extend(copies.iter().cloned());
+    }
+    out
+}
+
+fn bounds(quantifier: &Quantifier) -> (usize, Option<usize>) {
+    match quantifier {
+        Quantifier::Optional => (0, Some(1)),
+        Quantifier::ZeroPlus => (0, None),
+        Quantifier::OnePlus => (1, None),
+        Quantifier::Range(min, max) => (*min, *max),
+    }
+}
+
+/// The strings an expression describes.
+fn described(expr: &GrammarExpr, rules: &BTreeMap<&str, &GrammarExpr>) -> Language {
+    match expr {
+        GrammarExpr::Epsilon => epsilon(),
+        GrammarExpr::Literal(bytes) => Language::from([bytes.clone()]),
+        GrammarExpr::Ref(name) => described(rules[name.as_str()], rules),
+        GrammarExpr::Grouped(inner) => described(inner, rules),
+        GrammarExpr::Sequence(parts) => parts
+            .iter()
+            .fold(epsilon(), |left, part| joined(&left, &described(part, rules))),
+        GrammarExpr::Choice(options) => {
+            options.iter().flat_map(|option| described(option, rules)).collect()
+        }
+        GrammarExpr::Quantified(inner, quantifier) => {
+            let (min, max) = bounds(quantifier);
+            repeated(&described(inner, rules), min, max)
+        }
+        GrammarExpr::SeparatedSequence { items, separator, allow_empty } => {
+            let separator = described(separator, rules);
+            // The strings so far, and whether every item so far can be left out.
+            let mut present = Language::new();
+            let mut absent = true;
+            for (item, quantifier) in items {
+                let (min, max) = quantifier.as_ref().map_or((1, Some(1)), bounds);
+                let mut one = described(item, rules);
+                let can_be_absent = one.remove(&Vec::new()) || min == 0;
+                let pair = joined(&separator, &one);
+                let min = min.max(1);
+                let item = joined(&one, &repeated(&pair, min - 1, max.map(|max| max - 1)));
+                let mut next = joined(&joined(&present, &separator), &item);
+                if absent {
+                    next.extend(item);
+                }
+                if can_be_absent {
+                    next.extend(present);
+                }
+                present = next;
+                absent &= can_be_absent;
+            }
+            if absent && *allow_empty {
+                present.insert(Vec::new());
+            }
+            present
+        }
+        other => unreachable!("not generated here: {other:?}"),
+    }
+}
+
+/// The strings the flat rules derive from the start symbol.
+fn derived(grammar: &GrammarDef) -> Language {
+    let terminals = grammar
+        .terminals
+        .iter()
+        .map(|terminal| match terminal {
+            Terminal::Literal { id, bytes } => (*id, Language::from([bytes.clone()])),
+            other => unreachable!("only literals are generated here: {other:?}"),
+        })
+        .collect::<BTreeMap<_, _>>();
+    let mut languages = BTreeMap::<u32, Language>::new();
+    loop {
+        let mut grew = false;
+        for rule in &grammar.rules {
+            let strings = rule.rhs.iter().fold(epsilon(), |left, symbol| match symbol {
+                Symbol::Terminal(id) => joined(&left, &terminals[id]),
+                Symbol::Nonterminal(id) => {
+                    languages.get(id).map_or_else(Language::new, |right| joined(&left, right))
+                }
+            });
+            let known = languages.entry(rule.lhs).or_default();
+            let before = known.len();
+            known.extend(strings);
+            grew |= known.len() > before;
+        }
+        if !grew {
+            return languages.remove(&grammar.start).unwrap_or_default();
+        }
+    }
+}
+
+fn grammar(rules: Vec<(&str, GrammarExpr)>) -> NamedGrammar {
+    NamedGrammar {
+        rules: rules
+            .into_iter()
+            .map(|(name, expr)| NamedRule {
+                name: name.to_string(),
+                expr,
+                is_terminal: false,
+                is_internal: false,
+            })
+            .collect(),
+        start: "start".to_string(),
+        ignore: None,
+        lexer_partitions: Default::default(),
+        lexer_literal_partitions: Default::default(),
+        default_lexer_partition: None,
+    }
+}
+
+fn shown(language: &Language) -> Vec<String> {
+    language.iter().map(|string| String::from_utf8_lossy(string).into_owned()).collect()
+}
+
+/// What lowering got wrong, or nothing.
+fn mistake(grammar: &NamedGrammar) -> Option<String> {
+    let rules = grammar.rules.iter().map(|rule| (rule.name.as_str(), &rule.expr)).collect();
+    let right = described(&GrammarExpr::Ref("start".to_string()), &rules);
+    let mut simplified = grammar.clone();
+    simplify_named_grammar_expressions(&mut simplified);
+    for (how, lowered) in [
+        ("lowered", lower(grammar)),
+        ("factored and lowered", lower(&factor_named_grammar(grammar.clone()))),
+        ("simplified and lowered", lower(&simplified)),
+    ] {
+        let got = derived(&lowered.expect("small grammars lower"));
+        if got != right {
+            return Some(format!(
+                "{how}: too many {:?}, missing {:?}, in\n{}",
+                shown(&got.difference(&right).cloned().collect()),
+                shown(&right.difference(&got).cloned().collect()),
+                to_glrm_v1(grammar).unwrap_or_else(|_| format!("{:?}", grammar.rules)),
+            ));
+        }
+    }
+    None
+}
+
+fn check(rules: Vec<(&str, GrammarExpr)>) {
+    if let Some(mistake) = mistake(&grammar(rules)) {
+        panic!("{mistake}");
+    }
+}
+
+fn letter(text: &str) -> GrammarExpr {
+    GrammarExpr::Literal(text.as_bytes().to_vec())
+}
+
+fn times(expr: GrammarExpr, quantifier: Quantifier) -> GrammarExpr {
+    GrammarExpr::Quantified(Box::new(expr), quantifier)
+}
+
+/// `"a" ("b" | "c"*)` once accepted `abcc`: the choice and the repeat shared one
+/// nonterminal, so the repeat could go on after any of the choice's options.
+#[test]
+fn a_repeat_inside_a_choice_repeats_only_itself() {
+    for quantifier in [
+        Quantifier::ZeroPlus,
+        Quantifier::OnePlus,
+        Quantifier::Range(2, None),
+        Quantifier::Range(0, Some(3)),
+    ] {
+        let repeat = times(letter("c"), quantifier);
+        let choices = [
+            GrammarExpr::Choice(vec![letter("b"), repeat.clone()]),
+            GrammarExpr::Choice(vec![repeat.clone(), letter("b")]),
+            GrammarExpr::Choice(vec![
+                letter("b"),
+                GrammarExpr::Grouped(Box::new(GrammarExpr::Choice(vec![repeat.clone()]))),
+            ]),
+            GrammarExpr::Choice(vec![letter("b"), times(repeat.clone(), Quantifier::Optional)]),
+            times(
+                GrammarExpr::Choice(vec![letter("b"), repeat.clone()]),
+                Quantifier::Optional,
+            ),
+            GrammarExpr::Choice(vec![times(letter("b"), Quantifier::OnePlus), repeat]),
+        ];
+        for choice in choices {
+            check(vec![("start", GrammarExpr::Sequence(vec![letter("a"), choice.clone()]))]);
+            check(vec![("start", choice.clone())]);
+            check(vec![
+                ("start", GrammarExpr::Sequence(vec![letter("a"), GrammarExpr::Ref("x".into())])),
+                ("x", choice.clone()),
+            ]);
+            // Items of a separated list are lowered without their empty string.
+            for allow_empty in [false, true] {
+                check(vec![(
+                    "start",
+                    GrammarExpr::SeparatedSequence {
+                        items: vec![(choice.clone(), None), (letter("a"), Some(Quantifier::Optional))],
+                        separator: Box::new(letter(",")),
+                        allow_empty,
+                    },
+                )]);
+            }
+        }
+    }
+}
