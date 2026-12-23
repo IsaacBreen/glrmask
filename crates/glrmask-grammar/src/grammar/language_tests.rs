@@ -1,6 +1,6 @@
 //! Lowering must keep the language of every expression.
 //!
-//! Small expressions are lowered to flat rules, and every string of up
+//! Small random expressions are lowered to flat rules, and every string of up
 //! to [`LONGEST`] letters is compared: the strings the expression describes
 //! (worked out here straight from what each operator means) against the strings
 //! the rules derive.
@@ -267,5 +267,88 @@ fn an_open_repeat_leaves_bounded_repeats_alone() {
                 ]),
             )]);
         }
+    }
+}
+
+struct Random(u64);
+
+impl Random {
+    /// A number below `limit` (splitmix64).
+    fn below(&mut self, limit: usize) -> usize {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut mixed = self.0;
+        mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        ((mixed ^ (mixed >> 31)) % limit as u64) as usize
+    }
+
+    fn quantifier(&mut self) -> Quantifier {
+        match self.below(6) {
+            0 => Quantifier::Optional,
+            1 | 2 => Quantifier::ZeroPlus,
+            3 => Quantifier::OnePlus,
+            _ => {
+                let min = self.below(3);
+                let max = (self.below(3) > 0).then(|| (min + self.below(3)).max(1));
+                Quantifier::Range(min, max)
+            }
+        }
+    }
+
+    fn expr(&mut self, depth: usize, names: &[&str]) -> GrammarExpr {
+        if depth == 0 || self.below(5) == 0 {
+            return match self.below(12) {
+                0 => GrammarExpr::Epsilon,
+                1..=3 if !names.is_empty() => {
+                    GrammarExpr::Ref(names[self.below(names.len())].to_string())
+                }
+                _ => letter(["a", "b", "c"][self.below(3)]),
+            };
+        }
+        let many = 1 + self.below(3);
+        match self.below(9) {
+            0..=2 => {
+                GrammarExpr::Choice((0..many).map(|_| self.expr(depth - 1, names)).collect())
+            }
+            3 | 4 => {
+                GrammarExpr::Sequence((0..many).map(|_| self.expr(depth - 1, names)).collect())
+            }
+            5 => GrammarExpr::Grouped(Box::new(self.expr(depth - 1, names))),
+            6 => {
+                let items = (0..many).map(|_| self.item(depth - 1, names)).collect();
+                GrammarExpr::SeparatedSequence {
+                    items,
+                    separator: Box::new(letter(",")),
+                    allow_empty: self.below(2) == 0,
+                }
+            }
+            _ => {
+                let quantifier = self.quantifier();
+                times(self.expr(depth - 1, names), quantifier)
+            }
+        }
+    }
+
+    /// An item of a separated list: never one that is always empty, and counted
+    /// only when it can't be empty (an empty copy has no agreed meaning there).
+    fn item(&mut self, depth: usize, names: &[&str]) -> (GrammarExpr, Option<Quantifier>) {
+        let expr = GrammarExpr::Choice(vec![letter("a"), self.expr(depth, names)]);
+        let quantifier = match self.below(3) {
+            0 => None,
+            1 => Some(Quantifier::Optional),
+            _ => Some(Quantifier::ZeroPlus),
+        };
+        (expr, quantifier)
+    }
+}
+
+#[test]
+fn random_expressions_keep_their_language() {
+    let mut random = Random(6);
+    for _ in 0..3000 {
+        let inner = random.expr(2, &[]);
+        let outer = random.expr(3, &["inner"]);
+        let start = random.expr(3, &["inner", "outer"]);
+        check(vec![("start", start), ("inner", inner), ("outer", outer)]);
     }
 }

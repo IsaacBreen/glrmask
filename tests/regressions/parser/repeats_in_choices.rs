@@ -89,3 +89,10 @@ fn an_open_repeat_does_not_open_a_bounded_one() {
     let expected = ["baa", "baaa", "baaaa", "c", "ca"];
     glrm(glrm_source, &expected);
 }
+
+#[test]
+fn counted_items_of_a_list_keep_their_count() {
+    // `~+` lists have at least one item, and an item is never empty.
+    glrm("start s; nt s = 'b' ~+ ((('a'?){0,}));", &["a", "aa", "aaa", "aaaa", "aaaaa"]);
+    glrm("start s; nt s = 'b' ~+ ((('a'?){2,3}));", &["a", "aa", "aaa"]);
+}

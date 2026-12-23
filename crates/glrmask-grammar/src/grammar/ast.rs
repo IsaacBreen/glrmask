@@ -1526,29 +1526,17 @@ impl<'a> Lowerer<'a> {
                     });
                 }
             }
-            GrammarExpr::Quantified(expr, Quantifier::Range(min, max)) => {
-                let Some(symbol) = self.lower_nonnullable_expr_symbol(expr)? else {
+            GrammarExpr::Quantified(inner, Quantifier::Range(min, max)) => {
+                let Some(symbol) = self.lower_nonnullable_expr_symbol(inner)? else {
                     return Ok(());
                 };
-                let adjusted_min = (*min).max(1);
-                if let Some(max) = max {
-                    if adjusted_min > *max {
-                        return Ok(());
-                    }
-                    let shape = self.repeat_shape();
-                    let range_nonterminal = self.repeat_range_nonterminal(
-                        &symbol,
-                        adjusted_min,
-                        *max,
-                        shape,
-                    );
-                    self.rules.push(Rule {
-                        lhs,
-                        rhs: vec![Symbol::Nonterminal(range_nonterminal)],
-                    });
-                } else {
-                    self.emit_repeat_range(lhs, expr, adjusted_min, None)?;
+                // Copies that may be empty count towards the minimum, so one
+                // copy that isn't empty is enough.
+                let min = if self.expr_is_nullable(inner) { 1 } else { (*min).max(1) };
+                if max.is_some_and(|max| min > max) {
+                    return Ok(());
                 }
+                self.emit_repeat_range(lhs, symbol, min, *max);
             }
             GrammarExpr::SeparatedSequence { items, separator, .. } => {
                 let shape = self.separator_shape();
@@ -1992,11 +1980,10 @@ impl<'a> Lowerer<'a> {
     fn emit_repeat_range(
         &mut self,
         lhs: NonterminalID,
-        inner: &GrammarExpr,
+        symbol: Symbol,
         min: usize,
         max: Option<usize>,
-    ) -> Result<(), GlrMaskError> {
-        let symbol = self.lower_expr_terminalish(inner)?;
+    ) {
         let shape = self.repeat_shape();
         if let Some(max) = max {
             debug_assert!(min <= max);
@@ -2005,7 +1992,7 @@ impl<'a> Lowerer<'a> {
                 lhs,
                 rhs: vec![Symbol::Nonterminal(range_nonterminal)],
             });
-            return Ok(());
+            return;
         }
 
         let suffix_nt = self.repeat_any_nonterminal(&symbol);
@@ -2018,7 +2005,6 @@ impl<'a> Lowerer<'a> {
                 rhs: vec![Symbol::Nonterminal(prefix_nt), Symbol::Nonterminal(suffix_nt)],
             });
         }
-        Ok(())
     }
 
     fn expr_nfa_state_nonterminals(
@@ -2804,8 +2790,9 @@ impl<'a> Lowerer<'a> {
                         rhs: lowerer.repeat_rhs(lhs, symbol),
                     });
                 }
-                GrammarExpr::Quantified(expr, Quantifier::Range(min, max)) => {
-                    lowerer.emit_repeat_range(lhs, expr, *min, *max)?;
+                GrammarExpr::Quantified(inner, Quantifier::Range(min, max)) => {
+                    let symbol = lowerer.lower_expr_terminalish(inner)?;
+                    lowerer.emit_repeat_range(lhs, symbol, *min, *max);
                 }
                 GrammarExpr::SeparatedSequence { items, separator, allow_empty } => {
                     let shape = lowerer.separator_shape();
@@ -4035,8 +4022,9 @@ fn lower_with_resolved_terminal_exprs_impl(
                 lowerer.rules.push(Rule { lhs, rhs: vec![symbol.clone()] });
                 lowerer.rules.push(Rule { lhs, rhs: lowerer.repeat_rhs(lhs, symbol) });
             }
-            GrammarExpr::Quantified(expr, Quantifier::Range(min, max)) => {
-                lowerer.emit_repeat_range(lhs, expr, *min, *max)?;
+            GrammarExpr::Quantified(inner, Quantifier::Range(min, max)) => {
+                let symbol = lowerer.lower_expr_terminalish(inner)?;
+                lowerer.emit_repeat_range(lhs, symbol, *min, *max);
             }
             GrammarExpr::ExprNFA(expr_nfa) => {
                 expr_nfa_rules += 1;

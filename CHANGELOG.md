@@ -54,6 +54,7 @@ From 1.0, GLRMask follows semantic versioning. A 1.x release won't break the pub
 
 - A repeat inside a choice no longer goes on after the other options: `"a" ("b" | "c"*)` accepted `abc`. Wherever a group with a bare `*` or `+` option was part of something longer, masks allowed too much.
 - `x{2,}` no longer lifts the limit of every other bounded repeat of `x` in the grammar: next to it, `x{0,1}` accepted any number.
+- GLRM lists: a counted item that can itself be empty, such as `(x?){2,3}`, gets the right count and is never present but empty.
 
 ## 0.5.0
 
