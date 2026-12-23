@@ -21,12 +21,15 @@
 //! - A subtree is skipped whole when nothing survives above it, when a branch is
 //!   in a state that all its plain text survives in, or when one branch provably
 //!   survives every byte in it ([`Walk::prove`]).
+//! - Where it is known how many characters of plain text survive, the tokens of
+//!   plain text are taken from ready made sets ([`text::Sorted`]).
 //! - A lexer state that counts characters goes without its count in every
 //!   subtree too short to reach a limit ([`Walk::settle`]).
 
 mod scanner;
 mod stacks;
 mod table;
+mod text;
 #[cfg(test)]
 mod tests;
 
@@ -978,9 +981,6 @@ pub(super) fn try_fill(
     let mut memory = MEMORY.take().unwrap_or_else(Memory::new);
     memory.clear();
     memory.stacks.clear(table);
-    if memory.verdicts.len() <= walk.tokens {
-        memory.verdicts.resize(walk.tokens + 1, 0);
-    }
     let scanner_memory = std::mem::replace(&mut memory.scanner, scanner::Memory::new());
     let mut walker = Walk {
         table,
@@ -995,34 +995,45 @@ pub(super) fn try_fill(
     let mut walked = SmallVec::<[(u32, u32); 8]>::new();
     let roots = walker.roots(state);
     let prepared = started.map(|started| started.elapsed());
+    let sorted = roots.as_ref().and_then(|roots| walker.sorted(vocab, roots));
+    let (trie, walk) = sorted.map_or((trie, walk), |sorted| (sorted.trie, sorted.walk));
+    if walker.memory.verdicts.len() <= walk.tokens {
+        walker.memory.verdicts.resize(walk.tokens + 1, 0);
+    }
     let complete = roots.as_ref().is_some_and(|roots| {
         walker.memory.lists.extend_from_slice(roots);
         let root = if roots.is_empty() { DEAD } else { walker.number(0, roots.len() as u32) };
-        root == DEAD
-            || walk.parts.iter().all(|part| {
-                match walked.last_mut() {
-                    Some((_, end)) if *end == part.first_token => *end = part.end_token,
-                    _ => walked.push((part.first_token, part.end_token)),
-                }
-                walker.run(walk, part, root)
-            })
+        let mut run = |part: &CompactPart| {
+            match walked.last_mut() {
+                Some((_, end)) if *end == part.first_token => *end = part.end_token,
+                _ => walked.push((part.first_token, part.end_token)),
+            }
+            walker.run(walk, part, root)
+        };
+        match sorted {
+            _ if root == DEAD => true,
+            None => walk.parts.iter().all(run),
+            Some(sorted) => sorted.other_parts().all(&mut run),
+        }
     });
     let Walk { scanner, late, counts, .. } = walker;
     memory.scanner = scanner.into_memory();
     let walked_at = started.map(|started| started.elapsed());
     if complete {
-        write_mask(vocab, trie, walk, &memory, &walked, buf);
+        let allowed = sorted.map(|sorted| sorted.allowed);
+        write_mask(vocab, trie, walk, &memory, &walked, allowed, buf);
     }
     if let (Some(started), Some(prepared), Some(walked_at)) = (started, prepared, walked_at) {
         let us = |time: Duration| time.as_secs_f64() * 1e6;
         eprintln!(
-            "[glrmask/profile][dynamic_engine] generation={} us={:.1} roots_us={:.1} walk_us={:.1} complete={complete} roots={} tokens={} frontiers={} misses={} leaf_misses={} steps={} branches={} proofs={} parsers={} spans={}",
+            "[glrmask/profile][dynamic_engine] generation={} us={:.1} roots_us={:.1} walk_us={:.1} complete={complete} roots={} tokens={} text={} frontiers={} misses={} leaf_misses={} steps={} branches={} proofs={} parsers={} spans={}",
             state.generation(),
             us(started.elapsed()),
             us(prepared),
             us(walked_at - prepared),
             roots.map_or(0, |roots| roots.len()),
             walked.iter().map(|(first, end)| end - first).sum::<u32>(),
+            sorted.is_some(),
             memory.frontiers.len() - 1,
             counts.misses,
             counts.leaf_misses,
@@ -1060,10 +1071,11 @@ fn each_verdict(verdicts: &[u8], wanted: bool, mut f: impl FnMut(usize)) {
     }
 }
 
-/// Turn the verdicts into mask bits, writing whichever side has fewer tokens.
+/// Turn the verdicts into mask bits, writing whichever side has fewer tokens, or
+/// adding to those `known` to be allowed.
 fn write_mask(
     vocab: &DynamicMaskVocab, trie: &DynamicMaskTrie, walk: &CompactWalk, memory: &Memory,
-    walked: &[(u32, u32)], buf: &mut [u32],
+    walked: &[(u32, u32)], known: Option<&[u32]>, buf: &mut [u32],
 ) {
     let markers = vocab.full_walk_token_markers_for(trie);
     // Runs of token ends with their own verdicts, between the spans.
@@ -1079,22 +1091,19 @@ fn write_mask(
         }
         loose.push((at as usize, end as usize));
     }
-    for &(start, end) in &loose {
+    for &(start, end) in loose.iter().filter(|_| known.is_none()) {
         allowed += memory.verdicts[start..end]
             .chunks(255)
             .map(|chunk| usize::from(chunk.iter().sum::<u8>()))
             .sum::<usize>();
     }
 
-    let additions = allowed * 2 <= walk.tokens;
-    if additions {
-        buf.fill(0);
-    } else {
-        let words = vocab.all_original_token_words();
-        let len = buf.len().min(words.len());
-        buf[..len].copy_from_slice(&words[..len]);
-        buf[len..].fill(0);
-    }
+    let additions = known.is_some() || allowed * 2 <= walk.tokens;
+    let words = if additions { known } else { Some(vocab.all_original_token_words()) };
+    let words = words.unwrap_or_default();
+    let len = buf.len().min(words.len());
+    buf[..len].copy_from_slice(&words[..len]);
+    buf[len..].fill(0);
     let mut write = |token: usize| {
         if additions {
             mark_dynamic_token_marker(vocab, markers[token], buf);

@@ -24,7 +24,7 @@ pub(in super::super) const PLAIN_GROUPS: u64 = {
 };
 
 /// The bytes that plain characters start with.
-const PLAIN_BYTES: Bytes = {
+pub(super) const PLAIN_BYTES: Bytes = {
     let mut bytes = [0; 4];
     let mut group = 0;
     while group < ASCII_GROUPS {

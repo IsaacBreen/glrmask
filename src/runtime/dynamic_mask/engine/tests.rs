@@ -60,6 +60,12 @@ fn tokens() -> Vec<Vec<u8>> {
             }
         }
     }
+    // Plain text of many lengths, in characters of one to four bytes.
+    for characters in 1..=30 {
+        for letters in ["x", "é", "日", "z\u{1f600}", "w w"] {
+            tokens.push(letters.chars().cycle().take(characters).collect::<String>().into_bytes());
+        }
+    }
     tokens.sort();
     tokens.dedup();
     tokens
@@ -100,6 +106,7 @@ fn masks_allow_exactly_what_commits() {
         assert_eq!(constraint.dynamic_engine_plan().err(), None, "{source}");
         let vocab = constraint.dynamic_mask_vocab_for_runtime();
         let tokens = tokens();
+        text::USES.set(0);
         walk_states(&constraint, |state| {
             let mut mask = vec![0; constraint.mask_bit_len().div_ceil(32)];
             assert!(try_fill(state, vocab, None, &mut mask).unwrap());
@@ -114,6 +121,8 @@ fn masks_allow_exactly_what_commits() {
             }
             allowed
         });
+        // Only strings with limits need the vocabulary sorted by length.
+        assert!(text::USES.get() > 0 || source != LIMITS);
     }
 }
 

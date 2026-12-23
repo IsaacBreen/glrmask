@@ -11,6 +11,7 @@ mod settle;
 use rayon::prelude::*;
 use smallvec::SmallVec;
 
+use plain::PLAIN_BYTES;
 pub(super) use plain::PLAIN_GROUPS;
 
 use super::table::{Table, list_key, pair};
@@ -1056,6 +1057,23 @@ impl<'a> Scanner<'a> {
         self.counted(lexer, counted.without_count())
     }
 
+    /// The state that takes this one's place for a whole mask, if no token is long
+    /// enough to reach a limit.
+    pub(super) fn settled_for_all(&mut self, state: u32) -> u32 {
+        let slack = self.stored(state).slack;
+        if slack != NO_LIMIT && usize::from(slack) >= self.plan.reach {
+            self.settled(state)
+        } else {
+            state
+        }
+    }
+
+    /// Whether every token of plain text is known to survive in `state`.
+    pub(super) fn survives_any_text(&self, state: u32) -> bool {
+        let Stored { plain, phase, .. } = self.stored(state);
+        phase == 0 && usize::from(plain) >= self.plan.reach
+    }
+
     /// The same for the states of a set of guards.
     pub(super) fn settled_guard(&mut self, guard: u32) -> u32 {
         let Guard { start, end, slack } = self.memory.guards[guard as usize];
@@ -1192,6 +1210,18 @@ impl<'a> Scanner<'a> {
             NONE | RESET => Level { groups: 0, next: state },
             next => Level { groups, next },
         }
+    }
+
+    /// The state after any one character of plain text, if there is only one.
+    pub(super) fn next_character(&mut self, state: u32) -> Option<u32> {
+        let Level { groups, next } = self.level(state);
+        (PLAIN_GROUPS & !groups == 0 && self.level_takes_multibyte(state)).then_some(next)
+    }
+
+    /// Whether no character of plain text leads anywhere.
+    pub(super) fn refuses_plain_text(&mut self, state: u32) -> bool {
+        let (shape, _) = self.row(state);
+        within(&PLAIN_BYTES, self.bytes(self.shape(shape), 0))
     }
 
     /// Whether every multi-byte character leads where most ASCII bytes do.
