@@ -37,9 +37,14 @@ struct Node {
     wide: bool,
     /// Holds the stack without a state on it.
     empty: bool,
+    /// How many terminals were asked about one by one.
+    asked: u8,
     /// Where its exact row starts, one more than its place. 0 when not made yet.
     takes: u32,
 }
+
+/// After this many single questions about a set its exact row is made.
+const SINGLE_QUESTIONS: u8 = 3;
 
 /// A cell to be stepped, and the piece of work before it with the same state.
 #[derive(Clone, Copy)]
@@ -144,7 +149,7 @@ impl Stacks {
             self.queue.last.resize(table.num_states as usize, (0, 0));
         }
         self.full = false;
-        let empty = Node { cell: (0, NOTHING), len: 0, wide: true, empty: false, takes: 0 };
+        let empty = Node { cell: (0, NOTHING), len: 0, wide: true, empty: false, asked: 0, takes: 0 };
         self.nodes.extend([empty, Node { empty: true, ..empty }]);
     }
 
@@ -186,8 +191,8 @@ impl Stacks {
         if let Some(set) = self.narrow.get(key) {
             return set;
         }
-        let set =
-            self.add(Node { cell: (state, below), len: 1, wide: false, empty: false, takes: 0 });
+        let cell = (state, below);
+        let set = self.add(Node { cell, len: 1, wide: false, empty: false, asked: 0, takes: 0 });
         self.narrow.insert(key, set);
         set
     }
@@ -212,7 +217,7 @@ impl Stacks {
         let start = self.cells.len() as u32;
         self.cells.extend_from_slice(cells);
         let len = cells.len() as u32;
-        let set = self.add(Node { cell: (start, 0), len, wide: true, empty, takes: 0 });
+        let set = self.add(Node { cell: (start, 0), len, wide: true, empty, asked: 0, takes: 0 });
         self.wide.insert(key, set);
         set
     }
@@ -463,17 +468,47 @@ impl Stacks {
         (below != NOTHING).then_some((cell.0, below))
     }
 
-    /// The terminals that some stack of a prepared set advances on, exactly.
-    /// All of them are followed through the parser's reductions together.
+    /// Whether some stack of a prepared set advances on `terminal`.
     #[inline]
-    pub(super) fn takes(&mut self, table: &GLRTable, set: Set) -> &[u64] {
-        if self.node(set).takes == 0 {
+    pub(super) fn admits(&mut self, table: &GLRTable, set: Set, terminal: u32) -> bool {
+        has(self.may(table, set), terminal)
+            && (has(self.surely(table, set), terminal) || self.admits_deeper(table, set, terminal))
+    }
+
+    /// Whether some stack of a prepared set advances on any of these terminals.
+    pub(super) fn admits_any(&mut self, table: &GLRTable, set: Set, terminals: &[u64]) -> bool {
+        let common = |row: &[u64], index: usize| terminals[index] & row.get(index).unwrap_or(&0);
+        if (0..terminals.len()).any(|index| common(self.surely(table, set), index) != 0) {
+            return true;
+        }
+        for index in 0..terminals.len() {
+            let mut rest = common(self.may(table, set), index);
+            while rest != 0 {
+                if self.admits_deeper(table, set, index as u32 * 64 + rest.trailing_zeros()) {
+                    return true;
+                }
+                rest &= rest - 1;
+            }
+        }
+        false
+    }
+
+    /// The same for a terminal that the top states do not decide.
+    fn admits_deeper(&mut self, table: &GLRTable, set: Set, terminal: u32) -> bool {
+        let node = &mut self.nodes[set as usize];
+        if node.takes == 0 {
+            if node.asked < SINGLE_QUESTIONS {
+                node.asked += 1;
+                return self.advance(table, set, terminal) != NOTHING;
+            }
             self.make_takes(table, set);
         }
         let start = self.node(set).takes as usize - 1;
-        &self.rows[start..start + self.row_words]
+        has(&self.rows[start..start + self.row_words], terminal)
     }
 
+    /// Find all terminals that a prepared set advances on, following them
+    /// through the parser's reductions together.
     #[inline(never)]
     fn make_takes(&mut self, table: &GLRTable, set: Set) {
         let words = self.row_words;
@@ -632,7 +667,7 @@ impl Stacks {
 
     /// The terminals that some stack of a prepared set surely advances on.
     #[inline(always)]
-    pub(super) fn surely<'a>(&'a self, table: &'a GLRTable, set: Set) -> &'a [u64] {
+    fn surely<'a>(&'a self, table: &'a GLRTable, set: Set) -> &'a [u64] {
         let node = self.node(set);
         if node.wide {
             let start = node.cell.1 as usize - 1 + self.row_words;

@@ -88,15 +88,23 @@ struct Proof {
     survives: u64,
     /// One byte of these groups, by at least one branch.
     possible: u64,
+    /// Strings of `far` bytes or more, by at least one branch, when they begin
+    /// between two characters.
+    possible_far: u64,
     seen: u32,
     depth: u8,
-    /// No branch survives every string of this many bytes, of any groups.
-    limit: u8,
+    far: u8,
 }
 
 impl Proof {
-    const NEW: Self =
-        Self { survives: 0, possible: u64::MAX, seen: 0, depth: 0, limit: u8::MAX };
+    const NEW: Self = Self {
+        survives: 0,
+        possible: u64::MAX,
+        possible_far: u64::MAX,
+        seen: 0,
+        depth: 0,
+        far: u8::MAX,
+    };
 
     #[inline(always)]
     fn covers(&self, needs: u64) -> bool {
@@ -106,7 +114,9 @@ impl Proof {
     /// Whether it is worth looking for a proof.
     #[inline(always)]
     fn may_cover(&self, needs: u64) -> bool {
-        (needs & NEEDS & !self.possible == 0) & (needs_depth(needs) < self.limit)
+        let far = needs_depth(needs) >= self.far && needs >> PHASE & 1 != 0;
+        let possible = if far { self.possible_far } else { self.possible };
+        needs & NEEDS & !possible == 0
     }
 }
 
@@ -230,33 +240,21 @@ impl Walk<'_> {
         !(self.scanner.stuck || self.late || self.memory.stacks.full())
     }
 
-    /// Whether the parser takes `terminal` next.
-    #[inline]
-    fn admits(&mut self, parser: Set, terminal: u32) -> bool {
-        let stacks = &mut self.memory.stacks;
-        has(stacks.may(self.table, parser), terminal)
-            && (has(stacks.surely(self.table, parser), terminal)
-                || has(stacks.takes(self.table, parser), terminal))
-    }
-
     /// Whether the parser takes any terminal that can still end after `state`.
     #[inline]
     fn wants(&mut self, parser: Set, state: &State<'_>) -> bool {
-        if state.ignored_ahead {
-            return true;
-        }
-        match state.ahead {
-            Terminals::None => false,
-            Terminals::One(terminal) => self.admits(parser, terminal),
-            Terminals::Several(words) => self.admits_any(parser, words),
-        }
+        state.ignored_ahead || self.admits(parser, state.ahead)
     }
 
-    fn admits_any(&mut self, parser: Set, words: &[u64]) -> bool {
-        let meets = |row: &[u64]| words.iter().zip(row).any(|(word, row)| word & row != 0);
+    /// Whether the parser takes any of `terminals` next.
+    #[inline]
+    fn admits(&mut self, parser: Set, terminals: Terminals<'_>) -> bool {
         let stacks = &mut self.memory.stacks;
-        meets(stacks.surely(self.table, parser))
-            || meets(stacks.may(self.table, parser)) && meets(stacks.takes(self.table, parser))
+        match terminals {
+            Terminals::None => false,
+            Terminals::One(terminal) => stacks.admits(self.table, parser, terminal),
+            Terminals::Several(words) => stacks.admits_any(self.table, parser, words),
+        }
     }
 
     /// The number of a branch.
@@ -327,14 +325,10 @@ impl Walk<'_> {
     /// Whether anything follows when a branch's lexer arrives in `lexer`.
     fn lands(&mut self, parser: Set, lexer: u32) -> bool {
         let state = self.scanner.states[lexer as usize];
-        if lexer == RESET || state.ends_ignored || self.wants(parser, &state) {
-            return true;
-        }
-        match state.ended {
-            Terminals::None => false,
-            Terminals::One(terminal) => self.admits(parser, terminal),
-            Terminals::Several(words) => self.admits_any(parser, words),
-        }
+        lexer == RESET
+            || state.ends_ignored
+            || self.wants(parser, &state)
+            || self.admits(parser, state.ended)
     }
 
     /// The first of a branch's steps and the first of its classes.
@@ -651,13 +645,14 @@ impl Walk<'_> {
         }
         self.counts.proofs += 1;
         let phase = ((needs & NEEDS) >> PHASE).trailing_zeros() as u8;
-        let mut limit = 0;
+        // Where every branch fails, and what might still survive there.
+        let (mut far, mut possible_far) = (0, NEEDS & u64::MAX << PHASE);
         for at in start..end {
             let Some((parser, lexer)) = self.lone(self.memory.lists[at as usize]) else {
                 continue;
             };
             let Some(mut lexer) = self.scanner.finish_character(lexer, phase) else {
-                limit = u8::MAX;
+                far = u8::MAX;
                 continue;
             };
             let mut survives = GROUPS | 1 << (PHASE + u32::from(phase));
@@ -665,14 +660,15 @@ impl Walk<'_> {
                 survives |= 1 << MULTIBYTE;
             }
             let mut depth = 0u8;
-            let mut ends;
             let survived = loop {
                 let level = self.scanner.level(lexer);
-                ends = level.groups == 0;
                 survives &= level.groups | !GROUPS;
-                if needs & GROUPS & !survives != 0
-                    || needs >> MULTIBYTE & 1 != 0 && !self.scanner.level_takes_multibyte(lexer)
-                {
+                if needs & GROUPS & !survives != 0 {
+                    survives |= 1 << MULTIBYTE;
+                    break false;
+                }
+                if needs >> MULTIBYTE & 1 != 0 && !self.scanner.level_takes_multibyte(lexer) {
+                    survives &= !(1 << MULTIBYTE);
                     break false;
                 }
                 if level.next == lexer {
@@ -692,15 +688,14 @@ impl Walk<'_> {
                 proof.depth = depth;
                 return true;
             }
-            // The levels are the same for all needs from between two characters.
-            limit = limit.max(match (phase, survived, ends) {
-                (0, true, _) => depth,
-                (0, false, true) => depth + 1,
-                _ => u8::MAX,
-            });
+            far = far.max(depth + u8::from(!survived));
+            if !survived {
+                possible_far |= survives;
+            }
         }
-        if limit != u8::MAX {
-            self.memory.proofs[usize::from(frontier)].limit = limit;
+        if phase == 0 {
+            let proof = &mut self.memory.proofs[usize::from(frontier)];
+            (proof.far, proof.possible_far) = (far, possible_far);
         }
         false
     }
