@@ -1,11 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::hash::Hasher;
+use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use regex::Regex;
 use rustc_hash::{FxHashMap, FxHasher};
-use serde::Serialize;
 use serde_json::Value;
 
 use crate::automata::lexer::{Lexer, compile::build_regex};
@@ -22,6 +21,7 @@ use super::ast::{
 
 use super::config::JsonSchemaConfig;
 use super::error::{ImportResult, SchemaImportError};
+use super::shape::{same_shape, ShapeHashes};
 use super::string::{property_name_matches_pattern, string_value_satisfies_schema};
 use super::{
     JsonNamePredicateProvenance, JsonNameProvenanceSidecar, JsonNameRuleProvenance,
@@ -62,20 +62,21 @@ pub const JSON_OTHER_LEXER_PARTITION: &str = "json_other";
 pub const JSON_PATTERN_LEXER_PARTITION: &str = "json_patterns";
 pub const JSON_PATTERN_FAMILY_LEXER_PARTITION_PREFIX: &str = "json_pattern_family_";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum JsonTerminalPartitionClass {
     Other,
     Literal,
     Pattern,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum StructuralSchemaSite {
     Ordinary,
     AdditionalProperties,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+/// Two keys are equal when their schemas are the same but for where they stand.
+#[derive(Debug, Clone)]
 struct StructuralSchemaCacheKey {
     schema: Schema,
     terminal_partition_class: JsonTerminalPartitionClass,
@@ -84,15 +85,25 @@ struct StructuralSchemaCacheKey {
 }
 
 impl StructuralSchemaCacheKey {
-    fn fingerprint(&self) -> u64 {
+    fn fingerprint(&self, shapes: &mut ShapeHashes) -> u64 {
         // The fingerprint is only a bucket selector. Cache lookup always
         // confirms full typed equality, so hash collisions cannot change the
         // imported language.
-        let encoded = bincode::serialize(self)
-            .expect("loaded JSON Schema AST must remain binary-serializable");
         let mut hasher = FxHasher::default();
-        hasher.write(&encoded);
+        shapes.of(&self.schema).hash(&mut hasher);
+        self.terminal_partition_class.hash(&mut hasher);
+        self.site.hash(&mut hasher);
+        self.object_variant_ref_stack.hash(&mut hasher);
         hasher.finish()
+    }
+}
+
+impl PartialEq for StructuralSchemaCacheKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.terminal_partition_class == other.terminal_partition_class
+            && self.site == other.site
+            && self.object_variant_ref_stack == other.object_variant_ref_stack
+            && same_shape(&self.schema, &other.schema)
     }
 }
 
@@ -339,6 +350,7 @@ pub struct Lowerer<'a> {
     structural_schema_expr_cache: HashMap<u64, Vec<StructuralSchemaCacheEntry>>,
     // In-flight calls are separate from completed memo entries, preserving the
     // original result lookup and completion order for all terminating imports.
+    schema_shapes: ShapeHashes,
     active_schema_lowerings: Vec<(u64, StructuralSchemaCacheKey, usize)>,
     structural_schema_cache_hits: usize,
     structural_schema_cache_misses: usize,
@@ -542,6 +554,7 @@ impl<'a> Lowerer<'a> {
             object_variant_ref_stack: BTreeSet::new(),
             structural_schema_memo_enabled: structural_schema_memo_enabled(),
             structural_schema_expr_cache: HashMap::new(),
+            schema_shapes: ShapeHashes::default(),
             active_schema_lowerings: Vec::new(),
             structural_schema_cache_hits: 0,
             structural_schema_cache_misses: 0,
@@ -593,6 +606,7 @@ impl<'a> Lowerer<'a> {
             object_variant_ref_stack: BTreeSet::new(),
             structural_schema_memo_enabled: self.structural_schema_memo_enabled,
             structural_schema_expr_cache: HashMap::new(),
+            schema_shapes: ShapeHashes::default(),
             active_schema_lowerings: Vec::new(),
             structural_schema_cache_hits: 0,
             structural_schema_cache_misses: 0,
@@ -995,10 +1009,8 @@ impl<'a> Lowerer<'a> {
     fn lower_schema_memoized(&mut self, schema: &Schema) -> ImportResult<GrammarExpr> {
         debug_assert!(matches!(schema.kind, SchemaKind::Assertions(_)));
 
-        let mut canonical = schema.clone();
-        canonical.normalize_locations_relative();
         let key = StructuralSchemaCacheKey {
-            schema: canonical,
+            schema: schema.clone(),
             terminal_partition_class: self.terminal_partition_class,
             site: if schema.location.ends_with("/additionalProperties") {
                 StructuralSchemaSite::AdditionalProperties
@@ -1011,7 +1023,7 @@ impl<'a> Lowerer<'a> {
                 .cloned()
                 .collect(),
         };
-        let fingerprint = key.fingerprint();
+        let fingerprint = key.fingerprint(&mut self.schema_shapes);
         // Completed results always have precedence, exactly as before the
         // cycle guard. An active ancestor must not hide an existing result.
         let hit_expr = self.structural_schema_memo_enabled.then(|| {
@@ -2983,23 +2995,19 @@ mod structural_schema_memo_tests {
             },
         );
 
-        let mut canonical_wanted = wanted.clone();
-        canonical_wanted.normalize_locations_relative();
         let wanted_key = StructuralSchemaCacheKey {
-            schema: canonical_wanted,
+            schema: wanted.clone(),
             terminal_partition_class: JsonTerminalPartitionClass::Other,
             site: StructuralSchemaSite::Ordinary,
             object_variant_ref_stack: Vec::new(),
         };
-        let mut canonical_other = other;
-        canonical_other.normalize_locations_relative();
         let other_key = StructuralSchemaCacheKey {
-            schema: canonical_other,
+            schema: other,
             terminal_partition_class: JsonTerminalPartitionClass::Other,
             site: StructuralSchemaSite::Ordinary,
             object_variant_ref_stack: Vec::new(),
         };
-        let fingerprint = wanted_key.fingerprint();
+        let fingerprint = wanted_key.fingerprint(&mut lowerer.schema_shapes);
         lowerer.structural_schema_expr_cache.insert(
             fingerprint,
             vec![StructuralSchemaCacheEntry {
@@ -3222,7 +3230,7 @@ mod recursive_lowering_guard_tests {
         let mut lowerer = Lowerer::new(&document, JsonSchemaConfig::default());
         let expected = lowerer.lower_schema(&document.root).unwrap();
         let entry = lowerer.structural_schema_expr_cache.values().next().unwrap()[0].clone();
-        let fingerprint = entry.key.fingerprint();
+        let fingerprint = entry.key.fingerprint(&mut lowerer.schema_shapes);
         lowerer.active_schema_lowerings.push((fingerprint, entry.key, lowerer.definition_rules.len()));
         assert_eq!(lowerer.lower_schema(&document.root).unwrap(), expected);
         assert_eq!(lowerer.active_schema_lowerings.len(), 1);

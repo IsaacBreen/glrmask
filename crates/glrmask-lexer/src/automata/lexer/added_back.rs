@@ -852,7 +852,7 @@ mod tests {
             Expr::Seq(vec![word("a"), any(3, Some(40), "b"), word("ca")]),
             Expr::Seq(vec![word("ab"), any(0, None, "c"), Expr::Choice(words(&["a", "ba"]))]),
             without(string.clone(), word("aa")),
-            Expr::Dfa(Arc::new(build_regex(&[string.clone()]).dfa)),
+            Expr::Dfa(Arc::new(build_regex(std::slice::from_ref(&string)).dfa)),
         ];
         let outside = [
             word("ab"),

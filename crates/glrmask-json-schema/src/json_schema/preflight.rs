@@ -3,6 +3,7 @@ use derivre::{RegexAst, RegexBuilder};
 use serde_json::{Map, Value};
 
 use super::error::{ImportResult, SchemaImportError};
+use super::place::Place;
 use super::string::preprocess_ascii_shorthand;
 
 const DEFAULT_MAX_NODES: usize = 100_000;
@@ -80,9 +81,9 @@ fn walk_schema_for_pattern_properties(value: &Value) -> ImportResult<()> {
             if let Some(pattern_properties) = object.get("patternProperties") {
                 check_pattern_properties_object(pattern_properties)?;
             }
-            for (_, child) in super::load::schema_children(object) {
-                walk_schema_for_pattern_properties(child)?;
-            }
+            super::load::visit_schema_children(object, &Place::Root, |_, _, child| {
+                walk_schema_for_pattern_properties(child)
+            })?;
         }
         Value::Array(items) => {
             for item in items {

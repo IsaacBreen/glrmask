@@ -11,6 +11,9 @@ pub(crate) mod number;
 pub(crate) mod object;
 pub(crate) mod pattern_splitting;
 pub(crate) mod preflight;
+mod place;
+mod regex_check;
+mod shape;
 pub(crate) mod string;
 
 
@@ -923,7 +926,7 @@ fn load_schema_with_config(
     }
     preflight::check_schema_size(schema).map_err(GlrMaskError::from)?;
     let dialect_schema = dialect::prepare_document(schema).map_err(GlrMaskError::from)?;
-    let imported_schema = acceptance::prepare_document(&dialect_schema).map_err(GlrMaskError::from)?;
+    let imported_schema = acceptance::prepare_document(dialect_schema).map_err(GlrMaskError::from)?;
     let document_features = scan_document_features(&imported_schema);
     let preflight_started_at = profile_enabled.then(glrmask_invariant::Instant::now);
     preflight::check_schema_preflight(&imported_schema).map_err(GlrMaskError::from)?;
