@@ -4042,36 +4042,7 @@ fn close_zero_min_repeat_suffix_state(
     suffix_states.dedup();
 }
 
-fn set_zero_min_repeat_suffix_metadata(
-    dfa: &mut DFA,
-    state_id: u32,
-    state: &ZeroMinRepeatSuffixState,
-    suffix_dfa: &DFA,
-) {
-    let mut finalizers = BitSet::new(1);
-    if state
-        .suffix_states
-        .iter()
-        .any(|&suffix_state| suffix_dfa.finalizers(suffix_state).contains(0))
-    {
-        finalizers.set(0);
-    }
-    let mut future = BitSet::new(1);
-    if state.body_min_counts.iter().any(|&count| count != u32::MAX)
-        || state
-            .suffix_states
-            .iter()
-            .any(|&suffix_state| {
-                suffix_dfa
-                    .possible_future_group_ids(suffix_state)
-                    .contains(0)
-            })
-    {
-        future.set(0);
-    }
-    dfa.overwrite_state_metadata(state_id, finalizers, future);
-}
-
+/// The states are only listed when the caller asked to keep the coordinates.
 struct ZeroMinRepeatSuffixBuild {
     dfa: DFA,
     states: Vec<ZeroMinRepeatSuffixState>,
@@ -4422,6 +4393,225 @@ fn compute_lazy_zero_min_repeat_product_equivalence_classes(
     (class_map, class_members)
 }
 
+/// What a dominance state looks like apart from how many copies are done: the
+/// live body residuals, each with its count above the smallest one, and the live
+/// suffix residuals, both in ascending order.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct RepeatShape {
+    body: SmallVec<[(u32, u32); 4]>,
+    suffix: SmallVec<[u32; 4]>,
+}
+
+/// Where a shape goes, and by how much the count grows on the way.
+#[derive(Clone, Copy)]
+struct RepeatShapeTarget {
+    shape: u32,
+    up: u32,
+}
+
+impl RepeatShapeTarget {
+    /// Nothing is live any more.
+    const DEAD: Self = Self { shape: u32::MAX, up: 0 };
+}
+
+/// One byte class read from a shape.
+#[derive(Clone, Copy)]
+struct RepeatShapeStep {
+    /// Copies done after this byte, above the state's count, if it finishes one.
+    boundary: u32,
+    /// The target if another copy may start there, and the target if not. They
+    /// are the same when no copy is finished.
+    more: RepeatShapeTarget,
+    last: RepeatShapeTarget,
+}
+
+struct RepeatShapeRow {
+    steps: Vec<RepeatShapeStep>,
+    /// The bytes that lead anywhere, each with its class.
+    bytes: Vec<(u8, u8)>,
+}
+
+/// The dominance states of one bounded repeat, by shape.
+///
+/// Counts matter in one place only: a finished copy may be followed by another
+/// one while fewer than `max` are done. So states whose counts differ by the same
+/// amount everywhere have the same successors, shifted by that amount, up to the
+/// answer to that question. Every shape is worked out once with both answers,
+/// and a state only adds its own count.
+struct RepeatShapes<'a> {
+    body_dfa: &'a DFA,
+    suffix_dfa: &'a DFA,
+    shapes: Vec<RepeatShape>,
+    shape_ids: FxHashMap<RepeatShape, u32>,
+}
+
+impl RepeatShapes<'_> {
+    fn intern(
+        &mut self,
+        mut body: SmallVec<[(u32, u32); 4]>,
+        mut suffix: SmallVec<[u32; 4]>,
+    ) -> RepeatShapeTarget {
+        // Keep only residuals that can consume at least one more byte toward a
+        // body match. Acceptance at a body state has already led to the boundary.
+        body.retain(|&mut (state, _)| {
+            self.body_dfa.possible_future_group_ids(state).contains(0)
+        });
+        suffix.retain(|&mut state| {
+            self.suffix_dfa.finalizers(state).contains(0)
+                || self.suffix_dfa.possible_future_group_ids(state).contains(0)
+        });
+        if body.is_empty() && suffix.is_empty() {
+            return RepeatShapeTarget::DEAD;
+        }
+        body.sort_unstable();
+        suffix.sort_unstable();
+        suffix.dedup();
+        let up = body.iter().map(|&(_, above)| above).min().unwrap_or(0);
+        for (_, above) in &mut body {
+            *above -= up;
+        }
+        let shape = RepeatShape { body, suffix };
+        if let Some(&shape) = self.shape_ids.get(&shape) {
+            return RepeatShapeTarget { shape, up };
+        }
+        let id = self.shapes.len() as u32;
+        self.shape_ids.insert(shape.clone(), id);
+        self.shapes.push(shape);
+        RepeatShapeTarget { shape: id, up }
+    }
+
+    fn step(&mut self, shape: u32, byte: u8) -> RepeatShapeStep {
+        fn keep_least(body: &mut SmallVec<[(u32, u32); 4]>, state: u32, above: u32) {
+            match body.iter_mut().find(|entry| entry.0 == state) {
+                Some(entry) => entry.1 = entry.1.min(above),
+                None => body.push((state, above)),
+            }
+        }
+
+        let from = &self.shapes[shape as usize];
+        let mut body = SmallVec::new();
+        for &(state, above) in &from.body {
+            if let Some(target) = self.body_dfa.step(state, byte) {
+                keep_least(&mut body, target, above);
+            }
+        }
+        let mut suffix = from
+            .suffix
+            .iter()
+            .filter_map(|&state| self.suffix_dfa.step(state, byte))
+            .collect::<SmallVec<[u32; 4]>>();
+        let boundary = body
+            .iter()
+            .filter(|&&(state, _)| self.body_dfa.finalizers(state).contains(0))
+            .map(|&(_, above)| above + 1)
+            .min();
+        let Some(boundary) = boundary else {
+            let target = self.intern(body, suffix);
+            return RepeatShapeStep { boundary: 0, more: target, last: target };
+        };
+        suffix.push(0);
+        let last = self.intern(body.clone(), suffix.clone());
+        keep_least(&mut body, 0, boundary);
+        let more = self.intern(body, suffix);
+        RepeatShapeStep { boundary, more, last }
+    }
+
+    fn row(&mut self, shape: u32, byte_to_class: &[u8], class_members: &[Vec<u8>]) -> RepeatShapeRow {
+        let steps = class_members
+            .iter()
+            .map(|members| self.step(shape, members[0]))
+            .collect::<Vec<_>>();
+        let bytes = byte_to_class
+            .iter()
+            .enumerate()
+            .filter(|&(_, &class)| {
+                let step = &steps[class as usize];
+                step.more.shape != u32::MAX || step.last.shape != u32::MAX
+            })
+            .map(|(byte, &class)| (byte as u8, class))
+            .collect();
+        RepeatShapeRow { steps, bytes }
+    }
+
+    fn metadata(&self, shape: u32) -> (BitSet, BitSet) {
+        let shape = &self.shapes[shape as usize];
+        let mut finalizers = BitSet::new(1);
+        if shape
+            .suffix
+            .iter()
+            .any(|&state| self.suffix_dfa.finalizers(state).contains(0))
+        {
+            finalizers.set(0);
+        }
+        let mut future = BitSet::new(1);
+        if !shape.body.is_empty()
+            || shape
+                .suffix
+                .iter()
+                .any(|&state| self.suffix_dfa.possible_future_group_ids(state).contains(0))
+        {
+            future.set(0);
+        }
+        (finalizers, future)
+    }
+
+    fn state(&self, shape: u32, count: u32) -> ZeroMinRepeatSuffixState {
+        let shape = &self.shapes[shape as usize];
+        let mut body_min_counts = vec![u32::MAX; self.body_dfa.num_states()];
+        for &(state, above) in &shape.body {
+            body_min_counts[state as usize] = count + above;
+        }
+        ZeroMinRepeatSuffixState {
+            body_min_counts: body_min_counts.into_boxed_slice(),
+            suffix_states: shape.suffix.to_vec().into_boxed_slice(),
+        }
+    }
+}
+
+/// Numbers the states of a [`RepeatShapes`] in the order they are first reached.
+#[derive(Default)]
+struct RepeatStateIds {
+    /// Shape and count of every state. The count is 0 without a live body.
+    states: Vec<(u32, u32)>,
+    /// By shape, then by count.
+    ids: Vec<Vec<u32>>,
+}
+
+impl RepeatStateIds {
+    fn get_or_add(
+        &mut self,
+        target: RepeatShapeTarget,
+        from_count: u32,
+        shapes: &RepeatShapes<'_>,
+        dfa: &mut DFA,
+    ) -> u32 {
+        let shape = target.shape as usize;
+        let count = if shapes.shapes[shape].body.is_empty() {
+            0
+        } else {
+            from_count + target.up
+        };
+        if self.ids.len() <= shape {
+            self.ids.resize_with(shape + 1, Vec::new);
+        }
+        let ids = &mut self.ids[shape];
+        if ids.len() <= count as usize {
+            ids.resize(count as usize + 1, u32::MAX);
+        }
+        let id = &mut ids[count as usize];
+        if *id == u32::MAX {
+            *id = self.states.len() as u32;
+            self.states.push((target.shape, count));
+            if *id != 0 {
+                dfa.add_state();
+            }
+            let (finalizers, future) = shapes.metadata(target.shape);
+            dfa.overwrite_state_metadata(*id, finalizers, future);
+        }
+        *id
+    }
+}
+
 fn build_zero_min_repeat_suffix_dominance_dfa_internal(
     body_dfa: &DFA,
     suffix_dfa: &DFA,
@@ -4437,147 +4627,65 @@ fn build_zero_min_repeat_suffix_dominance_dfa_internal(
         return None;
     }
 
-    let mut start_body = vec![u32::MAX; body_dfa.num_states()];
-    start_body[0] = 0;
-    let mut start_suffix = vec![0u32];
-    close_zero_min_repeat_suffix_state(
-        &mut start_body,
-        &mut start_suffix,
-        body_dfa,
-        suffix_dfa,
-        max,
-    );
-    let start = ZeroMinRepeatSuffixState {
-        body_min_counts: start_body.into_boxed_slice(),
-        suffix_states: start_suffix.into_boxed_slice(),
-    };
-
     let mut dfa = DFA::new(1);
     dfa.ensure_group_capacity(1);
-    set_zero_min_repeat_suffix_metadata(&mut dfa, 0, &start, suffix_dfa);
-    let mut state_map = FxHashMap::<ZeroMinRepeatSuffixState, u32>::default();
-    state_map.insert(start.clone(), 0);
-    let mut states = vec![start.clone()];
-    let mut worklist = VecDeque::from([(0u32, start)]);
     let (byte_to_class, class_members) =
         compute_dfa_byte_equivalence_classes(&[body_dfa, suffix_dfa]);
-    // Dominance states are dense only as an externally visible coordinate.
-    // In practice their live body frontier is tiny (typically one or two
-    // residuals), while the body DFA can have dozens or hundreds of states.
-    // Reuse one dense scratch row and touch only live residuals while stepping;
-    // materialize a boxed dense row only for a live class edge that must be
-    // interned. This preserves the historical state key exactly while avoiding
-    // one allocation + full body scan for every state/class attempt.
-    let mut next_body_scratch = vec![u32::MAX; body_dfa.num_states()];
+    let mut shapes = RepeatShapes {
+        body_dfa,
+        suffix_dfa,
+        shapes: Vec::new(),
+        shape_ids: FxHashMap::default(),
+    };
+    let mut start = shapes.intern(SmallVec::from_slice(&[(0, 0)]), SmallVec::from_slice(&[0]));
+    if start.shape == u32::MAX {
+        // Neither language has a word: one state that leads nowhere.
+        shapes.shapes.push(RepeatShape { body: SmallVec::new(), suffix: SmallVec::new() });
+        start = RepeatShapeTarget { shape: 0, up: 0 };
+    }
+    let mut ids = RepeatStateIds::default();
+    ids.get_or_add(start, 0, &shapes, &mut dfa);
 
-    while let Some((state_id, state)) = worklist.pop_front() {
-        let live_body = state
-            .body_min_counts
-            .iter()
-            .enumerate()
-            .filter_map(|(body_state, &completed)| {
-                (completed != u32::MAX).then_some((body_state, completed))
-            })
-            .collect::<SmallVec<[(usize, u32); 8]>>();
-        let mut target_by_class = vec![u32::MAX; class_members.len()];
-        for (class, members) in class_members.iter().enumerate() {
-            let byte = members[0];
-            let mut touched_body = SmallVec::<[usize; 8]>::new();
-            for &(body_state, completed) in &live_body {
-                if let Some(target) = body_dfa.step(body_state as u32, byte) {
-                    let target = target as usize;
-                    let target_count = &mut next_body_scratch[target];
-                    if *target_count == u32::MAX {
-                        *target_count = completed;
-                        touched_body.push(target);
-                    } else {
-                        *target_count = (*target_count).min(completed);
-                    }
-                }
-            }
-
-            let mut next_suffix = SmallVec::<[u32; 4]>::new();
-            for &suffix_state in state.suffix_states.iter() {
-                if let Some(target) = suffix_dfa.step(suffix_state, byte) {
-                    next_suffix.push(target);
-                }
-            }
-
-            let mut completed_boundary = u32::MAX;
-            for &body_state in &touched_body {
-                if body_dfa.finalizers(body_state as u32).contains(0) {
-                    completed_boundary = completed_boundary.min(
-                        next_body_scratch[body_state].saturating_add(1),
-                    );
-                }
-            }
-            if completed_boundary != u32::MAX {
-                next_suffix.push(0);
-                if completed_boundary < max as u32 {
-                    if next_body_scratch[0] == u32::MAX {
-                        next_body_scratch[0] = completed_boundary;
-                        touched_body.push(0);
-                    } else {
-                        next_body_scratch[0] =
-                            next_body_scratch[0].min(completed_boundary);
-                    }
-                }
-            }
-
-            touched_body.retain(|body_state| {
-                let body_state = *body_state;
-                if body_dfa
-                    .possible_future_group_ids(body_state as u32)
-                    .contains(0)
-                {
-                    true
-                } else {
-                    next_body_scratch[body_state] = u32::MAX;
-                    false
-                }
-            });
-            next_suffix.retain(|suffix_state| {
-                let suffix_state = *suffix_state;
-                suffix_dfa.finalizers(suffix_state).contains(0)
-                    || suffix_dfa
-                        .possible_future_group_ids(suffix_state)
-                        .contains(0)
-            });
-            next_suffix.sort_unstable();
-            next_suffix.dedup();
-
-            if touched_body.is_empty() && next_suffix.is_empty() {
-                continue;
-            }
-
-            let next = ZeroMinRepeatSuffixState {
-                body_min_counts: next_body_scratch.clone().into_boxed_slice(),
-                suffix_states: next_suffix.into_vec().into_boxed_slice(),
-            };
-            for &body_state in &touched_body {
-                next_body_scratch[body_state] = u32::MAX;
-            }
-            let target = if let Some(&target) = state_map.get(&next) {
-                target
-            } else {
-                let target = dfa.add_state();
-                set_zero_min_repeat_suffix_metadata(&mut dfa, target, &next, suffix_dfa);
-                state_map.insert(next.clone(), target);
-                states.push(next.clone());
-                worklist.push_back((target, next));
-                target
-            };
-            target_by_class[class] = target;
+    let mut rows = Vec::<Option<RepeatShapeRow>>::new();
+    let mut target_by_class = vec![u32::MAX; class_members.len()];
+    let mut state = 0;
+    while let Some(&(shape, count)) = ids.states.get(state) {
+        if rows.len() <= shape as usize {
+            rows.resize_with(shape as usize + 1, || None);
         }
-        let transitions = byte_to_class
+        let row = rows[shape as usize]
+            .get_or_insert_with(|| shapes.row(shape, &byte_to_class, &class_members));
+        for (step, target) in row.steps.iter().zip(&mut target_by_class) {
+            let next = if ((count + step.boundary) as usize) < max { step.more } else { step.last };
+            *target = if next.shape == u32::MAX {
+                u32::MAX
+            } else {
+                ids.get_or_add(next, count, &shapes, &mut dfa)
+            };
+        }
+        let mut transitions = Vec::with_capacity(row.bytes.len());
+        for &(byte, class) in &row.bytes {
+            let target = target_by_class[class as usize];
+            if target != u32::MAX {
+                transitions.push((byte, target));
+            }
+        }
+        dfa.set_transitions_from_sorted_entries(state as u32, transitions);
+        state += 1;
+    }
+
+    if preserve_coordinates {
+        let states = ids
+            .states
+            .iter()
+            .map(|&(shape, count)| shapes.state(shape, count))
+            .collect::<Vec<_>>();
+        let state_by_key = states
             .iter()
             .enumerate()
-            .filter_map(|(byte, &class)| {
-                let target = target_by_class[class as usize];
-                (target != u32::MAX).then_some((byte as u8, target))
-            })
+            .map(|(id, state)| (state.clone(), id as u32))
             .collect();
-        dfa.set_transitions_from_sorted_entries(state_id, transitions);
+        return Some(ZeroMinRepeatSuffixBuild { dfa, states, state_by_key });
     }
 
     // Hopcroft-style minimization is counterproductive for broad direct
@@ -4586,16 +4694,13 @@ fn build_zero_min_repeat_suffix_dominance_dfa_internal(
     // construction is already designed to consume unminimized deterministic
     // components. Keep minimization for compact results where it is cheap and
     // useful, but preserve the exact direct DFA as-is above that threshold.
-    let transitions = dfa_transition_count(&dfa);
-    if !preserve_coordinates && dfa.num_states() <= 2_048 && transitions <= 100_000 {
+    if dfa.num_states() <= 2_048 && dfa_transition_count(&dfa) <= 100_000 {
         dfa = dfa.minimize();
-        states.clear();
-        state_map.clear();
     }
     Some(ZeroMinRepeatSuffixBuild {
         dfa,
-        states,
-        state_by_key: state_map,
+        states: Vec::new(),
+        state_by_key: FxHashMap::default(),
     })
 }
 
@@ -16148,6 +16253,72 @@ mod tests {
             super::vocabulary_repeat_boundary_horizon(&body, &vocab),
             Some(0),
         );
+    }
+
+    /// Every state and every byte against the lazy builder, which works each
+    /// state out on its own.
+    #[test]
+    fn repeat_states_by_shape_match_states_worked_out_one_by_one() {
+        let cases = [
+            ("a", "b"),
+            ("a|aaaaaaaa", "b"),
+            ("a|aaa|ab", "a"),
+            ("[a-c]+", "c"),
+            ("[^ ]+ +", "[^ ]+x"),
+            ("(ab|a|b)c?", "bc|a+"),
+            (r"[a-z]|\\[abn]|\\u[0-9a-f]{4}", r#""|x""#),
+        ];
+        for (body, suffix) in cases {
+            let body_dfa = super::compile_expr_to_dfa(&parse_regex(body, true));
+            let suffix_dfa = super::compile_expr_to_dfa(&parse_regex(suffix, true));
+            for max in [1, 2, 3, 4, 7, 8, 9, 40] {
+                let built = super::build_zero_min_repeat_suffix_dominance_dfa_internal(
+                    &body_dfa, &suffix_dfa, max, true,
+                )
+                .expect("neither part is nullable");
+                let start = built.states[0].clone();
+                let mut one_by_one = super::LazyZeroMinRepeatSuffixComponent {
+                    prefix: Vec::new(),
+                    body_dfa: body_dfa.clone(),
+                    suffix_dfa: suffix_dfa.clone(),
+                    max,
+                    group_u8set: U8Set::all(),
+                    tail_state_by_key: [(start.clone(), 0)].into_iter().collect(),
+                    tail_states: vec![start],
+                    class_count: 0,
+                    class_targets: Vec::new(),
+                };
+                assert_eq!(built.states.len(), built.dfa.num_states());
+                assert_eq!(built.states.len(), built.state_by_key.len());
+                for state in 0..built.states.len() as u32 {
+                    let key = &built.states[state as usize];
+                    assert_eq!(built.state_by_key[key], state);
+                    let same = one_by_one.tail_state_by_key[key];
+                    let context = format!("({body}){{0,{max}}}({suffix}), state {state}");
+                    assert_eq!(
+                        built.dfa.finalizers(state).contains(0),
+                        one_by_one.is_accepting(same),
+                        "{context}",
+                    );
+                    assert_eq!(
+                        built.dfa.possible_future_group_ids(state).contains(0),
+                        one_by_one.has_future(same),
+                        "{context}",
+                    );
+                    for byte in 0..=255 {
+                        let expected = one_by_one
+                            .step_uncached(same, byte)
+                            .map(|target| &one_by_one.tail_states[target as usize]);
+                        let actual = built
+                            .dfa
+                            .step(state, byte)
+                            .map(|target| &built.states[target as usize]);
+                        assert!(expected == actual, "{context}, byte {byte}");
+                    }
+                }
+                assert_eq!(one_by_one.tail_states.len(), built.states.len());
+            }
+        }
     }
 
     #[test]
