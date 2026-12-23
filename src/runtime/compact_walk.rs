@@ -1,5 +1,5 @@
-//! The vocabulary trie laid out for the frontier walk
-//! (`dynamic_mask::full_walk_dense::frontier_walk`).
+//! The vocabulary trie laid out for the dynamic mask's walk
+//! (`dynamic_mask::engine`).
 //!
 //! One word per byte edge, depth first. An edge with a sizeable subtree below
 //! it carries what a walk needs to skip that subtree whole: its length, its
@@ -133,9 +133,6 @@ pub(crate) struct CompactWalk {
     /// BIG one.
     pub(crate) words: Box<[u32]>,
     pub(crate) parts: Box<[CompactPart]>,
-    /// The part of the walk below each first byte; empty for a trie with
-    /// structural root classes.
-    pub(crate) first_bytes: Box<[Option<CompactPart>]>,
     pub(crate) tokens: usize,
 }
 
@@ -272,24 +269,9 @@ impl CompactWalk {
                 part(class, start, starts.get(index + 1).map_or(edges.len(), |next| next.1))
             })
             .collect::<Box<[_]>>();
-        let mut first_bytes = Vec::new();
-        if let [(None, _)] = starts.as_slice() {
-            first_bytes.resize(256, None);
-            let mut index = 0;
-            while index < edges.len() {
-                let end = edges[index].end as usize;
-                let slot = &mut first_bytes[usize::from(edges[index].byte)];
-                if slot.is_some() {
-                    return None;
-                }
-                *slot = Some(part(None, index, end));
-                index = end;
-            }
-        }
         Some(Self {
             words: words.into_boxed_slice(),
             parts,
-            first_bytes: first_bytes.into_boxed_slice(),
             tokens: tokens as usize,
         })
     }
@@ -361,7 +343,7 @@ mod tests {
         let walk = walk(&refs);
         assert_ne!(walk.words[0] & BIG, 0);
         let needs = u64::from(walk.words[3]) | u64::from(walk.words[4]) << 32;
-        let groups = [b' ', b'a', b'g'].map(|byte| 1u64 << ASCII_GROUP[usize::from(byte)]);
+        let groups = (*b" ag").map(|byte| 1u64 << ASCII_GROUP[usize::from(byte)]);
         assert_eq!(
             needs & NEEDS,
             groups.iter().sum::<u64>() | 1 << MULTIBYTE | 1 << PHASE

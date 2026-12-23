@@ -1782,7 +1782,7 @@ pub(crate) struct DynamicMaskTrie {
     /// class is valid UTF-8. Logical-scalar subtree proofs require this exact
     /// vocabulary property before treating non-ASCII bytes as UTF-8 scalars.
     root_layout_all_valid_utf8: Vec<bool>,
-    /// The same edges laid out for the frontier walk. Filled when the runtime
+    /// The same edges laid out for the engine's walk. Filled when the runtime
     /// vocabulary is built or loaded (`prime_compact_walk`), never at mask time.
     #[serde(default, skip)]
     compact_walk: OnceLock<Option<Arc<CompactWalk>>>,
@@ -1934,12 +1934,12 @@ impl DynamicMaskTrie {
         &self.full_walk_ops
     }
 
-    /// Lays the edges out for the frontier walk now, so no mask has to.
+    /// Lays the edges out for the engine's walk now, so no mask has to.
     fn prime_compact_walk(&self) {
         self.compact_walk.get_or_init(|| CompactWalk::build(self).map(Arc::new));
     }
 
-    /// The layout the frontier walk reads; `None` when this trie has none.
+    /// The layout the engine's walk reads; `None` when this trie has none.
     #[inline]
     pub(crate) fn compact_walk(&self) -> Option<&CompactWalk> {
         self.compact_walk.get()?.as_deref()
