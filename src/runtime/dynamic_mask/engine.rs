@@ -18,8 +18,9 @@
 //!   on their own, so branches that differ in nothing else share their steps.
 //! - An edge without edges below it only asks whether anything survives, so it
 //!   never makes a frontier.
-//! - A subtree is skipped whole when nothing survives above it, or when one
-//!   branch provably survives every byte in it ([`Walk::prove`]).
+//! - A subtree is skipped whole when nothing survives above it, when a branch is
+//!   in a state that all its plain text survives in, or when one branch provably
+//!   survives every byte in it ([`Walk::prove`]).
 //! - A lexer state that counts characters goes without its count in every
 //!   subtree too short to reach a limit ([`Walk::settle`]).
 
@@ -39,7 +40,9 @@ use crate::runtime::compact_walk::{
     needs_depth,
 };
 pub(crate) use scanner::Plan;
-use scanner::{Bytes, NO_LIMIT, NONE, PASSED, RESET, Scanner, State, Terminals, has, intersect};
+use scanner::{
+    Bytes, NO_LIMIT, NONE, PASSED, PLAIN_GROUPS, RESET, Scanner, State, Terminals, has, intersect,
+};
 use stacks::{NOTHING, Set, Stacks};
 use table::{Table, list_key, pair};
 
@@ -88,6 +91,9 @@ struct List {
 /// What a frontier is known to survive.
 #[derive(Clone, Copy)]
 struct Proof {
+    /// Any string of up to `plain_depth` bytes with these needs, known from the
+    /// start.
+    plain: u64,
     /// Any string of up to `depth` bytes made of these groups.
     survives: u64,
     /// One byte of these groups, by at least one branch.
@@ -96,23 +102,27 @@ struct Proof {
     /// between two characters.
     possible_far: u64,
     seen: u32,
+    plain_depth: u8,
     depth: u8,
     far: u8,
 }
 
 impl Proof {
     const NEW: Self = Self {
+        plain: 0,
         survives: 0,
         possible: u64::MAX,
         possible_far: u64::MAX,
         seen: 0,
+        plain_depth: 0,
         depth: 0,
         far: u8::MAX,
     };
 
     #[inline(always)]
     fn covers(&self, needs: u64) -> bool {
-        (needs & NEEDS & !self.survives == 0) & (needs_depth(needs) <= self.depth)
+        (needs & NEEDS & !self.plain == 0) & (needs_depth(needs) <= self.plain_depth)
+            | (needs & NEEDS & !self.survives == 0) & (needs_depth(needs) <= self.depth)
     }
 
     /// Whether it is worth looking for a proof.
@@ -493,17 +503,21 @@ impl Walk<'_> {
         }
         memory.cells[frontier].write([UNKNOWN; 256]);
         memory.frontiers.push((start, end));
-        memory.proofs.push(Proof::NEW);
         memory.frontier_ids.insert(key, frontier as u32);
-        let slack = memory.lists[start as usize..end as usize]
-            .iter()
-            .map(|&branch| {
-                let Branch { lexer, guard, .. } = memory.branches[branch as usize];
-                self.scanner.slack(lexer, guard)
-            })
-            .min()
-            .unwrap_or(NO_LIMIT);
+        let mut slack = NO_LIMIT;
+        let mut proof = Proof::NEW;
+        for &branch in &memory.lists[start as usize..end as usize] {
+            let Branch { lexer, guard, .. } = memory.branches[branch as usize];
+            slack = slack.min(self.scanner.slack(lexer, guard));
+            // The parser takes something ahead of every branch in a frontier.
+            let (plain, phase) = self.scanner.plain(lexer);
+            if guard == PASSED && plain > proof.plain_depth {
+                proof.plain = PLAIN_GROUPS | 1 << MULTIBYTE | 1 << (PHASE + u32::from(phase));
+                proof.plain_depth = plain;
+            }
+        }
         memory.settled.push((if slack == NO_LIMIT { 0 } else { slack }, UNKNOWN));
+        memory.proofs.push(proof);
         frontier as u16
     }
 
@@ -896,7 +910,13 @@ impl Walk<'_> {
                     })
                     .collect()
             });
-            roots.extend(parsers.iter().map(|&(parser, guard)| self.branch(parser, lexer, guard)));
+            let state = self.scanner.state(lexer);
+            for &(parser, guard) in parsers.iter() {
+                let root = self.branch(parser, lexer, guard);
+                if lexer == RESET || self.wants(parser, &state) {
+                    roots.push(root);
+                }
+            }
         }
         roots.sort_unstable();
         roots.dedup();

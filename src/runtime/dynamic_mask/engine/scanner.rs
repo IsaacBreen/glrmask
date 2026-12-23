@@ -5,9 +5,12 @@
 //! everything downstream is worked out per class, not per byte. States that
 //! split the bytes into the same classes share one [`Shape`].
 
+mod plain;
 mod settle;
 
 use smallvec::SmallVec;
+
+pub(super) use plain::PLAIN_GROUPS;
 
 use super::table::{Table, list_key, pair};
 use crate::automata::lexer::Lexer;
@@ -188,6 +191,11 @@ struct Stored {
     settled: u32,
     /// How many bytes can be read before one may.
     slack: u8,
+    /// How many bytes of plain text can be read, whatever they are, with the
+    /// same terminals ahead all the way.
+    plain: u8,
+    /// The phase of the character that such text goes on with.
+    phase: u8,
     ends_ignored: bool,
     ignored_ahead: bool,
 }
@@ -502,6 +510,8 @@ impl Plan {
                 ahead,
                 settled: number,
                 slack: NO_LIMIT,
+                plain: 0,
+                phase: 0,
                 ends_ignored,
                 ignored_ahead,
             });
@@ -576,6 +586,7 @@ impl Plan {
         (reset.shape, reset.targets) = (shape, places + targets);
         plan.shapes = rows.shapes;
         plan.counters = counters;
+        plan.follow_plain_text();
         Ok(plan)
     }
 
@@ -801,6 +812,8 @@ impl<'a> Scanner<'a> {
             ahead: only(open),
             settled: NONE,
             slack: lexer.slack(state).map_or(NO_LIMIT, |slack| slack.min(254) as u8),
+            plain: 0,
+            phase: 0,
             ends_ignored: ends && ignores,
             ignored_ahead: open && ignores,
         });
@@ -847,6 +860,14 @@ impl<'a> Scanner<'a> {
     #[inline]
     pub(super) fn slack(&self, state: u32, guard: u32) -> u8 {
         self.stored(state).slack.min(self.memory.guards[guard as usize].slack)
+    }
+
+    /// How many bytes of plain text can be read from a state, and the phase of
+    /// the character that it is in.
+    #[inline]
+    pub(super) fn plain(&self, state: u32) -> (u8, u8) {
+        let Stored { plain, phase, .. } = self.stored(state);
+        (plain, phase)
     }
 
     /// `state` where its number of characters is known not to matter any more.
