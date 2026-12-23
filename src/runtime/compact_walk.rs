@@ -1,0 +1,377 @@
+//! The vocabulary trie laid out for the frontier walk
+//! (`dynamic_mask::full_walk_dense::frontier_walk`).
+//!
+//! One word per byte edge, depth first. An edge with a sizeable subtree below
+//! it carries what a walk needs to skip that subtree whole: its length, its
+//! token count, and which kinds of bytes occur in it.
+
+use super::artifact::DynamicMaskTrie;
+
+/// The edge's child ends a token.
+pub(crate) const TOKEN: u32 = 1 << 16;
+/// [`HEADER`] words about the subtree below follow this edge's word.
+pub(crate) const BIG: u32 = 1 << 17;
+/// Words below the edge, token ends below it, then its [needs](`needs_depth`)
+/// as two words, low half first.
+pub(crate) const HEADER: usize = 4;
+/// Smaller subtrees are cheaper to walk than to test.
+const MIN_BIG_EDGES: usize = 8;
+
+// The needs of a subtree, one bit each:
+//   0..ASCII_GROUPS   an ASCII byte of that group occurs
+//   MULTIBYTE         a complete or trailing partial multi-byte character occurs
+//   BROKEN            bytes occur that are not UTF-8
+//   PHASE + p         the subtree starts in phase `p` of a character
+// and the longest path below, in bytes, in the top eight bits.
+pub(crate) const ASCII_GROUPS: usize = 44;
+pub(crate) const MULTIBYTE: u32 = 44;
+const BROKEN: u32 = 45;
+pub(crate) const PHASE: u32 = 46;
+const DEPTH: u32 = 56;
+/// Every need except the depth.
+pub(crate) const NEEDS: u64 = (1 << DEPTH) - 1;
+
+#[inline(always)]
+pub(crate) fn needs_depth(needs: u64) -> u8 {
+    (needs >> DEPTH) as u8
+}
+
+/// Which group each ASCII byte belongs to. Bytes that lexers rarely tell apart
+/// share one; every punctuation mark has its own.
+pub(crate) const ASCII_GROUP: [u8; 128] = {
+    let mut group = [0u8; 128];
+    let mut next = 12u8;
+    let mut byte = 0usize;
+    while byte < 128 {
+        group[byte] = match byte as u8 {
+            b'\t' => 1,
+            b'\n' => 2,
+            b'\r' => 3,
+            0..=31 => 0,
+            b' ' => 4,
+            b'0' => 5,
+            b'1'..=b'9' => 6,
+            b'a'..=b'f' => 7,
+            b'g'..=b'z' => 8,
+            b'A'..=b'F' => 9,
+            b'G'..=b'Z' => 10,
+            127 => 11,
+            _ => {
+                next += 1;
+                next - 1
+            }
+        };
+        byte += 1;
+    }
+    assert!(next as usize == ASCII_GROUPS);
+    group
+};
+
+/// What the rest of a multi-byte character looks like: the range of its next
+/// byte, and the phase after it. Phase 0 is a character boundary.
+pub(crate) const fn phase_rest(phase: u8) -> (u8, u8, u8) {
+    match phase {
+        1 => (0x80, 0xBF, 0),
+        2 => (0x80, 0xBF, 1),
+        3 => (0x80, 0xBF, 2),
+        4 => (0xA0, 0xBF, 1), // after E0
+        5 => (0x80, 0x9F, 1), // after ED
+        6 => (0x90, 0xBF, 2), // after F0
+        _ => (0x80, 0x8F, 2), // after F4
+    }
+}
+
+/// The phase after a lead byte; `None` for bytes that cannot start a
+/// multi-byte character.
+pub(crate) const fn lead_phase(byte: u8) -> Option<u8> {
+    match byte {
+        0xC2..=0xDF => Some(1),
+        0xE0 => Some(4),
+        0xED => Some(5),
+        0xE1..=0xEF => Some(2),
+        0xF0 => Some(6),
+        0xF1..=0xF3 => Some(3),
+        0xF4 => Some(7),
+        _ => None,
+    }
+}
+
+/// The phase after `byte`, and the need it adds to every subtree holding it.
+fn advance_phase(phase: u8, byte: u8) -> (u8, u64) {
+    let mut need = 0;
+    if phase != 0 {
+        let (low, high, next) = phase_rest(phase);
+        if (low..=high).contains(&byte) {
+            return (next, 0);
+        }
+        need = 1 << BROKEN;
+    }
+    if byte < 0x80 {
+        (0, need | 1 << ASCII_GROUP[byte as usize])
+    } else if let Some(next) = lead_phase(byte) {
+        (next, need | 1 << MULTIBYTE)
+    } else {
+        (0, 1 << BROKEN)
+    }
+}
+
+/// The edges below one structural root class, or below the root itself.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct CompactPart {
+    pub(crate) class: Option<u16>,
+    pub(crate) start: u32,
+    pub(crate) end: u32,
+    pub(crate) first_token: u32,
+    pub(crate) end_token: u32,
+}
+
+#[derive(Debug)]
+pub(crate) struct CompactWalk {
+    /// `byte | depth << 8 | TOKEN | BIG` per edge, with a header after a BIG one.
+    pub(crate) words: Box<[u32]>,
+    pub(crate) parts: Box<[CompactPart]>,
+    /// The part of the walk below each first byte; empty for a trie with
+    /// structural root classes.
+    pub(crate) first_bytes: Box<[Option<CompactPart>]>,
+    pub(crate) tokens: usize,
+}
+
+struct Edge {
+    byte: u8,
+    depth: u8,
+    token: bool,
+    phase: u8,
+    need: u64,
+    /// The first edge after the subtree below this one.
+    end: u32,
+}
+
+impl CompactWalk {
+    /// `None` when the trie has a shape the walk does not take: an empty
+    /// token, or tokens longer than a byte can count.
+    pub(crate) fn build(trie: &DynamicMaskTrie) -> Option<Self> {
+        if trie.node(0).token_id.is_some() {
+            return None;
+        }
+        let ops = trie.full_walk_ops();
+        let mut edges = Vec::<Edge>::with_capacity(ops.len());
+        // (class, first edge) of each part.
+        let mut starts = Vec::<(Option<u16>, usize)>::new();
+        // Byte depth and character phase at each radix depth of the current path.
+        let mut at = vec![(0usize, 0u8); usize::from(trie.full_walk_max_parent_depth()) + 2];
+        let (mut depth, mut phase) = (0usize, 0u8);
+        // Edges whose subtree is still open.
+        let mut open = Vec::<usize>::new();
+        for op in ops {
+            let parent = usize::from(op.parent_depth());
+            if op.starts_edge() {
+                (depth, phase) = at[parent];
+            }
+            if op.consumes_byte() {
+                if starts.is_empty() {
+                    starts.push((None, 0));
+                }
+                while open.last().is_some_and(|&edge| usize::from(edges[edge].depth) >= depth) {
+                    let edge = open.pop().expect("checked above");
+                    edges[edge].end = edges.len() as u32;
+                }
+                let (next_phase, need) = advance_phase(phase, op.byte());
+                open.push(edges.len());
+                edges.push(Edge {
+                    byte: op.byte(),
+                    depth: u8::try_from(depth).ok().filter(|&depth| depth < u8::MAX)?,
+                    token: op.ends_edge() && op.child_is_token(),
+                    phase: next_phase,
+                    need,
+                    end: 0,
+                });
+                phase = next_phase;
+                depth += 1;
+            } else {
+                // Only a structural class directly below the root is empty.
+                if parent != 0 || op.child_is_token() {
+                    return None;
+                }
+                let class = trie.root_layout_class(starts.len())?;
+                while let Some(edge) = open.pop() {
+                    edges[edge].end = edges.len() as u32;
+                }
+                starts.push((Some(class), edges.len()));
+            }
+            if op.ends_edge() {
+                at[parent + 1] = (depth, phase);
+            }
+        }
+        while let Some(edge) = open.pop() {
+            edges[edge].end = edges.len() as u32;
+        }
+
+        // Needs below each edge, from the back: `below[d]` gathers what has been
+        // seen at depth `d` since the last edge at a smaller depth.
+        let mut below = vec![(0u64, 0u8); 258];
+        let mut needs = vec![0u64; edges.len()];
+        for (index, edge) in edges.iter().enumerate().rev() {
+            let depth = usize::from(edge.depth);
+            let (need, longest) = std::mem::take(&mut below[depth + 1]);
+            needs[index] = need
+                | 1 << (PHASE + u32::from(edge.phase))
+                | u64::from(longest) << DEPTH;
+            below[depth].0 |= need | edge.need;
+            below[depth].1 = below[depth].1.max(longest + 1);
+        }
+
+        let is_big = |index: usize| edges[index].end as usize - index > MIN_BIG_EDGES;
+        let mut word_at = Vec::with_capacity(edges.len() + 1);
+        let mut token_at = Vec::with_capacity(edges.len() + 1);
+        let (mut words_len, mut tokens) = (0usize, 0u32);
+        for (index, edge) in edges.iter().enumerate() {
+            word_at.push(words_len as u32);
+            token_at.push(tokens);
+            words_len += if is_big(index) { 1 + HEADER } else { 1 };
+            tokens += u32::from(edge.token);
+        }
+        word_at.push(words_len as u32);
+        token_at.push(tokens);
+
+        let mut words = Vec::with_capacity(words_len);
+        for (index, edge) in edges.iter().enumerate() {
+            let big = is_big(index);
+            words.push(
+                u32::from(edge.byte)
+                    | u32::from(edge.depth) << 8
+                    | if edge.token { TOKEN } else { 0 }
+                    | if big { BIG } else { 0 },
+            );
+            if big {
+                let end = edge.end as usize;
+                words.extend([
+                    word_at[end] - words.len() as u32 - HEADER as u32,
+                    token_at[end] - token_at[index + 1],
+                    needs[index] as u32,
+                    (needs[index] >> 32) as u32,
+                ]);
+            }
+        }
+        debug_assert_eq!(words.len(), words_len);
+
+        let part = |class, start: usize, end: usize| CompactPart {
+            class,
+            start: word_at[start],
+            end: word_at[end],
+            first_token: token_at[start],
+            end_token: token_at[end],
+        };
+        let parts = starts
+            .iter()
+            .enumerate()
+            .map(|(index, &(class, start))| {
+                part(class, start, starts.get(index + 1).map_or(edges.len(), |next| next.1))
+            })
+            .collect::<Box<[_]>>();
+        let mut first_bytes = Vec::new();
+        if let [(None, _)] = starts.as_slice() {
+            first_bytes.resize(256, None);
+            let mut index = 0;
+            while index < edges.len() {
+                let end = edges[index].end as usize;
+                let slot = &mut first_bytes[usize::from(edges[index].byte)];
+                if slot.is_some() {
+                    return None;
+                }
+                *slot = Some(part(None, index, end));
+                index = end;
+            }
+        }
+        Some(Self {
+            words: words.into_boxed_slice(),
+            parts,
+            first_bytes: first_bytes.into_boxed_slice(),
+            tokens: tokens as usize,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn walk(tokens: &[&[u8]]) -> CompactWalk {
+        let entries = tokens
+            .iter()
+            .enumerate()
+            .map(|(id, &bytes)| (0u16, id, bytes))
+            .collect::<Vec<_>>();
+        CompactWalk::build(&DynamicMaskTrie::from_partitioned_token_refs(&entries))
+            .expect("the vocabulary has a compact walk")
+    }
+
+    /// Every token spelled by the words, in order, and every header checked
+    /// against the edges below it.
+    fn spelled(walk: &CompactWalk) -> Vec<Vec<u8>> {
+        let (mut at, mut path, mut found) = (0, Vec::new(), Vec::new());
+        let mut open = Vec::<(usize, usize)>::new();
+        while at < walk.words.len() {
+            open.retain(|&(end, tokens)| {
+                if end == at {
+                    assert_eq!(tokens, found.len(), "token count of a closed subtree");
+                }
+                end > at
+            });
+            let word = walk.words[at];
+            at += 1;
+            path.truncate((word >> 8 & 0xff) as usize);
+            path.push(word as u8);
+            if word & TOKEN != 0 {
+                found.push(path.clone());
+            }
+            if word & BIG != 0 {
+                let (len, below) = (walk.words[at] as usize, walk.words[at + 1] as usize);
+                at += HEADER;
+                open.push((at + len, found.len() + below));
+            }
+        }
+        assert_eq!(walk.tokens, found.len());
+        found
+    }
+
+    #[test]
+    fn words_spell_the_vocabulary_in_order() {
+        let mut tokens = vec![b"a".to_vec(), "é".as_bytes().to_vec(), b"\xff\x80".to_vec()];
+        for first in b'a'..=b'm' {
+            for second in b'0'..=b'9' {
+                tokens.push(vec![b'x', first, second]);
+                tokens.push(vec![b'x', first, second, 0xE4, 0xB8]);
+            }
+        }
+        tokens.sort();
+        let refs = tokens.iter().map(Vec::as_slice).collect::<Vec<_>>();
+        assert_eq!(spelled(&walk(&refs)), tokens);
+    }
+
+    #[test]
+    fn needs_name_the_bytes_below_an_edge() {
+        let mut tokens = (b'a'..=b'j').map(|byte| vec![b'x', byte]).collect::<Vec<_>>();
+        tokens.push(b"x \xE4\xB8\xAD".to_vec());
+        tokens.sort();
+        let refs = tokens.iter().map(Vec::as_slice).collect::<Vec<_>>();
+        let walk = walk(&refs);
+        assert_ne!(walk.words[0] & BIG, 0);
+        let needs = u64::from(walk.words[3]) | u64::from(walk.words[4]) << 32;
+        let groups = [b' ', b'a', b'g'].map(|byte| 1u64 << ASCII_GROUP[usize::from(byte)]);
+        assert_eq!(
+            needs & NEEDS,
+            groups.iter().sum::<u64>() | 1 << MULTIBYTE | 1 << PHASE
+        );
+        assert_eq!(needs_depth(needs), 4);
+    }
+
+    #[test]
+    fn broken_characters_are_marked() {
+        assert_eq!(advance_phase(0, 0x80), (0, 1 << BROKEN));
+        assert_eq!(advance_phase(0, 0xE0), (4, 1 << MULTIBYTE));
+        assert_eq!(advance_phase(4, 0x80), (0, 1 << BROKEN));
+        assert_eq!(advance_phase(4, 0xA0), (1, 0));
+        assert_eq!(advance_phase(1, b'0'), (0, 1 << BROKEN | 1 << 5));
+        assert_eq!(advance_phase(1, 0xC3), (1, 1 << BROKEN | 1 << MULTIBYTE));
+    }
+}

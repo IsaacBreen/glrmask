@@ -3,6 +3,8 @@ use super::boundary_cache::FullWalkBoundaryDirectCache;
 use crate::runtime::artifact::{DynamicLazyUnionRow, DynamicMaskTrieFullWalkOp};
 use rustc_hash::FxHashSet;
 
+mod frontier_walk;
+
 #[inline(always)]
 fn canonicalize_lazy_targets(targets: &mut SmallVec<[u32; 8]>) {
     if targets.windows(2).any(|pair| pair[0] > pair[1]) {
@@ -104,6 +106,14 @@ trait FullWalkTransitionTable {
         }
     }
 
+    /// Clear `same[b]` for every byte `b` whose cell differs from `byte`'s.
+    /// `false`, with `same` unspecified, when comparing a whole row would build
+    /// cells nobody asked for.
+    #[inline]
+    fn keep_same_cells(&self, _state: u32, _byte: u8, _same: &mut [u16; 256]) -> bool {
+        false
+    }
+
     #[inline(always)]
     fn state_count(&self, tokenizer: &Tokenizer) -> usize {
         tokenizer.num_states() as usize
@@ -158,6 +168,23 @@ trait FullWalkTransitionTable {
     fn cache_dense_output_hint(&self, _state: u32, _dense: bool) {}
 }
 
+/// Clear `same[b]` for every byte `b` whose cell in `state`'s row of a dense
+/// table differs from `byte`'s.
+#[inline]
+fn keep_same_row_cells<C: Copy + PartialEq>(
+    table: &[C],
+    state: u32,
+    byte: u8,
+    same: &mut [u16; 256],
+) {
+    let start = state as usize * 256;
+    let row = &table[start..start + 256];
+    let cell = row[usize::from(byte)];
+    for (same, &other) in same.iter_mut().zip(row) {
+        *same &= if other == cell { u16::MAX } else { 0 };
+    }
+}
+
 #[derive(Clone, Copy)]
 struct FullWalkFlat16<'a> {
     transitions: &'a [u16],
@@ -190,6 +217,11 @@ impl FullWalkTransitionTable for FullWalkFlat16<'_> {
         u32::from(cell & 0x7fff)
     }
 
+    #[inline]
+    fn keep_same_cells(&self, state: u32, byte: u8, same: &mut [u16; 256]) -> bool {
+        keep_same_row_cells(self.transitions, state, byte, same);
+        true
+    }
 }
 
 
@@ -808,6 +840,28 @@ impl FullWalkTransitionTable for FullWalkLazyUnion<'_> {
     #[inline(always)] fn cell_has_finalizer(cell: u32) -> bool { cell & 0x8000_0000 != 0 }
     #[inline(always)] fn cell_target(cell: u32) -> u32 { cell & 0x7fff_ffff }
 
+    /// A union's cell is the union of its members' cells, so bytes that no
+    /// member tells apart share it. Nothing is interned to find that out.
+    fn keep_same_cells(&self, state: u32, byte: u8, same: &mut [u16; 256]) -> bool {
+        let keep = |state, same: &mut [u16; 256]| {
+            if let Some(rows) = self.base_transitions16 {
+                keep_same_row_cells(rows, state, byte, same);
+            } else if let Some(rows) = self.base_transitions32 {
+                keep_same_row_cells(rows, state, byte, same);
+            } else {
+                return false;
+            }
+            true
+        };
+        if state < self.base_state_count {
+            return keep(state, same);
+        }
+        let Some(index) = self.checked_extension_index(state) else { return false };
+        let cache = unsafe { &*self.cache.get() };
+        let members = &cache.subsets[index];
+        members.len() <= 16 && members.iter().all(|&member| keep(member, same))
+    }
+
     fn continuation_witness_components(&self, state: u32) -> SmallVec<[u32; 8]> {
         if state < self.base_state_count { return smallvec::smallvec![state]; }
         let Some(index) = self.checked_extension_index(state) else {
@@ -1251,6 +1305,16 @@ impl FullWalkCachedSubset16<'_> {
 impl FullWalkTransitionTable for FullWalkCachedSubset16<'_> {
     type Cell = u32;
 
+    #[inline]
+    fn keep_same_cells(&self, state: u32, byte: u8, same: &mut [u16; 256]) -> bool {
+        if state < self.extension.base_state_count {
+            keep_same_row_cells(self.base_transitions, state, byte, same);
+        } else {
+            keep_same_row_cells(&self.extension.rows[self.extension_index(state)], 0, byte, same);
+        }
+        true
+    }
+
     #[inline(always)]
     fn cell(&self, state: u32, byte: u8) -> u32 {
         if state < self.extension.base_state_count {
@@ -1352,6 +1416,12 @@ struct FullWalkFlat32<'a> {
 
 impl FullWalkTransitionTable for FullWalkFlat32<'_> {
     type Cell = u32;
+
+    #[inline]
+    fn keep_same_cells(&self, state: u32, byte: u8, same: &mut [u16; 256]) -> bool {
+        keep_same_row_cells(self.transitions, state, byte, same);
+        true
+    }
 
     #[inline(always)]
     fn cell(&self, state: u32, byte: u8) -> u32 {
@@ -2677,7 +2747,7 @@ struct FullWalkBranch {
 
 type FullWalkBranches = SmallVec<[FullWalkBranch; 4]>;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct FullWalkGuardedPair {
     continuing_lexer: u32,
     continuing_parser: u32,
@@ -6494,6 +6564,78 @@ fn try_full_walk_mask_with_table_from_initial_in_output_scope<
         .and_then(|_| vocab.llg_master_trie())
         .map_or(trie, |slice| slice.trie());
     debug_assert!(trie.full_walk_max_parent_depth() < 255);
+
+    // Everything below this block is the walk for a trie without a compact
+    // layout, or with more frontiers than the frontier walk keeps.
+    if frontier_walk::enabled()
+        && !profile_walk
+        && !profile_kernel
+        && let Some(walk) = trie.compact_walk()
+    {
+        let tokenizer = lexer_scan_cache.tokenizer();
+        let mut roots = FullWalkBranches::new();
+        for (root, &parser_node) in root_branches.iter().zip(&root_parser_nodes) {
+            full_walk_push_unique(
+                &mut roots,
+                FullWalkBranch {
+                    lexer_state: root.tokenizer_config,
+                    parser_node,
+                    prune_guard: FullWalkPruneGuard::from_initial(&root.initial_prune_guard, vocab),
+                },
+            );
+        }
+        let only_byte = match roots.as_slice() {
+            [root] if root.prune_guard.is_passed() && root.lexer_state < tokenizer.num_states() => {
+                let mut transitions = tokenizer.transitions_from(root.lexer_state);
+                match (transitions.next(), transitions.next()) {
+                    (Some((byte, _)), None) => Some(byte),
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        let seeded = if let Some(decision) = llg_master_decision {
+            let admitted = vocab
+                .llg_master_admitted_words(decision.safe_radius, decision.whitespace)
+                .ok_or("dynamic-radius LLG master trie is missing admitted-token words")?;
+            frontier_walk::copy_words(buf, admitted);
+            true
+        } else if let Some(residual) = vocab.residual_original_token_words_for(trie) {
+            frontier_walk::copy_words(buf, vocab.all_original_token_words());
+            for (word, &residual) in buf.iter_mut().zip(residual) {
+                *word &= !residual;
+            }
+            true
+        } else {
+            false
+        };
+        let skip_class = |class| {
+            llg_master_decision.is_some_and(|decision| {
+                let chars = crate::runtime::dynamic_mask_llg_master_safe_chars(class);
+                decision.admits_root_class(class)
+                    || (chars != 0 && safe_envelope_upper.is_some_and(|upper| chars > upper))
+            })
+        };
+        let request = frontier_walk::Request {
+            constraint: &state.constraint,
+            generation: state.generation(),
+            vocab,
+            trie,
+            walk,
+            tokenizer,
+            table: &transitions,
+            parser: &mut parser_cache,
+            initial: initial_lexer_state,
+            finalizer_code,
+            single_finalizer_continues,
+            only_byte,
+            seeded,
+        };
+        if frontier_walk::try_fill(request, roots, skip_class, buf) {
+            state.or_live_special_and_clear_late(buf);
+            return Ok(true);
+        }
+    }
 
     // Choose output polarity only after every master/slice proof above has
     // completed. A late master decision changes both the trie being walked and

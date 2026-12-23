@@ -8,6 +8,7 @@ pub(crate) use commit::bounded::mask_for_states_at_most;
 pub(crate) use commit::forcing_reference::forced_bytes as forced_bytes_for_states;
 #[cfg(any(test,feature="internal-api"))]
 pub(crate) use commit::forcing_reference::{force as force_for_states, force_token_ids as force_ids_for_states};
+mod compact_walk;
 mod constraint;
 pub(crate) mod parser_backend;
 mod dynamic_mask;
