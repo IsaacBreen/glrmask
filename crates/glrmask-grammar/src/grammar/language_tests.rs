@@ -243,3 +243,29 @@ fn a_repeat_inside_a_choice_repeats_only_itself() {
         }
     }
 }
+
+/// `"a"{2,}` once turned the shared rule for "`a` or nothing" into "any number
+/// of `a`", for every other bounded repeat of `a` in the grammar.
+#[test]
+fn an_open_repeat_leaves_bounded_repeats_alone() {
+    for most in 1..=3 {
+        for least in 0..=2 {
+            let open = times(letter("a"), Quantifier::Range(least, None));
+            let bounded = times(letter("a"), Quantifier::Range(0, Some(most)));
+            check(vec![(
+                "start",
+                GrammarExpr::Choice(vec![
+                    GrammarExpr::Sequence(vec![letter("b"), open.clone()]),
+                    GrammarExpr::Sequence(vec![letter("c"), bounded.clone()]),
+                ]),
+            )]);
+            check(vec![(
+                "start",
+                GrammarExpr::Choice(vec![
+                    GrammarExpr::Sequence(vec![letter("c"), bounded]),
+                    GrammarExpr::Sequence(vec![letter("b"), open]),
+                ]),
+            )]);
+        }
+    }
+}
