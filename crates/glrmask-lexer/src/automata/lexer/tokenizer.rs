@@ -19,7 +19,7 @@ use super::runtime_repeat_product::{
     VirtualBinaryRepeatIntersectionRuntime, VirtualRuntimeStateOwners, VirtualStateAllocator,
 };
 pub use super::runtime_residual::{
-    VirtualResidualDirectCoordinate, VirtualResidualMaskProjection,
+    CountedLexer, CountedState, VirtualResidualDirectCoordinate, VirtualResidualMaskProjection,
     VirtualResidualMaskProjectionArtifact, VirtualResidualMasterSliceArtifact,
 };
 #[doc(hidden)]
@@ -11341,6 +11341,24 @@ impl Tokenizer {
             .map(VirtualResidualRuntime::terminal)
     }
 
+    /// A read-only view of every virtual part of this lexer. `None` when one of
+    /// them is not a counted string.
+    #[doc(hidden)]
+    pub fn counted_lexers(&self) -> Option<Vec<CountedLexer>> {
+        if self.virtual_unit_repeat.is_some() || !self.virtual_repeat_intersections.is_empty() {
+            return None;
+        }
+        self.virtual_residuals.iter().map(|runtime| CountedLexer::new(runtime)).collect()
+    }
+
+    /// The place in [`Self::counted_lexers`] of the lexer that owns `state`, and
+    /// its state there. `None` for a state that is not virtual.
+    #[doc(hidden)]
+    pub fn counted_state(&self, state: u32) -> Option<(usize, CountedState)> {
+        let coordinate = self.virtual_residual_direct_coordinate(state)?;
+        Some((coordinate.runtime_index as usize, CountedLexer::state(coordinate)))
+    }
+
     #[doc(hidden)]
     pub fn virtual_residual_direct_coordinate(
         &self,
@@ -13469,26 +13487,30 @@ impl Tokenizer {
     /// an epsilon transition.
     pub fn has_scalar_deterministic_dispatch(&self) -> bool {
         *self.scalar_deterministic_dispatch_cache.get_or_init(|| {
-            let Some(roots) = self.deterministic_dispatch_roots() else {
+            self.deterministic_dispatch_roots().is_some_and(|roots| self.is_scalar_from(roots))
+        })
+    }
+
+    /// Whether no state that bytes lead to from `roots` is virtual or has an
+    /// epsilon transition.
+    #[doc(hidden)]
+    pub fn is_scalar_from(&self, roots: &[u32]) -> bool {
+        let mut seen = vec![false; self.num_states() as usize];
+        let mut pending = roots.to_vec();
+        while let Some(state) = pending.pop() {
+            let Some(slot) = seen.get_mut(state as usize) else {
                 return false;
             };
-            let mut seen = vec![false; self.num_states() as usize];
-            let mut pending = roots.to_vec();
-            while let Some(state) = pending.pop() {
-                let Some(slot) = seen.get_mut(state as usize) else {
-                    return false;
-                };
-                if *slot {
-                    continue;
-                }
-                *slot = true;
-                if self.state_has_epsilon_transitions(state) {
-                    return false;
-                }
-                pending.extend(self.transitions_from(state).map(|(_, target)| target));
+            if *slot {
+                continue;
             }
-            true
-        })
+            *slot = true;
+            if self.state_has_epsilon_transitions(state) {
+                return false;
+            }
+            pending.extend(self.transitions_from(state).map(|(_, target)| target));
+        }
+        true
     }
 
     /// Return the closed, pairwise-disjoint state sets below the global

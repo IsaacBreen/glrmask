@@ -24,6 +24,9 @@ use crate::ds::u8set::U8Set;
 use crate::grammar::flat::TerminalID;
 use crate::Vocab;
 
+mod counted;
+pub use counted::{CountedLexer, CountedState};
+
 pub(crate) type ResidualId = u32;
 
 #[derive(Debug, Clone)]

@@ -19,6 +19,8 @@
 //!   never makes a frontier.
 //! - A subtree is skipped whole when nothing survives above it, or when one
 //!   branch provably survives every byte in it ([`Walk::prove`]).
+//! - A lexer state that counts characters goes without its count in every
+//!   subtree too short to reach a limit ([`Walk::settle`]).
 
 mod scanner;
 mod stacks;
@@ -32,11 +34,11 @@ use std::mem::MaybeUninit;
 use super::*;
 use crate::compiler::glr::table::GLRTable;
 use crate::runtime::compact_walk::{
-    ASCII_GROUPS, BIG, CompactPart, CompactWalk, HEADER, LEAF, MULTIBYTE, NEEDS, PHASE, TOKEN,
-    needs_depth,
+    ASCII_GROUPS, BIG, CompactPart, CompactWalk, HEADER, HEIGHT, LEAF, MULTIBYTE, NEEDS, PHASE,
+    TOKEN, needs_depth,
 };
 pub(crate) use scanner::Plan;
-use scanner::{Bytes, NONE, PASSED, RESET, Scanner, State, Terminals, has};
+use scanner::{Bytes, NO_LIMIT, NONE, PASSED, RESET, Scanner, State, Terminals, has};
 use stacks::{NOTHING, Set, Stacks};
 use table::{Table, list_key, pair};
 
@@ -119,6 +121,9 @@ struct Memory {
     lists: Vec<u32>,
     frontiers: Vec<(u32, u32)>,
     frontier_ids: Table,
+    /// How high a subtree each frontier can go without counts in, and the
+    /// frontier it is then. Kept only when the lexer counts.
+    settled: Vec<(u8, u16)>,
     proofs: Vec<Proof>,
     /// `MAX_FRONTIERS` rows. A row is written when its frontier is numbered.
     cells: Box<[MaybeUninit<Row>]>,
@@ -143,6 +148,7 @@ impl Memory {
             lists: Vec::new(),
             frontiers: Vec::new(),
             frontier_ids: Table::new(),
+            settled: Vec::new(),
             proofs: Vec::new(),
             cells,
             verdicts: Vec::new(),
@@ -160,10 +166,12 @@ impl Memory {
         self.lists.clear();
         self.frontiers.clear();
         self.frontier_ids.clear();
+        self.settled.clear();
         self.proofs.clear();
         self.spans.clear();
         self.found.push(List { start: 0, end: 0, frontier: DEAD });
         self.frontiers.push((0, 0));
+        self.settled.push((0, UNKNOWN));
         self.proofs.push(Proof::NEW);
     }
 }
@@ -435,7 +443,56 @@ impl Walk<'_> {
         memory.frontiers.push((start, end));
         memory.proofs.push(Proof::NEW);
         memory.frontier_ids.insert(key, frontier as u32);
+        if self.scanner.plan.counts() {
+            let slack = memory.lists[start as usize..end as usize]
+                .iter()
+                .map(|&branch| {
+                    let scan = memory.branches[branch as usize].scan;
+                    self.scanner.states[self.scanner.scan_parts(scan).0 as usize].slack
+                })
+                .min()
+                .unwrap_or(NO_LIMIT);
+            memory.settled.push((if slack == NO_LIMIT { 0 } else { slack }, UNKNOWN));
+        }
         frontier as u16
+    }
+
+    /// The number of the frontier of these branches, in any order.
+    fn gather(&mut self, branches: &mut Vec<u32>) -> u16 {
+        branches.sort_unstable();
+        branches.dedup();
+        let start = self.memory.lists.len() as u32;
+        self.memory.lists.extend_from_slice(branches);
+        let end = self.memory.lists.len() as u32;
+        let before = self.memory.frontiers.len();
+        let frontier = self.number(start, end);
+        if self.memory.frontiers.len() == before {
+            self.memory.lists.truncate(start as usize);
+        }
+        frontier
+    }
+
+    /// The frontier as it is where no count can reach a limit.
+    #[inline]
+    fn settle(&mut self, frontier: u16) -> u16 {
+        let (_, known) = self.memory.settled[usize::from(frontier)];
+        if known != UNKNOWN {
+            return known;
+        }
+        let (start, end) = self.memory.frontiers[usize::from(frontier)];
+        let mut merged = std::mem::take(&mut self.memory.merged);
+        merged.clear();
+        for at in start..end {
+            let branch = self.memory.lists[at as usize];
+            let Branch { parser, scan, .. } = self.memory.branches[branch as usize];
+            let (lexer, guard) = self.scanner.scan_parts(scan);
+            let lexer = self.scanner.without_count(lexer);
+            merged.push(self.branch(parser, lexer, guard));
+        }
+        let settled = self.gather(&mut merged);
+        self.memory.merged = merged;
+        self.memory.settled[usize::from(frontier)].1 = settled;
+        settled
     }
 
     #[inline(always)]
@@ -501,19 +558,7 @@ impl Walk<'_> {
                     frontier
                 }
             }
-            _ => {
-                merged.sort_unstable();
-                merged.dedup();
-                let start = self.memory.lists.len() as u32;
-                self.memory.lists.extend_from_slice(&merged);
-                let end = self.memory.lists.len() as u32;
-                let before = self.memory.frontiers.len();
-                let cell = self.number(start, end);
-                if self.memory.frontiers.len() == before {
-                    self.memory.lists.truncate(start as usize);
-                }
-                cell
-            }
+            _ => self.gather(&mut merged),
         };
         self.memory.merged = merged;
         if !self.sound() {
@@ -660,8 +705,10 @@ impl Walk<'_> {
     }
 
     /// Walk the edges of one part from the frontier `root`. `false` when the
-    /// walk has to be given up.
-    fn run(&mut self, walk: &CompactWalk, part: &CompactPart, root: u16) -> bool {
+    /// walk has to be given up. `COUNTS` says whether the lexer counts.
+    fn run<const COUNTS: bool>(
+        &mut self, walk: &CompactWalk, part: &CompactPart, root: u16,
+    ) -> bool {
         let words = &walk.words[..part.end as usize];
         assert!(self.memory.verdicts.len() > part.end_token as usize);
         let verdicts = self.memory.verdicts.as_mut_ptr();
@@ -691,6 +738,15 @@ impl Walk<'_> {
                     }
                     if cell == UNKNOWN {
                         return false;
+                    }
+                }
+                if COUNTS && word & LEAF == 0 {
+                    let (slack, _) = *self.memory.settled.get_unchecked(usize::from(cell));
+                    if word >> HEIGHT <= u32::from(slack) {
+                        cell = self.settle(cell);
+                        if cell == UNKNOWN || !self.sound() {
+                            return false;
+                        }
                     }
                 }
                 *above.get_unchecked_mut(depth + 1) = cell;
@@ -846,7 +902,11 @@ pub(super) fn try_fill(
                     Some((_, end)) if *end == part.first_token => *end = part.end_token,
                     _ => walked.push((part.first_token, part.end_token)),
                 }
-                walker.run(walk, part, root)
+                if plan.counts() {
+                    walker.run::<true>(walk, part, root)
+                } else {
+                    walker.run::<false>(walk, part, root)
+                }
             })
     });
     let Walk { scanner, late, counts, .. } = walker;

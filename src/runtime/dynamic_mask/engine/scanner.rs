@@ -8,7 +8,7 @@ use smallvec::SmallVec;
 
 use super::table::{Table, list_key, pair};
 use crate::automata::lexer::Lexer;
-use crate::automata::lexer::tokenizer::Tokenizer;
+use crate::automata::lexer::tokenizer::{CountedLexer, CountedState, Tokenizer};
 use crate::runtime::artifact::{Constraint, DynamicMaskVocab};
 use crate::runtime::compact_walk::{ASCII_GROUP, ASCII_GROUPS, lead_phase, phase_rest};
 
@@ -17,6 +17,11 @@ pub(super) const NONE: u32 = u32::MAX;
 pub(super) const RESET: u32 = 0;
 /// The number of the empty set of pending guards.
 pub(super) const PASSED: u32 = 0;
+/// In the lexer's own numbering, a state of a counted lexer has this bit and its
+/// place in [`Memory::counted`].
+const COUNTED: u32 = 1 << 31;
+/// The slack of a state that no number of characters matters to.
+pub(super) const NO_LIMIT: u8 = u8::MAX;
 
 /// A set of bytes.
 pub(super) type Bytes = [u64; 4];
@@ -132,7 +137,24 @@ pub(super) struct State<'a> {
     pub(super) ahead: Terminals<'a>,
     pub(super) ends_ignored: bool,
     pub(super) ignored_ahead: bool,
+    /// How many bytes can be read before a number of characters may matter.
+    pub(super) slack: u8,
     level: Level,
+}
+
+impl State<'_> {
+    fn new(raw: u32) -> Self {
+        Self {
+            raw,
+            map: NONE,
+            ended: Terminals::None,
+            ahead: Terminals::None,
+            ends_ignored: false,
+            ignored_ahead: false,
+            slack: NO_LIMIT,
+            level: Level { groups: 0, next: NONE, multibyte: None },
+        }
+    }
 }
 
 /// Bytes that lead a scan to the same place.
@@ -177,6 +199,14 @@ fn number_classes(found: &[Class], classes: &mut Vec<Class>) -> Option<ByteMap> 
     Some(map)
 }
 
+/// Where the class that leads to `to` is among `found`, or a new one is added.
+fn place_of(found: &mut SmallVec<[Class; 16]>, to: u32) -> usize {
+    found.iter().position(|class| class.to == to).unwrap_or_else(|| {
+        found.push(Class { to, ..NOWHERE });
+        found.len() - 1
+    })
+}
+
 #[inline(always)]
 fn each_byte(bytes: &Bytes, mut f: impl FnMut(usize)) {
     for (index, &word) in bytes.iter().enumerate() {
@@ -206,6 +236,27 @@ pub(crate) struct Plan {
     /// The part of `targets` each class leads to.
     pub(super) starts: Vec<(u32, u32)>,
     pub(super) targets: Vec<Start>,
+    counters: Counters,
+}
+
+/// The parts of the lexer that count characters.
+#[derive(Debug, Default)]
+struct Counters {
+    lexers: Vec<CountedLexer>,
+    /// The states that first bytes lead to. A walk numbers these first.
+    first: Vec<(u32, CountedState)>,
+    /// The length of the longest token.
+    reach: usize,
+}
+
+impl Counters {
+    /// `state`, without its number of characters if no token can make it matter.
+    fn settled(&self, lexer: u32, state: CountedState) -> CountedState {
+        match self.lexers[lexer as usize].slack(state) {
+            Some(slack) if slack >= self.reach.max(1) => state.without_count(),
+            _ => state,
+        }
+    }
 }
 
 impl Plan {
@@ -221,7 +272,6 @@ impl Plan {
             (constraint.parser_has_controls(), "parser with controls"),
             (constraint.static_dynamic_overlay.is_some(), "static overlay"),
             (constraint.runtime_source_state_offset.is_some(), "offset lexer states"),
-            (tokenizer.has_any_virtual_runtime(), "virtual lexer states"),
         ] {
             if unsupported {
                 return Err(what);
@@ -234,18 +284,20 @@ impl Plan {
         {
             return Err("parser table without rows");
         }
-        let initial = tokenizer.initial_state();
-        let roots = if !tokenizer.has_epsilon_transitions() {
-            std::slice::from_ref(&initial)
-        } else if tokenizer.has_scalar_deterministic_dispatch() {
-            tokenizer.deterministic_dispatch_roots().ok_or("lexer without dispatch roots")?
+        let mut counters = Counters {
+            lexers: tokenizer.counted_lexers().ok_or("virtual lexer states")?,
+            first: Vec::new(),
+            reach: vocab.max_token_byte_len(),
+        };
+        let mut roots = if tokenizer.has_epsilon_transitions() {
+            tokenizer.deterministic_dispatch_roots().ok_or("lexer without dispatch roots")?.to_vec()
         } else {
-            return Err("nondeterministic lexer");
+            vec![tokenizer.initial_state()]
         };
         // A guard follows the one lexer state its terminal ended in, so no
         // terminal may live in two parts of the lexer.
         let mut seen = Vec::<u64>::new();
-        for &root in roots {
+        for &root in &roots {
             let words = tokenizer.possible_future_terminals(root).words();
             seen.resize(seen.len().max(words.len()), 0);
             for (seen, &word) in seen.iter_mut().zip(words) {
@@ -257,7 +309,29 @@ impl Plan {
         }
 
         let mut by_byte = vec![Vec::<u32>::new(); 256];
-        for &root in roots {
+        for (number, lexer) in counters.lexers.iter().enumerate() {
+            let place = roots.iter().position(|&root| root == lexer.root_state());
+            roots.swap_remove(place.ok_or("counted lexer below another state")?);
+            for (class, bytes) in lexer.classes().enumerate() {
+                let Some(state) = lexer.step(lexer.start(), class) else { continue };
+                let first = (number as u32, counters.settled(number as u32, state));
+                let place = counters.first.iter().position(|&known| known == first);
+                let place = place.unwrap_or(counters.first.len());
+                if place == counters.first.len() {
+                    counters.first.push(first);
+                }
+                each_byte(&bytes, |byte| by_byte[byte].push(COUNTED | place as u32));
+            }
+        }
+        let scalar = if counters.lexers.is_empty() {
+            !tokenizer.has_epsilon_transitions() || tokenizer.has_scalar_deterministic_dispatch()
+        } else {
+            tokenizer.is_scalar_from(&roots)
+        };
+        if !scalar {
+            return Err("nondeterministic lexer");
+        }
+        for &root in &roots {
             for (byte, target) in tokenizer.transitions_from(root) {
                 by_byte[usize::from(byte)].push(target);
             }
@@ -271,10 +345,15 @@ impl Plan {
                 let first = targets.len() as u32;
                 targets.extend(reached.iter().map(|&raw| Start {
                     raw,
-                    only: only_terminal(
-                        tokenizer.matched_terminal_bitset(raw).words(),
-                        tokenizer.possible_future_terminals(raw).words(),
-                    ),
+                    only: if raw & COUNTED != 0 {
+                        let (lexer, _) = counters.first[(raw & !COUNTED) as usize];
+                        counters.lexers[lexer as usize].terminal()
+                    } else {
+                        only_terminal(
+                            tokenizer.matched_terminal_bitset(raw).words(),
+                            tokenizer.possible_future_terminals(raw).words(),
+                        )
+                    },
                 }));
                 starts.push((first, targets.len() as u32));
                 found.push(Class { to: found.len() as u32, ..NOWHERE });
@@ -284,7 +363,12 @@ impl Plan {
         }
         let mut classes = Vec::with_capacity(found.len() + 1);
         let map = number_classes(&found, &mut classes).ok_or("too many classes of first bytes")?;
-        Ok(Self { map, classes, starts, targets })
+        Ok(Self { map, classes, starts, targets, counters })
+    }
+
+    /// Whether some part of the lexer counts characters.
+    pub(super) fn counts(&self) -> bool {
+        !self.counters.lexers.is_empty()
     }
 }
 
@@ -320,6 +404,9 @@ struct Scan {
 pub(super) struct Memory {
     states: Vec<State<'static>>,
     state_ids: Table,
+    /// States of counted lexers: which lexer, the state there, its number here.
+    counted: Vec<(u32, CountedState, u32)>,
+    counted_ids: Table,
     pub(super) maps: Vec<ByteMap>,
     pub(super) classes: Vec<Class>,
     /// The part of `pending` each set of guards is.
@@ -337,6 +424,8 @@ impl Memory {
         Self {
             states: Vec::new(),
             state_ids: Table::new(),
+            counted: Vec::new(),
+            counted_ids: Table::new(),
             maps: Vec::new(),
             classes: Vec::new(),
             guards: Vec::new(),
@@ -373,6 +462,8 @@ impl<'a> Scanner<'a> {
     ) -> Self {
         let states = emptied(std::mem::take(&mut memory.states));
         memory.state_ids.clear();
+        memory.counted.clear();
+        memory.counted_ids.clear();
         memory.maps.clear();
         memory.classes.clear();
         memory.guards.clear();
@@ -397,6 +488,10 @@ impl<'a> Scanner<'a> {
         let reset = scanner.state(scanner.initial);
         debug_assert_eq!(reset, RESET);
         scanner.states[RESET as usize].map = 0;
+        for (&(lexer, state), place) in plan.counters.first.iter().zip(0..) {
+            let raw = scanner.counted(lexer, state);
+            debug_assert_eq!(raw, COUNTED | place);
+        }
         scanner
     }
 
@@ -408,12 +503,61 @@ impl<'a> Scanner<'a> {
 
     /// The number of a state of the lexer that commits run on.
     pub(super) fn committed_state(&mut self, raw: u32) -> u32 {
-        self.state(self.vocab.mask_runtime_state(raw))
+        let raw = if !self.plan.counts() {
+            self.vocab.mask_runtime_state(raw)
+        } else if let Some((lexer, state)) = self.tokenizer.counted_state(raw) {
+            self.counted(lexer as u32, state)
+        } else {
+            raw
+        };
+        self.state(raw)
+    }
+
+    /// A state of a counted lexer, in the lexer's own numbering.
+    fn counted(&mut self, lexer: u32, state: CountedState) -> u32 {
+        let counters = &self.plan.counters;
+        let state = counters.settled(lexer, state);
+        let key = u64::from(lexer) << 56 | state.key();
+        if let Some(raw) = self.memory.counted_ids.get(key) {
+            return raw;
+        }
+        let raw = COUNTED | self.memory.counted.len() as u32;
+        self.memory.counted.push((lexer, state, self.states.len() as u32));
+        self.memory.counted_ids.insert(key, raw);
+        let lexer = &counters.lexers[lexer as usize];
+        let (ends, open) = (lexer.ends(state), lexer.is_open(state));
+        let ignored = lexer.terminal() == self.ignored;
+        let only = |is: bool| {
+            if is && !ignored { Terminals::One(lexer.terminal()) } else { Terminals::None }
+        };
+        self.states.push(State {
+            ended: only(ends),
+            ahead: only(open),
+            ends_ignored: ends && ignored,
+            ignored_ahead: open && ignored,
+            slack: lexer.slack(state).map_or(NO_LIMIT, |slack| slack.min(254) as u8),
+            ..State::new(raw)
+        });
+        raw
+    }
+
+    /// `state` when its number of characters is known not to matter any more.
+    pub(super) fn without_count(&mut self, state: u32) -> u32 {
+        let State { raw, slack, .. } = self.states[state as usize];
+        if slack == NO_LIMIT {
+            return state;
+        }
+        let (lexer, counted, _) = self.memory.counted[(raw & !COUNTED) as usize];
+        let raw = self.counted(lexer, counted.without_count());
+        self.state(raw)
     }
 
     /// The number of a lexer state in this walk.
     #[inline]
     pub(super) fn state(&mut self, raw: u32) -> u32 {
+        if raw & COUNTED != 0 {
+            return self.memory.counted[(raw & !COUNTED) as usize].2;
+        }
         if let Some(state) = self.memory.state_ids.get(u64::from(raw)) {
             return state;
         }
@@ -421,13 +565,11 @@ impl<'a> Scanner<'a> {
         let ahead = self.tokenizer.possible_future_terminals(raw).words();
         let state = self.states.len() as u32;
         self.states.push(State {
-            raw,
-            map: NONE,
             ended: Terminals::new(ended, self.ignored),
             ahead: Terminals::new(ahead, self.ignored),
             ends_ignored: has(ended, self.ignored),
             ignored_ahead: has(ahead, self.ignored),
-            level: Level { groups: 0, next: NONE, multibyte: None },
+            ..State::new(raw)
         });
         self.memory.state_ids.insert(u64::from(raw), state);
         state
@@ -440,19 +582,40 @@ impl<'a> Scanner<'a> {
             return map;
         }
         let mut found = SmallVec::<[Class; 16]>::new();
-        let mut last = 0;
-        for (byte, to) in self.tokenizer.transitions_from(raw) {
-            if found.get(last).is_none_or(|class| class.to != to) {
-                last = found.iter().position(|class| class.to == to).unwrap_or(found.len());
-                if last == found.len() {
-                    found.push(Class { to, ..NOWHERE });
+        if raw & COUNTED != 0 {
+            self.counted_classes(raw, &mut found);
+        } else {
+            let mut last = 0;
+            for (byte, to) in self.tokenizer.transitions_from(raw) {
+                if found.get(last).is_none_or(|class| class.to != to) {
+                    last = place_of(&mut found, to);
                 }
+                found[last].bytes[usize::from(byte) / 64] |= 1 << (byte % 64);
             }
-            found[last].bytes[usize::from(byte) / 64] |= 1 << (byte % 64);
         }
         let map = self.add_map(&found);
         self.states[state as usize].map = map;
         map
+    }
+
+    fn counted_classes(&mut self, raw: u32, found: &mut SmallVec<[Class; 16]>) {
+        let (number, state, _) = self.memory.counted[(raw & !COUNTED) as usize];
+        let lexer = &self.plan.counters.lexers[number as usize];
+        let mut last = None::<(CountedState, usize)>;
+        for (class, bytes) in lexer.classes().enumerate() {
+            let Some(next) = lexer.step(state, class) else { continue };
+            let place = match last {
+                Some((state, place)) if state == next => place,
+                _ => {
+                    let to = self.counted(number, next);
+                    place_of(found, to)
+                }
+            };
+            last = Some((next, place));
+            for (all, bytes) in found[place].bytes.iter_mut().zip(bytes) {
+                *all |= bytes;
+            }
+        }
     }
 
     fn add_map(&mut self, found: &[Class]) -> u32 {
