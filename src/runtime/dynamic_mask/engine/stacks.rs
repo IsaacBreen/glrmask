@@ -6,8 +6,9 @@
 //! set of stacks that continue below it.
 
 use rustc_hash::FxHashMap;
-use smallvec::SmallVec;
+use smallvec::{SmallVec, smallvec};
 
+use super::scanner::has;
 use super::table::{Table, list_key, pair};
 use crate::compiler::glr::table::{Action, GLRTable, StackShiftGuard};
 use crate::ds::leveled_gss::LeveledGSS;
@@ -23,6 +24,8 @@ const MAX_SETS: usize = 1 << 20;
 
 /// A top state and the stacks below it.
 type Cell = (u32, Set);
+/// One bit per terminal.
+type Row = SmallVec<[u64; 4]>;
 
 #[derive(Clone, Copy)]
 struct Node {
@@ -34,6 +37,59 @@ struct Node {
     wide: bool,
     /// Holds the stack without a state on it.
     empty: bool,
+    /// Where its exact row starts, one more than its place. 0 when not made yet.
+    takes: u32,
+}
+
+/// A cell to be stepped, and the piece of work before it with the same state.
+#[derive(Clone, Copy)]
+struct Work {
+    cell: Cell,
+    before: u32,
+}
+
+/// Cells to be stepped, in order, and where each state was met last.
+struct Queue {
+    work: Vec<Work>,
+    done: usize,
+    /// For each LR state the round it was last met in, and its place there.
+    last: Vec<(u32, u32)>,
+    round: u32,
+}
+
+const NO_WORK: u32 = u32::MAX;
+
+impl Queue {
+    fn start(&mut self) {
+        self.work.clear();
+        self.done = 0;
+        self.round = self.round.wrapping_add(1);
+        if self.round == 0 {
+            self.last.fill((0, 0));
+            self.round = 1;
+        }
+    }
+
+    #[inline]
+    fn next(&mut self) -> Option<Cell> {
+        let work = self.work.get(self.done)?;
+        self.done += 1;
+        Some(work.cell)
+    }
+
+    /// The last piece of work with this state.
+    #[inline]
+    fn last(&self, state: u32) -> u32 {
+        let (round, at) = self.last[state as usize];
+        if round == self.round { at } else { NO_WORK }
+    }
+
+    #[inline]
+    fn push(&mut self, cell: Cell) {
+        let before = self.last(cell.0);
+        self.last[cell.0 as usize] = (self.round, self.work.len() as u32);
+        self.work.push(Work { cell, before });
+    }
 }
 
 pub(super) struct Stacks {
@@ -44,10 +100,12 @@ pub(super) struct Stacks {
     unions: Table,
     pops: Table,
     advances: Table,
-    /// Rows of wide nodes: what may advance, then what surely does.
+    /// Exact rows, and for wide nodes what may advance and what surely does.
     rows: Vec<u64>,
     row_words: usize,
-    work: Vec<Cell>,
+    queue: Queue,
+    /// The terminals that each piece of work is asked about.
+    asked: Vec<u64>,
     found: Vec<Cell>,
     full: bool,
 }
@@ -64,7 +122,8 @@ impl Stacks {
             advances: Table::new(),
             rows: Vec::new(),
             row_words: 0,
-            work: Vec::new(),
+            queue: Queue { work: Vec::new(), done: 0, last: Vec::new(), round: 0 },
+            asked: Vec::new(),
             found: Vec::new(),
             full: false,
         }
@@ -81,8 +140,11 @@ impl Stacks {
         }
         self.rows.clear();
         self.row_words = (table.num_terminals as usize + 1).div_ceil(64);
+        if self.queue.last.len() < table.num_states as usize {
+            self.queue.last.resize(table.num_states as usize, (0, 0));
+        }
         self.full = false;
-        let empty = Node { cell: (0, NOTHING), len: 0, wide: true, empty: false };
+        let empty = Node { cell: (0, NOTHING), len: 0, wide: true, empty: false, takes: 0 };
         self.nodes.extend([empty, Node { empty: true, ..empty }]);
     }
 
@@ -124,7 +186,8 @@ impl Stacks {
         if let Some(set) = self.narrow.get(key) {
             return set;
         }
-        let set = self.add(Node { cell: (state, below), len: 1, wide: false, empty: false });
+        let set =
+            self.add(Node { cell: (state, below), len: 1, wide: false, empty: false, takes: 0 });
         self.narrow.insert(key, set);
         set
     }
@@ -148,7 +211,8 @@ impl Stacks {
         }
         let start = self.cells.len() as u32;
         self.cells.extend_from_slice(cells);
-        let set = self.add(Node { cell: (start, 0), len: cells.len() as u32, wide: true, empty });
+        let len = cells.len() as u32;
+        let set = self.add(Node { cell: (start, 0), len, wide: true, empty, takes: 0 });
         self.wide.insert(key, set);
         set
     }
@@ -289,11 +353,10 @@ impl Stacks {
         false
     }
 
-    /// Add what a reduction leads to, to be stepped with the same terminal.
-    /// `work[..done]` has been stepped already.
+    /// Every cell that a reduction of `cell` leads to.
     fn reduce(
-        &mut self, table: &GLRTable, cell: Cell, rule: u32, len: u32, work: &mut Vec<Cell>,
-        done: usize,
+        &mut self, table: &GLRTable, cell: Cell, (rule, len): (u32, u32),
+        mut f: impl FnMut(&mut Self, Cell),
     ) {
         let base = match len {
             0 => self.push(cell.0, cell.1),
@@ -302,29 +365,29 @@ impl Stacks {
         let node = self.node(base);
         for index in 0..node.len {
             let (state, below) = self.cell(&node, index);
-            let Some((target, replaces)) = table.goto_target(state, rule) else {
-                continue;
-            };
-            let below = if replaces { below } else { self.push(state, below) };
-            // One cell per state, as far as the order of the work allows.
-            let mut known = false;
-            for at in 0..work.len() {
-                if work[at].0 != target {
-                    continue;
-                }
-                let all = self.union(work[at].1, below);
-                if at >= done {
-                    work[at].1 = all;
-                }
-                if at >= done || work[at].1 == all {
-                    known = true;
-                    break;
-                }
-            }
-            if !known {
-                work.push((target, below));
+            if let Some((target, replaces)) = table.goto_target(state, rule) {
+                let below = if replaces { below } else { self.push(state, below) };
+                f(self, (target, below));
             }
         }
+    }
+
+    /// Step `cell` later, together with work not done yet if that has its state.
+    fn queue(&mut self, (state, below): Cell) {
+        let mut at = self.queue.last(state);
+        while at != NO_WORK {
+            let Work { cell: (_, known), before } = self.queue.work[at as usize];
+            let all = self.union(known, below);
+            if at as usize >= self.queue.done {
+                self.queue.work[at as usize].cell.1 = all;
+                return;
+            }
+            if all == known {
+                return;
+            }
+            at = before;
+        }
+        self.queue.push((state, below));
     }
 
     /// The stacks after `terminal`.
@@ -333,17 +396,18 @@ impl Stacks {
         if let Some(set) = self.advances.get(key) {
             return set;
         }
-        let mut work = std::mem::take(&mut self.work);
         let mut found = std::mem::take(&mut self.found);
-        work.clear();
         found.clear();
+        self.queue.start();
         let node = self.node(set);
-        work.extend((0..node.len).map(|index| self.cell(&node, index)));
+        for index in 0..node.len {
+            self.queue.push(self.cell(&node, index));
+        }
         let mut empty = false;
-        let mut done = 0;
-        while done < work.len() && !self.full {
-            let cell = work[done];
-            done += 1;
+        while let Some(cell) = self.queue.next() {
+            if self.full {
+                break;
+            }
             match table.action(cell.0, terminal) {
                 None | Some(Action::Accept) => {}
                 Some(Action::Skip) => found.push(cell),
@@ -360,20 +424,14 @@ impl Stacks {
                 }
                 Some(Action::GuardedStackShifts(shifts)) => {
                     for shift in shifts {
-                        let passes = shift.guards.iter().all(|guard| {
-                            guard.pop != 0 || guard.states.binary_search(&cell.0).is_ok()
-                        });
-                        if !passes {
-                            continue;
-                        }
-                        let below = self.guarded(cell.1, 1, &shift.guards);
-                        if below != NOTHING {
-                            empty |= self.shift((cell.0, below), shift.pop, &shift.pushes, &mut found);
+                        let passing = self.passing(cell, &shift.guards);
+                        if let Some(cell) = passing {
+                            empty |= self.shift(cell, shift.pop, &shift.pushes, &mut found);
                         }
                     }
                 }
                 Some(&Action::Reduce(rule, len)) => {
-                    self.reduce(table, cell, rule, len, &mut work, done);
+                    self.reduce(table, cell, (rule, len), Self::queue);
                 }
                 Some(Action::Split { shift, reduces, accept: _ }) => {
                     if let &Some((target, replaces)) = shift {
@@ -381,17 +439,154 @@ impl Stacks {
                             replaces && !table.forwarded_shifts.contains(&(cell.0, terminal));
                         self.shift(cell, u32::from(replaces), &[target], &mut found);
                     }
-                    for &(rule, len) in reduces {
-                        self.reduce(table, cell, rule, len, &mut work, done);
+                    for &reduction in reduces {
+                        self.reduce(table, cell, reduction, Self::queue);
                     }
                 }
             }
         }
         let after = self.gather(&mut found, empty);
         self.advances.insert(key, after);
-        self.work = work;
         self.found = found;
         after
+    }
+
+    /// The stacks of a cell that pass every guard.
+    fn passing(&mut self, cell: Cell, guards: &[StackShiftGuard]) -> Option<Cell> {
+        let passes = |guard: &StackShiftGuard| {
+            guard.pop != 0 || guard.states.binary_search(&cell.0).is_ok()
+        };
+        if !guards.iter().all(passes) {
+            return None;
+        }
+        let below = self.guarded(cell.1, 1, guards);
+        (below != NOTHING).then_some((cell.0, below))
+    }
+
+    /// The terminals that some stack of a prepared set advances on, exactly.
+    /// All of them are followed through the parser's reductions together.
+    #[inline]
+    pub(super) fn takes(&mut self, table: &GLRTable, set: Set) -> &[u64] {
+        if self.node(set).takes == 0 {
+            self.make_takes(table, set);
+        }
+        let start = self.node(set).takes as usize - 1;
+        &self.rows[start..start + self.row_words]
+    }
+
+    #[inline(never)]
+    fn make_takes(&mut self, table: &GLRTable, set: Set) {
+        let words = self.row_words;
+        let mut takes: Row = smallvec![0; words];
+        self.queue.start();
+        self.asked.clear();
+        let node = self.node(set);
+        for index in 0..node.len {
+            self.queue.push(self.cell(&node, index));
+            self.asked.resize(self.asked.len() + words, u64::MAX);
+        }
+        let mut reductions = SmallVec::<[((u32, u32), Row); 4]>::new();
+        while let Some(cell) = self.queue.next() {
+            if self.full {
+                break;
+            }
+            let start = (self.queue.done - 1) * words;
+            let mut rest = Row::from_slice(&self.asked[start..start + words]);
+            let may = table.advance_row(cell.0).map_or(&[][..], |row| row.words());
+            let surely = table.unconditional_advance_row(cell.0).map_or(&[][..], |row| row.words());
+            let mut any = 0;
+            for (index, rest) in rest.iter_mut().enumerate() {
+                let word = |row: &[u64]| row.get(index).copied().unwrap_or(0);
+                *rest &= word(may);
+                takes[index] |= *rest & word(surely);
+                *rest &= !takes[index];
+                any |= *rest;
+            }
+            if any == 0 {
+                continue;
+            }
+            reductions.clear();
+            let mut last = 0;
+            let mut reduce = |reduction: (u32, u32), terminal: u32| {
+                if reductions.get(last).is_none_or(|(known, _)| *known != reduction) {
+                    last = reductions
+                        .iter()
+                        .position(|(known, _)| *known == reduction)
+                        .unwrap_or(reductions.len());
+                    if last == reductions.len() {
+                        reductions.push((reduction, smallvec![0; words]));
+                    }
+                }
+                reductions[last].1[terminal as usize / 64] |= 1 << (terminal % 64);
+            };
+            each_action(table, cell.0, &rest, |terminal, action| match action {
+                Action::Accept => {}
+                Action::Skip | Action::Shift(..) | Action::ReplaceShifts(_) => {
+                    takes[terminal as usize / 64] |= 1 << (terminal % 64);
+                }
+                Action::StackShifts(shifts) => {
+                    if shifts.iter().any(|shift| self.leaves(cell, shift.pop)) {
+                        takes[terminal as usize / 64] |= 1 << (terminal % 64);
+                    }
+                }
+                Action::GuardedStackShifts(shifts) => {
+                    let passes = shifts.iter().any(|shift| {
+                        self.passing(cell, &shift.guards)
+                            .is_some_and(|cell| self.leaves(cell, shift.pop))
+                    });
+                    if passes {
+                        takes[terminal as usize / 64] |= 1 << (terminal % 64);
+                    }
+                }
+                &Action::Reduce(rule, len) => reduce((rule, len), terminal),
+                Action::Split { shift, reduces, accept: _ } => {
+                    if shift.is_some() {
+                        takes[terminal as usize / 64] |= 1 << (terminal % 64);
+                    } else {
+                        reduces.iter().for_each(|&reduction| reduce(reduction, terminal));
+                    }
+                }
+            });
+            for (reduction, terminals) in &reductions {
+                self.reduce(table, cell, *reduction, |stacks, cell| stacks.ask(cell, terminals));
+            }
+        }
+        self.nodes[set as usize].takes = self.rows.len() as u32 + 1;
+        self.rows.extend_from_slice(&takes);
+    }
+
+    /// Whether any stack is left of a cell after taking `pop` states off.
+    fn leaves(&mut self, cell: Cell, pop: u32) -> bool {
+        pop == 0 || self.pop(cell.1, pop - 1) != NOTHING
+    }
+
+    /// Ask later which of `terminals` `cell` takes, unless that is known.
+    fn ask(&mut self, (state, below): Cell, terminals: &Row) {
+        let words = self.row_words;
+        let mut terminals = SmallVec::<[u64; 4]>::from_slice(terminals);
+        let mut at = self.queue.last(state);
+        while at != NO_WORK {
+            let Work { cell: (_, known), before } = self.queue.work[at as usize];
+            let start = at as usize * words;
+            if self.union(known, below) == known {
+                let asked = &mut self.asked[start..start + words];
+                if at as usize >= self.queue.done && known == below {
+                    asked.iter_mut().zip(&terminals).for_each(|(asked, more)| *asked |= more);
+                    return;
+                }
+                let mut any = 0;
+                for (rest, asked) in terminals.iter_mut().zip(asked) {
+                    *rest &= !*asked;
+                    any |= *rest;
+                }
+                if any == 0 {
+                    return;
+                }
+            }
+            at = before;
+        }
+        self.queue.push((state, below));
+        self.asked.extend_from_slice(&terminals);
     }
 
     /// Make the rows of a set, so that [`Self::may`] and [`Self::surely`] know it.
@@ -482,5 +677,33 @@ impl Stacks {
             known.insert(address, (stacks.clone(), set));
         }
         set
+    }
+}
+
+/// Call `f` with what `state` does on each of `terminals`.
+fn each_action<'a>(
+    table: &'a GLRTable, state: u32, terminals: &[u64], mut f: impl FnMut(u32, &'a Action),
+) {
+    /// Fewer than this are looked up one by one.
+    const FEW: u32 = 6;
+    let Some(row) = table.action.get(state as usize) else { return };
+    let count = terminals.iter().map(|word| word.count_ones()).sum::<u32>();
+    if count >= FEW && !row.is_default_compressed() {
+        for (terminal, action) in row {
+            if has(terminals, terminal) {
+                f(terminal, action);
+            }
+        }
+        return;
+    }
+    for (index, &word) in terminals.iter().enumerate() {
+        let mut rest = word;
+        while rest != 0 {
+            let terminal = index as u32 * 64 + rest.trailing_zeros();
+            rest &= rest - 1;
+            if let Some(action) = row.get(&terminal) {
+                f(terminal, action);
+            }
+        }
     }
 }

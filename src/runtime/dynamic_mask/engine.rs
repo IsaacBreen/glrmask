@@ -90,14 +90,23 @@ struct Proof {
     possible: u64,
     seen: u32,
     depth: u8,
+    /// No branch survives every string of this many bytes, of any groups.
+    limit: u8,
 }
 
 impl Proof {
-    const NEW: Self = Self { survives: 0, possible: u64::MAX, seen: 0, depth: 0 };
+    const NEW: Self =
+        Self { survives: 0, possible: u64::MAX, seen: 0, depth: 0, limit: u8::MAX };
 
     #[inline(always)]
     fn covers(&self, needs: u64) -> bool {
         (needs & NEEDS & !self.survives == 0) & (needs_depth(needs) <= self.depth)
+    }
+
+    /// Whether it is worth looking for a proof.
+    #[inline(always)]
+    fn may_cover(&self, needs: u64) -> bool {
+        (needs & NEEDS & !self.possible == 0) & (needs_depth(needs) < self.limit)
     }
 }
 
@@ -227,7 +236,7 @@ impl Walk<'_> {
         let stacks = &mut self.memory.stacks;
         has(stacks.may(self.table, parser), terminal)
             && (has(stacks.surely(self.table, parser), terminal)
-                || stacks.advance(self.table, parser, terminal) != NOTHING)
+                || has(stacks.takes(self.table, parser), terminal))
     }
 
     /// Whether the parser takes any terminal that can still end after `state`.
@@ -244,22 +253,10 @@ impl Walk<'_> {
     }
 
     fn admits_any(&mut self, parser: Set, words: &[u64]) -> bool {
+        let meets = |row: &[u64]| words.iter().zip(row).any(|(word, row)| word & row != 0);
         let stacks = &mut self.memory.stacks;
-        let surely = stacks.surely(self.table, parser);
-        if words.iter().zip(surely).any(|(word, surely)| word & surely != 0) {
-            return true;
-        }
-        for (index, word) in words.iter().enumerate() {
-            let mut rest = word & stacks.may(self.table, parser).get(index).unwrap_or(&0);
-            while rest != 0 {
-                let terminal = index as u32 * 64 + rest.trailing_zeros();
-                if stacks.advance(self.table, parser, terminal) != NOTHING {
-                    return true;
-                }
-                rest &= rest - 1;
-            }
-        }
-        false
+        meets(stacks.surely(self.table, parser))
+            || meets(stacks.may(self.table, parser)) && meets(stacks.takes(self.table, parser))
     }
 
     /// The number of a branch.
@@ -648,17 +645,19 @@ impl Walk<'_> {
                 }
             }
             self.memory.proofs[usize::from(frontier)] = proof;
-            if proof.seen < PROOF_EDGES || needs & NEEDS & !proof.possible != 0 {
+            if proof.seen < PROOF_EDGES || !proof.may_cover(needs) {
                 return false;
             }
         }
         self.counts.proofs += 1;
         let phase = ((needs & NEEDS) >> PHASE).trailing_zeros() as u8;
+        let mut limit = 0;
         for at in start..end {
             let Some((parser, lexer)) = self.lone(self.memory.lists[at as usize]) else {
                 continue;
             };
             let Some(mut lexer) = self.scanner.finish_character(lexer, phase) else {
+                limit = u8::MAX;
                 continue;
             };
             let mut survives = GROUPS | 1 << (PHASE + u32::from(phase));
@@ -666,8 +665,10 @@ impl Walk<'_> {
                 survives |= 1 << MULTIBYTE;
             }
             let mut depth = 0u8;
+            let mut ends;
             let survived = loop {
                 let level = self.scanner.level(lexer);
+                ends = level.groups == 0;
                 survives &= level.groups | !GROUPS;
                 if needs & GROUPS & !survives != 0
                     || needs >> MULTIBYTE & 1 != 0 && !self.scanner.level_takes_multibyte(lexer)
@@ -691,6 +692,15 @@ impl Walk<'_> {
                 proof.depth = depth;
                 return true;
             }
+            // The levels are the same for all needs from between two characters.
+            limit = limit.max(match (phase, survived, ends) {
+                (0, true, _) => depth,
+                (0, false, true) => depth + 1,
+                _ => u8::MAX,
+            });
+        }
+        if limit != u8::MAX {
+            self.memory.proofs[usize::from(frontier)].limit = limit;
         }
         false
     }
@@ -763,8 +773,8 @@ impl Walk<'_> {
                 at += HEADER;
                 if cell != DEAD {
                     let proof = *self.memory.proofs.get_unchecked(usize::from(cell));
-                    let survives = proof.covers(needs)
-                        || needs & NEEDS & !proof.possible == 0 && self.prove(cell, needs, len);
+                    let survives =
+                        proof.covers(needs) || proof.may_cover(needs) && self.prove(cell, needs, len);
                     if !survives {
                         continue;
                     }
@@ -798,6 +808,9 @@ impl Walk<'_> {
     /// expressed.
     fn roots(&mut self, state: &ConstraintState) -> Option<Vec<u32>> {
         let mut roots = Vec::new();
+        // Many lexer states can share one graph of stacks, and graphs their parts.
+        let mut parsers = FxHashMap::<usize, SmallVec<[(Set, u32); 2]>>::default();
+        let mut known = FxHashMap::default();
         for (&raw, stacks) in &state.state {
             if stacks.is_empty() {
                 continue;
@@ -806,18 +819,20 @@ impl Walk<'_> {
                 return None;
             }
             let lexer = self.scanner.committed_state(raw);
-            let mut path = SmallVec::<[u32; 64]>::new();
-            if let Some(guards) = stacks.single_path_top_first_and_acc(&mut path) {
-                let parser = self.memory.stacks.one(&path);
-                let guard = self.root_guard(&guards);
-                roots.push(self.branch(parser, lexer, guard));
-                continue;
-            }
-            for (stacks, guards) in stacks.partition_by_accumulator() {
-                let parser = self.memory.stacks.import(&stacks, &mut FxHashMap::default());
-                let guard = self.root_guard(&guards);
-                roots.push(self.branch(parser, lexer, guard));
-            }
+            let parsers = parsers.entry(stacks.ptr_key()).or_insert_with(|| {
+                let mut path = SmallVec::<[u32; 64]>::new();
+                if let Some(guards) = stacks.single_path_top_first_and_acc(&mut path) {
+                    return smallvec::smallvec![(self.memory.stacks.one(&path), self.root_guard(&guards))];
+                }
+                let parts = stacks.partition_by_accumulator().into_iter();
+                parts
+                    .map(|(stacks, guards)| {
+                        let parser = self.memory.stacks.import(&stacks, &mut known);
+                        (parser, self.root_guard(&guards))
+                    })
+                    .collect()
+            });
+            roots.extend(parsers.iter().map(|&(parser, guard)| self.branch(parser, lexer, guard)));
         }
         roots.sort_unstable();
         roots.dedup();
