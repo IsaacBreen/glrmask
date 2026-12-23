@@ -6661,6 +6661,7 @@ fn compile_dynamic_owned_with_vocab_partition_impl(
     quotient.inherit_dynamic_lexer_metadata_from(&constraint.inner.dynamic_mask_vocab);
     constraint.inner.dynamic_mask_vocab = quotient;
     constraint.inner.prepared_dynamic_execution_vocab = std::sync::OnceLock::new();
+    constraint.inner.dynamic_engine = Default::default();
     let rebuild_started = profile.then(Instant::now);
     if finalize_runtime {
         {

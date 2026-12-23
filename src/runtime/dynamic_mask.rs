@@ -36,7 +36,7 @@ mod engine;
 mod full_walk_dense;
 mod recursive_provider;
 
-pub(crate) use engine::Plan as DynamicEnginePlan;
+pub(crate) use engine::{Plan as DynamicEnginePlan, enabled as dynamic_engine_enabled};
 
 type ParserStacks = LeveledGSS<u32, ()>;
 
@@ -9611,7 +9611,7 @@ fn fill_mask_dynamic_impl(
 
     if !additive_static_baseline
         && !profile
-        && engine::enabled()
+        && dynamic_engine_enabled()
         && engine::try_fill(state, vocab, deadline, buf)?
     {
         state.or_live_special_and_clear_late(buf);
@@ -10422,8 +10422,14 @@ mod tests {
                     "start start; ignore WS; t WS = (' ' | '-')+; {groups} {pair} nt item = A | B; nt start = item item? item?;"
                 );
                 let static_constraint = Constraint::from_glrm_grammar(&grammar, &vocab).unwrap();
-                let dynamic = DynamicConstraint::from_glrm_grammar(&grammar, &vocab).unwrap();
-                for prefix in std::iter::once(&[][..]).chain(words.iter().map(Vec::as_slice)) {
+                let engine = DynamicConstraint::from_glrm_grammar(&grammar, &vocab).unwrap();
+                // Scopes belong to the general walk.
+                let mut general = DynamicConstraint::from_glrm_grammar(&grammar, &vocab).unwrap();
+                general.inner.leave_dynamic_engine();
+                let prefixes = std::iter::once(&[][..]).chain(words.iter().map(Vec::as_slice));
+                for (prefix, dynamic) in prefixes
+                    .flat_map(|prefix| [(prefix, &engine), (prefix, &general)])
+                {
                     let mut reference = static_constraint.start();
                     let mut candidate = dynamic.inner.start();
                     let reference_result = reference.commit_bytes(prefix);

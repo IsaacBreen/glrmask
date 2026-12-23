@@ -940,7 +940,7 @@ impl Walk<'_> {
 /// Deeper stacks go to the general walk: sets of stacks are merged recursively.
 const MAX_STACK_DEPTH: u32 = 4096;
 
-pub(super) fn enabled() -> bool {
+pub(crate) fn enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
     *ENABLED.get_or_init(|| !env_flag("GLRMASK_DISABLE_DYNAMIC_ENGINE", false))
 }
@@ -959,9 +959,11 @@ pub(super) fn try_fill(
     let constraint: &Constraint = &state.constraint;
     let trie = vocab.trie.as_ref();
     let ready = constraint.dynamic_engine_plan().and_then(|plan| {
-        trie.compact_walk().map(|walk| (plan, walk)).ok_or("vocabulary without a compact walk")
+        let table = plan.table(constraint, vocab)?;
+        let walk = trie.compact_walk().ok_or("vocabulary without a compact walk")?;
+        Ok((plan, table, walk))
     });
-    let (plan, walk) = match ready {
+    let (plan, table, walk) = match ready {
         Ok(ready) => ready,
         Err(why) => {
             if started.is_some() {
@@ -975,13 +977,13 @@ pub(super) fn try_fill(
     };
     let mut memory = MEMORY.take().unwrap_or_else(Memory::new);
     memory.clear();
-    memory.stacks.clear(&constraint.table);
+    memory.stacks.clear(table);
     if memory.verdicts.len() <= walk.tokens {
         memory.verdicts.resize(walk.tokens + 1, 0);
     }
     let scanner_memory = std::mem::replace(&mut memory.scanner, scanner::Memory::new());
     let mut walker = Walk {
-        table: &constraint.table,
+        table,
         ignored: constraint.ignore_terminal.unwrap_or(NONE),
         scanner: Scanner::new(constraint, vocab, plan, scanner_memory),
         memory: &mut memory,

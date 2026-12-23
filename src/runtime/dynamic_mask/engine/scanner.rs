@@ -16,6 +16,7 @@ pub(super) use plain::PLAIN_GROUPS;
 use super::table::{Table, list_key, pair};
 use crate::automata::lexer::Lexer;
 use crate::automata::lexer::tokenizer::{CountedLexer, CountedState, Tokenizer};
+use crate::compiler::glr::table::GLRTable;
 use crate::runtime::artifact::{Constraint, DynamicMaskVocab};
 use crate::runtime::compact_walk::{ASCII_GROUP, ASCII_GROUPS, lead_phase, phase_rest};
 
@@ -250,6 +251,8 @@ pub(crate) struct Plan {
     ignored: u32,
     /// The length of the longest token.
     reach: usize,
+    /// How many states the lexer has, without those of its counters.
+    lexer_states: u32,
     counters: Counters,
 }
 
@@ -269,6 +272,29 @@ impl Counters {
             _ => state,
         }
     }
+}
+
+/// The parser's table, if the walk takes this parser.
+fn parser_table(constraint: &Constraint) -> Result<&GLRTable, &'static str> {
+    if constraint.has_template_parser() {
+        return Err("template parser");
+    }
+    let table = constraint.table.as_lr().ok_or("parser without a table")?;
+    for (unsupported, what) in [
+        (constraint.static_dynamic_overlay.is_some(), "composed parser"),
+        (constraint.uses_sparse_direct_regular_runtime(), "direct regular parser"),
+        (constraint.parser_has_controls(), "parser with controls"),
+        (constraint.runtime_source_state_offset.is_some(), "offset lexer states"),
+    ] {
+        if unsupported {
+            return Err(what);
+        }
+    }
+    let last = table.num_states.checked_sub(1).ok_or("parser table without states")?;
+    if table.advance_row(last).is_none() || table.unconditional_advance_row(last).is_none() {
+        return Err("parser table without rows");
+    }
+    Ok(table)
 }
 
 /// The lexer that masks run on. It is not always the one that commits do, but
@@ -589,26 +615,8 @@ impl Plan {
         constraint: &Constraint, vocab: &DynamicMaskVocab,
     ) -> Result<Self, &'static str> {
         let mut clock = Clock::new();
+        parser_table(constraint)?;
         let tokenizer = mask_lexer(constraint, vocab);
-        for (unsupported, what) in [
-            (constraint.uses_compact_segmented_parser_runtime(), "segmented parser"),
-            (constraint.has_template_parser(), "template parser"),
-            (constraint.uses_sparse_direct_regular_runtime(), "direct regular parser"),
-            (constraint.parser_has_controls(), "parser with controls"),
-            (constraint.static_dynamic_overlay.is_some(), "static overlay"),
-            (constraint.runtime_source_state_offset.is_some(), "offset lexer states"),
-        ] {
-            if unsupported {
-                return Err(what);
-            }
-        }
-        let states = constraint.table.num_states;
-        if states == 0
-            || constraint.table.advance_row(states - 1).is_none()
-            || constraint.table.unconditional_advance_row(states - 1).is_none()
-        {
-            return Err("parser table without rows");
-        }
         let mut counters = Counters {
             lexers: tokenizer.counted_lexers().ok_or("virtual lexer states")?,
             first: Vec::new(),
@@ -672,6 +680,7 @@ impl Plan {
             initial,
             ignored,
             reach: vocab.max_token_byte_len(),
+            lexer_states: count,
             counters: Counters::default(),
         };
         clock.lap("rows");
@@ -738,6 +747,20 @@ impl Plan {
         clock.lap("plain");
         clock.report(&plan, count);
         Ok(plan)
+    }
+
+    /// The parser's table, if the plan is still for this constraint. Putting
+    /// grammars together can exchange the parser of a finished one.
+    pub(super) fn table<'a>(
+        &self, constraint: &'a Constraint, vocab: &DynamicMaskVocab,
+    ) -> Result<&'a GLRTable, &'static str> {
+        if self.lexer_states != mask_lexer(constraint, vocab).num_states()
+            || self.reach != vocab.max_token_byte_len()
+            || self.ignored != constraint.ignore_terminal.unwrap_or(NONE)
+        {
+            return Err("plan for another lexer");
+        }
+        parser_table(constraint)
     }
 
     #[inline(always)]
