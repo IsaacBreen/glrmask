@@ -10,6 +10,7 @@ use crate::grammar::flat::{NonterminalID, Rule, Symbol, TerminalID};
 pub(crate) mod action;
 mod build;
 mod compose;
+mod lalr;
 mod optimize;
 pub(crate) mod row;
 

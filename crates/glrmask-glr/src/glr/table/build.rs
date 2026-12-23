@@ -1413,23 +1413,28 @@ fn build_table_with_direct_regular_policy(
         "{GLR_TABLE_CONSTRUCTION_ENV} requested an LR table builder, but this grammar has only a direct-regular representation and no CFG rules"
     );
     let construction = selected_glr_table_construction(grammar, default_construction);
-    let mut lr1_ms = 0.0;
-    let mut table = match construction {
-        GlrTableConstruction::LegacyRowBisim => {
-            let t0 = glrmask_invariant::Instant::now();
-            let (item_sets, transitions) = build_lr1_item_sets(grammar);
-            lr1_ms = t0.elapsed().as_secs_f64() * 1000.0;
-            build_legacy_row_bisim_table(grammar, &item_sets, &transitions)
+    if construction == GlrTableConstruction::Lalr {
+        // Comes out with its equal rows merged and every state reachable.
+        let table = super::lalr::build_lalr_table(grammar);
+        if glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
+            || glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some()
+        {
+            eprintln!(
+                "[glrmask/profile][glr_table] construction=Lalr construction_ms={:.3} post_merge_states={}",
+                t1.elapsed().as_secs_f64() * 1000.0,
+                table.num_states,
+            );
         }
-        GlrTableConstruction::Lalr => build_lalr_table(grammar),
-        GlrTableConstruction::ExperimentalCoreMerged => {
-            let t0 = glrmask_invariant::Instant::now();
-            let (item_sets, transitions) = build_lr1_item_sets(grammar);
-            lr1_ms = t0.elapsed().as_secs_f64() * 1000.0;
-            build_experimental_core_merged_table(grammar, &item_sets, &transitions)
-                .unwrap_or_else(|| build_legacy_row_bisim_table(grammar, &item_sets, &transitions))
-        }
-    };
+        return table;
+    }
+    let t0 = glrmask_invariant::Instant::now();
+    let (item_sets, transitions) = build_lr1_item_sets(grammar);
+    let lr1_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    let core_merged = (construction == GlrTableConstruction::ExperimentalCoreMerged)
+        .then(|| build_experimental_core_merged_table(grammar, &item_sets, &transitions))
+        .flatten();
+    let mut table = core_merged
+        .unwrap_or_else(|| build_legacy_row_bisim_table(grammar, &item_sets, &transitions));
     let construction = table.construction;
     let construction_ms = t1.elapsed().as_secs_f64() * 1000.0;
 
@@ -1455,9 +1460,7 @@ fn build_table_with_direct_regular_policy(
     // row support before that lowering so runtime `may_advance` stays a pure
     // row-presence query.
     table.rebuild_advance_rows_from_actions();
-    let unit_collapse_skip_reason = if construction == GlrTableConstruction::Lalr {
-        "construction"
-    } else if !unit_reduction_inlining_enabled() {
+    let unit_collapse_skip_reason = if !unit_reduction_inlining_enabled() {
         "disabled"
     } else if unit_reduction_inlining_max_pre_merge_states()
         .is_some_and(|max_pre_merge_states| pre_merge_states > max_pre_merge_states)
@@ -1635,167 +1638,6 @@ pub(super) struct PendingAction {
     pub(super) accept: bool,
 }
 
-fn pending_identity_row_fingerprint(
-    pending: &FxHashMap<TerminalID, PendingAction>,
-    goto: &FxHashMap<NonterminalID, (u32, bool)>,
-) -> u64 {
-    // Hash-map iteration order is deliberately irrelevant. Combine strong
-    // per-entry Fx hashes commutatively, then include row cardinalities. Any
-    // fingerprint collision is verified by exact map equality before merging.
-    let mut action_sum = 0u64;
-    let mut action_xor = 0u64;
-    for (&terminal, action) in pending {
-        let mut hasher = FxHasher::default();
-        0xA1u8.hash(&mut hasher);
-        terminal.hash(&mut hasher);
-        action.hash(&mut hasher);
-        let hash = hasher.finish();
-        action_sum = action_sum.wrapping_add(hash);
-        action_xor ^= hash.rotate_left((hash >> 58) as u32);
-    }
-    let mut goto_sum = 0u64;
-    let mut goto_xor = 0u64;
-    for (&nonterminal, &(target, replace)) in goto {
-        let mut hasher = FxHasher::default();
-        0xB2u8.hash(&mut hasher);
-        nonterminal.hash(&mut hasher);
-        target.hash(&mut hasher);
-        replace.hash(&mut hasher);
-        let hash = hasher.finish();
-        goto_sum = goto_sum.wrapping_add(hash);
-        goto_xor ^= hash.rotate_left((hash >> 58) as u32);
-    }
-    let mut hasher = FxHasher::default();
-    pending.len().hash(&mut hasher);
-    action_sum.hash(&mut hasher);
-    action_xor.hash(&mut hasher);
-    goto.len().hash(&mut hasher);
-    goto_sum.hash(&mut hasher);
-    goto_xor.hash(&mut hasher);
-    hasher.finish()
-}
-
-fn finish_table_with_early_identity_quotient(
-    grammar: &AnalyzedGrammar,
-    pending: Vec<FxHashMap<TerminalID, PendingAction>>,
-    goto: Vec<FxHashMap<NonterminalID, (u32, bool)>>,
-    forwarded_shifts: FxHashSet<(u32, TerminalID)>,
-    construction: GlrTableConstruction,
-    admission_policy: AdmissionPolicy,
-    fixed_point: bool,
-) -> GLRTable {
-    let mut pending = pending;
-    let mut goto = goto;
-    let mut forwarded_shifts = forwarded_shifts;
-    for row in &mut pending {
-        for action in row.values_mut() {
-            action.reduces.sort_unstable();
-            action.reduces.dedup();
-        }
-    }
-    loop {
-        let old_state_count = pending.len();
-        let mut first_by_fingerprint = FxHashMap::<u64, Vec<u32>>::default();
-        let mut representative = (0..old_state_count as u32).collect::<Vec<_>>();
-        for state in 0..old_state_count {
-            let fingerprint = pending_identity_row_fingerprint(&pending[state], &goto[state]);
-            let candidates = first_by_fingerprint.entry(fingerprint).or_default();
-            if let Some(&existing) = candidates.iter().find(|&&candidate| {
-                pending[candidate as usize] == pending[state]
-                    && goto[candidate as usize] == goto[state]
-            }) {
-                representative[state] = existing;
-            } else {
-                candidates.push(state as u32);
-            }
-        }
-
-        if representative
-            .iter()
-            .enumerate()
-            .all(|(state, &rep)| rep == state as u32)
-        {
-            break;
-        }
-
-        let mut rep_to_new = vec![u32::MAX; old_state_count];
-        let mut kept = Vec::new();
-        for state in 0..old_state_count {
-            if representative[state] == state as u32 {
-                rep_to_new[state] = kept.len() as u32;
-                kept.push(state);
-            }
-        }
-        let mapping = representative
-            .iter()
-            .map(|&rep| rep_to_new[rep as usize])
-            .collect::<Vec<_>>();
-
-        let mut next_pending = Vec::with_capacity(kept.len());
-        let mut next_goto = Vec::with_capacity(kept.len());
-        for (state, (mut by_terminal, mut by_nonterminal)) in
-            pending.into_iter().zip(goto).enumerate()
-        {
-            if representative[state] != state as u32 {
-                continue;
-            }
-            for pending in by_terminal.values_mut() {
-                if let Some((target, replace)) = pending.shift {
-                    pending.shift = Some((mapping[target as usize], replace));
-                }
-            }
-            for (target, _) in by_nonterminal.values_mut() {
-                *target = mapping[*target as usize];
-            }
-            next_pending.push(by_terminal);
-            next_goto.push(by_nonterminal);
-        }
-        forwarded_shifts = forwarded_shifts
-            .into_iter()
-            .map(|(state, terminal)| (mapping[state as usize], terminal))
-            .collect();
-        pending = next_pending;
-        goto = next_goto;
-        if !fixed_point {
-            break;
-        }
-    }
-
-    let mut action = Vec::with_capacity(pending.len());
-    let mut new_goto = Vec::with_capacity(goto.len());
-    for (by_terminal, by_nonterminal) in pending.into_iter().zip(goto) {
-        let mut action_entries = by_terminal.into_iter().collect::<Vec<_>>();
-        action_entries.sort_unstable_by_key(|(terminal, _)| *terminal);
-        action.push(ActionRow::Sparse(SparseRow::from_sorted_unique(
-            action_entries
-                .into_iter()
-                .map(|(terminal, pending)| (terminal, pending.finish()))
-                .collect(),
-        )));
-        new_goto.push(SparseRow::from_hash_map(by_nonterminal));
-    }
-
-    let num_states = action.len() as u32;
-    GLRTable {
-        action,
-        goto: new_goto,
-        num_states,
-        num_terminals: grammar.num_terminals,
-        num_rules: grammar.rules.len() as u32,
-        rules: grammar.rules.clone(),
-        nonterminal_display_names: grammar.nonterminal_display_names.clone(),
-        construction,
-        admission_policy,
-        advance: Vec::new(),
-        unconditional_advance: Vec::new(),
-        forwarded_shifts,
-        control_terminals: Default::default(),
-        skip_terminals: Default::default(),
-        guarded_shift_index: Vec::new(),
-        direct_regular_wide_frontiers: Vec::new(),
-    }
-}
-
 impl PendingAction {
     pub(super) fn push_shift(&mut self, target: u32, is_replace: bool) {
         match self.shift {
@@ -1834,7 +1676,7 @@ impl PendingAction {
     }
 }
 
-fn initialize_pending_and_goto(
+pub(super) fn initialize_pending_and_goto(
     transitions: &[BTreeMap<Symbol, (u32, bool, bool)>],
 ) -> (
     Vec<FxHashMap<TerminalID, PendingAction>>,
@@ -1869,7 +1711,7 @@ fn initialize_pending_and_goto(
     (pending, goto, forwarded_shifts)
 }
 
-fn finish_table(
+pub(super) fn finish_table(
     grammar: &AnalyzedGrammar,
     pending: Vec<FxHashMap<TerminalID, PendingAction>>,
     goto: Vec<FxHashMap<NonterminalID, (u32, bool)>>,
@@ -1917,683 +1759,6 @@ fn finish_table(
         guarded_shift_index: Vec::new(),
         direct_regular_wide_frontiers: Vec::new(),
     }
-}
-
-#[derive(Debug, Clone)]
-struct Lr0State {
-    // Canonical LR(0) kernels are already sorted/deduplicated before state
-    // interning. Retain that exact sequence in one shared contiguous
-    // allocation rather than rebuilding a BTreeSet for every accepted state.
-    // The kernel index holds an Arc clone of the same allocation while the
-    // automaton is being constructed.
-    kernel: Arc<[Item]>,
-    closure: Vec<Item>,
-}
-
-fn item_next_symbol<'a>(item: &Item, rules: &'a [Rule]) -> Option<&'a Symbol> {
-    rules[item.rule as usize].rhs.get(item.dot as usize)
-}
-
-fn lr0_closure(grammar: &AnalyzedGrammar, kernel: &[Item]) -> Vec<Item> {
-    let mut result = kernel.iter().copied().collect::<BTreeSet<_>>();
-    let mut queue: VecDeque<Item> = kernel.iter().copied().collect();
-
-    while let Some(item) = queue.pop_front() {
-        charge_build_budget("glr_table_lr1", 1);
-        let Some(Symbol::Nonterminal(nonterminal)) = item_next_symbol(&item, &grammar.rules) else {
-            continue;
-        };
-        for &rule_id in &grammar.rules_by_lhs[*nonterminal as usize] {
-            let stack_depth = grammar.rules[rule_id as usize].rhs.len() as u32;
-            let next = Item::new(rule_id, 0, stack_depth);
-            if result.insert(next) {
-                queue.push_back(next);
-            }
-        }
-    }
-
-    result.into_iter().collect()
-}
-
-struct Lr0ClosureScratch {
-    nonterminal_marks: Vec<u32>,
-    generation: u32,
-    queue: VecDeque<NonterminalID>,
-}
-
-impl Lr0ClosureScratch {
-    fn new(grammar: &AnalyzedGrammar) -> Self {
-        Self {
-            nonterminal_marks: vec![0; grammar.rules_by_lhs.len()],
-            generation: 0,
-            queue: VecDeque::new(),
-        }
-    }
-
-    fn begin(&mut self) {
-        self.generation = self.generation.wrapping_add(1);
-        if self.generation == 0 {
-            self.nonterminal_marks.fill(0);
-            self.generation = 1;
-        }
-        self.queue.clear();
-    }
-
-    #[inline]
-    fn enqueue_once(&mut self, nonterminal: NonterminalID) {
-        let index = nonterminal as usize;
-        let Some(mark) = self.nonterminal_marks.get_mut(index) else {
-            return;
-        };
-        if *mark == self.generation {
-            return;
-        }
-        *mark = self.generation;
-        self.queue.push_back(nonterminal);
-    }
-}
-
-fn lr0_closure_fast(
-    grammar: &AnalyzedGrammar,
-    kernel: &[Item],
-    scratch: &mut Lr0ClosureScratch,
-) -> Vec<Item> {
-    scratch.begin();
-    let mut result = Vec::with_capacity(kernel.len().saturating_add(8));
-    result.extend(kernel.iter().copied());
-
-    for item in kernel {
-        if let Some(Symbol::Nonterminal(nonterminal)) = item_next_symbol(item, &grammar.rules) {
-            scratch.enqueue_once(*nonterminal);
-        }
-    }
-
-    while let Some(nonterminal) = scratch.queue.pop_front() {
-        let rules = &grammar.rules_by_lhs[nonterminal as usize];
-        charge_build_budget("glr_table_lr1", 1u64.saturating_add(rules.len() as u64));
-        for &rule_id in rules {
-            let rule = &grammar.rules[rule_id as usize];
-            let item = Item::new(rule_id, 0, rule.rhs.len() as u32);
-            result.push(item);
-            if let Some(Symbol::Nonterminal(next_nonterminal)) = rule.rhs.first() {
-                scratch.enqueue_once(*next_nonterminal);
-            }
-        }
-    }
-
-    result.sort_unstable();
-    result.dedup();
-    #[cfg(debug_assertions)]
-    debug_assert_eq!(result, lr0_closure(grammar, kernel));
-    result
-}
-
-fn build_lr0_item_sets(
-    grammar: &AnalyzedGrammar,
-) -> (Vec<Lr0State>, Vec<BTreeMap<Symbol, (u32, bool, bool)>>) {
-    if glrmask_invariant::env::var_os("GLRMASK_DISABLE_FLAT_LR0_KERNELS").is_none() {
-        let result = build_lr0_item_sets_flat(grammar);
-        if glrmask_invariant::env::var_os("GLRMASK_ASSERT_FLAT_LR0_KERNELS").is_some() {
-            let reference = build_lr0_item_sets_tree(grammar);
-            assert_eq!(result.1, reference.1);
-            assert_eq!(result.0.len(), reference.0.len());
-            for (left, right) in result.0.iter().zip(&reference.0) {
-                assert_eq!(left.kernel, right.kernel);
-                assert_eq!(left.closure, right.closure);
-            }
-        }
-        return result;
-    }
-    build_lr0_item_sets_tree(grammar)
-}
-
-// Sorting the same (symbol, advanced-item) pairs produces exactly the order
-// of the original BTreeMap<Symbol, BTreeSet<Item>>. Only novel kernels need
-// a shared contiguous allocation; hits avoid temporary trees.
-fn build_lr0_item_sets_flat(
-    grammar: &AnalyzedGrammar,
-) -> (Vec<Lr0State>, Vec<BTreeMap<Symbol, (u32, bool, bool)>>) {
-    let mut scratch = Lr0ClosureScratch::new(grammar);
-    let start_kernel: Arc<[Item]> =
-        Arc::from([Item::new(0, 0, grammar.rules[0].rhs.len() as u32)]);
-    let start_closure = lr0_closure_fast(grammar, start_kernel.as_ref(), &mut scratch);
-    let mut state_by_kernel = FxHashMap::<Arc<[Item]>, u32>::default();
-    state_by_kernel.insert(Arc::clone(&start_kernel), 0);
-    let mut states = vec![Lr0State { kernel: start_kernel, closure: start_closure }];
-    let mut transitions = vec![BTreeMap::new()];
-    let mut queue = VecDeque::from([0u32]);
-    let mut advanced = Vec::<(Symbol, Item)>::new();
-    let mut key = Vec::<Item>::new();
-    while let Some(source) = queue.pop_front() {
-        advanced.clear();
-        for item in &states[source as usize].closure {
-            if let Some(symbol) = item_next_symbol(item, &grammar.rules) {
-                advanced.push((symbol.clone(), Item::new(item.rule, item.dot + 1, item.stack_depth)));
-            }
-        }
-        advanced.sort_unstable();
-        advanced.dedup();
-        for group in advanced.chunk_by(|left, right| left.0 == right.0) {
-            let symbol = &group[0].0;
-            let has_dot_1 = group.iter().any(|(_, item)| item.dot == 1);
-            let is_replace = !has_dot_1 && match symbol {
-                Symbol::Terminal(_) => replace_shifts_enabled(),
-                Symbol::Nonterminal(_) => replace_gotos_enabled(),
-            };
-            key.clear();
-            key.extend(group.iter().map(|(_, item)| {
-                if is_replace {
-                    Item::new(item.rule, item.dot, item.stack_depth.saturating_sub(1))
-                } else { *item }
-            }));
-            // Saturating depth adjustment may merge distinct input items.
-            key.sort_unstable();
-            key.dedup();
-            let target = if let Some(&target) = state_by_kernel.get(key.as_slice()) {
-                target
-            } else {
-                let target = states.len() as u32;
-                let kernel: Arc<[Item]> = Arc::from(key.as_slice());
-                let closure = lr0_closure_fast(grammar, kernel.as_ref(), &mut scratch);
-                state_by_kernel.insert(Arc::clone(&kernel), target);
-                states.push(Lr0State { kernel, closure });
-                transitions.push(BTreeMap::new());
-                queue.push_back(target);
-                target
-            };
-            transitions[source as usize].insert(symbol.clone(), (target, is_replace, false));
-        }
-    }
-    (states, transitions)
-}
-
-fn build_lr0_item_sets_tree(
-    grammar: &AnalyzedGrammar,
-) -> (Vec<Lr0State>, Vec<BTreeMap<Symbol, (u32, bool, bool)>>) {
-    let mut closure_scratch = Lr0ClosureScratch::new(grammar);
-    let mut start_kernel = BTreeSet::new();
-    start_kernel.insert(Item::new(0, 0, grammar.rules[0].rhs.len() as u32));
-    let start_kernel_vec = start_kernel.iter().copied().collect::<Vec<_>>();
-    let start_closure = lr0_closure_fast(grammar, &start_kernel_vec, &mut closure_scratch);
-    let start_kernel: Arc<[Item]> = Arc::from(start_kernel_vec);
-
-    let mut states = vec![Lr0State {
-        kernel: Arc::clone(&start_kernel),
-        closure: start_closure,
-    }];
-    let mut transitions = vec![BTreeMap::new()];
-    let mut state_by_kernel: FxHashMap<Arc<[Item]>, u32> = FxHashMap::default();
-    state_by_kernel.insert(start_kernel, 0);
-
-    let mut queue = VecDeque::from([0u32]);
-    while let Some(source) = queue.pop_front() {
-        let mut kernels: BTreeMap<Symbol, BTreeSet<Item>> = BTreeMap::new();
-        for item in &states[source as usize].closure {
-            let Some(symbol) = item_next_symbol(item, &grammar.rules) else {
-                continue;
-            };
-            kernels
-                .entry(symbol.clone())
-                .or_default()
-                .insert(Item::new(item.rule, item.dot + 1, item.stack_depth));
-        }
-
-        for (symbol, kernel) in kernels {
-            let has_dot_1 = kernel.iter().any(|item| item.dot == 1);
-            let is_replace = match &symbol {
-                Symbol::Terminal(_) => !has_dot_1 && replace_shifts_enabled(),
-                Symbol::Nonterminal(_) => !has_dot_1 && replace_gotos_enabled(),
-            };
-
-            let adjusted_kernel: BTreeSet<Item> = if is_replace {
-                kernel
-                    .iter()
-                    .map(|item| Item::new(item.rule, item.dot, item.stack_depth.saturating_sub(1)))
-                    .collect()
-            } else {
-                kernel
-            };
-            if adjusted_kernel.is_empty() {
-                continue;
-            }
-
-            let key = adjusted_kernel.iter().copied().collect::<Vec<_>>();
-            let target = if let Some(&target) = state_by_kernel.get(key.as_slice()) {
-                target
-            } else {
-                let target = states.len() as u32;
-                let kernel: Arc<[Item]> = Arc::from(key);
-                let closure = lr0_closure_fast(grammar, kernel.as_ref(), &mut closure_scratch);
-                state_by_kernel.insert(Arc::clone(&kernel), target);
-                states.push(Lr0State {
-                    kernel,
-                    closure,
-                });
-                transitions.push(BTreeMap::new());
-                queue.push_back(target);
-                target
-            };
-
-            transitions[source as usize].insert(symbol, (target, is_replace, false));
-        }
-    }
-
-    (states, transitions)
-}
-
-fn sequence_nullable(symbols: &[Symbol], nullable: &BTreeSet<NonterminalID>) -> bool {
-    symbols.iter().all(|symbol| match symbol {
-        Symbol::Terminal(_) => false,
-        Symbol::Nonterminal(nonterminal) => nullable.contains(nonterminal),
-    })
-}
-
-fn lalr_global_node_id(offsets: &[usize], state: usize, item: usize) -> usize {
-    offsets[state] + item
-}
-
-#[inline]
-fn union_lalr_lookahead_nodes(
-    lookaheads: &mut [BitSet],
-    source_node: usize,
-    target_node: usize,
-) -> bool {
-    if source_node == target_node {
-        return false;
-    }
-    if source_node < target_node {
-        let (before_target, target_and_after) = lookaheads.split_at_mut(target_node);
-        target_and_after[0].union_with_changed(&before_target[source_node])
-    } else {
-        let (before_source, source_and_after) = lookaheads.split_at_mut(source_node);
-        before_source[target_node].union_with_changed(&source_and_after[0])
-    }
-}
-
-fn compute_lalr_item_lookaheads(
-    grammar: &AnalyzedGrammar,
-    states: &[Lr0State],
-    transitions: &[BTreeMap<Symbol, (u32, bool, bool)>],
-) -> Vec<Vec<BitSet>> {
-    let profile = glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
-        || glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some();
-    let total_started = profile.then(glrmask_invariant::Instant::now);
-    let lookahead_len = grammar.num_terminals as usize + 1;
-    let suffix_started = profile.then(glrmask_invariant::Instant::now);
-    let suffix_first = rule_suffix_first_sets(grammar);
-    let suffix_ms = suffix_started.map_or(0.0, |s| s.elapsed().as_secs_f64() * 1000.0);
-
-    let index_started = profile.then(glrmask_invariant::Instant::now);
-    let mut offsets = Vec::with_capacity(states.len() + 1);
-    offsets.push(0usize);
-    for state in states {
-        offsets.push(offsets.last().copied().unwrap() + state.closure.len());
-    }
-    let total_nodes = *offsets.last().unwrap();
-
-    let mut item_index_by_state = Vec::with_capacity(states.len());
-    for state in states {
-        let mut index = FxHashMap::default();
-        index.reserve(state.closure.len());
-        for (item_index, item) in state.closure.iter().enumerate() {
-            index.insert(*item, item_index);
-        }
-        item_index_by_state.push(index);
-    }
-    let index_ms = index_started.map_or(0.0, |s| s.elapsed().as_secs_f64() * 1000.0);
-
-    let alloc_started = profile.then(glrmask_invariant::Instant::now);
-    let mut lookaheads = vec![BitSet::new(lookahead_len); total_nodes];
-    let mut edges = vec![Vec::<usize>::new(); total_nodes];
-    let mut worklist = VecDeque::<usize>::new();
-    let mut queued = vec![false; total_nodes];
-    let alloc_ms = alloc_started.map_or(0.0, |s| s.elapsed().as_secs_f64() * 1000.0);
-
-    let start = Item::new(0, 0, grammar.rules[0].rhs.len() as u32);
-    if let Some(&start_index) = item_index_by_state[0].get(&start) {
-        let start_node = lalr_global_node_id(&offsets, 0, start_index);
-        lookaheads[start_node].set(lookahead_bit(EOF, grammar.num_terminals));
-        worklist.push_back(start_node);
-        queued[start_node] = true;
-    }
-
-    let graph_started = profile.then(glrmask_invariant::Instant::now);
-    let mut spontaneous_updates = 0usize;
-    for (state_id, state) in states.iter().enumerate() {
-        for (item_index, item) in state.closure.iter().enumerate() {
-            let source_node = lalr_global_node_id(&offsets, state_id, item_index);
-
-            if let Some(symbol) = item_next_symbol(item, &grammar.rules) {
-                let Some(&(target_state, is_replace, _)) = transitions[state_id].get(symbol) else {
-                    continue;
-                };
-                let mut advanced = Item::new(item.rule, item.dot + 1, item.stack_depth);
-                if is_replace {
-                    advanced.stack_depth = advanced.stack_depth.saturating_sub(1);
-                }
-                if let Some(&target_item_index) = item_index_by_state[target_state as usize].get(&advanced) {
-                    edges[source_node].push(lalr_global_node_id(
-                        &offsets,
-                        target_state as usize,
-                        target_item_index,
-                    ));
-                }
-            }
-
-            let Some(Symbol::Nonterminal(nonterminal)) = item_next_symbol(item, &grammar.rules) else {
-                continue;
-            };
-            let suffix = &suffix_first[item.rule as usize];
-            let suffix_index = item.dot as usize + 1;
-            let spontaneous = &suffix.first[suffix_index];
-            let propagates = suffix.nullable[suffix_index];
-
-            for &rule_id in &grammar.rules_by_lhs[*nonterminal as usize] {
-                let closure_item = Item::new(rule_id, 0, grammar.rules[rule_id as usize].rhs.len() as u32);
-                let Some(&target_item_index) = item_index_by_state[state_id].get(&closure_item) else {
-                    continue;
-                };
-                let target_node = lalr_global_node_id(&offsets, state_id, target_item_index);
-                if !spontaneous.is_empty()
-                    && lookaheads[target_node].union_with_changed(spontaneous) {
-                        spontaneous_updates += 1;
-                        if !queued[target_node] {
-                            queued[target_node] = true;
-                            worklist.push_back(target_node);
-                        }
-                    }
-                if propagates {
-                    edges[source_node].push(target_node);
-                }
-            }
-        }
-    }
-    let graph_ms = graph_started.map_or(0.0, |s| s.elapsed().as_secs_f64() * 1000.0);
-
-    let dedup_started = profile.then(glrmask_invariant::Instant::now);
-    for targets in &mut edges {
-        targets.sort_unstable();
-        targets.dedup();
-    }
-    let dedup_ms = dedup_started.map_or(0.0, |s| s.elapsed().as_secs_f64() * 1000.0);
-    let edge_count = if profile {
-        edges.iter().map(Vec::len).sum::<usize>()
-    } else {
-        0
-    };
-
-    let propagation_started = profile.then(glrmask_invariant::Instant::now);
-    let mut propagation_pops = 0usize;
-    let mut propagation_updates = 0usize;
-    while let Some(source_node) = worklist.pop_front() {
-        propagation_pops += 1;
-        queued[source_node] = false;
-        for &target_node in &edges[source_node] {
-            if !union_lalr_lookahead_nodes(&mut lookaheads, source_node, target_node) {
-                continue;
-            }
-            propagation_updates += 1;
-            if !queued[target_node] {
-                queued[target_node] = true;
-                worklist.push_back(target_node);
-            }
-        }
-    }
-    let propagation_ms = propagation_started
-        .map_or(0.0, |s| s.elapsed().as_secs_f64() * 1000.0);
-
-    let collect_started = profile.then(glrmask_invariant::Instant::now);
-    let mut flat_lookaheads = lookaheads.into_iter();
-    let result = states
-        .iter()
-        .map(|state| flat_lookaheads.by_ref().take(state.closure.len()).collect())
-        .collect();
-    if let Some(total_started) = total_started {
-        eprintln!(
-            "[glrmask/profile][lalr_lookahead] states={} total_nodes={} edges={} spontaneous_updates={} propagation_pops={} propagation_updates={} suffix_ms={:.3} index_ms={:.3} alloc_ms={:.3} graph_ms={:.3} dedup_ms={:.3} propagation_ms={:.3} collect_ms={:.3} total_ms={:.3}",
-            states.len(),
-            total_nodes,
-            edge_count,
-            spontaneous_updates,
-            propagation_pops,
-            propagation_updates,
-            suffix_ms,
-            index_ms,
-            alloc_ms,
-            graph_ms,
-            dedup_ms,
-            propagation_ms,
-            collect_started.map_or(0.0, |s| s.elapsed().as_secs_f64() * 1000.0),
-            total_started.elapsed().as_secs_f64() * 1000.0,
-        );
-    }
-    result
-}
-
-fn pending_action_has_conflict(action: &PendingAction) -> bool {
-    let mut branches = usize::from(action.shift.is_some()) + usize::from(action.accept);
-    let mut unique_reduces = 0usize;
-    for (index, reduce) in action.reduces.iter().enumerate() {
-        if !action.reduces[..index].contains(reduce) {
-            unique_reduces += 1;
-            if branches + unique_reduces > 1 {
-                return true;
-            }
-        }
-    }
-    branches += unique_reduces;
-    branches > 1
-}
-
-fn pending_table_has_conflict(pending: &[FxHashMap<TerminalID, PendingAction>]) -> bool {
-    pending
-        .iter()
-        .flat_map(FxHashMap::values)
-        .any(pending_action_has_conflict)
-}
-
-/// Check whether FOLLOW-set (SLR) reductions would introduce any parse-table
-/// conflict without actually materializing them. The adaptive SLR path used to
-/// insert all broad FOLLOW reductions into `PendingAction`, scan the completed
-/// table, then throw that work away on the grammars which need LALR. Tail JSON
-/// schemas can have thousands of LR(0) states, so that failed speculation is a
-/// material fraction of compile time.
-///
-/// This mirrors `pending_action_has_conflict` exactly: one existing terminal
-/// shift is one branch, accept is one branch, and duplicate identical reduces
-/// count only once.
-fn slr_reductions_would_conflict(
-    grammar: &AnalyzedGrammar,
-    states: &[Lr0State],
-    transitions: &[BTreeMap<Symbol, (u32, bool, bool)>],
-) -> bool {
-    let lookahead_len = grammar.num_terminals as usize + 1;
-    // Per-lookahead state for one LR(0) state. A generation stamp avoids
-    // clearing these small arrays for every parser state.
-    let mut stamp = vec![0u32; lookahead_len];
-    let mut first_reduce = vec![(0u32, 0u32); lookahead_len];
-    let mut saw_accept = vec![false; lookahead_len];
-    let mut generation = 0u32;
-
-    for (state_id, state) in states.iter().enumerate() {
-        generation = generation.wrapping_add(1);
-        if generation == 0 {
-            stamp.fill(0);
-            generation = 1;
-        }
-        let by_symbol = &transitions[state_id];
-        for item in &state.closure {
-            let rule = &grammar.rules[item.rule as usize];
-            if item.dot as usize != rule.rhs.len() {
-                continue;
-            }
-            let reduce = (rule.lhs, item.stack_depth);
-            for bit in grammar.follow[rule.lhs as usize].iter_ones() {
-                let lookahead = bit_lookahead(bit, grammar.num_terminals);
-                let slot = bit;
-                let has_shift = by_symbol.contains_key(&Symbol::Terminal(lookahead));
-                if stamp[slot] != generation {
-                    stamp[slot] = generation;
-                    saw_accept[slot] = item.rule == 0;
-                    first_reduce[slot] = reduce;
-                    if has_shift {
-                        return true;
-                    }
-                    continue;
-                }
-
-                if has_shift {
-                    return true;
-                }
-                if item.rule == 0 {
-                    // Repeated accepts are one branch; accept plus any reduce
-                    // is a conflict.
-                    if !saw_accept[slot] {
-                        return true;
-                    }
-                } else {
-                    if saw_accept[slot] || first_reduce[slot] != reduce {
-                        return true;
-                    }
-                }
-            }
-        }
-    }
-    false
-}
-
-fn add_completed_lr0_reductions(
-    grammar: &AnalyzedGrammar,
-    states: &[Lr0State],
-    lookaheads: Option<&[Vec<BitSet>]>,
-    pending: &mut [FxHashMap<TerminalID, PendingAction>],
-) {
-    for (state_id, state) in states.iter().enumerate() {
-        for (item_index, item) in state.closure.iter().enumerate() {
-            let rule = &grammar.rules[item.rule as usize];
-            if item.dot as usize != rule.rhs.len() {
-                continue;
-            }
-
-            let reduction_lookaheads = lookaheads.map_or_else(
-                || &grammar.follow[rule.lhs as usize],
-                |lookaheads| &lookaheads[state_id][item_index],
-            );
-            for bit in reduction_lookaheads.iter_ones() {
-                let lookahead = bit_lookahead(bit, grammar.num_terminals);
-                if item.rule == 0 {
-                    pending[state_id]
-                        .entry(lookahead)
-                        .or_default()
-                        .push_accept();
-                } else {
-                    pending[state_id]
-                        .entry(lookahead)
-                        .or_default()
-                        .push_reduce(rule.lhs, item.stack_depth);
-                }
-            }
-        }
-    }
-}
-
-fn build_lalr_table(grammar: &AnalyzedGrammar) -> GLRTable {
-    build_lalr_table_impl(grammar, lalr_early_identity_quotient_enabled(), false)
-}
-
-fn lalr_early_identity_quotient_enabled() -> bool {
-    glrmask_invariant::env::var("GLRMASK_LALR_EARLY_IDENTITY_QUOTIENT")
-        .map(|value| {
-            matches!(
-                value.trim().to_ascii_lowercase().as_str(),
-                "1" | "true" | "yes" | "on"
-            )
-        })
-        .unwrap_or(true)
-}
-
-fn build_lalr_table_impl(
-    grammar: &AnalyzedGrammar,
-    early_identity_quotient: bool,
-    early_identity_fixed_point: bool,
-) -> GLRTable {
-    let profile = glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
-        || glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some();
-    let total_started = profile.then(glrmask_invariant::Instant::now);
-    let started = profile.then(glrmask_invariant::Instant::now);
-    let (states, transitions) = build_lr0_item_sets(grammar);
-    let lr0_ms = started.map_or(0.0, |s| s.elapsed().as_secs_f64() * 1000.0);
-
-    let try_slr_fast_path = glrmask_invariant::env::var("GLRMASK_LALR_TRY_SLR_FAST_PATH")
-        .map(|value| {
-            !matches!(
-                value.trim().to_ascii_lowercase().as_str(),
-                "0" | "false" | "no" | "off"
-            )
-        })
-        .unwrap_or(true);
-
-    let started = profile.then(glrmask_invariant::Instant::now);
-    let (mut pending, goto, forwarded_shifts) = initialize_pending_and_goto(&transitions);
-    let init_ms = started.map_or(0.0, |s| s.elapsed().as_secs_f64() * 1000.0);
-
-    let reduce_started = profile.then(glrmask_invariant::Instant::now);
-    let mut selected_slr = false;
-    let mut slr_conflict = false;
-    let mut lookahead_ms = 0.0;
-    if try_slr_fast_path {
-        slr_conflict = slr_reductions_would_conflict(grammar, &states, &transitions);
-        if !slr_conflict {
-            add_completed_lr0_reductions(grammar, &states, None, &mut pending);
-            selected_slr = true;
-        }
-    }
-    if !selected_slr {
-        let started = profile.then(glrmask_invariant::Instant::now);
-        let lookaheads = compute_lalr_item_lookaheads(grammar, &states, &transitions);
-        lookahead_ms = started.map_or(0.0, |s| s.elapsed().as_secs_f64() * 1000.0);
-        add_completed_lr0_reductions(grammar, &states, Some(&lookaheads), &mut pending);
-    }
-
-    let reduce_ms = reduce_started.map_or(0.0, |s| s.elapsed().as_secs_f64() * 1000.0);
-    let finish_started = profile.then(glrmask_invariant::Instant::now);
-    let table = if early_identity_quotient {
-        finish_table_with_early_identity_quotient(
-            grammar,
-            pending,
-            goto,
-            forwarded_shifts,
-            GlrTableConstruction::Lalr,
-            AdmissionPolicy::ExactSimulation,
-            early_identity_fixed_point,
-        )
-    } else {
-        finish_table(
-            grammar,
-            pending,
-            goto,
-            forwarded_shifts,
-            GlrTableConstruction::Lalr,
-            AdmissionPolicy::ExactSimulation,
-        )
-    };
-    if let Some(total_started) = total_started {
-        eprintln!(
-            "[glrmask/profile][lalr_detail] try_slr={} selected_slr={} slr_conflict={} lr0_ms={:.3} lookahead_ms={:.3} init_ms={:.3} reduce_ms={:.3} finish_ms={:.3} total_ms={:.3} states={} transitions={}",
-            try_slr_fast_path,
-            selected_slr,
-            slr_conflict,
-            lr0_ms,
-            lookahead_ms,
-            init_ms,
-            reduce_ms,
-            finish_started.map_or(0.0, |s| s.elapsed().as_secs_f64() * 1000.0),
-            total_started.elapsed().as_secs_f64() * 1000.0,
-            states.len(),
-            transitions.len(),
-        );
-    }
-    table
 }
 
 // LR(1) item set construction.
@@ -4078,14 +3243,10 @@ fn grouped_item_lookahead_counts(grammar: &AnalyzedGrammar) -> Vec<Vec<(u32, u32
 #[cfg(test)]
 mod tests {
     use super::{
-        add_completed_lr0_reductions, build_experimental_core_merged_table, build_lalr_table,
-        build_lalr_table_impl, build_lr1_table, compute_lalr_item_lookaheads,
-        build_lr0_item_sets, build_lr1_item_sets,
+        build_experimental_core_merged_table, build_lr1_table, build_lr1_item_sets,
         build_lr1_item_sets_with_preclosure_reuse, build_table,
         build_table_with_default_construction, grouped_item_lookahead_counts,
-        finish_table_with_early_identity_quotient, initialize_pending_and_goto,
-        lr1_core_key, pending_table_has_conflict, refine_experimental_core_partition,
-        selected_glr_table_construction, slr_reductions_would_conflict,
+        lr1_core_key, refine_experimental_core_partition, selected_glr_table_construction,
         try_build_direct_regular_table, try_build_direct_regular_table_reference,
         union_experimental_core_rows, ExperimentalCoreCompatibilitySig, Item,
         BitSet, FxHashMap, LR1ItemCore, LR1ItemSet,
@@ -4095,6 +3256,7 @@ mod tests {
     use crate::compiler::glr::parser::{
         advance_stacks, stack_may_advance_on, stacks_finished, ParserGSS,
     };
+    use crate::compiler::glr::table::lalr::{build_lalr_table, reference, tests::assert_same_table};
     use crate::compiler::glr::table::{Action, AdmissionPolicy, GLRTable, GlrTableConstruction};
     use crate::grammar::flat::{
         DirectRegularAutomaton, DirectRegularState, GrammarDef, Rule, Symbol, Terminal,
@@ -4131,41 +3293,6 @@ mod tests {
             ..GrammarDef::default()
         };
         AnalyzedGrammar::from_grammar_def(&grammar)
-    }
-
-    fn assert_early_lalr_identity_quotient_exact(grammar: &AnalyzedGrammar) {
-        let mut ordinary = build_lalr_table_impl(grammar, false, false);
-        let mut early = build_lalr_table_impl(grammar, true, false);
-        let fixed_point = build_lalr_table_impl(grammar, true, true);
-        ordinary.merge_identical_rows();
-        early.merge_identical_rows();
-
-        assert_eq!(ordinary.num_states, early.num_states);
-        assert_eq!(ordinary.action, early.action);
-        assert_eq!(ordinary.goto, early.goto);
-        assert_eq!(ordinary.rules, early.rules);
-        assert_eq!(ordinary.forwarded_shifts, early.forwarded_shifts);
-        assert_eq!(ordinary.num_terminals, early.num_terminals);
-        assert_eq!(ordinary.num_rules, early.num_rules);
-        assert_eq!(ordinary.construction, early.construction);
-        assert_eq!(ordinary.admission_policy, early.admission_policy);
-
-        assert_eq!(ordinary.num_states, fixed_point.num_states);
-        assert_eq!(ordinary.action, fixed_point.action);
-        assert_eq!(ordinary.goto, fixed_point.goto);
-        assert_eq!(ordinary.rules, fixed_point.rules);
-        assert_eq!(ordinary.forwarded_shifts, fixed_point.forwarded_shifts);
-        assert_eq!(ordinary.num_terminals, fixed_point.num_terminals);
-        assert_eq!(ordinary.num_rules, fixed_point.num_rules);
-        assert_eq!(ordinary.construction, fixed_point.construction);
-        assert_eq!(ordinary.admission_policy, fixed_point.admission_policy);
-    }
-
-    #[test]
-    fn early_lalr_identity_quotient_matches_ordinary_row_fixed_point() {
-        assert_early_lalr_identity_quotient_exact(&multi_lookahead_grammar());
-        assert_early_lalr_identity_quotient_exact(&mysterious_conflict_grammar());
-        assert_early_lalr_identity_quotient_exact(&generated_unit_dag_grammar(5, 3, true, true));
     }
 
     #[test]
@@ -4987,8 +4114,7 @@ mod tests {
     }
 
     #[test]
-    fn flat_lr0_kernels_preserve_every_state_and_transition() {
-        use super::{build_lr0_item_sets_flat, build_lr0_item_sets_tree};
+    fn lalr_table_is_the_plainly_built_one() {
         let mut grammars = vec![multi_lookahead_grammar(), mysterious_conflict_grammar(),
             recursive_ambiguous_grammar(), template_like_grammar(), large_left_linear_grammar(),
             unit_chain_grammar(), ambiguous_unit_chain_grammar(), nullable_unit_chain_grammar()];
@@ -4999,32 +4125,8 @@ mod tests {
                 }
             }
         }
-        for grammar in grammars {
-            let (a, ta) = build_lr0_item_sets_tree(&grammar);
-            let (b, tb) = build_lr0_item_sets_flat(&grammar);
-            assert_eq!(ta, tb);
-            assert_eq!(a.len(), b.len());
-            for (a, b) in a.iter().zip(&b) {
-                assert_eq!(a.kernel, b.kernel);
-                assert_eq!(a.closure, b.closure);
-            }
-        }
-    }
-
-    #[test]
-    fn slr_conflict_preflight_matches_materialized_reductions() {
-        for grammar in [
-            multi_lookahead_grammar(),
-            mysterious_conflict_grammar(),
-            recursive_ambiguous_grammar(),
-            template_like_grammar(),
-        ] {
-            let (states, transitions) = build_lr0_item_sets(&grammar);
-            let (mut pending, _, _) = initialize_pending_and_goto(&transitions);
-            add_completed_lr0_reductions(&grammar, &states, None, &mut pending);
-            let materialized = pending_table_has_conflict(&pending);
-            let preflight = slr_reductions_would_conflict(&grammar, &states, &transitions);
-            assert_eq!(preflight, materialized);
+        for grammar in &grammars {
+            assert_same_table(grammar);
         }
     }
 
@@ -5036,43 +4138,12 @@ mod tests {
             generated_unit_dag_grammar(4, 2, true, false),
             generated_unit_dag_grammar(5, 3, true, false),
         ] {
-            let (states, transitions) = build_lr0_item_sets(&grammar);
-            if slr_reductions_would_conflict(&grammar, &states, &transitions) {
+            let (slr, follow_is_enough) = reference::build(&grammar, true);
+            if !follow_is_enough {
                 continue;
             }
             checked += 1;
-
-            let (mut slr_pending, slr_goto, slr_forwarded) =
-                initialize_pending_and_goto(&transitions);
-            add_completed_lr0_reductions(&grammar, &states, None, &mut slr_pending);
-            let slr = finish_table_with_early_identity_quotient(
-                &grammar,
-                slr_pending,
-                slr_goto,
-                slr_forwarded,
-                GlrTableConstruction::Lalr,
-                AdmissionPolicy::ExactSimulation,
-                false,
-            );
-
-            let (mut lalr_pending, lalr_goto, lalr_forwarded) =
-                initialize_pending_and_goto(&transitions);
-            let lookaheads = compute_lalr_item_lookaheads(&grammar, &states, &transitions);
-            add_completed_lr0_reductions(
-                &grammar,
-                &states,
-                Some(&lookaheads),
-                &mut lalr_pending,
-            );
-            let lalr = finish_table_with_early_identity_quotient(
-                &grammar,
-                lalr_pending,
-                lalr_goto,
-                lalr_forwarded,
-                GlrTableConstruction::Lalr,
-                AdmissionPolicy::ExactSimulation,
-                false,
-            );
+            let (lalr, _) = reference::build(&grammar, false);
 
             let start = ParserGSS::from_single_stack(vec![0], TerminalsDisallowed::new());
             let mut queue = VecDeque::from([(Vec::<u32>::new(), start.clone(), start)]);
