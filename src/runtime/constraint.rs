@@ -4117,6 +4117,16 @@ impl Constraint {
     }
 
     pub(crate) fn prepare_dynamic_mask_runtime_artifacts(&self, vocab: &mut DynamicMaskVocab) {
+        self.prepare_dynamic_mask_lexer(vocab);
+        self.prepare_master_slice_artifacts(vocab);
+
+        // Projected-terminal containment quotients are proof accelerators, not
+        // prerequisites for exact masking. Build them only once a master-slice
+        // proof survives the cheap runtime eligibility gates.
+    }
+
+    /// The lexer that masks are made with, and its tables.
+    fn prepare_dynamic_mask_lexer(&self, vocab: &mut DynamicMaskVocab) {
         let profile_runtime_mask = crate::env::var_os("GLRMASK_PROFILE_DYNAMIC_MASK").is_some();
         let max_token_started = profile_runtime_mask.then(glrmask_invariant::Instant::now);
         let max_token_len = self.dynamic_runtime_max_token_byte_len(vocab);
@@ -4182,6 +4192,12 @@ impl Constraint {
                 started.elapsed().as_secs_f64() * 1e3,
             );
         }
+    }
+
+    /// Proofs about slices of the vocabulary for lexers with counters. They are
+    /// kept in the lexer.
+    fn prepare_master_slice_artifacts(&self, vocab: &DynamicMaskVocab) {
+        let profile_runtime_mask = crate::env::var_os("GLRMASK_PROFILE_DYNAMIC_MASK").is_some();
         let master_slice_started = profile_runtime_mask.then(glrmask_invariant::Instant::now);
         let max_safe_chars = u32::from(vocab.llg_master_max_safe_chars());
         for &slice_id in &[0u32, 3u32] {
@@ -4203,10 +4219,6 @@ impl Constraint {
                 started.elapsed().as_secs_f64() * 1e3,
             );
         }
-
-        // Projected-terminal containment quotients are proof accelerators, not
-        // prerequisites for exact masking. Build them only once a master-slice
-        // proof survives the cheap runtime eligibility gates.
     }
 
     /// Only a selected dynamic walker needs the dynamic vocabulary.
@@ -8155,6 +8167,19 @@ impl Constraint {
             && self.tokenizer.num_states() <= 64
             && self.parser_symbol_count() <= 32
             && !self.uses_sparse_direct_regular_runtime();
+        let recursive_provider = self.uses_compact_segmented_parser_runtime();
+        let engine_first = |vocab: &DynamicMaskVocab| {
+            self.wants_eager_containment_quotients(vocab)
+                && !recursive_provider
+                && vocab.trie.compact_walk().is_some()
+        };
+        // The passes over a large lexer are made at the same time, on several
+        // threads. For a small one they take less time than another thread needs
+        // to start.
+        let large_lexer =
+            self.tokenizer.num_states() >= 1024 && rayon::current_num_threads() > 1;
+        let fast_beside_plan =
+            large_lexer && dynamic_mask_vocab.is_initialized() && engine_first(&dynamic_mask_vocab);
         let build_vocab = || {
             let started_at = profile.then(glrmask_invariant::Instant::now);
             if !dynamic_mask_vocab.is_initialized() {
@@ -8195,18 +8220,19 @@ impl Constraint {
             (support, elapsed)
         };
         let (
-            ((mut dynamic_mask_vocab, dynamic_vocab_ms), (tokenizer_fast_transitions, tokenizer_fast_ms)),
+            ((mut dynamic_mask_vocab, dynamic_vocab_ms), mut fast),
             (direct_regular_terminal_support, support_ms),
         ) = if rayon::current_num_threads() == 1 || small_ready_runtime {
-            ((build_vocab(), build_fast()), build_support())
+            ((build_vocab(), Some(build_fast())), build_support())
+        } else if fast_beside_plan {
+            rayon::join(|| (build_vocab(), None), build_support)
         } else {
-            rayon::join(|| rayon::join(build_vocab, build_fast), build_support)
+            rayon::join(|| rayon::join(build_vocab, || Some(build_fast())), build_support)
         };
         dynamic_mask_vocab.set_direct_regular_terminal_support(
             direct_regular_terminal_support,
         );
         let slice_leftovers_started_at = profile.then(glrmask_invariant::Instant::now);
-        let recursive_provider = self.uses_compact_segmented_parser_runtime();
         if !recursive_provider {
             self.prepare_llg_slice_leftovers(&mut dynamic_mask_vocab);
         }
@@ -8226,16 +8252,44 @@ impl Constraint {
         // own, so what it needs is made first, and the rest only if it does not
         // take this constraint.
         let ordinary_eager = self.wants_eager_containment_quotients(&dynamic_mask_vocab);
-        let engine_first = ordinary_eager
-            && !recursive_provider
-            && dynamic_mask_vocab.trie.compact_walk().is_some();
+        let engine_first = engine_first(&dynamic_mask_vocab);
+        let observe = |vocab: &DynamicMaskVocab| {
+            let started_at = profile.then(glrmask_invariant::Instant::now);
+            let classes = if !self.dynamic_terminal_observation_classes_enabled(vocab) {
+                Vec::new()
+            } else if vocab.has_dense_mask_tokenizer_projection()
+                || vocab.has_terminal_observation_classes()
+            {
+                vocab.terminal_observation_classes_cloned()
+            } else {
+                self.build_dynamic_terminal_observation_classes()
+            };
+            let elapsed = started_at
+                .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
+            (classes, elapsed)
+        };
+        let mut observed = None;
         let mut work = Some(work);
         if engine_first {
-            self.prepare_dynamic_mask_runtime_artifacts(&mut dynamic_mask_vocab);
-            rayon::join(
-                || self.make_dynamic_engine_plan(&dynamic_mask_vocab),
-                || work.take().expect("not done yet")(self, &dynamic_mask_vocab),
-            );
+            self.prepare_dynamic_mask_lexer(&mut dynamic_mask_vocab);
+            let vocab = &dynamic_mask_vocab;
+            let plan = || self.make_dynamic_engine_plan(vocab);
+            let mut work = || work.take().expect("not done yet")(self, vocab);
+            let mut others = || {
+                self.prepare_master_slice_artifacts(vocab);
+                observed = Some(observe(vocab));
+            };
+            let mut fast = || {
+                fast.get_or_insert_with(build_fast);
+            };
+            if large_lexer {
+                rayon::join(|| rayon::join(plan, work), || rayon::join(others, fast));
+            } else {
+                plan();
+                work();
+                others();
+                fast();
+            }
         }
         let engine_ready = engine_first
             && crate::runtime::dynamic_mask::dynamic_engine_enabled()
@@ -8318,23 +8372,10 @@ impl Constraint {
             self.prepare_dynamic_mask_runtime_artifacts(&mut dynamic_mask_vocab);
             work(self, &dynamic_mask_vocab);
         }
-        let has_dense_mask_projection =
-            dynamic_mask_vocab.has_dense_mask_tokenizer_projection();
-        let terminal_observation_enabled =
-            self.dynamic_terminal_observation_classes_enabled(&dynamic_mask_vocab);
-        let terminal_observation_started_at = profile.then(glrmask_invariant::Instant::now);
-        let terminal_observation_classes = if !terminal_observation_enabled {
-            Vec::new()
-        } else if has_dense_mask_projection
-            || dynamic_mask_vocab.has_terminal_observation_classes()
-        {
-            dynamic_mask_vocab.terminal_observation_classes_cloned()
-        } else {
-            self.build_dynamic_terminal_observation_classes()
-        };
+        let (terminal_observation_classes, terminal_observation_ms) =
+            observed.unwrap_or_else(|| observe(&dynamic_mask_vocab));
         dynamic_mask_vocab.set_terminal_observation_classes(terminal_observation_classes);
-        let terminal_observation_ms = terminal_observation_started_at
-            .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
+        let (tokenizer_fast_transitions, tokenizer_fast_ms) = fast.unwrap_or_else(build_fast);
         let hot_frontier_started_at = profile.then(glrmask_invariant::Instant::now);
         self.direct_regular_dynamic_hot_frontiers = self
             .compute_direct_regular_dynamic_hot_frontiers(
