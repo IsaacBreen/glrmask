@@ -313,7 +313,7 @@ fn child_trailing_ignore_and_parent_suffix_do_not_force_past_exact_event() {
         .bind_snapshot("CHILD::MARK",TokenSet::new([9])).unwrap();
     for mode in MODES {
         let c=p.link_with(mode.build_options()).unwrap();
-        for path in [&[5][..],&[0,1,3][..],&[0,2,1,2,3][..],&[0,1,9,3][..]] {
+        for path in [&[5][..],&[0,1,3][..],&[0,2,1,2,4][..],&[0,1,9,3][..]] {
             let mut s=c.start();
             for id in path {
                 replay(&s,&s.forced_canonical_reference());replay(&s,&s.forced_token_ids_reference());
@@ -325,6 +325,8 @@ fn child_trailing_ignore_and_parent_suffix_do_not_force_past_exact_event() {
         assert!(allows(&s.mask(),9));assert!(allows(&s.mask(),3));
         assert!(s.forced_canonical_reference().is_empty(),"byte proof must stop before optional exact event");
         assert!(!allows(&s.mask(),6),"child's space ignore must not allow arbitrary whitespace");
+        // Two spaces are one ignored SPACE, or the first starts " X" and the second breaks it.
+        assert!(s.commit_token(2));assert!(!allows(&s.mask(),3));assert!(!s.commit_token(3));
     }
 }
 
