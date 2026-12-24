@@ -416,19 +416,10 @@ fn preparation_strength(engine: Engine) -> u8 {
     }
 }
 
-/// Source-local work is shared between occurrences. Lark preparations with
-/// bound exact-token externs also contain the resolved bindings, so do not
-/// share them between distinct module snapshots.
-fn local_preparation_key(module: &Module) -> (usize, usize) {
-    let source = Arc::as_ptr(&module.node.source.parsed_component) as usize;
-    let instance = if matches!(module.node.source.source, GrammarSource::Lark(_))
-        && module.node.bindings.values().any(|value| matches!(value, BoundValue::TokenSet(_)))
-    {
-        Arc::as_ptr(&module.node) as usize
-    } else {
-        0
-    };
-    (source, instance)
+/// Source-local work is shared between occurrences. It never depends on what is
+/// bound: every declared extern stays open until `Module::materialize`.
+fn local_preparation_key(module: &Module) -> usize {
+    Arc::as_ptr(&module.node.source.parsed_component) as usize
 }
 
 /// How one node is compiled by the current call.
@@ -879,7 +870,7 @@ impl Module {
         // A source can occur in several module snapshots with different retained
         // engines. Reuse the strongest compatible local work; a weaker
         // occurrence must not hide it or suppress a requested upgrade.
-        let mut locals: HashMap<(usize, usize), (Engine, Arc<dyn RetainedPreparation>)> = HashMap::new();
+        let mut locals: HashMap<usize, (Engine, Arc<dyn RetainedPreparation>)> = HashMap::new();
 
         for m in &modules {
             let Some(engine) = best_retained(&m.node.prepared) else { continue; };
@@ -894,7 +885,7 @@ impl Module {
 
         // Keep source traversal order and build at most one missing strongest
         // preparation per compatible source.
-        let mut job_indices = HashMap::<(usize, usize), usize>::new();
+        let mut job_indices = HashMap::<usize, usize>::new();
         let mut jobs: Vec<(&Module, NodePlan)> = Vec::new();
         for m in &modules {
             let plan = plan_of(m);
@@ -980,17 +971,9 @@ impl Module {
         }
         let source = &self.node.source;
         if matches!(source.source, GrammarSource::Lark(_)) {
-            let mut resolved = source.resolve_lark(vocab)?;
-            // Token externs (named Lark atoms) must be bound before the local
-            // component is linked; grammar externs stay open for `materialize`.
-            for (name, value) in &self.node.bindings {
-                if resolved.bindings.contains_key(name) { continue; }
-                match value {
-                    BoundValue::TokenSet(t) => resolved = resolved.bind_value(name, GrammarValue::TokenSet(t.clone()))?,
-                    BoundValue::Module(_) | BoundValue::Compiled(_) => {}
-                }
-            }
-            let mut module = Module::new(&resolved);
+            // The only bindings here are the grammar's inline schemas. Its declared
+            // externs stay open for `materialize`, whatever is bound to them.
+            let mut module = Module::new(&source.resolve_lark(vocab)?);
             let mut instances = HashMap::<usize, Module>::new();
             for m in module.index()? {
                 let mut next = m.clone();
@@ -1013,8 +996,7 @@ impl Module {
                         let child_prep = child.node.prepared.get(&engine.key()).ok_or_else(|| error("child is not prepared"))?.prepared().clone();
                         local.bind(name, child_prep)?;
                     }
-                    BoundValue::TokenSet(t) => local.bind(name, t.clone())?,
-                    BoundValue::Compiled(_) => return Err(error("unexpected compiled source binding")),
+                    BoundValue::TokenSet(_) | BoundValue::Compiled(_) => return Err(error("unexpected source binding")),
                 }
             }
             #[cfg(test)]
@@ -1375,11 +1357,24 @@ impl Module {
         let engine = best_retained(&self.node.prepared)
             .ok_or_else(|| error("missing local compilation"))?;
         let local = self.node.prepared.get(&engine.key()).ok_or_else(|| error("missing local compilation"))?;
+        // A Lark grammar's inline schemas are bound in its own preparation. If
+        // they are all it has, it links by itself. Externs beside them are still
+        // open there, so all of its children are composed together below.
+        let own_children = if local.slot_kinds.len() > local.bindings.len() {
+            local.bindings.iter().map(|(name, binding)| {
+                let ModuleBinding::Module(child) = binding else {
+                    return Err(error("unexpected binding in a local preparation"));
+                };
+                Ok((name.clone(), Arc::new(child.link_with(engine.build_options())?)))
+            }).collect::<Result<Vec<_>>>()?
+        } else {
+            Vec::new()
+        };
         // Rebuilding the pre-composition parent is only needed when the rare
         // `Auto` boundary decline has to redo composition, so keep it in a
         // closure instead of snapshotting the composed constraint.
         let build_base = || -> Result<RuntimeConstraint> {
-            let mut base = if local.bindings.is_empty() {
+            let mut base = if local.bindings.is_empty() || !own_children.is_empty() {
                 local.inner.as_ref().clone()
             } else {
                 local.link_with(engine.build_options())?
@@ -1389,14 +1384,15 @@ impl Module {
         };
         let mut parent = build_base()?;
         let active = parent.late_grammar_slots.iter().map(|s| s.name.as_str()).collect::<BTreeSet<_>>();
-        let children = self.node.bindings.iter().filter(|(name, _)| active.contains(name.as_str())).map(|(name, value)| {
+        let bound = self.node.bindings.iter().filter(|(name, _)| active.contains(name.as_str())).map(|(name, value)| {
             let child = match value {
                 BoundValue::Module(child) => child.materialize(vocab, cache, boundary_strategy)?,
                 BoundValue::Compiled(c) => c.materialize(vocab, boundary_strategy)?,
                 BoundValue::TokenSet(t) => self.event_adapter(t.range_pairs(), vocab, parent.has_template_parser(), engine)?,
             };
             Ok((name.clone(), Arc::new(child)))
-        }).collect::<Result<Vec<_>>>()?;
+        });
+        let children = own_children.iter().cloned().map(Ok).chain(bound).collect::<Result<Vec<_>>>()?;
         let linked = !children.is_empty();
         let all_template = parent.has_template_parser()
             && children.iter().all(|(_, child)| child.has_template_parser());

@@ -121,6 +121,181 @@ fn ignored_terminals_remain_distinct_under_maximal_munch() {
     assert!(Grammar::from_lark("%ignore \"a\"\n%ignore /b*/\nstart: \"b\"").unwrap().compile(&v).is_err());
 }
 
+// The example under "Externs" in docs/lark-dialect.md, and the same grammar in GLRM.
+const CALL: &str = r#"start: <|begin_call|> "<" @payload ">""#;
+const GLRM_CALL: &str = r#"
+    extern token begin_call;
+    extern grammar payload;
+    start start;
+    nt start = begin_call "<" payload ">";
+"#;
+const BEGIN_CALL: u32 = 9;
+fn call_vocab() -> Vocab {
+    let words = ["<", ">", "null", "nu", "ll", "<null>", "n", "x", "l>"];
+    let mut entries = words.iter().enumerate().map(|(id, word)| (id as u32, word.as_bytes().to_vec())).collect::<Vec<_>>();
+    entries.push((BEGIN_CALL, b"<|begin_call|>".to_vec()));
+    Vocab::new(entries).unwrap()
+}
+fn null_schema() -> Grammar { Grammar::from_json_schema(r#"{"type": "null"}"#).unwrap() }
+fn strategies() -> [glrmask::CompileOptions; 3] {
+    use glrmask::{CompileOptions, MaskStrategy};
+    [MaskStrategy::AUTO, MaskStrategy::FAST_MASKS, MaskStrategy::FAST_COMPILE]
+        .map(|strategy| CompileOptions::default().mask_strategy(strategy))
+}
+/// Every mask on the way through each of `texts`, and whether each text is accepted.
+fn transcript(c: &Constraint, texts: &[&[u32]]) -> Vec<(Vec<u32>, bool)> {
+    let mut out = Vec::new();
+    for ids in texts {
+        let mut state = c.start();
+        for step in 0..=ids.len() {
+            let mask = state.mask();
+            out.push(((0..=10).filter(|&id| allowed(&mask, id)).collect(), state.is_accepting()));
+            if step < ids.len() && !state.commit_token(ids[step]) { break; }
+        }
+    }
+    out
+}
+const CALLS: [&[u32]; 5] = [&[9, 0, 2, 1], &[9, 0, 3, 4, 1], &[9, 5], &[9, 0, 7], &[0]];
+
+#[test]
+fn a_token_extern_beside_a_grammar_extern_compiles_as_in_glrm() {
+    let v = call_vocab();
+    let bind = |source: &Grammar, token_first: bool| {
+        let mut call = Module::new(source);
+        if token_first { call.bind("begin_call", TokenSet::new([BEGIN_CALL])).unwrap(); }
+        call.bind("payload", null_schema()).unwrap();
+        if !token_first { call.bind("begin_call", TokenSet::new([BEGIN_CALL])).unwrap(); }
+        call
+    };
+    let glrm = Grammar::from_glrm(GLRM_CALL).unwrap();
+    for (index, options) in strategies().into_iter().enumerate() {
+        let expected = bind(&glrm, true).compile_with(&v, options.clone()).unwrap().__into_inner();
+        for call in [[9, 0, 2, 1].as_slice(), &[9, 5], &[9, 0, 3, 4, 1]] { assert!(accepts(&expected, call)); }
+        for token_first in [true, false] {
+            let module = bind(&lark(CALL), token_first);
+            assert!(module.externs().unbound().iter().next().is_none());
+            let c = module.compile_with(&v, options.clone())
+                .unwrap_or_else(|error| panic!("strategy {index}, token first {token_first}: {error}")).__into_inner();
+            assert_eq!(transcript(&c, &CALLS), transcript(&expected, &CALLS), "strategy {index}");
+            let loaded = Constraint::load(c.save(), &v).unwrap();
+            assert_eq!(transcript(&loaded, &CALLS), transcript(&expected, &CALLS), "strategy {index}, loaded");
+        }
+    }
+}
+
+#[test]
+fn both_kinds_of_extern_can_be_bound_around_precompiling_and_saving() {
+    let v = call_vocab();
+    let bind = |call: &mut Module, name: &str| match name {
+        "begin_call" => call.bind(name, TokenSet::new([BEGIN_CALL])).unwrap(),
+        _ => call.bind(name, null_schema()).unwrap(),
+    };
+    for options in strategies() {
+        let mut expected = Module::new(&lark(CALL));
+        expected.precompile(&v).unwrap();
+        for name in ["begin_call", "payload"] { bind(&mut expected, name); }
+        let expected = transcript(&expected.compile(&v).unwrap().__into_inner(), &CALLS);
+        // How many of the externs are bound before the module is precompiled.
+        for names in [["begin_call", "payload"], ["payload", "begin_call"]] {
+            for before in 0..=2 {
+                let mut call = Module::new(&lark(CALL));
+                for name in &names[..before] { bind(&mut call, name); }
+                call.precompile_with(&v, options.clone()).unwrap();
+                let mut loaded = Module::load(&call.save())
+                    .unwrap_or_else(|error| panic!("{names:?}, {before} bound first: {error}"));
+                for call in [&mut call, &mut loaded] {
+                    for name in &names[before..] { bind(call, name); }
+                    let c = call.compile_with(&v, options.clone())
+                        .unwrap_or_else(|error| panic!("{names:?}, {before} bound first: {error}")).__into_inner();
+                    assert_eq!(transcript(&c, &CALLS), expected, "{names:?}, {before} bound first");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_precompiled_lark_module_can_bind_different_tokens() {
+    let v = call_vocab();
+    let mut open = Module::new(&lark(CALL));
+    open.precompile(&v).unwrap();
+    // Two bindings of one precompiled module must not see each other's tokens.
+    let compiled = [BEGIN_CALL, 7].map(|id| {
+        let mut call = open.clone();
+        call.bind("begin_call", TokenSet::new([id])).unwrap();
+        call.bind("payload", null_schema()).unwrap();
+        call
+    });
+    let mut both = Module::new(&lark("start: @first | @second"));
+    both.bind("first", &compiled[0]).unwrap();
+    both.bind("second", &compiled[1]).unwrap();
+    for options in strategies() {
+        for (index, id) in [BEGIN_CALL, 7].into_iter().enumerate() {
+            let c = compiled[index].compile_with(&v, options.clone()).unwrap().__into_inner();
+            assert_eq!(transcript(&c, &[&[]]), [(vec![id], false)]);
+            assert!(accepts(&c, &[id, 5]));
+        }
+        let c = both.compile_with(&v, options).unwrap().__into_inner();
+        assert_eq!(transcript(&c, &[&[]]), [(vec![7, BEGIN_CALL], false)]);
+        assert!(accepts(&c, &[7, 5]) && accepts(&c, &[BEGIN_CALL, 0, 2, 1]));
+    }
+}
+
+#[test]
+fn lark_externs_compose_with_inline_schemas_and_compiled_constraints() {
+    let v = call_vocab();
+    let expected = {
+        let mut call = Module::new(&Grammar::from_glrm(GLRM_CALL).unwrap());
+        call.bind("begin_call", TokenSet::new([BEGIN_CALL])).unwrap();
+        call.bind("payload", null_schema()).unwrap();
+        transcript(&call.compile(&v).unwrap().__into_inner(), &CALLS)
+    };
+    let check = |module: &Module, what: &str| {
+        for (index, options) in strategies().into_iter().enumerate() {
+            let c = module.compile_with(&v, options.clone())
+                .unwrap_or_else(|error| panic!("{what}, strategy {index}: {error}")).__into_inner();
+            assert_eq!(transcript(&c, &CALLS), expected, "{what}, strategy {index}");
+            let mut early = module.clone();
+            early.precompile_with(&v, options.clone()).unwrap();
+            let loaded = Module::load(&early.save()).unwrap_or_else(|error| panic!("{what}, strategy {index}: {error}"));
+            for module in [early, loaded] {
+                let c = module.compile_with(&v, options.clone())
+                    .unwrap_or_else(|error| panic!("{what}, strategy {index}, precompiled: {error}")).__into_inner();
+                assert_eq!(transcript(&c, &CALLS), expected, "{what}, strategy {index}, precompiled");
+            }
+        }
+    };
+    // A compiled constraint in the grammar extern.
+    for options in strategies() {
+        let mut call = Module::new(&lark(CALL));
+        call.bind("begin_call", TokenSet::new([BEGIN_CALL])).unwrap();
+        call.bind("payload", &null_schema().compile_with(&v, options).unwrap()).unwrap();
+        check(&call, "compiled payload");
+    }
+    // An inline schema beside externs of either kind, and beside both.
+    let mut call = Module::new(&lark(r#"start: <|begin_call|> "<" %json {"type": "null"} ">""#));
+    call.bind("begin_call", TokenSet::new([BEGIN_CALL])).unwrap();
+    check(&call, "inline schema and a token");
+    let mut call = Module::new(&lark(r#"start: @begin "<" %json {"type": "null"} ">""#));
+    call.bind("begin", TokenSet::new([BEGIN_CALL])).unwrap();
+    check(&call, "inline schema and a token in a grammar extern");
+    let mut call = Module::new(&lark("start: <|begin_call|> \"<\" (%json {\"type\": \"null\"} | @payload) \">\""));
+    call.bind("begin_call", TokenSet::new([BEGIN_CALL])).unwrap();
+    let mut with_compiled = call.clone();
+    let nu_ll = Grammar::from_glrm("start s; nt s = \"nu\" \"ll\";").unwrap();
+    with_compiled.bind("payload", &nu_ll.compile(&v).unwrap()).unwrap();
+    check(&with_compiled, "inline schema, a token and a compiled payload");
+    call.bind("payload", nu_ll).unwrap();
+    check(&call, "inline schema and both externs");
+    // The whole call as a part of another grammar.
+    let mut inner = Module::new(&lark(CALL));
+    inner.bind("begin_call", TokenSet::new([BEGIN_CALL])).unwrap();
+    inner.bind("payload", null_schema()).unwrap();
+    let mut outer = Module::new(&lark("start: @call"));
+    outer.bind("call", &inner).unwrap();
+    check(&outer, "nested");
+}
+
 fn module_expr(value: impl Into<glrmask::Expr>) -> glrmask::Result<glrmask::Module> {
     let grammar = glrmask::Grammar::from_glrm("extern grammar VALUE start root nt root = VALUE")?;
     let mut module = glrmask::Module::new(&grammar);

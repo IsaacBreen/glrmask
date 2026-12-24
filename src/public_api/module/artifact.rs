@@ -294,12 +294,11 @@ pub(super) fn load(data: &[u8], supplied: Option<&Vocab>) -> Result<Module> {
             for (&engine, p) in &module.node.prepared {
                 let mut expected = declared.kinds.clone();
                 let mut generated = BTreeSet::new();
+                // Only a Lark grammar's inline schemas are bound in its own preparation.
                 if matches!(module.node.source.source, GrammarSource::Lark(_)) {
                     for (name, _) in &module.node.source.lark_document().map_err(|e| err(e.to_string()))?.schemas {
-                        if engine != Engine::TokenTrie.key() {
-                            expected.insert(name.clone(), ExternKind::Grammar);
-                            generated.insert(name.clone());
-                        }
+                        expected.insert(name.clone(), ExternKind::Grammar);
+                        generated.insert(name.clone());
                     }
                 }
                 if p.slot_kinds.as_ref() != &expected || p.bindings.keys().cloned().collect::<BTreeSet<_>>() != generated {

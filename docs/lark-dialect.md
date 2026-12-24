@@ -30,7 +30,7 @@ doesn't build, so they have no effect.
 
 Not supported, and reported as errors: priorities, templates, `%declare`, `%extend`, `%override`, imports from files,
 other directives, and bare `.` (write `/./`, or `/./s` to include newline). Regular expressions have the same limits as
-in [GLRM](glrm-format.md#strings-and-regular-expressions).
+in [GLRM](glrm-format.md).
 
 Each terminal takes its longest match. Python's `re` and Lark's lexers can choose differently, so the same grammar may
 split text differently in Lark.
