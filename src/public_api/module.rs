@@ -1175,6 +1175,7 @@ impl Module {
         constraint.mask_bit_len();
         constraint.rebuild_token_mask_domain();
         constraint.prepare_boundary_mask_vocabularies().map_err(Error::Compilation)?;
+        constraint.take_a_step_ahead();
         Ok(constraint)
     }
 

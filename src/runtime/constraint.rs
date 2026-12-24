@@ -12639,6 +12639,20 @@ impl Constraint {
             .and_then(|id| self.packed_dwa_token_dense_masks.get(id))
     }
 
+    /// Takes one step on a sequence that is thrown away, so that the first real
+    /// step finds the code and the tables loaded. Keeps no result.
+    pub(crate) fn take_a_step_ahead(&self) {
+        if self.uses_dynamic_runtime() || self.parser_has_controls() || self.static_dynamic_overlay.is_some() { return; }
+        let mut state = self.start();
+        let mask = state.mask();
+        if let Some(word) = mask.iter().position(|&word| word != 0) {
+            let token = word as u32 * 32 + mask[word].trailing_zeros();
+            if state.commit_token_raw(token).is_ok() { state.mask(); }
+        }
+        drop(state);
+        super::state::drop_scratch(self);
+    }
+
     /// Starts a new sequence.
     pub fn start(&self) -> ConstraintState {
         let state = self.start_unwarmed();

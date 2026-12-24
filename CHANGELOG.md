@@ -19,6 +19,7 @@
 - Removed `BoundaryMaskStrategy` and `Grammar.precompile`. Use a Module to precompile. Boundaries use the automatic strategy.
 - Rename `mask_len` to `mask_bit_len` (Node: `maskBitLength`). It returns token slots instead of packed words, including zero for an empty domain. Rust adds `ConstraintState::mask_bit_len` to match the other bindings. In Python, `mask_bit_len` is a read-only property.
 - Starting a state no longer computes its first mask; the first `mask` or `fill_mask` call does.
+- Compiling a static constraint ends with one commit and two masks on a state that is thrown away, so that the first real step finds code and tables loaded. No result is kept.
 - Static constraints keep ready masks for the final token sets of the parser automaton, up to 64 MB, built with the constraint.
 
 ### Python

@@ -353,6 +353,22 @@ pub(crate) fn warm_scratch(constraint: &Constraint) {
     drop(commit_scratch(constraint));
 }
 
+/// Drops this thread's idle scratch of one constraint.
+pub(crate) fn drop_scratch(constraint: &Constraint) {
+    fn drop_slots<T: 'static>(pool: &'static LocalKey<ScratchPool<T>>, constraint: &Constraint) {
+        let ptr = Arc::as_ptr(&constraint.data);
+        let dropped = pool.try_with(|cell| {
+            let Ok(mut slots) = cell.try_borrow_mut() else { return Vec::new(); };
+            let (dropped, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut *slots).into_iter().partition(|(key, _)| key.as_ptr() == ptr);
+            *slots = kept;
+            dropped
+        }).unwrap_or_default();
+        drop(dropped);
+    }
+    drop_slots(&COMMIT_SCRATCH, constraint);
+    drop_slots(&MASK_SCRATCH, constraint);
+}
+
 /// Drops idle slots of freed constraints, so pool eviction never displaces live scratch.
 fn purge_dead_scratch<T: 'static>(pool: &'static LocalKey<ScratchPool<T>>) {
     let dead = pool.try_with(|cell| {
