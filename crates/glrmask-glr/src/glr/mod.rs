@@ -3,6 +3,7 @@ pub(crate) mod analysis;
 pub(crate) mod labels;
 pub(crate) mod normalization;
 pub(crate) mod parser;
+pub(crate) mod stacks;
 pub(crate) mod table;
 pub(crate) mod terminal_ended;
 pub(crate) mod normalization_reference;

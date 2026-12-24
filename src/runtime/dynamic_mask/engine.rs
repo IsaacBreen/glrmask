@@ -27,8 +27,6 @@
 //!   subtree too short to reach a limit ([`Walk::settle`]).
 
 mod scanner;
-mod stacks;
-mod table;
 mod text;
 #[cfg(test)]
 mod tests;
@@ -37,17 +35,17 @@ use std::cell::Cell;
 use std::mem::MaybeUninit;
 
 use super::*;
+use crate::compiler::glr::stacks::{NOTHING, Set, Stacks, has};
 use crate::compiler::glr::table::GLRTable;
+use crate::ds::stamped::{Table, list_key, pair};
 use crate::runtime::compact_walk::{
     self, ASCII_GROUPS, BIG, CompactPart, CompactWalk, HEADER, LEAF, MULTIBYTE, NEEDS, PHASE,
     TOKEN, needs_depth,
 };
 pub(crate) use scanner::Plan;
 use scanner::{
-    Bytes, NO_LIMIT, NONE, PASSED, PLAIN_GROUPS, RESET, Scanner, State, Terminals, has, intersect,
+    Bytes, NO_LIMIT, NONE, PASSED, PLAIN_GROUPS, RESET, Scanner, State, Terminals, intersect,
 };
-use stacks::{NOTHING, Set, Stacks};
-use table::{Table, list_key, pair};
 
 /// The frontier without branches. Its row is all zero.
 const DEAD: u16 = 0;
@@ -56,6 +54,8 @@ const ALIVE: u16 = u16::MAX - 1;
 const UNKNOWN: u16 = u16::MAX;
 /// With more frontiers than this the general walk takes over.
 const MAX_FRONTIERS: usize = 16_384;
+/// With more sets of stacks than this the general walk takes over.
+const MAX_SETS: usize = 1 << 20;
 /// Skipped runs of at least this many tokens are kept as spans instead of
 /// being written out token by token.
 const MIN_SPAN_TOKENS: usize = 64;
@@ -1032,7 +1032,7 @@ pub(super) fn try_fill(
     };
     let mut memory = MEMORY.take().unwrap_or_else(Memory::new);
     memory.clear();
-    memory.stacks.clear(table);
+    memory.stacks.clear(table, MAX_SETS);
     let scanner_memory = std::mem::replace(&mut memory.scanner, scanner::Memory::new());
     let mut walker = Walk {
         table,

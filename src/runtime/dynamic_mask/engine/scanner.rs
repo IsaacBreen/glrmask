@@ -14,10 +14,11 @@ use smallvec::SmallVec;
 use plain::PLAIN_BYTES;
 pub(super) use plain::PLAIN_GROUPS;
 
-use super::table::{Table, list_key, pair};
 use crate::automata::lexer::Lexer;
 use crate::automata::lexer::tokenizer::{CountedLexer, CountedState, Tokenizer};
+use crate::compiler::glr::stacks::has;
 use crate::compiler::glr::table::GLRTable;
+use crate::ds::stamped::{Table, list_key, pair};
 use crate::runtime::artifact::{Constraint, DynamicMaskVocab};
 use crate::runtime::compact_walk::{ASCII_GROUP, ASCII_GROUPS, lead_phase, phase_rest};
 
@@ -33,11 +34,6 @@ const SEVERAL: u32 = 1 << 31;
 
 /// A set of bytes.
 pub(super) type Bytes = [u64; 4];
-
-#[inline(always)]
-pub(super) fn has(words: &[u64], bit: u32) -> bool {
-    words.get(bit as usize / 64).is_some_and(|word| word >> (bit % 64) & 1 != 0)
-}
 
 #[inline(always)]
 fn within(part: &Bytes, whole: &Bytes) -> bool {

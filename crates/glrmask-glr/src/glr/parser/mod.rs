@@ -22,6 +22,7 @@ use smallvec::SmallVec;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::OnceLock;
 
+mod by_sets;
 mod profile;
 
 #[cfg(test)]
@@ -1674,6 +1675,12 @@ fn advance_stacks_core(table: &GLRTable, mut gss: ParserGSS, token: TerminalID) 
         return shifted;
     }
 
+    if by_sets::pays(&gss)
+        && let Some(shifted) = by_sets::advance(table, &gss, token)
+    {
+        return shifted;
+    }
+
     if let Some(shifted) = try_advance_mixed_top_replace_wave(table, &gss, token) {
         return shifted;
     }
@@ -1701,6 +1708,10 @@ fn advance_stacks_core(table: &GLRTable, mut gss: ParserGSS, token: TerminalID) 
     }
 
     if let Some(shifted) = advance_pure_frontier_shifts(table, &gss, token) {
+        return shifted;
+    }
+
+    if let Some(shifted) = by_sets::advance(table, &gss, token) {
         return shifted;
     }
 
@@ -6122,6 +6133,11 @@ fn exact_admission_admissible_terminals(
 ) -> BitSet {
     let mut admitted = BitSet::new(terminals.len());
     if terminals.is_empty() {
+        return admitted;
+    }
+    if by_sets::pays(stack)
+        && let Some(admitted) = by_sets::admissible(table, stack, terminals)
+    {
         return admitted;
     }
 
