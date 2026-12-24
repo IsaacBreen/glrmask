@@ -269,7 +269,7 @@ fn lark_externs_compose_with_inline_schemas_and_compiled_constraints() {
     for options in strategies() {
         let mut call = Module::new(&lark(CALL));
         call.bind("begin_call", TokenSet::new([BEGIN_CALL])).unwrap();
-        call.bind("payload", &null_schema().compile_with(&v, options).unwrap()).unwrap();
+        call.bind("payload", null_schema().compile_with(&v, options).unwrap()).unwrap();
         check(&call, "compiled payload");
     }
     // An inline schema beside externs of either kind, and beside both.
@@ -283,7 +283,7 @@ fn lark_externs_compose_with_inline_schemas_and_compiled_constraints() {
     call.bind("begin_call", TokenSet::new([BEGIN_CALL])).unwrap();
     let mut with_compiled = call.clone();
     let nu_ll = Grammar::from_glrm("start s; nt s = \"nu\" \"ll\";").unwrap();
-    with_compiled.bind("payload", &nu_ll.compile(&v).unwrap()).unwrap();
+    with_compiled.bind("payload", nu_ll.compile(&v).unwrap()).unwrap();
     check(&with_compiled, "inline schema, a token and a compiled payload");
     call.bind("payload", nu_ll).unwrap();
     check(&call, "inline schema and both externs");
