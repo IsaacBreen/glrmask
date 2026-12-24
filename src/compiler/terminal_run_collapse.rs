@@ -626,7 +626,7 @@ mod tests {
             random % bound
         };
         let mut lengths = std::collections::BTreeSet::new();
-        for _ in 0..400 {
+        for case in 0..400 {
             let states = 1 + below(12) as u32;
             let mut nwa = NWA::new(0, 0);
             for _ in 0..states {
@@ -635,7 +635,14 @@ mod tests {
             nwa.set_start_states(vec![below(states.into()) as u32]);
             for _ in 0..below(4 * u64::from(states)) {
                 let from = below(states.into()) as u32;
-                let to = below(states.into()) as u32;
+                // Runs of a middling length need automata without cycles.
+                let to = match case % 2 {
+                    0 => below(states.into()) as u32,
+                    _ => from + 1 + below(2) as u32,
+                };
+                if to >= states {
+                    continue;
+                }
                 let weight = if below(8) == 0 { Weight::empty() } else { Weight::all() };
                 match below(6) {
                     0 => nwa.add_epsilon(from, to, weight),
