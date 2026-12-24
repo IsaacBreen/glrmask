@@ -301,7 +301,10 @@ impl TokenGroups {
             let first = &mut first_of_prefix[prefix as usize];
             groups += usize::from(*first == DEAD);
             *first = (*first).min(order.ids[index]);
-            if groups * 2 > vocab.len() || walker.listed > MAX_LISTED {
+            let seen = index + 1;
+            // Tokens in byte order show early that they stay apart.
+            let useless = groups * 2 > vocab.len() || seen * 4 > vocab.len() && groups * 20 > seen * 11;
+            if useless || walker.listed > MAX_LISTED {
                 return None;
             }
         }
