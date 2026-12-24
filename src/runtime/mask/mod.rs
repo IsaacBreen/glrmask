@@ -14,6 +14,7 @@ use crate::ds::leveled_gss::{
 use crate::ds::weight::Weight;
 use crate::runtime::artifact::IndexedDagDenseMask;
 use crate::runtime::constraint::{
+    ready_final_masks::ReadyFinal,
     Constraint, DenseToBufProfileStats, RuntimeTokenSetRef, RuntimeWeightRef,
 };
 use crate::runtime::state::{
@@ -7180,6 +7181,16 @@ impl ConstraintState {
             }
         }
 
+        if let (Some(buf), RuntimeTokenSetRef::PackedDwa(tokens)) =
+            (direct_buf.as_deref_mut(), token_set)
+        {
+            match self.constraint.ready_final_masks.add(tokens.id(), dense, merged, buf) {
+                ReadyFinal::Written => { *direct_buf_dirty = true; return true; }
+                ReadyFinal::Merged => return false,
+                ReadyFinal::Missing => {}
+            }
+        }
+
         if let (Some(buf), RuntimeTokenSetRef::PackedPool(tokens)) =
             (direct_buf, token_set)
             && self.constraint.or_packed_final_tokens_to_buf(dense, tokens, buf)
@@ -7271,6 +7282,14 @@ impl ConstraintState {
                         true
                     } else {
                         false
+                    }
+                } else if let (Some(buf), RuntimeTokenSetRef::PackedDwa(tokens)) =
+                    (direct_buf.as_deref_mut(), token_set)
+                {
+                    match self.constraint.ready_final_masks.add(tokens.id(), dense, merged, buf) {
+                        ReadyFinal::Written => { *direct_buf_dirty = true; true }
+                        ReadyFinal::Merged => { all_direct = false; true }
+                        ReadyFinal::Missing => false,
                     }
                 } else {
                     false

@@ -2,6 +2,7 @@ use glrmask_vocab::__private::VocabExt as _;
 use crate::ErrorExt as _;
 mod boundary_reset_support;
 pub(crate) mod packed_final_masks;
+pub(crate) mod ready_final_masks;
 mod scoped_admission_support;
 pub(crate) use scoped_admission_support::ScopedAdmissionSupport;
 
@@ -9943,6 +9944,7 @@ impl Constraint {
             self.serialized_artifact_cache = None;
             self.parser_runtime_caches_prebuilt = false;
             self.packed_dwa_token_dense_masks.clear();
+            self.ready_final_masks = Default::default();
             self.dwa_fast_transitions = Default::default();
             self.indexed_dag_dense_transitions.clear();
             self.indexed_dag_dense_finals.clear();
@@ -10505,6 +10507,7 @@ impl Constraint {
         self.direct_sparse_weight_token_sets = direct_sparse_weight_token_sets;
         let weight_sparse_ms = 0.0;
         self.rebuild_packed_final_mask_cache();
+        self.ready_final_masks = Arc::new(self.compute_ready_final_masks());
         self.dwa_fast_transitions = fast_transitions;
         self.parser_runtime_caches_prebuilt = true;
         let indexed_dag_dense_started_at = profile.then(glrmask_invariant::Instant::now);
