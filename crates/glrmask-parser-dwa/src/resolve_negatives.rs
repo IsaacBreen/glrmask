@@ -436,6 +436,19 @@ fn merge_guarded_final_weight(
     }
 }
 
+/// The edge weight that every pending weight is known to lie within.
+fn shared_guard(pending: &[GuardedFinalWeight]) -> Option<Weight> {
+    let (first, rest) = pending.split_first()?;
+    first.subset_of.clone().filter(|first_guard| {
+        rest.iter().all(|entry| {
+            entry
+                .subset_of
+                .as_ref()
+                .is_some_and(|guard| first_guard.storage_ptr_eq(guard))
+        })
+    })
+}
+
 fn union_guarded_pending(
     pending: SmallVec<[GuardedFinalWeight; 4]>,
     weight_ops: &mut ScopedWeightOpCache,
@@ -444,21 +457,66 @@ fn union_guarded_pending(
         0 => None,
         1 => pending.into_iter().next(),
         _ => {
-            let shared_guard = pending[0].subset_of.clone().filter(|first_guard| {
-                pending[1..].iter().all(|entry| {
-                    entry
-                        .subset_of
-                        .as_ref()
-                        .is_some_and(|guard| first_guard.storage_ptr_eq(guard))
-                })
-            });
             let weight = weight_ops.union_all(pending.iter().map(|entry| &entry.weight));
-            (!weight.is_empty()).then_some(GuardedFinalWeight {
+            (!weight.is_empty()).then(|| GuardedFinalWeight {
                 weight,
-                subset_of: shared_guard,
+                subset_of: shared_guard(&pending),
             })
         }
     }
+}
+
+/// `union_guarded_pending` for every state of a wave. States that wait for the
+/// same weights share one union. Also returns how many unions there were.
+fn union_guarded_pending_of_wave(
+    state_jobs: Vec<(usize, SmallVec<[GuardedFinalWeight; 4]>)>,
+) -> (Vec<(usize, Option<GuardedFinalWeight>)>, usize) {
+    let mut union_ids = FxHashMap::<SmallVec<[usize; 4]>, usize>::default();
+    let mut unions = Vec::<&[GuardedFinalWeight]>::new();
+    // The pending weights stay alive until every union is done, so their
+    // addresses name them.
+    let union_of_state = state_jobs
+        .iter()
+        .map(|(_, pending)| {
+            if pending.len() < 2 {
+                return usize::MAX;
+            }
+            let mut key = pending
+                .iter()
+                .map(|entry| entry.weight.ptr_key())
+                .collect::<SmallVec<[usize; 4]>>();
+            key.sort_unstable();
+            key.dedup();
+            *union_ids.entry(key).or_insert_with(|| {
+                unions.push(pending);
+                unions.len() - 1
+            })
+        })
+        .collect::<Vec<_>>();
+    let union_count = unions.len();
+    let results = unions
+        .into_par_iter()
+        .map_init(ScopedWeightOpCache::default, |weight_ops, pending| {
+            weight_ops.union_all(pending.iter().map(|entry| &entry.weight))
+        })
+        .collect::<Vec<_>>();
+    let state_results = state_jobs
+        .into_iter()
+        .zip(union_of_state)
+        .map(|((state_id, pending), union)| {
+            let reachable_final = if pending.len() < 2 {
+                pending.into_iter().next()
+            } else {
+                let weight = &results[union];
+                (!weight.is_empty()).then(|| GuardedFinalWeight {
+                    weight: weight.clone(),
+                    subset_of: shared_guard(&pending),
+                })
+            };
+            (state_id, reachable_final)
+        })
+        .collect();
+    (state_results, union_count)
 }
 
 fn record_query_weight(
@@ -1815,12 +1873,7 @@ fn apply_finality_fixpoint_acyclic_parallel_dedup_waves(
             .into_iter()
             .map(|state_id| (state_id, std::mem::take(&mut pending_by_state[state_id])))
             .collect::<Vec<_>>();
-        let state_results = state_jobs
-            .into_par_iter()
-            .map_init(ScopedWeightOpCache::default, |weight_ops, (state_id, pending)| {
-                (state_id, union_guarded_pending(pending, weight_ops))
-            })
-            .collect::<Vec<_>>();
+        let (state_results, unions) = union_guarded_pending_of_wave(state_jobs);
 
         let first_new_job = intersection_jobs.len();
         let mut edge_uses = Vec::<(usize, usize)>::new();
@@ -1872,9 +1925,10 @@ fn apply_finality_fixpoint_acyclic_parallel_dedup_waves(
 
         if profile_detail {
             eprintln!(
-                "[glrmask/profile][finality_dedup_wave] wave={} live_states={} edge_uses={} total_jobs={} new_jobs={} propagated_edges={}",
+                "[glrmask/profile][finality_dedup_wave] wave={} live_states={} unions={} edge_uses={} total_jobs={} new_jobs={} propagated_edges={}",
                 wave_index,
                 live_states,
+                unions,
                 total_edge_uses,
                 intersection_jobs.len(),
                 intersection_jobs.len().saturating_sub(first_new_job),
