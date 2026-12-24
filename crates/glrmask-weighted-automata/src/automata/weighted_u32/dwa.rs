@@ -277,6 +277,20 @@ pub fn map_rows<T: Send>(
     }
 }
 
+/// The answers of `visit` for the items, in their order. If `parallel`, every
+/// thread takes part.
+pub fn map_items<T: Send, R: Send>(
+    items: Vec<T>,
+    parallel: bool,
+    visit: impl Fn(T) -> R + Send + Sync,
+) -> Vec<R> {
+    if parallel && rayon::current_num_threads() > 1 {
+        items.into_par_iter().map(visit).collect()
+    } else {
+        items.into_iter().map(visit).collect()
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct DWA {
     states: Vec<DWAState>,

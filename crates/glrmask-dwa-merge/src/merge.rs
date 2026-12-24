@@ -15,7 +15,7 @@ use smallvec::SmallVec;
 
 use crate::automata::weighted::determinize::{determinize, normalize_direct_singletons_enabled};
 use crate::automata::weighted::equivalence::find_difference;
-use crate::automata::weighted::dwa::{map_rows, DWA, DWAState};
+use crate::automata::weighted::dwa::{map_items, map_rows, DWA, DWAState};
 use crate::automata::weighted::minimize::minimize_owned;
 use crate::automata::weighted::minimize_token_deterministic_nwa::{
     minimize_token_deterministic_nwa_owned, quotient_disjoint_source_nwa_owned,
@@ -2315,6 +2315,10 @@ fn merge_id_maps_and_terminal_dwas_impl(
     }
 }
 
+/// From this many TSID ranges on, depth-one terminal DWAs are merged on every
+/// thread.
+const PARALLEL_IMMEDIATE_RANGES: usize = 1 << 14;
+
 /// Merge a family of depth-one terminal DWAs directly.
 ///
 /// The generic global merge converts the inputs to an NWA, determinizes a
@@ -2327,13 +2331,15 @@ fn try_merge_immediate_terminal_dwas(
     max_token_id: u32,
     token_domains_proven_disjoint: bool,
 ) -> Option<LocalIdMapTerminalDwa> {
-    if inputs.len() < 2
-        || inputs
-            .iter()
-            .any(|input| immediate_dwa_accepting_edges(&input.dwa).is_none())
-    {
+    if inputs.len() < 2 {
         return None;
     }
+    let accepting = inputs
+        .iter()
+        .map(|input| immediate_dwa_accepting_edges(&input.dwa))
+        .collect::<Option<Vec<_>>>()?;
+    let ranges = accepting.iter().flatten().map(|(_, weight)| weight.outer_range_count());
+    let parallel = ranges.sum::<usize>() >= PARALLEL_IMMEDIATE_RANGES;
 
     let total_started_at = Instant::now();
     let id_map_started_at = Instant::now();
@@ -2352,9 +2358,7 @@ fn try_merge_immediate_terminal_dwas(
     let id_map_ms = id_map_started_at.elapsed().as_secs_f64() * 1000.0;
 
     let remap_started_at = Instant::now();
-    let mut weights_by_label = BTreeMap::<i32, Vec<Weight>>::new();
-    for (input_index, input) in inputs.iter().enumerate() {
-        let accepting = immediate_dwa_accepting_edges(&input.dwa)?;
+    let remap_input = |(input_index, accepting): (usize, Vec<(i32, Weight)>)| {
         let tsid_map = &local_to_global_tsid_maps[input_index];
         let tsid_runs = build_local_to_global_tsid_runs(tsid_map);
         let direct_token_map_storage;
@@ -2369,7 +2373,7 @@ fn try_merge_immediate_terminal_dwas(
         let token_remap = TokenRemap::Explicit(token_map);
         let mut weight_cache = RemapCache::<Weight>::default();
         let mut token_cache = RemapCache::<Arc<RangeSetBlaze<u32>>>::default();
-        for (label, weight) in accepting {
+        let remapped = accepting.into_iter().map(|(label, weight)| {
             let weight = remap_weight_cached_with_tsid_runs(
                 &weight,
                 tsid_map,
@@ -2379,10 +2383,14 @@ fn try_merge_immediate_terminal_dwas(
                 &mut weight_cache,
                 &mut token_cache,
             );
-            if !weight.is_empty() {
-                weights_by_label.entry(label).or_default().push(weight);
-            }
-        }
+            (label, weight)
+        });
+        remapped.filter(|(_, weight)| !weight.is_empty()).collect::<Vec<_>>()
+    };
+    let remapped = map_items(accepting.into_iter().enumerate().collect(), parallel, remap_input);
+    let mut weights_by_label = BTreeMap::<i32, Vec<Weight>>::new();
+    for (label, weight) in remapped.into_iter().flatten() {
+        weights_by_label.entry(label).or_default().push(weight);
     }
     let remap_ms = remap_started_at.elapsed().as_secs_f64() * 1000.0;
 
@@ -2390,8 +2398,9 @@ fn try_merge_immediate_terminal_dwas(
     let mut dwa = DWA::new(global_id_map.num_tsids(), global_id_map.max_internal_token_id());
     let final_state = dwa.add_state();
     dwa.set_final_weight(final_state, Weight::all());
-    for (label, weights) in weights_by_label {
-        let weight = Weight::union_all(weights.iter());
+    let union = |(label, weights): (i32, Vec<Weight>)| (label, Weight::union_all(weights.iter()));
+    let unions = map_items(weights_by_label.into_iter().collect(), parallel, union);
+    for (label, weight) in unions {
         if !weight.is_empty() {
             dwa.add_transition(dwa.start_state(), label, final_state, weight);
         }
@@ -3699,6 +3708,82 @@ mod tests {
         }
         nwa.set_start_states(body.start_states);
         determinize(&nwa).expect("test NWA should determinize")
+    }
+
+    #[test]
+    fn immediate_automata_merge_the_same_on_every_thread() {
+        const STATES: u32 = 3_000;
+        const TOKENS: u32 = 30;
+        const LABELS: i32 = 12;
+        // Each input has ten tokens of its own and its own classes of states.
+        let state_classes = |input: u32| (0..STATES).map(move |state| (state * (input + 2)) % 997);
+        let inputs = || {
+            let input = |input: u32| {
+                let tokens = (0..TOKENS).map(|token| {
+                    if token / 10 == input { token % 10 } else { u32::MAX }
+                });
+                let id_map = InternalIdMap {
+                    tokenizer_states: ManyToOneIdMap::from_original_to_internal_allowing_unmapped(
+                        state_classes(input).collect(),
+                        997,
+                    ),
+                    vocab_tokens: ManyToOneIdMap::from_original_to_internal_allowing_unmapped(
+                        tokens.collect(),
+                        10,
+                    ),
+                    deferred_vocab_singleton_original_ids: None,
+                };
+                let mut dwa = DWA::new(997, 9);
+                let accept = dwa.add_state();
+                dwa.set_final_weight(accept, Weight::all());
+                for label in (0..LABELS).filter(|label| *label as u32 % 4 != input) {
+                    let weight = Weight::from_per_tsid_token_sets((0..997u32).map(|tsid| {
+                        let first = tsid.wrapping_mul(2_654_435_761).rotate_left(label as u32) % 7;
+                        (tsid, RangeSetBlaze::from_iter([first..=first + 2]))
+                    }));
+                    dwa.add_transition(dwa.start_state(), label, accept, weight);
+                }
+                LocalIdMapTerminalDwa { id_map, dwa, profile: TerminalDwaPhaseProfile::default() }
+            };
+            (0..3).map(input).collect::<Vec<_>>()
+        };
+        let merge = |threads: usize| {
+            let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().unwrap();
+            pool.install(|| {
+                try_merge_immediate_terminal_dwas(&inputs(), STATES as usize, TOKENS - 1, true)
+                    .expect("immediate inputs")
+            })
+        };
+        let alone = merge(1);
+        let shared = merge(4);
+        let row = |merged: &LocalIdMapTerminalDwa| {
+            let states = merged.dwa.states();
+            let row = states[merged.dwa.start_state() as usize].transitions.iter();
+            row.map(|(&label, (_, weight))| (label, weight.clone())).collect::<Vec<_>>()
+        };
+        assert_eq!(row(&alone).len(), LABELS as usize);
+        assert!(row(&alone) == row(&shared));
+
+        let sources = inputs();
+        let has = |weight: &Weight, tsid: u32, token: u32| {
+            weight.token_set_for_tsid_ref(tsid).is_some_and(|tokens| tokens.contains(token))
+        };
+        for (label, weight) in row(&shared) {
+            for state in (0..STATES).step_by(7) {
+                for token in 0..TOKENS {
+                    let source = &sources[token as usize / 10];
+                    let start = &source.dwa.states()[source.dwa.start_state() as usize];
+                    let expected = start.transitions.iter().any(|(&other, (_, weight))| {
+                        let tsid = source.id_map.tokenizer_states.original_to_internal[state as usize];
+                        other == label && has(weight, tsid, token % 10)
+                    });
+                    let ids = &shared.id_map;
+                    let tsid = ids.tokenizer_states.original_to_internal[state as usize];
+                    let token = ids.internal_token_for_original(token).expect("a known token");
+                    assert_eq!(has(&weight, tsid, token), expected, "{label} {state} {token}");
+                }
+            }
+        }
     }
 
     #[test]
