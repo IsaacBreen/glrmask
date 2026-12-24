@@ -68,6 +68,7 @@ use crate::compiler::stages::id_map_and_terminal_dwa::grammar_helpers::{
     compute_terminal_coloring,
     ignore_transparent_disallowed_follows,
 };
+use crate::compiler::stages::id_map_and_terminal_dwa::token_groups::TokenGroups;
 use crate::compiler::stages::id_map_and_terminal_dwa::types::{
     TerminalColoring,
     TerminalDwaFamilies,
@@ -3682,6 +3683,7 @@ struct RuntimeTokenizerDagResult {
 
 struct FlatGlobalDagLane {
     flat_trans: Arc<[u32]>,
+    token_groups: Arc<Option<TokenGroups>>,
     shared_transition_cache: Arc<
         std::sync::OnceLock<
             crate::compiler::stages::id_map_and_terminal_dwa::l2p::equivalence_analysis::compat::FlatTransitionCache,
@@ -4680,6 +4682,7 @@ fn launch_terminal_dag_if_ready<'scope>(
                 tokenizer.partition_local_synthesis_plan.as_deref(),
                 tokenizer.prepared_partition_local_tokenizers.as_deref(),
                 None,
+                flat_global.token_groups.as_ref().as_ref(),
             );
         let special_started_at = Instant::now();
         let special_token_terminals = collect_special_token_terminals(prepared_grammar);
@@ -5239,8 +5242,10 @@ fn compile_prepared_with_profile_and_table_construction(
                         );
                     }
                     let shared_transition_cache = Arc::new(std::sync::OnceLock::new());
+                    let token_groups = Arc::new(TokenGroups::new(&flat_global_tokenizer, vocab, &flat_trans));
 
                     if eager_possible_matches {
+                        let token_groups = Arc::clone(&token_groups);
                         let possible_matches_tokenizer = Arc::clone(&flat_global_tokenizer);
                         let possible_matches_flat_trans = Arc::clone(&flat_trans);
                         let possible_matches_transition_cache = Arc::clone(&shared_transition_cache);
@@ -5256,13 +5261,19 @@ fn compile_prepared_with_profile_and_table_construction(
                                     )
                                 })
                                 .byte_to_class;
-                            let result =
+                            let groups = token_groups.as_ref().as_ref();
+                            let mut result =
                                 cpm::compute_constraint_possible_matches_for_vocab_with_raw_byte_classes(
                                     &possible_matches_tokenizer,
-                                    vocab,
+                                    groups.map_or(vocab, |groups| &groups.vocab),
                                     cpm::ConstraintPossibleMatchesConfig::EAGER,
                                     &raw_byte_to_class,
                                 );
+                            if let Some(groups) = groups {
+                                let (matches, mut id_map) = result.mapped_possible_matches.into_parts();
+                                groups.expand_id_map(&mut id_map);
+                                result.mapped_possible_matches = MappedArtifact::new(matches, id_map);
+                            }
                             let possible_matches_finished_ms = elapsed_ms(compile_started_for_cpm);
                             if env_flag_enabled_by_default("GLRMASK_EARLY_TOKEN_CACHE_PREBUILD") {
                                 parser_state_ref
@@ -5305,6 +5316,7 @@ fn compile_prepared_with_profile_and_table_construction(
                         .expect("terminal DAG join state poisoned")
                         .flat_global = Some(FlatGlobalDagLane {
                         flat_trans,
+                        token_groups,
                         shared_transition_cache,
                         flat_trans_ms,
                         global_max_length_state_map,
