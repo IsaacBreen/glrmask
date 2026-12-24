@@ -1847,6 +1847,10 @@ fn local_epsilon_closure_canonical(
     }
 }
 
+/// A few unions of a large automaton take as long as thousands of the others.
+/// Small jobs keep one thread from getting most of them.
+const UNIONS_PER_JOB: usize = 16;
+
 fn determinize_with_supports_mode(
     nwa: &NWA,
     dense_positive_label_limit: Option<u32>,
@@ -2992,6 +2996,7 @@ fn determinize_with_supports_mode(
             || {
                 deferred_union_jobs
                     .par_iter()
+                    .with_max_len(UNIONS_PER_JOB)
                     .map(|weights| Weight::union_all_direct(weights.iter()))
                     .collect::<Vec<_>>()
             },
@@ -3240,6 +3245,7 @@ fn determinize_with_supports_mode(
             let results = if use_parallel_final_signatures {
                 signature_components
                     .par_iter()
+                    .with_max_len(UNIONS_PER_JOB)
                     .map(compute_signature)
                     .collect::<Vec<_>>()
             } else {
