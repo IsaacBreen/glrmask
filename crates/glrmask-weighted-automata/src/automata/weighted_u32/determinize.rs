@@ -587,6 +587,13 @@ fn intern_determinized_singleton(
     (state, false)
 }
 
+/// Determinization expands its subsets in waves from this many NWA states on,
+/// or while this many subsets are waiting. A few states can carry most of the
+/// work: the merge of the terminal automata of a large grammar has ten states
+/// and thousands of subsets.
+const WAVE_MIN_STATES: usize = 128;
+const WAVE_MIN_SUBSETS: usize = 64;
+
 fn determinize_profile_enabled() -> bool {
     glrmask_invariant::env::var("GLRMASK_PROFILE_DETERMINIZE")
         .map(|value| value == "1")
@@ -797,7 +804,7 @@ fn determinize_impl_with_options(
     let mut profile_direct_general_single_dst_contributions = 0usize;
 
     // A large ready frontier benefits from preparing label aggregations in
-    // parallel, but forcing waves on tiny NWAs disables the very cheap direct
+    // parallel, but forcing waves on small NWAs disables the very cheap direct
     // singleton path and can be a net loss.  Make the proven large-NWA path
     // automatic while retaining the historical force-on knob and an explicit
     // production kill switch.
@@ -805,9 +812,8 @@ fn determinize_impl_with_options(
         glrmask_invariant::env::var_os("GLRMASK_DETERMINIZE_PARALLEL_DIRECT_WAVES").is_some();
     let parallel_direct_waves_disabled =
         glrmask_invariant::env::var_os("GLRMASK_DISABLE_DETERMINIZE_PARALLEL_DIRECT_WAVES").is_some();
-    let parallel_direct_waves = !parallel_direct_waves_disabled
-        && rayon::current_num_threads() > 1
-        && (parallel_direct_waves_forced || nwa.states().len() >= 128);
+    let waves_allowed = !parallel_direct_waves_disabled && rayon::current_num_threads() > 1;
+    let always_waves = parallel_direct_waves_forced || nwa.states().len() >= WAVE_MIN_STATES;
     let wave_max = glrmask_invariant::env::var("GLRMASK_DETERMINIZE_WAVE_MAX")
         .ok()
         .and_then(|value| value.trim().parse::<usize>().ok())
@@ -815,6 +821,8 @@ fn determinize_impl_with_options(
         .unwrap_or(1_000);
 
     while !worklist.is_empty() {
+        let parallel_direct_waves =
+            waves_allowed && (always_waves || worklist.len() >= WAVE_MIN_SUBSETS);
         // Only states already discovered at wave start are expanded. Newly
         // interned states are deferred to the next wave, preserving the exact
         // fixed point while exposing aggregation work across the whole ready
@@ -1681,14 +1689,16 @@ mod tests {
         }
     }
 
+    /// Pseudo-random numbers below a bound.
+    fn numbers(mut state: u32) -> impl FnMut(u32) -> u32 {
+        move |below: u32| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 8) % below
+        }
+    }
+
     /// Layers of states with edges to the next two, enough for the waves.
     fn layered_nwa(seed: u32) -> NWA {
-        let numbers = |mut state: u32| {
-            move |below: u32| {
-                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-                (state >> 8) % below
-            }
-        };
         let mut random = numbers(seed);
         let mut bound = numbers(seed + 1_000);
         let mut weight = || {
@@ -1716,10 +1726,39 @@ mod tests {
         nwa
     }
 
+    /// Ten states with enough subsets for the waves. The weights contain each
+    /// other, so that the subsets don't become too many.
+    fn wide_nwa(seed: u32) -> NWA {
+        let mut random = numbers(seed);
+        let weights = (1..=8u32)
+            .map(|size| {
+                Weight::from_per_tsid_token_sets(
+                    (0..size + 2).map(|tsid| (tsid, RangeSetBlaze::from_iter([0..=7 * size]))),
+                )
+            })
+            .collect::<Vec<_>>();
+        let mut nwa = NWA::new(12, 64);
+        let states = (0..10).map(|_| nwa.add_state()).collect::<Vec<_>>();
+        nwa.set_start_states(states[..2].to_vec());
+        for (index, &from) in states[..8].iter().enumerate() {
+            let next = (index / 2 + 1) * 2;
+            for _ in 0..520 {
+                let label = index as u32 % 2 * 900 + random(1_000);
+                let to = states[next + random(2) as usize];
+                nwa.add_transition(from, label as i32, to, weights[random(8) as usize].clone());
+            }
+            nwa.set_final_weight(from, weights[random(8) as usize].clone());
+        }
+        nwa.set_final_weight(states[8], weights[3].clone());
+        nwa.set_final_weight(states[9], weights[6].clone());
+        nwa
+    }
+
     #[test]
     fn waves_on_several_threads_match_one_state_after_another() {
-        for seed in 0..12 {
-            let nwa = layered_nwa(seed);
+        let layered = (0..12).map(layered_nwa);
+        let wide = (0..2).map(wide_nwa);
+        for (case, nwa) in layered.chain(wide).enumerate() {
             let build = |threads: usize, grouped: bool| {
                 let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().unwrap();
                 let dwa = pool.install(|| {
@@ -1728,12 +1767,12 @@ mod tests {
                 dwa.unwrap()
             };
             let alone = build(1, false);
-            assert!(alone.num_states() > 100, "seed {seed}: {}", alone.num_states());
+            assert!(alone.num_states() > 100, "case {case}: {}", alone.num_states());
             for grouped in [false, true] {
                 let waves = build(4, grouped);
-                assert_eq!(find_difference(&waves, &alone).unwrap(), None, "seed {seed}");
-                assert_eq!(waves.num_states(), alone.num_states(), "seed {seed}");
-                assert_eq!(waves.num_transitions(), alone.num_transitions(), "seed {seed}");
+                assert_eq!(find_difference(&waves, &alone).unwrap(), None, "case {case}");
+                assert_eq!(waves.num_states(), alone.num_states(), "case {case}");
+                assert_eq!(waves.num_transitions(), alone.num_transitions(), "case {case}");
             }
         }
     }
