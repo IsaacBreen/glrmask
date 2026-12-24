@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use regex::{Regex, escape as regex_escape};
-use regex_syntax::hir::{Class, Hir, HirKind, Literal, Look, Repetition};
+use regex_syntax::hir::{Class, ClassUnicode, ClassUnicodeRange, Hir, HirKind, Literal, Look, Repetition};
 
 use crate::import::ast::{GrammarExpr, Quantifier};
 
@@ -1478,7 +1478,7 @@ impl<'a> Lowerer<'a> {
         if is_unicode_decimal_digit_class(class) {
             return Some(self.string_pattern_digit_char_ref());
         }
-        if is_unicode_non_decimal_digit_class(class) {
+        if is_non_decimal_digit_class(class) {
             return Some(GrammarExpr::Exclude {
                 expr: Box::new(r(JSON_STRING_CHAR_RULE)),
                 exclude: Box::new(self.string_pattern_digit_char_ref()),
@@ -2896,6 +2896,20 @@ pub fn preprocess_ascii_shorthand(pattern: &str) -> String {
                         lowered.push_str("[A-Za-z0-9_]");
                     }
                 }
+                Some('D') => {
+                    if in_class {
+                        lowered.push_str(r"\x00-/:-\x{10FFFF}");
+                    } else {
+                        lowered.push_str("[^0-9]");
+                    }
+                }
+                Some('W') => {
+                    if in_class {
+                        lowered.push_str(r"\x00-/:-@\[-\^`{-\x{10FFFF}");
+                    } else {
+                        lowered.push_str("[^A-Za-z0-9_]");
+                    }
+                }
                 Some(next) => {
                     lowered.push('\\');
                     lowered.push(next);
@@ -4111,9 +4125,6 @@ fn lower_decoded_class_to_json_body_regex_with_unicode_escapes(
             ));
         }
     }
-    if class_contains_general_non_ascii_non_whitespace(class) {
-        alternatives.push(json_string_body_non_ascii_non_whitespace_regex().to_string());
-    }
     match alternatives.len() {
         0 => NO_CHARACTER_REGEX.to_string(),
         1 => alternatives.remove(0),
@@ -4288,11 +4299,11 @@ fn is_unicode_decimal_digit_class(class: &Class) -> bool {
     })
 }
 
-fn is_unicode_non_decimal_digit_class(class: &Class) -> bool {
-    ['0', '1', '9'].into_iter().all(|ch| !decoded_class_contains(class, ch))
-        && ['A', '_', '-', 'π', '中', '😀']
-            .into_iter()
-            .all(|ch| decoded_class_contains(class, ch))
+fn is_non_decimal_digit_class(class: &Class) -> bool {
+    let Class::Unicode(class) = class else { return false; };
+    let mut others = class.clone();
+    others.negate();
+    matches!(others.ranges(), [digits] if digits.start() == '0' && digits.end() == '9')
 }
 
 const PATTERN_WHITESPACE_CHARS: &[char] = &[
@@ -4348,17 +4359,18 @@ fn class_contains_pattern_whitespace(class: &Class) -> bool {
 }
 
 fn is_unicode_pattern_whitespace_class(class: &Class) -> bool {
-    PATTERN_WHITESPACE_CHARS.iter().copied().all(|ch| decoded_class_contains(class, ch))
-        && ['A', '0', '_', '-', '/', 'π', '中', '😀']
-            .into_iter()
-            .all(|ch| !decoded_class_contains(class, ch))
+    matches!(class, Class::Unicode(class) if *class == pattern_whitespace_class())
 }
 
 fn is_unicode_pattern_non_whitespace_class(class: &Class) -> bool {
-    PATTERN_WHITESPACE_CHARS.iter().copied().all(|ch| !decoded_class_contains(class, ch))
-        && ['A', '0', '_', '-', '/', 'π', '中', '😀']
-            .into_iter()
-            .all(|ch| decoded_class_contains(class, ch))
+    let Class::Unicode(class) = class else { return false; };
+    let mut others = class.clone();
+    others.negate();
+    others == pattern_whitespace_class()
+}
+
+fn pattern_whitespace_class() -> ClassUnicode {
+    ClassUnicode::new(PATTERN_WHITESPACE_CHARS.iter().map(|&ch| ClassUnicodeRange::new(ch, ch)))
 }
 
 fn is_dot_like_unicode_class(class: &Class) -> bool {
@@ -4881,10 +4893,6 @@ pub fn json_string_body_char_regex_in_mode(
             r#"(?:[\x20-\x21\x23-\x5B\x5D-\x7E]|[\xC2-\xDF][\x80-\xBF]|\xE0[\xA0-\xBF][\x80-\xBF]|[\xE1-\xEC\xEE-\xEF][\x80-\xBF]{2}|\xED[\x80-\x9F][\x80-\xBF]|\xF0[\x90-\xBF][\x80-\xBF]{2}|[\xF1-\xF3][\x80-\xBF]{3}|\xF4[\x80-\x8F][\x80-\xBF]{2}|\\["\\bfnrt]|\\u00(?:[01][0-9A-Fa-f]|7[Ff]))"#
         }
     }
-}
-
-fn json_string_body_non_ascii_non_whitespace_regex() -> &'static str {
-    r#"(?:\xC2[\x80-\x84\x86-\x9F\xA1-\xBF]|[\xC3-\xDF][\x80-\xBF]|\xE0[\xA0-\xBF][\x80-\xBF]|\xE1[\x80-\x99\x9B-\xBF][\x80-\xBF]|\xE1\x9A[\x81-\xBF]|\xE2\x80[\x8B-\xA7\xAA-\xAE\xB0-\xBF]|\xE2\x81[\x80-\x9E\xA0-\xBF]|\xE2[\x82-\xBF][\x80-\xBF]|\xE3\x80[\x81-\xBF]|\xE3[\x81-\xBF][\x80-\xBF]|[\xE4-\xEC\xEE-\xEF][\x80-\xBF]{2}|\xED[\x80-\x9F][\x80-\xBF]|\xF0[\x90-\xBF][\x80-\xBF]{2}|[\xF1-\xF3][\x80-\xBF]{3}|\xF4[\x80-\x8F][\x80-\xBF]{2})"#
 }
 
 fn json_string_body_dot_regex() -> &'static str {

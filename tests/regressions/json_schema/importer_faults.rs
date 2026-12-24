@@ -75,3 +75,15 @@ fn limits_without_a_type_allow_other_types() {
     check(&format!("{required}}}"), &[r#"{"a": 1}"#, "1"], &["{}"]);
     check(&format!(r#"{required},"type":"object"}}"#), &[r#"{"a": 1}"#], &["{}", "1"]);
 }
+
+#[test]
+fn a_negated_class_leaves_out_exactly_what_it_names() {
+    pattern("^[^é]$", &[r#""a""#, r#""è""#, r#""中""#], &[r#""é""#]);
+    pattern(r"^\W$", &[r#""-""#, r#""é""#], &[r#""a""#, r#""_""#]);
+    pattern(r"^[\W0]$", &[r#""-""#, r#""é""#, r#""0""#], &[r#""a""#, r#""1""#]);
+    pattern(r"^[^\W0]$", &[r#""a""#, r#""1""#], &[r#""0""#, r#""é""#]);
+    pattern(r"[^\s,]$", &[r#""a""#, r#"",é""#], &[r#""a,""#, r#""a ""#]);
+    pattern(r"^[^\s,]", &[r#""a,""#], &[r#"",a""#]);
+    pattern("[^0-9.]$", &[r#""a""#], &[r#""a.""#, r#""a1""#]);
+    pattern(r"[\s,]$", &[r#""a,""#, r#""a ""#], &[r#""a""#]);
+}
