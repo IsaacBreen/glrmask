@@ -1083,6 +1083,8 @@ fn union_two_parser_dwas_impl<const FALLBACK: bool>(mut left: DWA, mut right: DW
             }
         }
 
+        // Labels come in order, so the row is built in one go instead of edge by edge.
+        let mut row_edges = Vec::<(i32, (u32, Weight))>::new();
         let mut left_transitions = left_state.into_iter().flat_map(|state| state.transitions.iter()).peekable();
         let mut right_transitions = right_state.into_iter().flat_map(|state| state.transitions.iter()).peekable();
         loop {
@@ -1160,9 +1162,10 @@ fn union_two_parser_dwas_impl<const FALLBACK: bool>(mut left: DWA, mut right: DW
                 }
             };
             if let Some((target, weight)) = transition {
-                output.transitions.insert(label, (target, weight));
+                row_edges.push((label, (target, weight)));
             }
         }
+        output.transitions = row_edges.into_iter().collect();
         pair_states[(out_state - source_state_count) as usize] = output;
     }
 
