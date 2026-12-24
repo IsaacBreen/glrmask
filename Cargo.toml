@@ -303,6 +303,10 @@ name = "direct_glrm_ordered_suffix_fixed_n5"
 path = "tests/regressions/parser/direct_glrm_ordered_suffix_fixed_n5.rs"
 
 [[test]]
+name = "terminal_runs"
+path = "tests/regressions/parser/terminal_runs.rs"
+
+[[test]]
 name = "ordered_anyof_ambiguity"
 path = "tests/regressions/parser/ordered_anyof_ambiguity.rs"
 

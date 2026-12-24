@@ -3,11 +3,20 @@
 //! The final post-TI terminal automaton can contain vocabulary-length paths such
 //! as `UNARY_OPERATOR^24`. Grammar follow admissibility alone cannot erase those
 //! labels: each occurrence may still change the parser stack. For each terminal
-//! with a long run, this pass compiles the exact parser stack-effect automata for
-//! `T`, `T^2`, ... and finds a certified idempotent power `k` where
-//! `E(T^k) = E(T^(k+1))`. Equality is a congruence under effect composition, so
-//! all repetitions beyond `k` can be lowered to epsilon. The rewritten weighted
-//! terminal NWA is then determinized and minimized before parser-DWA composition.
+//! with a long run, this pass compiles the parser automata for `T`, `T^2`, ...
+//! and finds a power `k` where `E(T^k) = E(T^(k+1))`.
+//!
+//! `E(w)` is the set of stacks that can read `w`. It says nothing about the
+//! stack that is left afterwards. A stack reads `T w` when reading `T` leaves a
+//! stack in `E(w)`, so equality carries over to more `T`s in front:
+//! `E(T^k) = E(T^n)` for every `n >= k`, and `E(u T^k) = E(u T^n)` for every `u`.
+//! It doesn't carry over to anything behind the run: with `nt a = ("b" a "b")*`
+//! every number of `b`s can be read, but only an even number can be followed by
+//! what comes after `a`. So only a run that ends its word is shortened, and a
+//! run with another terminal behind it keeps its length.
+//!
+//! The rewritten weighted terminal NWA is then determinized and minimized
+//! before parser-DWA composition.
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use glrmask_invariant::Instant;
@@ -34,8 +43,15 @@ const MAX_CERTIFIED_CAP: usize = 6;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum RunMode {
+    /// Not in a run of a capped terminal.
     None,
+    /// In a run that is no longer than its cap, so nothing is decided yet.
     Capped { terminal: TerminalID, count: u8 },
+    /// In a longer run with another terminal still to come. Keeps every label,
+    /// and can't end here.
+    Kept { terminal: TerminalID },
+    /// In a longer run that ends the word. Erases every label beyond the cap.
+    Erased { terminal: TerminalID },
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -180,10 +196,10 @@ fn certify_caps(
             continue;
         }
 
-        // Equality of consecutive powers is a monoid stabilization certificate:
-        // if E(T^k) = E(T^(k+1)), right-composition by E(T) gives equality for
-        // every larger power. Build one additional power as a defensive check
-        // against mistakes in the effect construction or equivalence routine.
+        // Equality of consecutive powers carries over to every larger power:
+        // T^(n+1) can be read when reading one T leaves a stack that can read
+        // T^n. Build one additional power as a defensive check against mistakes
+        // in the effect construction or equivalence routine.
         let max_exponent = usize::from(max_run)
             .clamp(3, MAX_CERTIFIED_CAP + 2);
         let mut previous = parser_effect_for_power(
@@ -234,8 +250,46 @@ fn certify_caps(
     caps
 }
 
+/// The states from which more of `terminal` can be followed by another label.
+fn states_before_another_label(source: &NWA, terminal: TerminalID) -> Vec<bool> {
+    let count = source.states().len();
+    let mut result = vec![false; count];
+    let mut sources = vec![Vec::<u32>::new(); count];
+    let mut queue = Vec::new();
+    for (state_id, state) in source.states().iter().enumerate() {
+        for (target, weight) in &state.epsilons {
+            if !weight.is_empty() {
+                sources[*target as usize].push(state_id as u32);
+            }
+        }
+        for (&label, targets) in &state.transitions {
+            for (target, _) in targets.iter().filter(|(_, weight)| !weight.is_empty()) {
+                if label == terminal as i32 {
+                    sources[*target as usize].push(state_id as u32);
+                } else if !result[state_id] {
+                    result[state_id] = true;
+                    queue.push(state_id as u32);
+                }
+            }
+        }
+    }
+    while let Some(state_id) = queue.pop() {
+        for &from in &sources[state_id as usize] {
+            if !std::mem::replace(&mut result[from as usize], true) {
+                queue.push(from);
+            }
+        }
+    }
+    result
+}
+
+/// Shorten the runs that end a word to their caps. All other words stay.
 fn cap_runs(automaton: &TerminalAutomaton, caps: &BTreeMap<TerminalID, u8>) -> DWA {
     let source = as_nwa(automaton);
+    let before_another_label = caps
+        .keys()
+        .map(|&terminal| (terminal, states_before_another_label(&source, terminal)))
+        .collect::<BTreeMap<_, _>>();
     let mut result = NWA::new(0, 0);
     let mut product_ids = HashMap::<(u32, RunMode), u32>::new();
     let mut queue = VecDeque::<(u32, RunMode)>::new();
@@ -250,7 +304,9 @@ fn cap_runs(automaton: &TerminalAutomaton, caps: &BTreeMap<TerminalID, u8>) -> D
             return existing;
         }
         let id = result.add_state();
-        if let Some(final_weight) = source.states()[source_state as usize].final_weight.clone() {
+        if !matches!(mode, RunMode::Kept { .. })
+            && let Some(final_weight) = source.states()[source_state as usize].final_weight.clone()
+        {
             result.set_final_weight(id, final_weight);
         }
         product_ids.insert((source_state, mode), id);
@@ -278,6 +334,11 @@ fn cap_runs(automaton: &TerminalAutomaton, caps: &BTreeMap<TerminalID, u8>) -> D
             if weight.is_empty() {
                 continue;
             }
+            if let RunMode::Kept { terminal } = mode
+                && !before_another_label[&terminal][*target as usize]
+            {
+                continue;
+            }
             let to = get_or_create(
                 *target,
                 mode,
@@ -289,49 +350,49 @@ fn cap_runs(automaton: &TerminalAutomaton, caps: &BTreeMap<TerminalID, u8>) -> D
         }
 
         for (&label, targets) in &state.transitions {
-            for (target, weight) in targets {
-                if weight.is_empty() {
-                    continue;
-                }
-                let (next_mode, erase_label) = if label >= 0 {
-                    let terminal = label as TerminalID;
-                    if let Some(&cap) = caps.get(&terminal) {
-                        match mode {
-                            RunMode::Capped {
-                                terminal: previous,
-                                count,
-                            } if previous == terminal => {
-                                if count >= cap {
-                                    (RunMode::Capped { terminal, count: cap }, true)
-                                } else {
-                                    (
-                                        RunMode::Capped {
-                                            terminal,
-                                            count: count + 1,
-                                        },
-                                        false,
-                                    )
-                                }
-                            }
-                            _ => (RunMode::Capped { terminal, count: 1 }, false),
-                        }
+            // The modes after this label. `Erased` drops the label.
+            let next_modes = match mode {
+                RunMode::Capped { terminal, count } if label == terminal as i32 => {
+                    if count < caps[&terminal] {
+                        [Some(RunMode::Capped { terminal, count: count + 1 }), None]
                     } else {
-                        (RunMode::None, false)
+                        [Some(RunMode::Kept { terminal }), Some(RunMode::Erased { terminal })]
                     }
-                } else {
-                    (RunMode::None, false)
-                };
-                let to = get_or_create(
-                    *target,
-                    next_mode,
-                    &mut result,
-                    &mut product_ids,
-                    &mut queue,
-                );
-                if erase_label {
-                    result.add_epsilon(from, to, weight.clone());
-                } else {
-                    result.add_transition(from, label, to, weight.clone());
+                }
+                RunMode::Kept { terminal } if label == terminal as i32 => [Some(mode), None],
+                RunMode::Erased { terminal } if label == terminal as i32 => [Some(mode), None],
+                RunMode::Erased { .. } => [None, None],
+                _ => {
+                    let terminal = TerminalID::try_from(label).ok();
+                    let next = match terminal.filter(|terminal| caps.contains_key(terminal)) {
+                        Some(terminal) => RunMode::Capped { terminal, count: 1 },
+                        None => RunMode::None,
+                    };
+                    [Some(next), None]
+                }
+            };
+            for next_mode in next_modes.into_iter().flatten() {
+                for (target, weight) in targets {
+                    if weight.is_empty() {
+                        continue;
+                    }
+                    if let RunMode::Kept { terminal } = next_mode
+                        && !before_another_label[&terminal][*target as usize]
+                    {
+                        continue;
+                    }
+                    let to = get_or_create(
+                        *target,
+                        next_mode,
+                        &mut result,
+                        &mut product_ids,
+                        &mut queue,
+                    );
+                    if matches!(next_mode, RunMode::Erased { .. }) {
+                        result.add_epsilon(from, to, weight.clone());
+                    } else {
+                        result.add_transition(from, label, to, weight.clone());
+                    }
                 }
             }
         }
@@ -530,30 +591,80 @@ nt start = item item? item?;
         assert_eq!(caps.get(&terminal_a), Some(&4));
     }
 
+    /// The words of `alphabet` up to `depth` labels that `automaton` reads.
+    fn words(automaton: &DWA, alphabet: &[i32], depth: usize) -> Vec<Vec<i32>> {
+        let mut all = vec![Vec::new()];
+        let mut from = 0;
+        for _ in 0..depth {
+            let to = all.len();
+            for index in from..to {
+                for &label in alphabet {
+                    let mut word = all[index].clone();
+                    word.push(label);
+                    all.push(word);
+                }
+            }
+            from = to;
+        }
+        all.retain(|word| !automaton.eval_word(word).is_empty());
+        all
+    }
+
     #[test]
-    fn cap_runs_erases_only_excess_repetitions() {
+    fn a_run_that_ends_the_word_is_shortened() {
+        let source = word_automaton(&[8, 7, 7, 7, 7], None);
+        let rewritten = cap_runs(&source, &BTreeMap::from([(7, 2)]));
+        assert_eq!(words(&rewritten, &[7, 8], 6), [vec![8, 7, 7]]);
+    }
+
+    #[test]
+    fn a_run_before_another_terminal_keeps_its_length() {
         let source = word_automaton(&[7, 7, 7, 7, 8, 7, 7, 7], None);
         let rewritten = cap_runs(&source, &BTreeMap::from([(7, 2)]));
+        assert_eq!(words(&rewritten, &[7, 8], 9), [vec![7, 7, 7, 7, 8, 7, 7]]);
+    }
 
-        assert!(!rewritten.eval_word(&[7, 7, 8, 7, 7]).is_empty());
-        assert!(rewritten.eval_word(&[7, 7, 7, 8, 7, 7]).is_empty());
-        assert!(rewritten.eval_word(&[7, 7, 8, 7, 7, 7]).is_empty());
+    #[test]
+    fn two_capped_terminals_are_counted_apart() {
+        let source = word_automaton(&[7, 7, 7, 8, 8, 8], None);
+        let rewritten = cap_runs(&source, &BTreeMap::from([(7, 1), (8, 1)]));
+        assert_eq!(words(&rewritten, &[7, 8], 7), [vec![7, 7, 7, 8]]);
     }
 
     #[test]
     fn epsilon_edges_do_not_reset_a_certified_run() {
         let source = word_automaton(&[7, 7, 7], Some(1));
         let rewritten = cap_runs(&source, &BTreeMap::from([(7, 2)]));
-
-        assert!(!rewritten.eval_word(&[7, 7]).is_empty());
-        assert!(rewritten.eval_word(&[7, 7, 7]).is_empty());
+        assert_eq!(words(&rewritten, &[7], 4), [vec![7, 7]]);
     }
 
+    /// Every word of a branching automaton: 7^n for 1 <= n <= 6, and 7^n 8 for
+    /// odd n only, so that a run shortened in the middle would show.
     #[test]
-    fn a_different_terminal_resets_the_run_counter() {
-        let source = word_automaton(&[7, 7, 7, 8, 7, 7, 7], None);
-        let rewritten = cap_runs(&source, &BTreeMap::from([(7, 2)]));
-
-        assert!(!rewritten.eval_word(&[7, 7, 8, 7, 7]).is_empty());
+    fn short_and_long_runs_of_one_automaton() {
+        let mut nwa = NWA::new(0, 0);
+        let states = (0..7).map(|_| nwa.add_state()).collect::<Vec<_>>();
+        let end = nwa.add_state();
+        nwa.set_final_weight(end, Weight::all());
+        nwa.set_start_states(vec![states[0]]);
+        for n in 1..7 {
+            nwa.add_transition(states[n - 1], 7, states[n], Weight::all());
+            nwa.set_final_weight(states[n], Weight::all());
+            if n % 2 == 1 {
+                nwa.add_transition(states[n], 8, end, Weight::all());
+            }
+        }
+        let rewritten =
+            cap_runs(&TerminalAutomaton::EpsilonNwa(nwa), &BTreeMap::from([(7, 2)]));
+        assert_eq!(
+            words(&rewritten, &[7, 8], 7),
+            [
+                vec![7],
+                vec![7, 7],
+                vec![7, 8],
+                vec![7, 7, 7, 8],
+                vec![7, 7, 7, 7, 7, 8],
+            ],
+        );
     }
 }
