@@ -114,6 +114,77 @@ impl ScopedWeightOpEntry {
     }
 }
 
+/// Operations of one kind on pairs of weights that are asked for first and done
+/// together: each distinct one once, on every thread. An answer keeps its
+/// number, so a later question for the same pair costs one lookup.
+pub struct WeightOpBatch {
+    operation: fn(&mut ScopedWeightOpCache, &Weight, &Weight) -> Weight,
+    numbers: FxHashMap<(usize, usize), usize>,
+    /// Kept for as long as `numbers`, which knows them by their address.
+    operands: Vec<(Weight, Weight)>,
+    answers: Vec<Weight>,
+}
+
+impl WeightOpBatch {
+    pub fn intersections() -> Self {
+        Self::new(ScopedWeightOpCache::intersection)
+    }
+
+    pub fn unions() -> Self {
+        Self::new(ScopedWeightOpCache::union)
+    }
+
+    fn new(operation: fn(&mut ScopedWeightOpCache, &Weight, &Weight) -> Weight) -> Self {
+        Self {
+            operation,
+            numbers: FxHashMap::default(),
+            operands: Vec::new(),
+            answers: Vec::new(),
+        }
+    }
+
+    /// The number of the answer, which is there after the next [`Self::run`].
+    pub fn ask(&mut self, left: &Weight, right: &Weight) -> usize {
+        *self
+            .numbers
+            .entry((left.ptr_key(), right.ptr_key()))
+            .or_insert_with(|| {
+                self.operands.push((left.clone(), right.clone()));
+                self.operands.len() - 1
+            })
+    }
+
+    /// Does everything that was asked for since the last time.
+    pub fn run(&mut self) {
+        const PARALLEL_OPERATIONS: usize = 64;
+        let operation = self.operation;
+        let new = &self.operands[self.answers.len()..];
+        if new.len() >= PARALLEL_OPERATIONS && rayon::current_num_threads() > 1 {
+            let answers = new
+                .par_iter()
+                .map_init(ScopedWeightOpCache::default, |cache, (left, right)| {
+                    operation(cache, left, right)
+                })
+                .collect::<Vec<_>>();
+            self.answers.extend(answers);
+        } else {
+            let mut cache = ScopedWeightOpCache::default();
+            self.answers.extend(
+                new.iter()
+                    .map(|(left, right)| operation(&mut cache, left, right)),
+            );
+        }
+    }
+}
+
+impl std::ops::Index<usize> for WeightOpBatch {
+    type Output = Weight;
+
+    fn index(&self, number: usize) -> &Weight {
+        &self.answers[number]
+    }
+}
+
 #[derive(Default)]
 pub struct ScopedWeightOpCache {
     union_entries: FxHashMap<(usize, usize), ScopedWeightOpEntry>,
