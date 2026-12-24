@@ -24,7 +24,7 @@ use crate::automata::weighted::nwa::NWA;
 use crate::compiler::glr::labels::DEFAULT_LABEL;
 use crate::compiler::stages::equiv_types::{InternalIdMap, ManyToOneIdMap};
 use crate::compiler::stages::mapped_artifact::MappedArtifact;
-use crate::ds::weight::{Weight, WeightOpBatch};
+use crate::ds::weight::{free_meanwhile, Weight, WeightOpBatch};
 
 use super::types::{LocalIdMapTerminalDwa, TerminalDwaPhaseProfile, compile_profile_enabled};
 
@@ -983,38 +983,28 @@ fn row_targets(row: &DWAState) -> Vec<u32> {
 }
 
 fn union_two_parser_dwas_impl<const FALLBACK: bool>(mut left: DWA, mut right: DWA) -> DWA {
-    type PairKey = (u32, u32, Weight, Weight);
+    /// Two states, each with the number of the weight it is entered with.
+    type PairKey = (u32, u32, usize, usize);
     const ABSENT: u32 = u32::MAX;
 
     fn intern_pair(
         left_state: u32,
         right_state: u32,
-        left_weight: Weight,
-        right_weight: Weight,
+        left_weight: usize,
+        right_weight: usize,
         source_state_count: u32,
         pair_states: &mut Vec<DWAState>,
         pairs: &mut FxHashMap<PairKey, u32>,
-        worklist: &mut Vec<(u32, u32, u32, Weight, Weight)>,
+        worklist: &mut Vec<(u32, PairKey)>,
     ) -> u32 {
-        let key = (
-            left_state,
-            right_state,
-            left_weight.clone(),
-            right_weight.clone(),
-        );
+        let key = (left_state, right_state, left_weight, right_weight);
         if let Some(&state) = pairs.get(&key) {
             return state;
         }
         let state = source_state_count + pair_states.len() as u32;
         pair_states.push(DWAState::default());
         pairs.insert(key, state);
-        worklist.push((
-            state,
-            left_state,
-            right_state,
-            left_weight,
-            right_weight,
-        ));
+        worklist.push((state, key));
         state
     }
 
@@ -1067,12 +1057,16 @@ fn union_two_parser_dwas_impl<const FALLBACK: bool>(mut left: DWA, mut right: DW
     let dead_output = source_state_count;
 
     let mut pairs = FxHashMap::<PairKey, u32>::default();
-    let mut worklist = Vec::<(u32, u32, u32, Weight, Weight)>::new();
+    let mut worklist = Vec::<(u32, PairKey)>::new();
+    // The numbers of the full and the empty weight; the others are those of
+    // the contributions.
+    const FULL: usize = usize::MAX;
+    const NONE: usize = usize::MAX - 1;
     let start = intern_pair(
         left_start,
         right_start,
-        Weight::all(),
-        Weight::all(),
+        FULL,
+        FULL,
         source_state_count,
         &mut pair_states,
         &mut pairs,
@@ -1095,7 +1089,13 @@ fn union_two_parser_dwas_impl<const FALLBACK: bool>(mut left: DWA, mut right: DW
         let wave = std::mem::take(&mut worklist);
         let mut rows = Vec::<PairRow>::with_capacity(wave.len());
         let mut edges = Vec::<PairEdge>::new();
-        for (_, left_id, right_id, left_residual, right_residual) in &wave {
+        for (_, (left_id, right_id, left_number, right_number)) in &wave {
+            let [left_residual, right_residual] = [left_number, right_number].map(|number| match *number {
+                FULL => Weight::all(),
+                NONE => Weight::empty(),
+                number => contributions[number].clone(),
+            });
+            let (left_residual, right_residual) = (&left_residual, &right_residual);
             let left_state = (*left_id != ABSENT).then(|| &left_states[*left_id as usize]);
             let right_state = (*right_id != ABSENT).then(|| &right_states[*right_id as usize]);
             let final_weights = [(left_state, left_residual), (right_state, right_residual)]
@@ -1145,6 +1145,7 @@ fn union_two_parser_dwas_impl<const FALLBACK: bool>(mut left: DWA, mut right: DW
 
         // An empty contribution is none.
         contributions.run();
+        contributions.compare();
         for row in &mut rows {
             for side in &mut row.final_weights {
                 *side = side.filter(|number| !contributions[*number].is_empty());
@@ -1175,6 +1176,10 @@ fn union_two_parser_dwas_impl<const FALLBACK: bool>(mut left: DWA, mut right: DW
             .collect::<Vec<_>>();
         unions.run();
 
+        // Equal contributions have to lead to the same pair.
+        let number_of = |contribution: usize| {
+            if contributions[contribution].is_full() { FULL } else { contributions.first_equal(contribution) }
+        };
         let mut first_edge = 0;
         for (((out_state, ..), row), final_union) in wave.iter().zip(&rows).zip(final_unions) {
             let final_weight = match (row.final_weights, final_union) {
@@ -1196,7 +1201,7 @@ fn union_two_parser_dwas_impl<const FALLBACK: bool>(mut left: DWA, mut right: DW
                     [Some((target, number)), None] => {
                         let weight = contributions[number].clone();
                         let out_target = if normalize_singletons { target } else {
-                            intern_pair(target, ABSENT, weight.clone(), Weight::empty(),
+                            intern_pair(target, ABSENT, number_of(number), NONE,
                                 source_state_count, &mut pair_states, &mut pairs, &mut worklist)
                         };
                         (out_target, weight)
@@ -1204,7 +1209,7 @@ fn union_two_parser_dwas_impl<const FALLBACK: bool>(mut left: DWA, mut right: DW
                     [None, Some((target, number))] => {
                         let weight = contributions[number].clone();
                         let out_target = if normalize_singletons { right_offset + target } else {
-                            intern_pair(ABSENT, target, Weight::empty(), weight.clone(),
+                            intern_pair(ABSENT, target, NONE, number_of(number),
                                 source_state_count, &mut pair_states, &mut pairs, &mut worklist)
                         };
                         (out_target, weight)
@@ -1213,8 +1218,8 @@ fn union_two_parser_dwas_impl<const FALLBACK: bool>(mut left: DWA, mut right: DW
                         let target = intern_pair(
                             left_target,
                             right_target,
-                            contributions[left_number].clone(),
-                            contributions[right_number].clone(),
+                            number_of(left_number),
+                            number_of(right_number),
                             source_state_count,
                             &mut pair_states,
                             &mut pairs,
@@ -1233,70 +1238,75 @@ fn union_two_parser_dwas_impl<const FALLBACK: bool>(mut left: DWA, mut right: DW
         }
     }
 
-    // Copied rows keep their number in the union: the left ones as they are,
-    // the right ones behind them, the pairs last. Not every copied row can be
-    // reached from the paired start, so find the ones that can.
-    let state_count = source_state_count as usize + pair_states.len();
-    let mut reachable = vec![false; state_count];
-    let mut waiting = vec![start];
-    reachable[start as usize] = true;
-    while let Some(state) = waiting.pop() {
-        let mut reach = |target: u32| {
-            if !reachable[target as usize] {
-                reachable[target as usize] = true;
-                waiting.push(target);
+    // Freeing all this takes as long as the rest, so do it meanwhile.
+    let finished = (pairs, contributions, unions);
+    let compact_rows = || {
+        // Copied rows keep their number in the union: the left ones as they are,
+        // the right ones behind them, the pairs last. Not every copied row can be
+        // reached from the paired start, so find the ones that can.
+        let state_count = source_state_count as usize + pair_states.len();
+        let mut reachable = vec![false; state_count];
+        let mut waiting = vec![start];
+        reachable[start as usize] = true;
+        while let Some(state) = waiting.pop() {
+            let mut reach = |target: u32| {
+                if !reachable[target as usize] {
+                    reachable[target as usize] = true;
+                    waiting.push(target);
+                }
+            };
+            if state < right_offset {
+                left_targets[state as usize].iter().for_each(|target| reach(*target));
+            } else if state < source_state_count {
+                right_targets[(state - right_offset) as usize]
+                    .iter()
+                    .for_each(|target| reach(right_offset + *target));
+            } else {
+                pair_states[(state - source_state_count) as usize]
+                    .transitions
+                    .values()
+                    .for_each(|(target, _)| reach(*target));
             }
-        };
-        if state < right_offset {
-            left_targets[state as usize].iter().for_each(|target| reach(*target));
-        } else if state < source_state_count {
-            right_targets[(state - right_offset) as usize]
-                .iter()
-                .for_each(|target| reach(right_offset + *target));
-        } else {
-            pair_states[(state - source_state_count) as usize]
-                .transitions
-                .values()
-                .for_each(|(target, _)| reach(*target));
         }
-    }
 
-    let mut remap = vec![u32::MAX; state_count];
-    let mut next_state = 0u32;
-    for (state, _) in reachable.iter().enumerate().filter(|(_, live)| **live) {
-        remap[state] = next_state;
-        next_state += 1;
-    }
+        let mut remap = vec![u32::MAX; state_count];
+        let mut next_state = 0u32;
+        for (state, _) in reachable.iter().enumerate().filter(|(_, live)| **live) {
+            remap[state] = next_state;
+            next_state += 1;
+        }
 
-    // Move the live rows; no row or weight is cloned. `first` is the number of
-    // the first row in the union, `offset` what its targets lack.
-    let mut compact = Vec::with_capacity(next_state as usize);
-    for (mut rows, first, offset) in [
-        (left_states, 0, 0),
-        (right_states, right_offset, right_offset),
-        (pair_states, source_state_count, 0),
-    ] {
-        map_rows(&mut rows, |index, row| {
-            if !reachable[first as usize + index] {
-                *row = DWAState::default();
-                return;
-            }
-            for (target, _) in row.transitions.values_mut() {
-                let mapped = remap[(offset + *target) as usize];
-                debug_assert_ne!(mapped, u32::MAX);
-                *target = mapped;
-            }
-        });
-        compact.extend(
-            rows.into_iter()
-                .enumerate()
-                .filter(|(index, _)| reachable[first as usize + index])
-                .map(|(_, row)| row),
-        );
-    }
-    let new_start = remap[start as usize];
+        // Move the live rows; no row or weight is cloned. `first` is the number of
+        // the first row in the union, `offset` what its targets lack.
+        let mut compact = Vec::with_capacity(next_state as usize);
+        for (mut rows, first, offset) in [
+            (left_states, 0, 0),
+            (right_states, right_offset, right_offset),
+            (pair_states, source_state_count, 0),
+        ] {
+            map_rows(&mut rows, |index, row| {
+                if !reachable[first as usize + index] {
+                    *row = DWAState::default();
+                    return;
+                }
+                for (target, _) in row.transitions.values_mut() {
+                    let mapped = remap[(offset + *target) as usize];
+                    debug_assert_ne!(mapped, u32::MAX);
+                    *target = mapped;
+                }
+            });
+            compact.extend(
+                rows.into_iter()
+                    .enumerate()
+                    .filter(|(index, _)| reachable[first as usize + index])
+                    .map(|(_, row)| row),
+            );
+        }
+        let new_start = remap[start as usize];
 
-    DWA::from_parts(compact, new_start)
+        DWA::from_parts(compact, new_start)
+    };
+    free_meanwhile(finished, compact_rows)
 }
 
 /// Merge parser-family DWAs without paying for an unnecessary second global
