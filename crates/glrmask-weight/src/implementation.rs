@@ -11,6 +11,7 @@ use dashmap::DashMap;
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
+use std::ops::RangeInclusive;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Weak};
 
@@ -596,16 +597,51 @@ fn store_memoized_token_set_op(
 }
 
 fn shared_token_union(left: &SharedTokenSet, right: &SharedTokenSet) -> SharedTokenSet {
-    if same_shared_token_set(left, right) || left.as_ref().is_subset(right.as_ref()) {
+    if Arc::ptr_eq(left, right) || left.is_empty() { return Arc::clone(right); }
+    if right.is_empty() { return Arc::clone(left); }
+    if let Some(existing) = lookup_memoized_token_set_op(TokenSetOpKind::Union, left, right) {
+        // The key is commutative; of two equal operands the right one is returned.
+        if existing.len() == right.len() { return Arc::clone(right); }
+        if existing.len() == left.len() { return Arc::clone(left); }
+        return existing;
+    }
+    let result = union_token_ranges_once(left, right);
+    store_memoized_token_set_op(TokenSetOpKind::Union, left, right, &result);
+    result
+}
+
+/// Union in one merge pass. A union as large as an operand is that operand.
+fn union_token_ranges_once(left: &SharedTokenSet, right: &SharedTokenSet) -> SharedTokenSet {
+    let mut li = left.ranges().map(RangeInclusive::into_inner).peekable();
+    let mut ri = right.ranges().map(RangeInclusive::into_inner).peekable();
+    let mut ranges = SmallVec::<[RangeInclusive<u32>; 8]>::new();
+    let mut cardinality = 0_u64;
+    let mut current: Option<(u32, u32)> = None;
+    loop {
+        let next = match (li.peek(), ri.peek()) {
+            (Some(l), Some(r)) => if l.0 <= r.0 { li.next() } else { ri.next() },
+            (Some(_), None) => li.next(),
+            (None, _) => ri.next(),
+        };
+        match (current, next) {
+            (Some((start, end)), Some((s, e))) if s <= end.saturating_add(1) =>
+                current = Some((start, end.max(e))),
+            (previous, next) => {
+                if let Some((start, end)) = previous {
+                    ranges.push(start..=end);
+                    cardinality += u64::from(end) - u64::from(start) + 1;
+                }
+                if next.is_none() { break; }
+                current = next;
+            }
+        }
+    }
+    if cardinality == right.len() {
         Arc::clone(right)
-    } else if right.as_ref().is_subset(left.as_ref()) {
+    } else if cardinality == left.len() {
         Arc::clone(left)
-    } else if let Some(existing) = lookup_memoized_token_set_op(TokenSetOpKind::Union, left, right) {
-        existing
     } else {
-        let result = shared_rangeset(left.as_ref().clone() | right.as_ref().clone());
-        store_memoized_token_set_op(TokenSetOpKind::Union, left, right, &result);
-        result
+        shared_rangeset(RangeSetBlaze::from_sorted_disjoint(CheckSortedDisjoint::new(ranges)))
     }
 }
 
@@ -762,13 +798,44 @@ fn shared_token_difference(
     left: &SharedTokenSet,
     right: &SharedTokenSet,
 ) -> Option<SharedTokenSet> {
-    if same_shared_token_set(left, right) || left.as_ref().is_subset(right.as_ref()) {
-        None
-    } else if left.as_ref().is_disjoint(right.as_ref()) {
-        Some(Arc::clone(left))
+    if Arc::ptr_eq(left, right) || left.is_empty() { return None; }
+    if right.is_empty() { return Some(Arc::clone(left)); }
+    let result = lookup_memoized_token_set_op(TokenSetOpKind::Difference, left, right)
+        .unwrap_or_else(|| {
+            let result = subtract_token_ranges_once(left, right);
+            store_memoized_token_set_op(TokenSetOpKind::Difference, left, right, &result);
+            result
+        });
+    (!result.is_empty()).then_some(result)
+}
+
+/// Difference in one merge pass. A difference as large as `left` is `left`.
+fn subtract_token_ranges_once(left: &SharedTokenSet, right: &SharedTokenSet) -> SharedTokenSet {
+    let mut ri = right.ranges().map(RangeInclusive::into_inner).peekable();
+    let mut ranges = SmallVec::<[RangeInclusive<u32>; 8]>::new();
+    let mut cardinality = 0_u64;
+    let mut keep = |start: u32, end: u32| {
+        ranges.push(start..=end);
+        cardinality += u64::from(end) - u64::from(start) + 1;
+    };
+    'left: for (mut start, end) in left.ranges().map(RangeInclusive::into_inner) {
+        while let Some(&(cut, cut_end)) = ri.peek() {
+            if cut_end < start {
+                ri.next();
+                continue;
+            }
+            if cut > end { break; }
+            if start < cut { keep(start, cut - 1); }
+            if cut_end >= end { continue 'left; }
+            start = cut_end + 1;
+            ri.next();
+        }
+        keep(start, end);
+    }
+    if cardinality == left.len() {
+        Arc::clone(left)
     } else {
-        let difference = left.as_ref().clone() - right.as_ref().clone();
-        (!difference.is_empty()).then(|| shared_rangeset(difference))
+        shared_rangeset(RangeSetBlaze::from_sorted_disjoint(CheckSortedDisjoint::new(ranges)))
     }
 }
 
@@ -821,6 +888,7 @@ enum WeightOpKind {
 enum TokenSetOpKind {
     Union,
     Intersection,
+    Difference,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -881,7 +949,7 @@ impl WeightOpKey {
 
 impl TokenSetOpKey {
     fn new(kind: TokenSetOpKind, left: usize, right: usize) -> Self {
-        if left > right {
+        if kind != TokenSetOpKind::Difference && left > right {
             Self {
                 kind,
                 left: right,
@@ -3767,6 +3835,8 @@ mod tests {
             for right in &sets {
                 let expected = left.as_ref() & right.as_ref();
                 assert_eq!(*intersect_token_ranges_once(left, right), expected);
+                assert_eq!(*union_token_ranges_once(left, right), left.as_ref() | right.as_ref());
+                assert_eq!(*subtract_token_ranges_once(left, right), left.as_ref() - right.as_ref());
             }
         }
     }
@@ -3786,6 +3856,18 @@ mod tests {
                 let expected = left.as_ref() & right.as_ref();
                 let actual = intersect_token_ranges_once(left, right);
                 assert_eq!(*actual, expected);
+                let (union, difference) = (left.as_ref() | right.as_ref(), left.as_ref() - right.as_ref());
+                for _ in 0..2 {
+                    // The second round is answered from the memo, which must keep the operand order.
+                    assert_eq!(*shared_token_union(left, right), union);
+                    assert_eq!(shared_token_difference(left, right).map(|set| (*set).clone()),
+                        (!difference.is_empty()).then(|| difference.clone()));
+                }
+                if left.is_subset(right) {
+                    assert!(Arc::ptr_eq(&shared_token_union(left, right), right));
+                } else if right.is_subset(left) {
+                    assert!(Arc::ptr_eq(&shared_token_union(left, right), left));
+                }
                 if left.is_subset(right) {
                     assert!(Arc::ptr_eq(&actual, left));
                 } else if right.is_subset(left) {
