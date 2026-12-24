@@ -97,3 +97,9 @@ fn a_class_has_no_set_operators() {
     pattern(r"^[\w-.]$", &[r#""a""#, r#""-""#, r#"".""#], &[r#"",""#]);
     pattern(r"^[a\x7f]$", &[r#""a""#, r#""\u007f""#], &[r#""b""#]);
 }
+
+#[test]
+fn declared_properties_come_before_those_of_a_single_branch() {
+    let schema = r#"{"anyOf":[{"type":"object","properties":{"x":{}}}],"properties":{"p":{}}}"#;
+    check(schema, &[r#"{"p": 1, "x": 1}"#, r#"{"x": 1}"#, "{}"], &[]);
+}

@@ -312,7 +312,8 @@ impl<'a> Lowerer<'a> {
             return Ok(None);
         }
         let sibling_schema = Schema::assertions("<single-anyOf-siblings>", siblings);
-        Ok(try_merge_all_of_objects(&[branch, sibling_schema]))
+        // The declared properties come first, as with several branches.
+        Ok(try_merge_all_of_objects(&[sibling_schema, branch]))
     }
 
     fn try_lower_mixed_closed_object_any_of_variants(
