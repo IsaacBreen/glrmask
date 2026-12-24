@@ -2971,6 +2971,23 @@ fn apply_future_terminal_disallow(
     )
 }
 
+/// The stacks once a gap has ended: it was over only if the ignored terminal
+/// does not match on from where the lexer is now.
+fn end_gap(
+    constraint: &Constraint,
+    exec_result: &TokenizerExecResult,
+    ignored: u32,
+    gss: &ParserGSS,
+) -> ParserGSS {
+    let states: SmallVec<[u32; INLINE_PARSER_STATE_CAPACITY]> = exec_result
+        .end_state
+        .iter()
+        .copied()
+        .filter(|&state| constraint.open_gaps.goes_on(state))
+        .collect();
+    apply_future_terminal_disallow_for_states(constraint, &states, ignored, gss.clone())
+}
+
 fn apply_future_terminal_disallow_for_states(
     constraint: &Constraint,
     end_states: &[u32],
@@ -4983,6 +5000,8 @@ fn commit_bytes_impl_profiled_inner(
     }
 
     let ignore_terminal = constraint.ignore_terminal;
+    let allow_fast_paths =
+        allow_fast_paths && !constraint.open_gaps.may_end(state.keys().copied(), bytes);
 
     if allow_fast_paths
         && constraint.tokenizer_has_epsilon_transitions
@@ -5391,6 +5410,7 @@ fn commit_bytes_impl_profiled_inner(
                 let new_offset = offset + matched.width;
 
                 if matched.ignored {
+                    let gss = end_gap(constraint, &exec_result, matched.terminal_id, &gss_at_offset);
                     let enqueue_start = Instant::now();
                     if !queue_parser_ignored_reset_state(
                         constraint,
@@ -5398,7 +5418,7 @@ fn commit_bytes_impl_profiled_inner(
                         &mut pending_state,
                         new_offset,
                         bytes.len(),
-                        gss_at_offset.clone(),
+                        gss,
                     ) {
                         panic!("recursive tokenizer reset routing failed");
                     }
@@ -7246,6 +7266,12 @@ fn commit_bytes_impl_inner_observed<O: CommitObserver>(
                 .collect::<Vec<_>>(),
         );
     }
+    // The fast paths below take a gap that has ended for over.
+    if constraint.open_gaps.may_end(state.keys().copied(), bytes) {
+        state.normalize_duplicate_keys();
+        bufs.clear_all();
+        return commit_bytes_by_queue_observed(constraint, state, bytes, bufs, observer);
+    }
     let ignore_terminal = constraint.ignore_terminal;
     // Linker control terminals are zero-width parser transitions.  The
     // allocation-free commit fast paths assume that every parser transition is
@@ -7746,7 +7772,18 @@ fn commit_bytes_impl_inner_observed<O: CommitObserver>(
             bufs.exec_results.insert(tokenizer_state, exec_result);
         }
     }
+    commit_bytes_by_queue_observed(constraint, state, bytes, bufs, observer)
+}
 
+/// The general way: every reading of `bytes`, by the place it has come to.
+fn commit_bytes_by_queue_observed<O: CommitObserver>(
+    constraint: &Constraint,
+    state: &mut ParserStateMap,
+    bytes: &[u8],
+    bufs: &mut CommitBuffers,
+    observer: &mut O,
+) -> Result<(), String> {
+    let ignore_terminal = constraint.ignore_terminal;
     let needed_queue_len = bytes.len() + 1;
     let mut processing_queue = std::mem::take(&mut bufs.processing_queue);
     if processing_queue.len() < needed_queue_len {
@@ -7806,14 +7843,15 @@ fn commit_bytes_impl_inner_observed<O: CommitObserver>(
                 let new_offset = offset + matched.width;
 
                 if matched.ignored {
-                    observer.stack(constraint, &gss_at_offset, new_offset);
+                    let gss = end_gap(constraint, &exec_result, matched.terminal_id, &gss_at_offset);
+                    observer.stack(constraint, &gss, new_offset);
                     if !queue_parser_ignored_reset_state(
                         constraint,
                         &mut processing_queue,
                         &mut bufs.pending_state,
                         new_offset,
                         bytes.len(),
-                        gss_at_offset.clone(),
+                        gss,
                     ) {
                         panic!("recursive tokenizer reset routing failed");
                     }

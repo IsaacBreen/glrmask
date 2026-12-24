@@ -10906,6 +10906,8 @@ pub struct ConstraintData {
     /// Cached tokenizer topology flag. `Tokenizer::has_epsilon_transitions()`
     /// scans every tokenizer state, so runtime dispatch must not recompute it.
     pub(crate) tokenizer_has_epsilon_transitions: bool,
+    /// Where the ignored terminal must not match on once it may have ended.
+    pub(crate) open_gaps: crate::runtime::gaps::OpenGaps,
     pub(crate) ignore_terminal: Option<TerminalID>,
     pub(crate) special_token_terminals: Vec<SpecialTokenTerminal>,
 
@@ -11290,6 +11292,10 @@ pub(crate) struct ConstraintSerde {
     /// scans every tokenizer state, so runtime dispatch must not recompute it.
     #[serde(skip, default)]
     pub(crate) tokenizer_has_epsilon_transitions: bool,
+    /// Where the ignored terminal must not match on once it may have ended.
+    /// Made again from the tokenizer after loading.
+    #[serde(skip, default)]
+    pub(crate) open_gaps: crate::runtime::gaps::OpenGaps,
     #[serde(default)]
     pub(crate) ignore_terminal: Option<TerminalID>,
     #[serde(default)]

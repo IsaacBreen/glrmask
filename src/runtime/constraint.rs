@@ -42,6 +42,7 @@ use crate::ds::u8set::U8Set;
 use crate::ds::weight::{PackedRuntimePoolTokenSetRef, PackedRuntimePoolWeightRef, Weight};
 use crate::grammar::flat::TerminalID;
 
+use super::gaps::OpenGaps;
 use super::artifact::{
     dynamic_mask_vocab_layout_class, empty_dense_words, DenseAcceptanceRows,
     DirectRegularDynamicFrontierCacheEntry,
@@ -8134,6 +8135,30 @@ impl Constraint {
         if closure.len() > 16 { let _ = self.tokenizer.initial_byte_frontiers_ref(); }
     }
 
+    fn find_open_gaps(&mut self) {
+        let mut lexers = Vec::new();
+        self.lexers(&mut lexers);
+        self.open_gaps = OpenGaps::new(&lexers);
+    }
+
+    /// The lexer and its ignored terminal, or those of the grammars linked here.
+    fn lexers<'a>(&'a self, lexers: &mut Vec<(&'a Tokenizer, Option<u32>)>) {
+        match &self.static_dynamic_overlay {
+            Some(overlay) if self.uses_compact_segmented_parser_runtime() => {
+                for component in &overlay.segmented_parser_components {
+                    component.constraint.lexers(lexers);
+                }
+            }
+            _ => lexers.push((&self.tokenizer, self.ignore_terminal)),
+        }
+    }
+
+    /// Whether it does not matter that `terminal`, once it ended, could go on.
+    #[inline(always)]
+    pub(crate) fn ends_for_good(&self, terminal: TerminalID) -> bool {
+        Some(terminal) == self.ignore_terminal && !self.open_gaps.any()
+    }
+
     pub(crate) fn rebuild_dynamic_runtime_caches(&mut self) {
         self.rebuild_dynamic_runtime_caches_beside(|_, _| {});
     }
@@ -8147,6 +8172,7 @@ impl Constraint {
         self.dynamic_engine = Default::default();
         self.rebuild_token_mask_domain();
         self.tokenizer_has_epsilon_transitions = self.tokenizer.has_epsilon_transitions();
+        self.find_open_gaps();
         if !self.has_template_parser() && (self.table.unconditional_advance.len() != self.parser_symbol_count() as usize
             || self.table.unconditional_advance.iter()
                 .any(|row| row.len() != self.parser_terminal_count() as usize))
@@ -10018,6 +10044,7 @@ impl Constraint {
         let mut packed_weight_token_sets =
             crate::automata::weighted::dwa::take_packed_decode_token_set_inventory();
         self.tokenizer_has_epsilon_transitions = self.tokenizer.has_epsilon_transitions();
+        self.find_open_gaps();
         if !self.has_template_parser() { self.table.rebuild_unconditional_advance_rows(); }
         let profile = crate::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
             || crate::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some();

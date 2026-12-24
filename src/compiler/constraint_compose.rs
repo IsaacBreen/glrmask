@@ -19185,6 +19185,7 @@ fn build_composed_constraint_unfinalized(
         tokenizer,
         boundary_completion_index: None,
         tokenizer_has_epsilon_transitions,
+        open_gaps: Default::default(),
         ignore_terminal,
         special_token_terminals,
         dynamic_mask_vocab,
