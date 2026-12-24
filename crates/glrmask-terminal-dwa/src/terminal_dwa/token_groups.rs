@@ -17,8 +17,11 @@ use crate::Vocab;
 
 const DEAD: u32 = u32::MAX;
 const UNSEEN: u32 = u32::MAX - 1;
-/// Below this many tokens the stages are quick enough without groups.
+/// Below this many tokens or lexer states the stages are quick enough without groups.
 const MIN_TOKENS: usize = 512;
+const MIN_STATES: u32 = 700;
+/// The most lexer states that all sets together may list, 64 MB.
+const MAX_LISTED: usize = 16 << 20;
 
 /// The tokens of a vocabulary in byte order, with the number of bytes each shares with the one before.
 struct TokensInByteOrder {
@@ -89,7 +92,7 @@ impl ByteClasses {
 
 /// The lexer states that a token can be in after some of its bytes, whatever state it began in.
 struct Reached {
-    states: Box<[u32]>,
+    states: Arc<[u32]>,
     classes: Arc<ByteClasses>,
     /// For each byte class, the states after it; `UNSEEN` until a token asks.
     next: Vec<u32>,
@@ -109,7 +112,9 @@ struct Walker<'a> {
     kinds: Vec<Arc<ByteClasses>>,
     classes_by_kinds: FxHashMap<Vec<u32>, Arc<ByteClasses>>,
     reached: Vec<Reached>,
-    ids: FxHashMap<Box<[u32]>, u32>,
+    ids: FxHashMap<Arc<[u32]>, u32>,
+    /// How many states the sets in `reached` list together.
+    listed: usize,
 }
 
 fn bits(count: usize, is_in: impl Fn(u32) -> bool) -> Vec<u64> {
@@ -143,6 +148,7 @@ impl<'a> Walker<'a> {
             classes_by_kinds: FxHashMap::default(),
             reached: Vec::new(),
             ids: FxHashMap::default(),
+            listed: 0,
         };
         // Nothing is in `start` yet, so a match in the initial state adds nothing here.
         let start = walker.close();
@@ -152,7 +158,7 @@ impl<'a> Walker<'a> {
 
     /// Adds to `set` what is reached without a byte and, after a match, the fresh start.
     /// Empties `set` and returns its states in order.
-    fn close(&mut self) -> Box<[u32]> {
+    fn close(&mut self) -> Vec<u32> {
         for word in 0..self.set.len() {
             let mut epsilon = self.set[word] & self.epsilon[word];
             while epsilon != 0 {
@@ -174,15 +180,17 @@ impl<'a> Walker<'a> {
                 left &= left - 1;
             }
         }
-        states.into_boxed_slice()
+        states
     }
 
-    fn intern(&mut self, states: Box<[u32]>) -> u32 {
-        if let Some(&id) = self.ids.get(&states) {
+    fn intern(&mut self, states: Vec<u32>) -> u32 {
+        if let Some(&id) = self.ids.get(&states[..]) {
             return id;
         }
+        self.listed += states.len();
+        let states = Arc::<[u32]>::from(states);
         let mut used = vec![false; self.kinds.len()];
-        for &state in &states {
+        for &state in states.iter() {
             used[self.kind_of_state[state as usize] as usize] = true;
         }
         let kinds = (0..used.len() as u32).filter(|&kind| used[kind as usize]).collect::<Vec<_>>();
@@ -201,7 +209,7 @@ impl<'a> Walker<'a> {
         };
         let id = self.reached.len() as u32;
         let next = vec![UNSEEN; classes.byte_of.len()];
-        self.reached.push(Reached { states: states.clone(), classes, next });
+        self.reached.push(Reached { states: Arc::clone(&states), classes, next });
         self.ids.insert(states, id);
         id
     }
@@ -215,7 +223,7 @@ impl<'a> Walker<'a> {
         }
         let byte = reached.classes.byte_of[class as usize] as usize;
         let mut any = false;
-        for &state in &reached.states {
+        for &state in reached.states.iter() {
             let target = self.transitions[state as usize * 256 + byte];
             if target != DEAD {
                 self.set[target as usize / 64] |= 1 << (target % 64);
@@ -241,14 +249,17 @@ struct Prefix {
 }
 
 impl TokenGroups {
-    /// `None` when there are few tokens, or when grouping would not halve them.
+    /// `None` when groups would cost more than they save: few tokens or lexer states, sets of
+    /// states that take too much memory, or less than half of the tokens saved.
     pub fn new(tokenizer: &Tokenizer, vocab: &Vocab, transitions: &[u32]) -> Option<Self> {
-        if vocab.len() < MIN_TOKENS || transitions.len() != tokenizer.num_states() as usize * 256 {
+        if vocab.len() < MIN_TOKENS || tokenizer.num_states() < MIN_STATES
+            || transitions.len() != tokenizer.num_states() as usize * 256
+        {
             return None;
         }
         let order = TokensInByteOrder::of(vocab);
         let mut walker = Walker::new(tokenizer, transitions);
-        let all = (0..tokenizer.num_states()).collect::<Vec<_>>().into_boxed_slice();
+        let all = (0..tokenizer.num_states()).collect::<Vec<_>>();
         let root = walker.intern(all);
         let mut prefixes = vec![Prefix { reached: root, children: UNSEEN }];
         let mut children = Vec::<u32>::new();
@@ -256,6 +267,7 @@ impl TokenGroups {
         let mut path = vec![0u32];
         let mut first_of_prefix = vec![DEAD];
         let mut prefix_of_token = Vec::with_capacity(order.ids.len());
+        let mut groups = 0;
         let mut begin = 0;
         for index in 0..order.ids.len() {
             let end = order.ends[index] as usize;
@@ -287,7 +299,11 @@ impl TokenGroups {
             let prefix = path[path.len() - 1];
             prefix_of_token.push(prefix);
             let first = &mut first_of_prefix[prefix as usize];
+            groups += usize::from(*first == DEAD);
             *first = (*first).min(order.ids[index]);
+            if groups * 2 > vocab.len() || walker.listed > MAX_LISTED {
+                return None;
+            }
         }
 
         let mut first = vec![DEAD; vocab.max_token_id() as usize + 1];
@@ -297,19 +313,16 @@ impl TokenGroups {
         let firsts = first_of_prefix.into_iter().filter(|&id| id != DEAD).collect::<Vec<_>>();
         if super::types::compile_profile_enabled() {
             eprintln!(
-                "[glrmask/profile][token_groups] tokens={} groups={} states={} state_sets={} prefixes={}",
-                vocab.len(), firsts.len(), tokenizer.num_states(), walker.reached.len(), prefixes.len(),
+                "[glrmask/profile][token_groups] tokens={} groups={} states={} state_sets={} prefixes={} listed={}",
+                vocab.len(), firsts.len(), tokenizer.num_states(), walker.reached.len(), prefixes.len(), walker.listed,
             );
-        }
-        if firsts.len() * 2 > vocab.len() {
-            return None;
         }
         let entries = firsts.iter().map(|&id| (id, vocab.get(id).expect("a token of this vocabulary").to_vec()));
         Some(Self { vocab: Vocab::from_entries_unchecked(entries.collect()), first })
     }
 
     /// Gives every token what the first token of its group got.
-    pub fn expand_id_map(&self, id_map: &mut InternalIdMap) {
+    fn expand_id_map(&self, id_map: &mut InternalIdMap) {
         id_map.materialize_deferred_vocab_singletons();
         let tokens = &mut id_map.vocab_tokens;
         let mut internal_to_originals = vec![Vec::new(); tokens.internal_to_originals.len()];
@@ -332,5 +345,77 @@ impl TokenGroups {
                 *family = Some(MappedArtifact::new(automaton, id_map));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::automata::lexer::ast::Expr;
+    use crate::automata::lexer::compile::build_regex;
+    use crate::ds::u8set::U8Set;
+
+    fn letters(max: usize) -> Expr {
+        Expr::Repeat { expr: Box::new(Expr::U8Class(U8Set::from_range(b'a', b'z'))), min: 1, max: Some(max) }
+    }
+
+    /// The states after each byte of `token` from `state`, with a fresh start after a match.
+    fn walk(tokenizer: &Tokenizer, transitions: &[u32], state: u32, token: &[u8]) -> Vec<Vec<u32>> {
+        let close = |states: Vec<u32>| {
+            let closed = |states: Vec<u32>| states.iter()
+                .flat_map(|&state| tokenizer.singleton_epsilon_closure(state).into_vec()).collect::<Vec<_>>();
+            let mut states = closed(states);
+            if states.iter().any(|&state| !tokenizer.matched_terminals_slice(state).is_empty()) {
+                states.extend(closed(vec![tokenizer.initial_state()]));
+            }
+            states.sort_unstable();
+            states.dedup();
+            states
+        };
+        let mut states = close(vec![state]);
+        token.iter().map(|&byte| {
+            let next = states.iter().map(|&state| transitions[state as usize * 256 + byte as usize])
+                .filter(|&state| state != DEAD).collect();
+            states = close(next);
+            states.clone()
+        }).take_while(|states| !states.is_empty()).collect()
+    }
+
+    fn vocab() -> Vocab {
+        let mut seed = 1u64;
+        Vocab::from_entries_unchecked((0..2_000).map(|id| {
+            let bytes = (0..1 + id % 9).map(|_| {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                b"abcxyz\"\", 1"[(seed >> 40) as usize % 11]
+            }).collect();
+            (id, bytes)
+        }).collect())
+    }
+
+    #[test]
+    fn tokens_of_a_group_lead_through_the_same_states() {
+        let exprs = vec![letters(MIN_STATES as usize + 20), Expr::U8Seq(b"\"abc\"".to_vec()), Expr::U8Seq(b", ".to_vec())];
+        let tokenizer = build_regex(&exprs).into_tokenizer(3, Some(Arc::from(exprs)));
+        let transitions = super::super::l1::build_flat_transition_table(&tokenizer);
+        let vocab = vocab();
+        let groups = TokenGroups::new(&tokenizer, &vocab, &transitions).expect("groups for a large lexer");
+        assert!(groups.vocab.len() * 2 <= vocab.len());
+        for id in 0..vocab.len() as u32 {
+            let first = groups.first[id as usize];
+            if first == id { continue; }
+            let (token, first) = (vocab.get(id).unwrap(), vocab.get(first).unwrap());
+            for state in (0..tokenizer.num_states()).step_by(7).chain([tokenizer.initial_state()]) {
+                assert_eq!(walk(&tokenizer, &transitions, state, token), walk(&tokenizer, &transitions, state, first),
+                    "{token:?} and {first:?} from state {state}");
+            }
+        }
+    }
+
+    #[test]
+    fn few_states_or_few_saved_tokens_give_no_groups() {
+        let small = vec![letters(20)];
+        let small = build_regex(&small).into_tokenizer(1, Some(Arc::from(small)));
+        let transitions = super::super::l1::build_flat_transition_table(&small);
+        assert!(TokenGroups::new(&small, &vocab(), &transitions).is_none());
     }
 }
