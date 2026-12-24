@@ -724,6 +724,18 @@ impl Constraint {
             .map_or_else(|| self.table.num_terminals, |parser| parser.terminal_count)
     }
 
+    /// Whether the possible-match table can lack the tokens that go on after a
+    /// terminal. A grammar of one terminal, used once, takes its table from its L1
+    /// relation (`complete_single_use_terminal_possible_matches_from_l1`), which has
+    /// only the tokens that end with the terminal. That is enough for the masks of
+    /// that grammar alone. In a linked grammar more can follow, even the same
+    /// grammar again.
+    pub(crate) fn possible_matches_may_lack_longer_tokens(&self) -> bool {
+        self.possible_matches_complete
+            && self.parser_terminal_count() == 1
+            && self.ignore_terminal.is_none()
+    }
+
     #[inline]
     pub(crate) fn parser_has_controls(&self) -> bool {
         self.template_parser.as_ref().map_or_else(

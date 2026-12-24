@@ -546,8 +546,15 @@ mod tests {
         let right=Grammar::from_glrm(r#"glrm 1; start root; t TEXT = /a[ab]*/; nt root = TEXT "?";"#).unwrap()
             .compile_with_build_options(&vocab,BuildOptions::default().optimization(InternalMaskStrategy::ParserDwa)).unwrap();
         let loaded_left=Constraint::load(left.save(), &vocab).unwrap();let loaded_right=Constraint::load(right.save(), &vocab).unwrap();
-        for leaves in [vec![&left,&right],vec![&loaded_left,&loaded_right],vec![&left,&loaded_right]] {
-            let terminals=vec![0,leaves[0].tokenizer.num_terminals()];
+        // One terminal, used once: its own table has no token that goes on after the terminal.
+        let one=Grammar::from_glrm(r#"glrm 1; start root; t ONE = /x?ab?/; nt root = ONE;"#).unwrap()
+            .compile_with_build_options(&vocab,BuildOptions::default().optimization(InternalMaskStrategy::ParserDwa)).unwrap();
+        let loaded_one=Constraint::load(one.save(), &vocab).unwrap();
+        for leaves in [vec![&left,&right],vec![&loaded_left,&loaded_right],vec![&left,&loaded_right],
+            vec![&left,&one],vec![&one,&right],vec![&loaded_one,&one],vec![&left,&loaded_one,&right]] {
+            let terminals=leaves.iter().scan(0,|next,leaf|{
+                let offset=*next;*next+=leaf.tokenizer.num_terminals();Some(offset)
+            }).collect::<Vec<u32>>();
             let inputs=leaves.iter().zip(&terminals).map(|(&leaf,&offset)|(leaf.tokenizer.as_ref(),offset)).collect::<Vec<_>>();
             let (merged,offsets)=Tokenizer::disjoint_union_with_terminal_offsets(&inputs);
             for (index,leaf) in leaves.iter().enumerate() {

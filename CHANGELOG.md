@@ -70,6 +70,7 @@ From 1.0, GLRMask follows semantic versioning. A 1.x release won't break the pub
 - JSON Schema: Without a `type`, a number limit or an `anyOf` whose parts only have `required` allows values of every other type.
 - JSON Schema: Next to an `anyOf` with one part, the declared properties come first, as they do with several parts.
 - A grammar that allows the empty text also accepts a text of ignored parts only, when such a part could begin a terminal too: `('-' 'q')?` with `t W = ' '+ | '-'` and `ignore W` accepts "-". FastMasks was right.
+- FastMasks: in linked grammars, a terminal that ended takes its longest match also when the bytes that would make it longer belong to another grammar. After the "a" of a bound `t T = /ab?/`, the mask offered the token "bc" to a host that goes on with `"bc"`, and committing it failed. `commit_token`, FastCompile and grammars that link nothing were right. Version 0.5.0 has this fault too.
 
 ## 0.5.0
 

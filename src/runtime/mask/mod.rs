@@ -498,6 +498,35 @@ fn profile_segmented_mask_slow_enabled() -> bool {
     *ENABLED.get_or_init(|| crate::env::var_os("GLRMASK_PROFILE_SEGMENTED_MASK_SLOW").is_some())
 }
 
+fn debug_segmented_component_mask_enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| crate::env::var_os("GLRMASK_DEBUG_SEGMENTED_COMPONENT_MASK").is_some())
+}
+
+/// The stacks of a linked grammar in the numbers of one component. `held` has those
+/// with exclusions that the component can't check itself, mostly of other grammars.
+#[derive(Default)]
+struct SegmentedComponentStates {
+    own: ParserStateMap,
+    held: Vec<(TerminalsDisallowed, ParserStateMap)>,
+}
+
+impl SegmentedComponentStates {
+    fn is_empty(&self) -> bool {
+        self.own.is_empty() && self.held.is_empty()
+    }
+
+    fn merge_insert(&mut self, foreign: &TerminalsDisallowed, state: u32, stacks: ParserGSS) {
+        if foreign.is_empty() {
+            self.own.merge_insert(state, stacks);
+        } else if let Some((_, states)) = self.held.iter_mut().find(|(other, _)| other == foreign) {
+            states.merge_insert(state, stacks);
+        } else {
+            self.held.push((foreign.clone(), ParserStateMap::singleton(state, stacks)));
+        }
+    }
+}
+
 fn boundary_vocab_enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
     *ENABLED.get_or_init(|| crate::env::var_os("GLRMASK_DISABLE_BOUNDARY_VOCAB").is_none())
@@ -4322,6 +4351,46 @@ impl ConstraintState {
         }
     }
 
+    /// OR the mask of one component's stacks into `output`. The tokens on which a
+    /// terminal would match on that the component can't check are taken out here.
+    fn or_segmented_component_states(
+        &self,
+        component: &crate::runtime::SegmentedParserComponent,
+        states: SegmentedComponentStates,
+        component_buf: &mut [u32],
+        output: &mut [u32],
+    ) {
+        let own = (!states.own.is_empty()).then_some((None, states.own));
+        let held = states.held.into_iter().map(|(foreign, state)| (Some(foreign), state));
+        for (foreign, state) in own.into_iter().chain(held) {
+            component_buf.fill(0);
+            let shadow = ConstraintState {
+                markers: None,
+                constraint: component.constraint.as_ref().clone(),
+                state,
+                epoch: self.generation(),
+                mask_cache: StateMaskCache::scratch(),
+            };
+            shadow.fill_mask(component_buf);
+            if debug_segmented_component_mask_enabled() {
+                eprintln!(
+                    "[glrmask/debug][segmented_component_mask] dynamic={} terminal_offset={} mask={:?} state={:?} foreign={foreign:?}",
+                    component.constraint.uses_dynamic_runtime(),
+                    component.terminal_offset,
+                    component_buf,
+                    shadow.state,
+                );
+            }
+            if let Some(foreign) = foreign {
+                let blocked = self.segmented_blocked_words(&foreign, component_buf.len());
+                for (word, blocked) in component_buf.iter_mut().zip(blocked) {
+                    *word &= !blocked;
+                }
+            }
+            self.or_segmented_component_mask(output, component_buf);
+        }
+    }
+
     /// Project one visible outer tokenizer state into every raw tokenizer
     /// state of `component` that it represents.
     ///
@@ -4422,16 +4491,96 @@ impl ConstraintState {
         (component != u32::MAX).then_some(component as usize)
     }
 
+    /// The empty stack of a component, for a runtime whose root is the union of all
+    /// component starts.
+    fn segmented_add_root(
+        &self,
+        component_index: usize,
+        component: &crate::runtime::SegmentedParserComponent,
+        local_tokenizer_states: &[u32],
+        source: &TerminalsDisallowed,
+        states: &mut SegmentedComponentStates,
+    ) {
+        for (local, foreign) in self.segmented_split_disallowed(component_index, component, source) {
+            for &local_state in local_tokenizer_states {
+                let mut blocked = local.clone();
+                if let Some(terminal) = component.root_disallowed_terminal {
+                    blocked = blocked.with_insert(local_state, terminal);
+                }
+                states.merge_insert(&foreign, local_state, ParserGSS::from_single_stack(Vec::new(), blocked));
+            }
+        }
+    }
+
+    /// `stacks` in the numbers of `component`, once for each set of exclusions that
+    /// it can't check itself.
+    fn segmented_project_stacks(
+        &self,
+        component_index: usize,
+        component: &crate::runtime::SegmentedParserComponent,
+        stacks: &ParserGSS,
+        mut add: impl FnMut(&TerminalsDisallowed, ParserGSS),
+    ) {
+        let stacks = stacks.map_nonempty_top_prefixes(|&global|
+            self.segmented_local_parser_state(component_index, component, global));
+        let mut seen = SmallVec::<[TerminalsDisallowed; 1]>::new();
+        let mut next = 0;
+        // The first round is for the stacks without such exclusions, mostly all.
+        let mut wanted = TerminalsDisallowed::new();
+        loop {
+            let own = stacks.apply_and_prune(|acc| {
+                let mut own = None;
+                for (local, foreign) in self.segmented_split_disallowed(component_index, component, acc) {
+                    if foreign == wanted {
+                        own = Some(local);
+                    } else if next == 0 && !seen.contains(&foreign) {
+                        seen.push(foreign);
+                    }
+                }
+                own
+            });
+            if !own.is_empty() {
+                add(&wanted, own);
+            }
+            let Some(foreign) = seen.get(next) else { return };
+            wanted = foreign.clone();
+            next += 1;
+        }
+    }
+
+    /// The exclusions of one stack as `component` sees them: in its own numbers,
+    /// and beside them those that it can't check. There is more than one entry only
+    /// if the readings differ in the second part.
+    fn segmented_split_disallowed(
+        &self,
+        component_index: usize,
+        component: &crate::runtime::SegmentedParserComponent,
+        source: &TerminalsDisallowed,
+    ) -> SmallVec<[(TerminalsDisallowed, TerminalsDisallowed); 1]> {
+        let mut split = SmallVec::<[(TerminalsDisallowed, TerminalsDisallowed); 1]>::new();
+        for set in source.alternatives() {
+            let mut foreign = TerminalsDisallowed::new();
+            let local = self.segmented_local_disallowed(component_index, component, set, &mut foreign);
+            match split.iter_mut().find(|(_, other)| *other == foreign) {
+                Some((known, _)) => *known = known.merge(&local),
+                None => split.push((local, foreign)),
+            }
+        }
+        split
+    }
+
+    /// One set of exclusions in the numbers of `component`. Those that it can't
+    /// check go to `foreign`.
     fn segmented_local_disallowed(
         &self,
         component_index: usize,
         component: &crate::runtime::SegmentedParserComponent,
         source: &TerminalsDisallowed,
+        foreign: &mut TerminalsDisallowed,
     ) -> TerminalsDisallowed {
-        if source.has_alternatives() {
-            return source
-                .filter_map(|set| Some(self.segmented_local_disallowed(component_index, component, set)))
-                .unwrap_or_default();
+        if component.constraint.possible_matches_may_lack_longer_tokens() {
+            *foreign = source.clone();
+            return TerminalsDisallowed::new();
         }
         let terminal_start = component.terminal_offset;
         let terminal_end = terminal_start.saturating_add(component.constraint.parser_terminal_count());
@@ -4442,6 +4591,7 @@ impl ConstraintState {
                 component,
                 *global_tokenizer_state,
             );
+            let mut unknown = terminals.iter().copied().collect::<SmallVec<[u32; 4]>>();
             for local_tokenizer_state in local_tokenizer_states {
                 for &terminal in terminals.iter() {
                     if self.constraint.uses_compact_segmented_parser_runtime()
@@ -4450,9 +4600,11 @@ impl ConstraintState {
                             .recursive_terminal_for_component(component_index, terminal)
                         {
                             result = result.with_insert(local_tokenizer_state, local_terminal);
+                            unknown.retain(|other| *other != terminal);
                             continue;
                         }
                     if terminal_start <= terminal && terminal < terminal_end {
+                        unknown.retain(|other| *other != terminal);
                         result = result.with_insert(
                             local_tokenizer_state,
                             terminal - terminal_start,
@@ -4460,13 +4612,38 @@ impl ConstraintState {
                     }
                     for &(alias, local_terminal) in &component.global_terminal_aliases {
                         if alias == terminal {
+                            unknown.retain(|other| *other != terminal);
                             result = result.with_insert(local_tokenizer_state, local_terminal);
                         }
                     }
                 }
             }
+            for terminal in unknown {
+                *foreign = foreign.with_insert(*global_tokenizer_state, terminal);
+            }
         }
         result
+    }
+
+    /// The tokens on which one of these terminals would match on, as words of a mask.
+    fn segmented_blocked_words(&self, foreign: &TerminalsDisallowed, words: usize) -> Vec<u32> {
+        let mut dense = Vec::new();
+        self.fill_blocked_seed_dense(foreign, &mut dense);
+        let mut blocked = vec![0u32; words];
+        self.or_internal_dense_to_original_words(&dense, &mut blocked);
+        blocked
+    }
+
+    /// The whole mask from the shared dynamic walk, which reads the exclusions of
+    /// every grammar. For linked grammars with dynamic borders, which have no tables
+    /// for them.
+    fn fill_segmented_mask_from_walk(&self, buf: &mut [u32]) {
+        if self.constraint.uses_compact_segmented_parser_runtime() {
+            self.fill_mask_dynamic(buf);
+        } else {
+            buf.fill(0);
+            super::dynamic_mask::or_mask_dynamic_additions(self, buf);
+        }
     }
 
     /// Evaluate deterministic component A. In the recursive parser runtime,
@@ -4488,10 +4665,10 @@ impl ConstraintState {
             return false;
         }
 
-        let mut projected_states = SmallVec::<[ParserStateMap; 4]>::new();
+        let mut projected_states = SmallVec::<[SegmentedComponentStates; 4]>::new();
         projected_states.resize_with(
             overlay.segmented_parser_components.len(),
-            ParserStateMap::default,
+            SegmentedComponentStates::default,
         );
 
         for (&global_tokenizer_state, gss) in self.state.iter() {
@@ -4513,24 +4690,15 @@ impl ConstraintState {
                         }
                         owned
                     };
-                    let projected = source.map_nonempty_top_prefixes(|&global|
-                        self.segmented_local_parser_state(component_index, component, global));
-                    let projected = projected.apply_and_prune(|acc|
-                        Some(self.segmented_local_disallowed(component_index, component, acc)));
-                    for local_state in local_tokenizer_states {
-                        if !projected.is_empty() {
-                            projected_states[component_index].merge_insert(local_state, projected.clone());
+                    let states = &mut projected_states[component_index];
+                    self.segmented_project_stacks(component_index, component, &source, |foreign, stacks| {
+                        for &local_state in &local_tokenizer_states {
+                            states.merge_insert(foreign, local_state, stacks.clone());
                         }
-                        if !recursive {
-                            gss.for_each_acc(|acc| {
-                                let mut blocked = self.segmented_local_disallowed(component_index, component, acc);
-                                if let Some(terminal) = component.root_disallowed_terminal {
-                                    blocked = blocked.with_insert(local_state, terminal);
-                                }
-                                projected_states[component_index].merge_insert(
-                                    local_state, ParserGSS::from_single_stack(Vec::new(), blocked));
-                            });
-                        }
+                    });
+                    if !recursive {
+                        gss.for_each_acc(|acc| self.segmented_add_root(
+                            component_index, component, &local_tokenizer_states, acc, states));
                     }
                 }
                 continue;
@@ -4556,23 +4724,13 @@ impl ConstraintState {
                         if local_tokenizer_states.is_empty() {
                             continue;
                         }
-                        let local_disallowed =
-                            self.segmented_local_disallowed(component_index, component, acc);
-                        for local_tokenizer_state in local_tokenizer_states {
-                            let mut branch_disallowed = local_disallowed.clone();
-                            if let Some(terminal) = component.root_disallowed_terminal {
-                                branch_disallowed = branch_disallowed.with_insert(
-                                    local_tokenizer_state,
-                                    terminal,
-                                );
-                            }
-                            let root_gss =
-                                ParserGSS::from_single_stack(Vec::new(), branch_disallowed);
-                            projected_states[component_index].merge_insert(
-                                local_tokenizer_state,
-                                root_gss,
-                            );
-                        }
+                        self.segmented_add_root(
+                            component_index,
+                            component,
+                            &local_tokenizer_states,
+                            acc,
+                            &mut projected_states[component_index],
+                        );
                     }
                 }
 
@@ -4615,16 +4773,19 @@ impl ConstraintState {
                 }
                 local_top_first.reverse();
                 let local_stack = local_top_first.into_vec();
-                let local_disallowed =
-                    self.segmented_local_disallowed(component_index, component, acc);
-                for local_tokenizer_state in local_tokenizer_states {
-                    projected_states[component_index].merge_insert(
-                        local_tokenizer_state,
-                        ParserGSS::from_single_stack(
-                            local_stack.clone(),
-                            local_disallowed.clone(),
-                        ),
-                    );
+                for (local_disallowed, foreign) in
+                    self.segmented_split_disallowed(component_index, component, acc)
+                {
+                    for &local_tokenizer_state in &local_tokenizer_states {
+                        projected_states[component_index].merge_insert(
+                            &foreign,
+                            local_tokenizer_state,
+                            ParserGSS::from_single_stack(
+                                local_stack.clone(),
+                                local_disallowed.clone(),
+                            ),
+                        );
+                    }
                 }
             });
             if !complete {
@@ -4632,6 +4793,12 @@ impl ConstraintState {
             }
         }
 
+        if !self.constraint.possible_matches_complete
+            && projected_states.iter().any(|states| !states.held.is_empty())
+        {
+            self.fill_segmented_mask_from_walk(buf);
+            return true;
+        }
         if overlay.segmented_static_baseline {
             self.fill_mask_uncached(buf);
         } else {
@@ -4644,7 +4811,8 @@ impl ConstraintState {
             .segmented_parser_components
             .iter()
             .zip(projected_states.iter())
-            .filter(|&(component, state)| !state.is_empty() ).map(|(component, state)| component.constraint.body_mask_len())
+            .filter(|(_, states)| !states.is_empty())
+            .map(|(component, _)| component.constraint.body_mask_len())
             .max()
             .unwrap_or(0)
             .max(buf.len());
@@ -4670,20 +4838,11 @@ impl ConstraintState {
                 .as_mut()
                 .expect("active segmented component requires a mask buffer");
             let component_started_at = profile.then(Instant::now);
-            component_buf.fill(0);
-            let shadow = ConstraintState {
-                markers: None,
-                constraint: component.constraint.as_ref().clone(),
-                state,
-                epoch: self.generation(),
-                mask_cache: StateMaskCache::scratch(),
-            };
             // Dispatch through the retained component itself. Static source
             // constraints therefore keep their parser DWA and precomputed mask
             // artifacts, while dynamic sources keep their parser/lexer walker.
             // A nested hybrid component recursively retains the same split.
-            shadow.fill_mask(component_buf);
-            self.or_segmented_component_mask(buf, component_buf);
+            self.or_segmented_component_states(component, state, component_buf, buf);
             #[cfg(test)]
             segmented_mask_stage_trace(&format!("component-{component_index}"), buf);
             component_times.push(component_started_at.map_or(0, elapsed_ns));
@@ -4743,37 +4902,35 @@ impl ConstraintState {
             return false;
         }
 
-        let mut projected_states = SmallVec::<[ParserStateMap; 4]>::new();
+        let mut projected_states = SmallVec::<[SegmentedComponentStates; 4]>::new();
         projected_states.resize_with(
             overlay.segmented_parser_components.len(),
-            ParserStateMap::default,
+            SegmentedComponentStates::default,
         );
 
         for (&global_tokenizer_state, gss) in self.state.iter() {
             for (component_index, component) in overlay.segmented_parser_components.iter().enumerate() {
                 let states = self.segmented_local_tokenizer_states(component_index, component, global_tokenizer_state);
                 if states.is_empty() { continue; }
-                let projected = gss.map_nonempty_top_prefixes(|&global|
-                    self.segmented_local_parser_state(component_index, component, global))
-                    .apply_and_prune(|acc| Some(self.segmented_local_disallowed(component_index, component, acc)));
-                for local_state in states {
-                    if !projected.is_empty() {
-                        projected_states[component_index].merge_insert(local_state, projected.clone());
+                let projected = &mut projected_states[component_index];
+                self.segmented_project_stacks(component_index, component, gss, |foreign, stacks| {
+                    for &local_state in &states {
+                        projected.merge_insert(foreign, local_state, stacks.clone());
                     }
-                    if component.terminal_offset == 0 {
-                        gss.isolate(None).for_each_acc(|acc| {
-                            let mut blocked = self.segmented_local_disallowed(component_index, component, acc);
-                            if let Some(terminal) = component.root_disallowed_terminal {
-                                blocked = blocked.with_insert(local_state, terminal);
-                            }
-                            projected_states[component_index].merge_insert(
-                                local_state, ParserGSS::from_single_stack(Vec::new(), blocked));
-                        });
-                    }
+                });
+                if component.terminal_offset == 0 {
+                    gss.isolate(None).for_each_acc(|acc| self.segmented_add_root(
+                        component_index, component, &states, acc, projected));
                 }
             }
         }
 
+        if !self.constraint.possible_matches_complete
+            && projected_states.iter().any(|states| !states.held.is_empty())
+        {
+            self.fill_segmented_mask_from_walk(buf);
+            return true;
+        }
         if overlay.segmented_static_baseline {
             self.fill_mask_uncached(buf);
         } else {
@@ -4798,7 +4955,9 @@ impl ConstraintState {
                     scratch.segmented_component_initial_states.get(component_index),
                     scratch.segmented_component_initial_masks.get(component_index),
                 ) {
-                    (Some(initial_state), Some(initial_mask)) if initial_state == &state => {
+                    (Some(initial_state), Some(initial_mask))
+                        if state.held.is_empty() && initial_state == &state.own =>
+                    {
                         self.or_segmented_component_mask(buf, initial_mask);
                         true
                     }
@@ -4824,29 +4983,11 @@ impl ConstraintState {
             let component_buf = component_buf
                 .as_mut()
                 .expect("active segmented component requires a mask buffer");
-            component_buf.fill(0);
-            let shadow = ConstraintState {
-                markers: None,
-                constraint: component.constraint.as_ref().clone(),
-                state,
-                epoch: self.generation(),
-                mask_cache: StateMaskCache::scratch(),
-            };
             // Preserve the supplied component's runtime backend. A static
             // component reuses its compiled parser-DWA/mask machinery; a
             // dynamic component keeps using its exact lexer/parser walker.
             // Nested segmented components recurse through the same dispatch.
-            shadow.fill_mask(component_buf);
-            if crate::env::var_os("GLRMASK_DEBUG_SEGMENTED_COMPONENT_MASK").is_some() {
-                eprintln!(
-                    "[glrmask/debug][segmented_component_mask] dynamic={} terminal_offset={} mask={:?} state={:?}",
-                    component.constraint.uses_dynamic_runtime(),
-                    component.terminal_offset,
-                    component_buf,
-                    shadow.state,
-                );
-            }
-            self.or_segmented_component_mask(buf, component_buf.as_slice());
+            self.or_segmented_component_states(component, state, component_buf, buf);
             component_times.push(component_started_at.map_or(0, elapsed_ns));
         }
         if let Some(mut reusable) = component_buf.take() {
@@ -5686,16 +5827,20 @@ impl ConstraintState {
     fn project_boundary_eligibility(&self, allowed: &DenseMaskAcc, words: usize) -> Vec<u32> {
         let mut result = vec![0u32; words];
         for (_, dense) in &allowed.0 {
-            if self.constraint.has_original_token_map() || !self.constraint.internal_token_to_tokens.is_empty() {
-                self.constraint.or_internal_dense_to_buf_fast(dense, &mut result, false);
-            } else {
-                for (word, &bits) in dense.iter().enumerate() {
-                    if let Some(slot) = result.get_mut(word * 2) { *slot |= bits as u32; }
-                    if let Some(slot) = result.get_mut(word * 2 + 1) { *slot |= (bits >> 32) as u32; }
-                }
-            }
+            self.or_internal_dense_to_original_words(dense, &mut result);
         }
         result
+    }
+
+    fn or_internal_dense_to_original_words(&self, dense: &[u64], result: &mut [u32]) {
+        if self.constraint.has_original_token_map() || !self.constraint.internal_token_to_tokens.is_empty() {
+            self.constraint.or_internal_dense_to_buf_fast(dense, result, false);
+        } else {
+            for (word, &bits) in dense.iter().enumerate() {
+                if let Some(slot) = result.get_mut(word * 2) { *slot |= bits as u32; }
+                if let Some(slot) = result.get_mut(word * 2 + 1) { *slot |= (bits >> 32) as u32; }
+            }
+        }
     }
 
     /// Admit one exact-DAG group's accepted Weight into `buf`, preserving the

@@ -342,6 +342,10 @@ name = "o25804_mask_commit_mismatch"
 path = "tests/regressions/json_schema/o25804_mask_commit_mismatch.rs"
 
 [[test]]
+name = "linked_exclusions"
+path = "tests/regressions/tokenizer/linked_exclusions.rs"
+
+[[test]]
 name = "two_readings"
 path = "tests/regressions/tokenizer/two_readings.rs"
 
