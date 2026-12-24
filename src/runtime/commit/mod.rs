@@ -462,7 +462,7 @@ impl FlatFrontierScratch {
         for (_, gss) in &state.entries {
             if gss.can_replace_single_path_state_in_place(&[0]) {
                 recyclable += 1;
-            } else {
+            } else if !gss.is_shared() {
                 retired += 1;
             }
         }
@@ -475,23 +475,26 @@ impl FlatFrontierScratch {
         if self.retired_gss.is_empty() || self.gss_pool.len() == FLAT_FRONTIER_GSS_POOL_CAPACITY {
             return;
         }
-        let mut still_retired =
-            SmallVec::<[ParserGSS; FLAT_FRONTIER_RETIRED_GSS_CAPACITY]>::new();
-        for gss in self.retired_gss.drain(..) {
-            if self.gss_pool.len() < FLAT_FRONTIER_GSS_POOL_CAPACITY
-                && gss.can_replace_single_path_state_in_place(&[0])
-            {
-                self.gss_pool.push(gss);
+        let mut index = 0;
+        while index < self.retired_gss.len()
+            && self.gss_pool.len() < FLAT_FRONTIER_GSS_POOL_CAPACITY
+        {
+            if self.retired_gss[index].can_replace_single_path_state_in_place(&[0]) {
+                self.gss_pool.push(self.retired_gss.swap_remove(index));
             } else {
-                still_retired.push(gss);
+                index += 1;
             }
         }
-        self.retired_gss = still_retired;
     }
 
     fn recycle_old_entries(&mut self, old_entries: impl IntoIterator<Item = (u32, ParserGSS)>) {
         for (_, gss) in old_entries {
-            if self.gss_pool.len() < FLAT_FRONTIER_GSS_POOL_CAPACITY
+            // Tokenizer states with the same stack hold clones of one GSS. The
+            // last clone is recycled; retiring the others would keep them all
+            // shared for good, and the lists would fill up.
+            if gss.is_shared() {
+                drop(gss);
+            } else if self.gss_pool.len() < FLAT_FRONTIER_GSS_POOL_CAPACITY
                 && gss.can_replace_single_path_state_in_place(&[0])
             {
                 self.gss_pool.push(gss);
@@ -7478,11 +7481,12 @@ fn try_commit_flat_frontier_in_place_observed<O: CommitObserver>(
     // recyclable. A seven-way lexer frontier could therefore decline with two
     // spares plus seven recyclable active entries and fall into the allocating
     // general path despite having nine usable objects for seven outputs.
-    let recyclable_old = state
+    let recyclable = state
         .entries
         .iter()
-        .filter(|(_, gss)| gss.can_replace_single_path_state_in_place(&[0]))
-        .count();
+        .map(|(_, gss)| gss.can_replace_single_path_state_in_place(&[0]))
+        .collect::<SmallVec<[bool; INLINE_PARSER_STATE_CAPACITY]>>();
+    let recyclable_old = recyclable.iter().filter(|&&recyclable| recyclable).count();
     let retired_old = state.len() - recyclable_old;
     let available_count = frontier.gss_pool.len() + recyclable_old;
     if available_count < outputs.len()
@@ -7541,10 +7545,10 @@ fn try_commit_flat_frontier_in_place_observed<O: CommitObserver>(
     let mut available = SmallVec::<[Option<ParserGSS>; 32]>::new();
     available.extend(frontier.gss_pool.drain(..).map(Some));
     let mut old_entries = std::mem::take(&mut state.entries);
-    for (_, gss) in old_entries.drain(..) {
-        if gss.can_replace_single_path_state_in_place(&[0]) {
+    for ((_, gss), recyclable) in old_entries.drain(..).zip(recyclable) {
+        if recyclable {
             available.push(Some(gss));
-        } else {
+        } else if !gss.is_shared() {
             frontier.retired_gss.push(gss);
         }
     }

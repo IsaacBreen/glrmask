@@ -4892,6 +4892,12 @@ impl<T: Clone + Eq + Hash, A: Merge + Clone + Eq + Hash> LeveledGSS<T, A> {
         }
     }
 
+    /// Whether another handle holds this same GSS, so that dropping this one frees nothing.
+    #[inline]
+    pub fn is_shared(&self) -> bool {
+        Arc::strong_count(&self.inner) > 1
+    }
+
     pub fn can_replace_single_path_state_in_place(&self, values: &[T]) -> bool {
         if values.is_empty() || self.single_path_terminal_floor().is_none() {
             return false;
