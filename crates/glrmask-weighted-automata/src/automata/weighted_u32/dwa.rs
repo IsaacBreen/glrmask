@@ -260,6 +260,23 @@ pub struct DWAState {
     pub final_weight: Option<Weight>,
 }
 
+/// From this many rows on, a pass over all of them runs on every thread.
+const PARALLEL_ROWS: usize = 4_096;
+
+/// Calls `visit` with the number of each row and the row, and returns the
+/// answers in the order of the rows. Large tables are done in parallel.
+pub fn map_rows<T: Send>(
+    rows: &mut [DWAState],
+    visit: impl Fn(usize, &mut DWAState) -> T + Sync,
+) -> Vec<T> {
+    let visit = |(index, row): (usize, &mut DWAState)| visit(index, row);
+    if rows.len() >= PARALLEL_ROWS && rayon::current_num_threads() > 1 {
+        rows.par_iter_mut().enumerate().map(visit).collect()
+    } else {
+        rows.iter_mut().enumerate().map(visit).collect()
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct DWA {
     states: Vec<DWAState>,

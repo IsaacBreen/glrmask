@@ -15,7 +15,7 @@ use smallvec::SmallVec;
 
 use crate::automata::weighted::determinize::{determinize, normalize_direct_singletons_enabled};
 use crate::automata::weighted::equivalence::find_difference;
-use crate::automata::weighted::dwa::{DWA, DWAState};
+use crate::automata::weighted::dwa::{map_rows, DWA, DWAState};
 use crate::automata::weighted::minimize::minimize_owned;
 use crate::automata::weighted::minimize_token_deterministic_nwa::{
     minimize_token_deterministic_nwa_owned, quotient_disjoint_source_nwa_owned,
@@ -971,6 +971,17 @@ fn has_parser_fallback(dwa: &DWA) -> bool {
     dwa.states().iter().any(|row| row.transitions.contains_key(&DEFAULT_LABEL))
 }
 
+/// The targets of a row. Neighbours with the same target give one entry.
+fn row_targets(row: &DWAState) -> Vec<u32> {
+    let mut targets = Vec::new();
+    for (target, _) in row.transitions.values() {
+        if targets.last() != Some(target) {
+            targets.push(*target);
+        }
+    }
+    targets
+}
+
 fn union_two_parser_dwas_impl<const FALLBACK: bool>(mut left: DWA, mut right: DWA) -> DWA {
     type PairKey = (u32, u32, Weight, Weight);
     const ABSENT: u32 = u32::MAX;
@@ -1011,35 +1022,44 @@ fn union_two_parser_dwas_impl<const FALLBACK: bool>(mut left: DWA, mut right: DW
     let right_start = right.start_state();
     let mut left_states = std::mem::take(left.states_mut());
     let mut right_states = std::mem::take(right.states_mut());
-    if FALLBACK {
-        // An explicit empty edge suppresses an operand's fallback. Preserve
-        // that structural barrier with a nonaccepting sink, rather than
-        // deleting it as raw-alphabet normalization legitimately would.
-        for states in [&mut left_states, &mut right_states] {
-            let dead = states.len() as u32;
-            let mut needed = false;
-            for row in states.iter_mut() {
+    // Take the edges with an empty weight out of the rows, and note where the
+    // rest lead. Generic expansion omits these edges, and copied rows must do
+    // the same, since an explicit empty edge would shadow DEFAULT_LABEL.
+    let clean = |states: &mut Vec<DWAState>| -> Vec<Vec<u32>> {
+        let dead = states.len() as u32;
+        let rows = map_rows(states, |_, row| {
+            let has_empty = row.transitions.values().any(|(_, weight)| weight.is_empty());
+            if has_empty && FALLBACK {
+                // Here an explicit empty edge suppresses an operand's fallback.
+                // Preserve that structural barrier with a nonaccepting sink,
+                // rather than deleting it as raw-alphabet normalization
+                // legitimately would.
                 for (target, weight) in row.transitions.values_mut() {
                     if weight.is_empty() {
                         *target = dead;
                         *weight = Weight::all();
-                        needed = true;
                     }
                 }
+            } else if has_empty {
+                row.transitions.retain(|_, (_, weight)| !weight.is_empty());
             }
-            if needed { states.push(DWAState::default()); }
+            (row_targets(row), has_empty)
+        });
+        let needs_dead = FALLBACK && rows.iter().any(|(_, has_empty)| *has_empty);
+        let mut targets: Vec<_> = rows.into_iter().map(|(targets, _)| targets).collect();
+        if needs_dead {
+            states.push(DWAState::default());
+            targets.push(Vec::new());
         }
-    }
+        targets
+    };
+    let left_targets = clean(&mut left_states);
+    let right_targets = clean(&mut right_states);
     let right_offset = left_states.len() as u32;
     let source_state_count = right_offset + right_states.len() as u32;
     // NWA::union_in_place appends each source without adding states. Use the
     // same size and override policy as the reference path.
     let normalize_singletons = normalize_direct_singletons_enabled(source_state_count as usize);
-    // Generic expansion omits empty-weight edges. Copied singleton rows must
-    // do the same, since an explicit empty edge would shadow DEFAULT_LABEL.
-    for row in left_states.iter_mut().chain(right_states.iter_mut()) {
-        row.transitions.retain(|_, (_, weight)| !weight.is_empty());
-    }
     // A zero contribution on a concrete label still needs to shadow a
     // nonzero default in the merged row. Its explicit dead edge must survive
     // ordinary empty-weight cleanup and singleton-row reuse.
@@ -1166,55 +1186,68 @@ fn union_two_parser_dwas_impl<const FALLBACK: bool>(mut left: DWA, mut right: DW
         pair_states[(out_state - source_state_count) as usize] = output;
     }
 
-    // Move source rows into the union with stable singleton IDs. Only right-side
-    // source targets need the fixed offset; left-side IDs already match.
-    for state in &mut right_states {
-        for (target, _) in state.transitions.values_mut() {
-            *target += right_offset;
-        }
-    }
-    let mut states = left_states;
-    states.reserve(right_states.len() + pair_states.len());
-    states.extend(right_states);
-    states.extend(pair_states);
-
-    // Not every copied singleton row is reachable from the paired start. Compact
-    // by moving the live rows; no BTreeMap/Weight cloning is needed.
-    let mut reachable = vec![false; states.len()];
-    let mut reachable_queue = VecDeque::new();
+    // Copied rows keep their number in the union: the left ones as they are,
+    // the right ones behind them, the pairs last. Not every copied row can be
+    // reached from the paired start, so find the ones that can.
+    let state_count = source_state_count as usize + pair_states.len();
+    let mut reachable = vec![false; state_count];
+    let mut waiting = vec![start];
     reachable[start as usize] = true;
-    reachable_queue.push_back(start);
-    while let Some(state_id) = reachable_queue.pop_front() {
-        for (target, _) in states[state_id as usize].transitions.values() {
-            let target_idx = *target as usize;
-            if !reachable[target_idx] {
-                reachable[target_idx] = true;
-                reachable_queue.push_back(*target);
+    while let Some(state) = waiting.pop() {
+        let mut reach = |target: u32| {
+            if !reachable[target as usize] {
+                reachable[target as usize] = true;
+                waiting.push(target);
             }
+        };
+        if state < right_offset {
+            left_targets[state as usize].iter().for_each(|target| reach(*target));
+        } else if state < source_state_count {
+            right_targets[(state - right_offset) as usize]
+                .iter()
+                .for_each(|target| reach(right_offset + *target));
+        } else {
+            pair_states[(state - source_state_count) as usize]
+                .transitions
+                .values()
+                .for_each(|(target, _)| reach(*target));
         }
     }
 
-    let mut remap = vec![u32::MAX; states.len()];
+    let mut remap = vec![u32::MAX; state_count];
     let mut next_state = 0u32;
-    for (state_id, &is_reachable) in reachable.iter().enumerate() {
-        if is_reachable {
-            remap[state_id] = next_state;
-            next_state += 1;
-        }
+    for (state, _) in reachable.iter().enumerate().filter(|(_, live)| **live) {
+        remap[state] = next_state;
+        next_state += 1;
+    }
+
+    // Move the live rows; no row or weight is cloned. `first` is the number of
+    // the first row in the union, `offset` what its targets lack.
+    let mut compact = Vec::with_capacity(next_state as usize);
+    for (mut rows, first, offset) in [
+        (left_states, 0, 0),
+        (right_states, right_offset, right_offset),
+        (pair_states, source_state_count, 0),
+    ] {
+        map_rows(&mut rows, |index, row| {
+            if !reachable[first as usize + index] {
+                *row = DWAState::default();
+                return;
+            }
+            for (target, _) in row.transitions.values_mut() {
+                let mapped = remap[(offset + *target) as usize];
+                debug_assert_ne!(mapped, u32::MAX);
+                *target = mapped;
+            }
+        });
+        compact.extend(
+            rows.into_iter()
+                .enumerate()
+                .filter(|(index, _)| reachable[first as usize + index])
+                .map(|(_, row)| row),
+        );
     }
     let new_start = remap[start as usize];
-    let mut compact = Vec::with_capacity(next_state as usize);
-    for (state_id, mut state) in states.into_iter().enumerate() {
-        if !reachable[state_id] {
-            continue;
-        }
-        for (target, _) in state.transitions.values_mut() {
-            let mapped = remap[*target as usize];
-            debug_assert_ne!(mapped, u32::MAX);
-            *target = mapped;
-        }
-        compact.push(state);
-    }
 
     DWA::from_parts(compact, new_start)
 }
