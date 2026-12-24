@@ -18,6 +18,7 @@ use crate::grammar::flat::{NonterminalID, Rule, Symbol};
 
 use glrmask_invariant::__private::charge_template_build_budget;
 
+use super::left_corner_closure::{Room, TooLarge, repair_within};
 use super::normalization_reference as reference;
 
 /// Charge one unit per created rule plus its right-hand-side length. A
@@ -727,6 +728,20 @@ struct IndirectRightRecursion {
     exceeded_budget: bool,
 }
 
+/// What `eliminate_right_recursion_in_order` and `eliminate_hidden_left_recursion`
+/// may add to a grammar, all rounds together. Real grammars stay far below it.
+/// A few rules like `x: x x | x "a" y x` can go far beyond, and took gigabytes
+/// before the work budget stopped them. Static masks have no use for so many
+/// rules anyway. A recursion that stays is reported by the normal-form check of
+/// the table build.
+fn room_for(view: View<'_>) -> Room {
+    let symbols = view.iter().map(|rule| rule.rhs.len()).sum::<usize>();
+    Room {
+        rules: 4 * (view.len() + MAX_INDIRECT_RULE_GROWTH),
+        symbols: 4 * symbols + MAX_INDIRECT_SYMBOL_GROWTH,
+    }
+}
+
 /// Inline indirect right-recursion cycles until none remain.
 ///
 /// Returns `exceeded_budget` instead of growing without bound when the rule
@@ -885,14 +900,14 @@ fn expand_unit_sccs(edit: &mut Edit) -> bool {
 /// cycle, so that the cycle no longer goes through it. This also ends where
 /// `resolve_indirect_right_recursion` doesn't: with `u: "x" | "&" c` and
 /// `c: u | "(" "i" ")" c`, every round there only makes the rules longer.
-/// Returns false if the result gets too large.
 fn eliminate_right_recursion_in_order(
     edit: &mut Edit,
     fresh_nt: &mut impl FnMut() -> NonterminalID,
-) -> bool {
+    room: &mut Room,
+) -> Result<(), TooLarge> {
     let nullable = Nullable::compute(edit.view());
     if !nullable.is_empty() {
-        return false;
+        return Err(TooLarge);
     }
     let membership =
         BoundaryGraph::build(edit.view(), &nullable, Boundary::Right).nontrivial_components();
@@ -907,8 +922,6 @@ fn eliminate_right_recursion_in_order(
             }
         }
     }
-    let rule_budget = edit.len().saturating_add(MAX_INDIRECT_RULE_GROWTH);
-    let mut symbol_growth = 0usize;
 
     for mut cycle in cycles.into_values() {
         while !cycle.is_empty() {
@@ -938,7 +951,9 @@ fn eliminate_right_recursion_in_order(
                     let step = &rhs[..rhs.len() - 1];
                     rules.push(Rule { lhs: helper, rhs: step.to_vec() });
                     rules.push(Rule { lhs: helper, rhs: repeated(step) });
+                    room.take(2, 2 * rhs.len())?;
                 }
+                room.take(bases.len(), bases.iter().map(|rhs| rhs.len() + 1).sum())?;
                 bases.extend(bases.iter().map(|rhs| repeated(rhs)).collect::<Vec<_>>());
             }
 
@@ -949,11 +964,8 @@ fn eliminate_right_recursion_in_order(
                         Some((last, front)) if *last == end => {
                             for base in &bases {
                                 charge_rule(front.len() + base.len());
-                                symbol_growth += front.len() + base.len();
+                                room.take(1, front.len() + base.len())?;
                                 replaced.push([front, base.as_slice()].concat());
-                            }
-                            if symbol_growth > MAX_INDIRECT_SYMBOL_GROWTH {
-                                return false;
                             }
                         }
                         _ => replaced.push(rhs),
@@ -964,18 +976,17 @@ fn eliminate_right_recursion_in_order(
                 *rows = replaced;
             }
             rules.extend(bases.into_iter().map(|rhs| Rule { lhs: nonterminal, rhs }));
-            if rules.len() + cycle.values().map(Vec::len).sum::<usize>() > rule_budget {
-                return false;
-            }
         }
     }
     edit.replace_with_owned(rules);
-    true
+    Ok(())
 }
 
 fn eliminate_right_recursion_edit(
     edit: &mut Edit,
     fresh_nt: &mut impl FnMut() -> NonterminalID,
+    room: &mut Room,
+    before: &mut Option<Vec<Rule>>,
     budget_exhausted: &mut bool,
 ) -> bool {
     if *budget_exhausted {
@@ -1001,12 +1012,16 @@ fn eliminate_right_recursion_edit(
     if !outcome.completed && try_in_order {
         edit.replace_with_owned(original.clone());
         expand_unit_sccs(edit);
-        outcome.completed = eliminate_right_recursion_in_order(edit, fresh_nt);
-        if !outcome.completed {
+        let mut left = *room;
+        outcome.completed = eliminate_right_recursion_in_order(edit, fresh_nt, &mut left).is_ok();
+        let before = before.get_or_insert(original);
+        if outcome.completed {
+            *room = left;
+        } else {
             // No further sound rewrite is available. Keep the original
             // grammar rather than materialising an unbounded rule set; the
             // table-build normal-form check reports the remaining cycle.
-            edit.replace_with_owned(original);
+            edit.replace_with_owned(before.clone());
             *budget_exhausted = true;
         }
     }
@@ -1021,9 +1036,9 @@ pub fn eliminate_right_recursion(
     fresh_nt: &mut impl FnMut() -> NonterminalID,
 ) -> bool {
     let mut edit = Edit::new(std::mem::take(rules));
-    let mut budget_exhausted = false;
+    let mut room = room_for(edit.view());
     let completed =
-        eliminate_right_recursion_edit(&mut edit, fresh_nt, &mut budget_exhausted);
+        eliminate_right_recursion_edit(&mut edit, fresh_nt, &mut room, &mut None, &mut false);
     *rules = edit.publish();
     completed
 }
@@ -1054,7 +1069,8 @@ fn expand_cycle_head_paths(
     final_suffix: &[Symbol],
     on_path: &mut [bool],
     additions: &mut Vec<Rule>,
-) -> bool {
+    room: &mut Room,
+) -> Result<bool, TooLarge> {
     let before = additions.len();
     let mut stack = vec![ExpansionFrame {
         node: current as usize,
@@ -1107,24 +1123,30 @@ fn expand_cycle_head_paths(
         }
         expanded.extend_from_slice(final_suffix);
         charge_rule(expanded.len());
+        room.take(1, expanded.len())?;
         additions.push(Rule {
             lhs: goal,
             rhs: expanded,
         });
     }
 
-    additions.len() != before
+    Ok(additions.len() != before)
 }
 
-fn eliminate_hidden_left_recursion(edit: &mut Edit, nullable: &Nullable) -> bool {
+fn eliminate_hidden_left_recursion(
+    edit: &mut Edit,
+    nullable: &Nullable,
+    room: &mut Room,
+) -> Result<bool, TooLarge> {
     let mut changed = false;
     let mut refreshed_nullable = None;
 
     loop {
+        room.take(1, 0)?;
         let nullable = refreshed_nullable.as_ref().unwrap_or(nullable);
         let mut graph = BoundaryGraph::build(edit.view(), nullable, Boundary::Left);
         if !graph.has_indirect_cycle() {
-            return changed;
+            return Ok(changed);
         }
         let membership = graph.nontrivial_components();
         // A simple ring has no interior subcycle. Keep its borrowed-rule
@@ -1144,7 +1166,7 @@ fn eliminate_hidden_left_recursion(edit: &mut Edit, nullable: &Nullable) -> bool
             let nullable_set = (0..membership.len()).filter(|&nt| nullable.contains(nt as u32))
                 .map(|nt| nt as u32).collect();
             let current = edit.view().iter().cloned().collect::<Vec<_>>();
-            if let Some(repaired) = super::left_corner_closure::repair(&current, &components, &nullable_set) {
+            if let Some(repaired) = repair_within(&current, &components, &nullable_set, room)? {
                 edit.replace_with_owned(repaired);
                 refreshed_nullable = Some(Nullable::compute(edit.view()));
                 changed = true;
@@ -1216,7 +1238,8 @@ fn eliminate_hidden_left_recursion(edit: &mut Edit, nullable: &Nullable) -> bool
                             &rule.rhs[prefix_end + 1..],
                             &mut on_path,
                             &mut additions,
-                        );
+                            room,
+                        )?;
                     }
             }
 
@@ -1253,7 +1276,7 @@ fn eliminate_hidden_left_recursion(edit: &mut Edit, nullable: &Nullable) -> bool
         }
 
         if additions.is_empty() {
-            return changed;
+            return Ok(changed);
         }
 
         for addition in additions {
@@ -1562,6 +1585,10 @@ fn normalize_impl(rules: &mut Vec<Rule>, start: NonterminalID) {
     let mut iteration = 0usize;
     let mut nullable_eliminated_before_exit = false;
     let mut right_recursion_budget_exhausted = false;
+    let mut room = room_for(View::plain(rules));
+    // The rules before right recursion was eliminated in order. That can bring
+    // left recursion which there is no room to eliminate.
+    let mut before_in_order = None;
 
     loop {
         iteration += 1;
@@ -1599,6 +1626,8 @@ fn normalize_impl(rules: &mut Vec<Rule>, start: NonterminalID) {
         let right_recursion_completed = eliminate_right_recursion_edit(
             &mut edit,
             &mut fresh_nt,
+            &mut room,
+            &mut before_in_order,
             &mut right_recursion_budget_exhausted,
         );
         // RR can also remove all start productions. Stop before HLR allocates helpers.
@@ -1619,7 +1648,11 @@ fn normalize_impl(rules: &mut Vec<Rule>, start: NonterminalID) {
         let hlr_started = profiling.then(Instant::now);
         let nullable = Nullable::compute(edit.view());
         let hidden_left_recursion_changed =
-            eliminate_hidden_left_recursion(&mut edit, &nullable);
+            eliminate_hidden_left_recursion(&mut edit, &nullable, &mut room);
+        let too_large = hidden_left_recursion_changed.is_err();
+        if too_large && let Some(before) = before_in_order.take() {
+            edit.replace_with_owned(before);
+        }
         next_nt.set(edit.view().max_nt() + 1);
         profile(
             "compute_nullable_and_eliminate_hidden_left_recursion",
@@ -1654,7 +1687,7 @@ fn normalize_impl(rules: &mut Vec<Rule>, start: NonterminalID) {
         let can_exit_without_post_inline =
             Nullable::compute(edit.view()).is_empty()
                 && right_recursion_completed
-                && !hidden_left_recursion_changed;
+                && matches!(hidden_left_recursion_changed, Ok(false));
 
         let after = edit.len();
         let publish_started = profiling.then(Instant::now);
@@ -1678,7 +1711,7 @@ fn normalize_impl(rules: &mut Vec<Rule>, start: NonterminalID) {
             nullable_eliminated_before_exit = true;
             break;
         }
-        if converged {
+        if converged || too_large {
             break;
         }
     }

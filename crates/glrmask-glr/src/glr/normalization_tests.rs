@@ -587,3 +587,71 @@ fn right_recursion_cycle_through_a_right_recursive_nonterminal_stays_small() {
     assert_eq!(bounded_language(&rules, 0, 9), bounded_language(&casts, 0, 9));
     assert!(rules.len() <= 16, "{} rules", rules.len());
 }
+
+/// Small rule sets with many right ends, unit rules and rules like `x: x a x`.
+fn random_rules(seed: u64) -> Vec<Rule> {
+    let mut random = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+    let mut below = |n: u32| {
+        random ^= random << 13;
+        random ^= random >> 7;
+        random ^= random << 17;
+        ((random >> 20) % u64::from(n)) as u32
+    };
+    let (nts, terminals) = (2 + below(4), 1 + below(3));
+    let ends = 2 + below(7); // of 10, the right ends that are nonterminals
+    let mut rules = Vec::new();
+    for lhs in 0..nts {
+        rules.push(rule(lhs, vec![t(below(terminals))]));
+        for _ in 0..1 + below(4) {
+            let length = [1, 2, 2, 3, 3, 4][below(6) as usize];
+            let mut rhs: Vec<Symbol> = (0..length)
+                .map(|_| if below(3) == 0 { nt(below(nts)) } else { t(below(terminals)) })
+                .collect();
+            if below(10) < ends {
+                rhs[length - 1] = nt(below(nts));
+            }
+            if length > 1 && below(8) == 0 {
+                (rhs[0], rhs[length - 1]) = (nt(lhs), nt(lhs));
+            }
+            rules.push(rule(lhs, rhs));
+        }
+        if below(8) == 0 {
+            rules.push(rule(lhs, vec![]));
+        }
+    }
+    rules
+}
+
+/// Some of these grew beyond a gigabyte, in the left recursion that the new
+/// order brings. Now they stay right recursive, for the table build to refuse.
+#[test]
+fn random_right_recursion_ends_and_keeps_the_language() {
+    let mut refused = 0;
+    for seed in 0..600 {
+        let input = random_rules(seed);
+        let mut rules = input.clone();
+        normalize_impl(&mut rules, 0);
+        assert!(rules.len() < 20_000, "{seed}: {} rules", rules.len());
+        let nullable = Nullable::compute(View::plain(&rules));
+        refused += usize::from(BoundaryGraph::build(View::plain(&rules), &nullable, Boundary::Right).has_indirect_cycle());
+        if rules.len() < 1_000 {
+            let mut words = bounded_language(&input, 0, 5);
+            words.remove(&Vec::new());
+            assert_eq!(bounded_language(&rules, 0, 5), words, "{seed}");
+        }
+    }
+    assert!(refused < 10, "{refused} of 600 refused");
+}
+
+/// The first order of substitution takes gigabytes here, the second stays small.
+#[test]
+fn left_recursion_leaves_an_order_that_grows_without_end() {
+    let input = random_rules(3275);
+    let mut rules = input.clone();
+    normalize_impl(&mut rules, 0);
+    assert!(!has_indirect_left_recursion(&rules));
+    assert!(rules.len() < 1_000, "{} rules", rules.len());
+    let mut words = bounded_language(&input, 0, 5);
+    words.remove(&Vec::new());
+    assert_eq!(bounded_language(&rules, 0, 5), words);
+}
