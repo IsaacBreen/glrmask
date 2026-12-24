@@ -5,17 +5,32 @@
 //! dashes that may be read as `-` or `--`, there are two ways into every part.
 //! So these walks remember the pairs they are done with. Almost all of them
 //! are over in a few steps, and only longer ones start to remember.
+//!
+//! A value usually keeps one child per depth, since joining two depths walks
+//! all the way down, and a long nested text would pay that at every token. But
+//! two such children can hold the same stacks, and then the copies can double
+//! with every token. So a join that turns out long starts again, and leaves one
+//! child for each value.
 
 use super::*;
 
-/// The steps a walk takes before it starts to remember.
+/// The steps of a short walk.
 const FEW: usize = 64;
+
+/// Children of different depths are joined down to here, which bounds the
+/// depth of the recursion.
+const DEEP: u32 = 2048;
 
 pub(super) fn merge_lower<T>(a: &Arc<Lower<T>>, b: &Arc<Lower<T>>) -> Arc<Lower<T>>
 where
     T: Clone + Eq + Hash,
 {
-    LowerJoins::new().join(a, b)
+    let mut joins = LowerJoins::default();
+    let joined = joins.join(a, b);
+    if !joins.stopped {
+        return joined;
+    }
+    LowerJoins { long: true, ..Default::default() }.join(a, b)
 }
 
 pub(super) fn merge_upper<T, A>(a: &Arc<Upper<T, A>>, b: &Arc<Upper<T, A>>) -> Arc<Upper<T, A>>
@@ -23,7 +38,13 @@ where
     T: Clone + Eq + Hash,
     A: Merge + Clone + Eq + Hash,
 {
-    UpperJoins { steps: 0, done: FxHashMap::default(), lower: LowerJoins::new() }.join(a, b)
+    let mut joins = UpperJoins::default();
+    let joined = joins.join(a, b);
+    if !joins.lower.stopped {
+        return joined;
+    }
+    let lower = LowerJoins { long: true, ..Default::default() };
+    UpperJoins { done: FxHashMap::default(), lower }.join(a, b)
 }
 
 /// Puts a changed node back among its siblings, under its new depth. A change
@@ -64,14 +85,55 @@ pub(super) fn change_once<N, R: Clone>(
 /// addresses from being used again.
 type Joined<N> = [Arc<N>; 3];
 
+/// Leaves one child for each value, whatever the depths of its children.
+fn one_each<T: Clone + Eq + Hash, N>(
+    children: &mut Children<T, N>,
+    depth: impl Fn(&Arc<N>) -> u32,
+    mut join: impl FnMut(&Arc<N>, &Arc<N>) -> Arc<N>,
+) {
+    let several = children.iter().filter(|(_, kids)| kids.len() > 1);
+    let several: Vec<T> = several.map(|(value, _)| value.clone()).collect();
+    for value in several {
+        let kids = children.get(&value).expect("a value just seen");
+        if kids.keys().any(|&depth| depth > DEEP) {
+            continue;
+        }
+        let one = kids.values().cloned().reduce(|a, b| join(&a, &b)).expect("several children");
+        children.insert(value, CompactOrdMap::unit(depth(&one), one));
+    }
+}
+
+/// Whether nothing was changed or added.
+fn same_nodes<T: Clone + Eq + Hash, N>(new: &Children<T, N>, old: &Children<T, N>) -> bool {
+    new.len() == old.len()
+        && new.iter().all(|(value, kids)| {
+            old.get(value).is_some_and(|old| {
+                kids.len() == old.len()
+                    && kids.iter().zip(old.iter()).all(|((x, a), (y, b))| x == y && Arc::ptr_eq(a, b))
+            })
+        })
+}
+
 struct LowerJoins<T: Clone + Eq + Hash> {
     steps: usize,
+    /// A short walk that took too many steps. Its result means nothing.
+    stopped: bool,
+    long: bool,
     done: FxHashMap<(usize, usize), Joined<Lower<T>>>,
 }
 
+impl<T: Clone + Eq + Hash> Default for LowerJoins<T> {
+    fn default() -> Self {
+        Self { steps: 0, stopped: false, long: false, done: FxHashMap::default() }
+    }
+}
+
 impl<T: Clone + Eq + Hash> LowerJoins<T> {
-    fn new() -> Self {
-        Self { steps: 0, done: FxHashMap::default() }
+    /// Counts a step of a short walk, and says whether to go on.
+    fn go_on(&mut self) -> bool {
+        self.steps += 1;
+        self.stopped |= self.steps > FEW;
+        !self.stopped
     }
 
     fn join(&mut self, a: &Arc<Lower<T>>, b: &Arc<Lower<T>>) -> Arc<Lower<T>> {
@@ -79,9 +141,8 @@ impl<T: Clone + Eq + Hash> LowerJoins<T> {
         if pair.0 == pair.1 {
             return a.clone();
         }
-        self.steps += 1;
-        if self.steps <= FEW {
-            return self.join_anew(a, b);
+        if !self.long {
+            return if self.go_on() { self.join_anew(a, b) } else { a.clone() };
         }
         if let Some([_, _, joined]) = self.done.get(&pair) {
             return joined.clone();
@@ -92,7 +153,7 @@ impl<T: Clone + Eq + Hash> LowerJoins<T> {
     }
 
     fn join_anew(&mut self, a: &Arc<Lower<T>>, b: &Arc<Lower<T>>) -> Arc<Lower<T>> {
-        let children = match (&**a, &**b) {
+        let mut children = match (&**a, &**b) {
             (Lower::Segment(s), Lower::Segment(t)) => {
                 // The same values on the same rest are the same stacks.
                 if Arc::ptr_eq(&s.next, &t.next) && s.values == t.values {
@@ -117,7 +178,19 @@ impl<T: Clone + Eq + Hash> LowerJoins<T> {
                 merge_children(a, b, |a, b| self.join(a, b))
             }
         };
-        new_lower(children, a.empty() || b.empty())
+        let empty = a.empty() || b.empty();
+        if self.long {
+            one_each(&mut children, |node| node.max_depth(), |a, b| self.join(a, b));
+            for node in [a, b] {
+                if let Lower::General { children: old, .. } = &**node
+                    && node.empty() == empty
+                    && same_nodes(&children, old)
+                {
+                    return node.clone();
+                }
+            }
+        }
+        new_lower(children, empty)
     }
 
     fn add_segment(
@@ -135,9 +208,15 @@ impl<T: Clone + Eq + Hash> LowerJoins<T> {
 }
 
 struct UpperJoins<T: Clone + Eq + Hash, A: Merge + Clone + Eq + Hash> {
-    steps: usize,
     done: FxHashMap<(usize, usize), Vec<Joined<Upper<T, A>>>>,
+    /// Also counts the steps up here.
     lower: LowerJoins<T>,
+}
+
+impl<T: Clone + Eq + Hash, A: Merge + Clone + Eq + Hash> Default for UpperJoins<T, A> {
+    fn default() -> Self {
+        Self { done: FxHashMap::default(), lower: LowerJoins::default() }
+    }
 }
 
 impl<T: Clone + Eq + Hash, A: Merge + Clone + Eq + Hash> UpperJoins<T, A> {
@@ -145,9 +224,8 @@ impl<T: Clone + Eq + Hash, A: Merge + Clone + Eq + Hash> UpperJoins<T, A> {
         if Arc::ptr_eq(a, b) {
             return a.clone();
         }
-        self.steps += 1;
-        if self.steps <= FEW {
-            return self.join_anew(a, b);
+        if !self.lower.long {
+            return if self.lower.go_on() { self.join_anew(a, b) } else { a.clone() };
         }
         // Interfaces are mostly made on the way, so their own address says
         // nothing. They are known by the part they hold and its accumulator.
@@ -203,9 +281,19 @@ impl<T: Clone + Eq + Hash, A: Merge + Clone + Eq + Hash> UpperJoins<T, A> {
         if Arc::ptr_eq(a, b) {
             return Arc::new(Upper::Branch(a.clone()));
         }
+        let mut children = merge_children(&a.children, &b.children, |a, b| self.join(a, b));
+        let empty = merge_optional_acc(&a.empty, &b.empty);
+        if self.lower.long {
+            one_each(&mut children, |node| node.max_depth(), |a, b| self.join(a, b));
+            for branch in [a, b] {
+                if branch.empty == empty && same_nodes(&children, &branch.children) {
+                    return Arc::new(Upper::Branch(branch.clone()));
+                }
+            }
+        }
         try_promote(&Arc::new(Upper::Branch(Arc::new(UpperBranch {
-            children: merge_children(&a.children, &b.children, |a, b| self.join(a, b)),
-            empty: merge_optional_acc(&a.empty, &b.empty),
+            children,
+            empty,
             max_depth: a.max_depth.max(b.max_depth),
         }))))
     }
@@ -397,6 +485,28 @@ mod tests {
             all.entry(stack).and_modify(|known: &mut Guard| *known = known.merge(&guard)).or_insert(guard);
         }
         all.into_iter().collect()
+    }
+
+    /// Prefix operators `-` and `--` on a run of dashes: the stacks are only
+    /// `7 6 .. 6 9` and `7 6 .. 6 8`, but every one is reached in many ways.
+    #[test]
+    fn stacks_reached_in_many_ways_are_kept_once() {
+        for guards in [[0, 0], [0, 1]] {
+            let end = |value: u32, guard| Stacks::from_single_stack(vec![7, value], Guard(guards[guard]));
+            let mut runs = [end(9, 0), end(6, 0).push(9).merge(&end(8, 1))];
+            for length in 2..=300u32 {
+                let one = runs[1].popn(1).push(6).push(9);
+                let two = runs[0].popn(1).push(6).push(8);
+                runs = [runs[1].clone(), one.merge(&two)];
+                assert!(runs[1].node_count_at_most(1 << 16) < 20 * length as usize + 200, "{length}");
+                if length < 14 {
+                    let mut all: Vec<_> = listed(&runs[1]).into_iter().map(|(stack, _)| stack).collect();
+                    all.dedup();
+                    assert!(all.iter().all(|stack| stack[0] == 7 && stack.len() <= length as usize + 2), "{length} {all:?}");
+                    assert!(all.len() <= 2 * length as usize);
+                }
+            }
+        }
     }
 
     /// The bound is on ways to walk, not on time: at 200 there are more than
