@@ -59,3 +59,10 @@ fn negative_multiples_are_allowed() {
     check(r#"{"type":"number","minimum":0,"multipleOf":0.5}"#, &["1.5"], &["-1.5"]);
     check(r#"{"type":"integer","minimum":-2032,"maximum":2031,"multipleOf":16}"#, &["16", "-16", "-2032"], &["-15", "-2048", "2032"]);
 }
+
+#[test]
+fn numbers_with_fewer_decimals_than_the_limit_are_allowed() {
+    check(r#"{"type":"number","maximum":1.25,"multipleOf":0.1}"#, &["1.1", "1.2", "-7"], &["1.3"]);
+    check(r#"{"type":"number","minimum":1.1,"maximum":1.15}"#, &["1.1", "1.15", "1.12"], &["1.2", "1", "1.16"]);
+    check(r#"{"type":"number","maximum":89.999}"#, &["89.9", "89.99", "89"], &["90", "89.9991"]);
+}
