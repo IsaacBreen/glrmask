@@ -1343,6 +1343,71 @@ fn remap_weight_with_identity_tsids(
     })
 }
 
+/// A list of weights is read on every thread from this length on.
+const WEIGHTS_PER_JOB: usize = 65_536;
+
+/// The different weights in the order in which they first appear, and for each
+/// weight its place among them.
+fn distinct_weights(weights: &[&mut Weight]) -> (Vec<Weight>, Vec<usize>) {
+    fn distinct<'a>(weights: impl Iterator<Item = &'a Weight>) -> (Vec<Weight>, Vec<usize>) {
+        let mut place_by_ptr = FxHashMap::<usize, usize>::default();
+        let mut different = Vec::new();
+        let places = weights
+            .map(|weight| {
+                *place_by_ptr.entry(weight.ptr_key()).or_insert_with(|| {
+                    different.push(weight.clone());
+                    different.len() - 1
+                })
+            })
+            .collect();
+        (different, places)
+    }
+
+    if weights.len() <= WEIGHTS_PER_JOB || rayon::current_num_threads() == 1 {
+        return distinct(weights.iter().map(|weight| &**weight));
+    }
+    let (parts, mut places): (Vec<_>, Vec<_>) = weights
+        .par_chunks(WEIGHTS_PER_JOB)
+        .map(|part| distinct(part.iter().map(|weight| &**weight)))
+        .unzip();
+    let (different, place_of_part) = distinct(parts.iter().flatten());
+    let mut starts = Vec::with_capacity(parts.len());
+    let mut start = 0;
+    for part in &parts {
+        starts.push(start);
+        start += part.len();
+    }
+    places.par_iter_mut().zip(starts).for_each(|(places, start)| {
+        for place in places {
+            *place = place_of_part[start + *place];
+        }
+    });
+    (different, places.concat())
+}
+
+/// The different token sets in `weights`, each with its address.
+fn distinct_token_sets(weights: &[Weight]) -> Vec<(usize, SharedTokenSet)> {
+    type Found<'a> = FxHashMap<usize, &'a SharedTokenSet>;
+    weights
+        .par_iter()
+        .with_min_len(1_024)
+        .fold(Found::default, |mut found, weight| {
+            for (_, _, tokens) in weight.range_entries() {
+                found.entry(Arc::as_ptr(tokens) as usize).or_insert(tokens);
+            }
+            found
+        })
+        .reduce(Found::default, |left, right| {
+            let (mut large, small) =
+                if left.len() < right.len() { (right, left) } else { (left, right) };
+            large.extend(small);
+            large
+        })
+        .into_iter()
+        .map(|(address, tokens)| (address, Arc::clone(tokens)))
+        .collect()
+}
+
 pub fn remap_weights_with_maps(
     weights: &mut [&mut Weight],
     local_to_common_tsids: &[Vec<u32>],
@@ -1382,32 +1447,13 @@ pub fn remap_weights_with_maps(
         }
         return;
     }
-    let mut unique_by_ptr = FxHashMap::<usize, usize>::default();
-    let mut unique_weights = Vec::<Weight>::new();
-    let mut weight_to_unique = Vec::with_capacity(weights.len());
-    for weight in weights.iter() {
-        let ptr = weight.ptr_key();
-        let unique = *unique_by_ptr.entry(ptr).or_insert_with(|| {
-            let index = unique_weights.len();
-            unique_weights.push((**weight).clone());
-            index
-        });
-        weight_to_unique.push(unique);
-    }
+    let (unique_weights, weight_to_unique) = distinct_weights(weights);
 
     let precompute_started_at = profiling.then(Instant::now);
     let precomputed_token_sets = if tsid_run_map.is_some()
         && let Some(token_run_map) = token_run_map.as_ref()
     {
-        let mut source_by_ptr = FxHashMap::<usize, SharedTokenSet>::default();
-        for weight in &unique_weights {
-            for (_, _, tokens) in weight.range_entries() {
-                source_by_ptr
-                    .entry(Arc::as_ptr(tokens) as usize)
-                    .or_insert_with(|| Arc::clone(tokens));
-            }
-        }
-        let sources = source_by_ptr.into_iter().collect::<Vec<_>>();
+        let sources = distinct_token_sets(&unique_weights);
         let total_source_tokens = sources
             .iter()
             .map(|(_, tokens)| tokens.len() as usize)
@@ -1658,8 +1704,16 @@ pub fn remap_weights_with_maps(
         );
     }
 
-    for (weight, unique) in weights.iter_mut().zip(weight_to_unique) {
-        **weight = remapped_unique[unique].clone();
+    if weights.len() > WEIGHTS_PER_JOB && compile_threads > 1 {
+        weights
+            .par_iter_mut()
+            .with_min_len(WEIGHTS_PER_JOB / 16)
+            .zip(weight_to_unique)
+            .for_each(|(weight, unique)| **weight = remapped_unique[unique].clone());
+    } else {
+        for (weight, unique) in weights.iter_mut().zip(weight_to_unique) {
+            **weight = remapped_unique[unique].clone();
+        }
     }
     if let Some(total_started_at) = total_started_at {
         let (token_set_refs, unique_token_sets, unique_local_tokens, unique_local_ranges) =
@@ -1953,6 +2007,31 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn long_lists_of_weights_are_numbered_the_same_on_every_thread() {
+        let pool = |threads| rayon::ThreadPoolBuilder::new().num_threads(threads).build().unwrap();
+        let token_set = |first: u32| Arc::new(RangeSetBlaze::from_iter([first..=first + 3]));
+        let mut weights = (0..3 * WEIGHTS_PER_JOB as u32 + 5)
+            .map(|index| {
+                let which = index.wrapping_mul(2_654_435_761) >> 20;
+                Weight::from_per_tsid_shared([(which % 7, token_set(which))])
+            })
+            .collect::<Vec<_>>();
+        let refs = weights.iter_mut().collect::<Vec<_>>();
+
+        let (different, places) = pool(1).install(|| distinct_weights(&refs));
+        assert_eq!(pool(4).install(|| distinct_weights(&refs)), (different.clone(), places.clone()));
+        assert!(different.len() > 4_000);
+        assert!(refs.iter().zip(&places).all(|(weight, &place)| **weight == different[place]));
+
+        let mut sets = [1, 4].map(|threads| {
+            pool(threads).install(|| distinct_token_sets(&different)).into_iter()
+                .map(|(address, _)| address).collect::<Vec<_>>()
+        });
+        sets.iter_mut().for_each(|set| set.sort_unstable());
+        assert_eq!(sets[0], sets[1]);
     }
 
     #[test]
