@@ -287,6 +287,10 @@ path = "tests/forcing_semantics_oracle.rs"
 
 # Focused JSON Schema suites.
 [[test]]
+name = "json_schema_importer_faults"
+path = "tests/regressions/json_schema/importer_faults.rs"
+
+[[test]]
 name = "json_schema_unicode_class_pattern"
 path = "tests/json_schema/unicode_class_pattern.rs"
 

@@ -3978,6 +3978,9 @@ fn lower_decoded_repetition_to_json_body_regex(
     })
 }
 
+/// Matches nothing. The terminal regex parser reads classes as sets of bytes.
+const NO_CHARACTER_REGEX: &str = r"[^\x00-\xFF]";
+
 fn lower_decoded_class_to_json_body_regex(class: &Class, context: JsonStringContext) -> String {
     lower_decoded_class_to_json_body_regex_at_start(class, context, true)
 }
@@ -4116,7 +4119,7 @@ fn lower_decoded_class_to_json_body_regex_with_unicode_escapes(
         alternatives.push(json_string_body_non_ascii_non_whitespace_regex().to_string());
     }
     match alternatives.len() {
-        0 => r"[^\s\S]".to_string(),
+        0 => NO_CHARACTER_REGEX.to_string(),
         1 => alternatives.remove(0),
         _ => format!("(?:{})", alternatives.join("|")),
     }
@@ -4128,7 +4131,7 @@ fn lower_llguidance_value_pattern_class_expr(class: &Class, at_start: bool) -> O
         JsonStringContext::Value,
         at_start,
     );
-    if raw_regex == r"[^\s\S]" {
+    if raw_regex == NO_CHARACTER_REGEX {
         None
     } else {
         Some(GrammarExpr::RawRegex(raw_regex))
