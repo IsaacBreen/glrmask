@@ -880,6 +880,99 @@ fn expand_unit_sccs(edit: &mut Edit) -> bool {
     true
 }
 
+/// Eliminates right recursion in order: a nonterminal first loses its own
+/// recursion, and then its alternatives replace it at every right end in its
+/// cycle, so that the cycle no longer goes through it. This also ends where
+/// `resolve_indirect_right_recursion` doesn't: with `u: "x" | "&" c` and
+/// `c: u | "(" "i" ")" c`, every round there only makes the rules longer.
+/// Returns false if the result gets too large.
+fn eliminate_right_recursion_in_order(
+    edit: &mut Edit,
+    fresh_nt: &mut impl FnMut() -> NonterminalID,
+) -> bool {
+    let nullable = Nullable::compute(edit.view());
+    if !nullable.is_empty() {
+        return false;
+    }
+    let membership =
+        BoundaryGraph::build(edit.view(), &nullable, Boundary::Right).nontrivial_components();
+    let mut rules = Vec::with_capacity(edit.len());
+    let mut cycles = BTreeMap::<usize, BTreeMap<NonterminalID, Vec<Vec<Symbol>>>>::new();
+    for rule in edit.view().iter() {
+        match membership[rule.lhs as usize] {
+            NO_COMPONENT => rules.push(rule.clone()),
+            cycle => {
+                let rows = cycles.entry(cycle).or_default();
+                rows.entry(rule.lhs).or_default().push(rule.rhs.clone());
+            }
+        }
+    }
+    let rule_budget = edit.len().saturating_add(MAX_INDIRECT_RULE_GROWTH);
+    let mut symbol_growth = 0usize;
+
+    for mut cycle in cycles.into_values() {
+        while !cycle.is_empty() {
+            // The nonterminal that adds the fewest rules goes first.
+            let mut uses = BTreeMap::<NonterminalID, usize>::new();
+            for rhs in cycle.values().flatten() {
+                if let Some(Symbol::Nonterminal(end)) = rhs.last() {
+                    *uses.entry(*end).or_default() += 1;
+                }
+            }
+            let nonterminal = *cycle
+                .iter()
+                .min_by_key(|(nt, rows)| uses.get(nt).copied().unwrap_or(0) * rows.len())
+                .expect("the cycle isn't empty")
+                .0;
+            let end = Symbol::Nonterminal(nonterminal);
+            let mut alternatives = cycle.remove(&nonterminal).expect("a member of the cycle");
+            alternatives.retain(|rhs| rhs.as_slice() != std::slice::from_ref(&end));
+
+            // `x: a x | b` becomes `x: b | h b` with `h: a | h a`.
+            let (recursive, mut bases): (Vec<_>, Vec<_>) =
+                alternatives.into_iter().partition(|rhs| rhs.last() == Some(&end));
+            if !recursive.is_empty() {
+                let helper = fresh_nt();
+                let repeated = |rhs: &[Symbol]| [&[Symbol::Nonterminal(helper)], rhs].concat();
+                for rhs in &recursive {
+                    let step = &rhs[..rhs.len() - 1];
+                    rules.push(Rule { lhs: helper, rhs: step.to_vec() });
+                    rules.push(Rule { lhs: helper, rhs: repeated(step) });
+                }
+                bases.extend(bases.iter().map(|rhs| repeated(rhs)).collect::<Vec<_>>());
+            }
+
+            for rows in cycle.values_mut() {
+                let mut replaced = Vec::with_capacity(rows.len());
+                for rhs in std::mem::take(rows) {
+                    match rhs.split_last() {
+                        Some((last, front)) if *last == end => {
+                            for base in &bases {
+                                charge_rule(front.len() + base.len());
+                                symbol_growth += front.len() + base.len();
+                                replaced.push([front, base.as_slice()].concat());
+                            }
+                            if symbol_growth > MAX_INDIRECT_SYMBOL_GROWTH {
+                                return false;
+                            }
+                        }
+                        _ => replaced.push(rhs),
+                    }
+                }
+                let mut seen = FxHashSet::default();
+                replaced.retain(|rhs| seen.insert(rhs.clone()));
+                *rows = replaced;
+            }
+            rules.extend(bases.into_iter().map(|rhs| Rule { lhs: nonterminal, rhs }));
+            if rules.len() + cycle.values().map(Vec::len).sum::<usize>() > rule_budget {
+                return false;
+            }
+        }
+    }
+    edit.replace_with_owned(rules);
+    true
+}
+
 fn eliminate_right_recursion_edit(
     edit: &mut Edit,
     fresh_nt: &mut impl FnMut() -> NonterminalID,
@@ -893,20 +986,27 @@ fn eliminate_right_recursion_edit(
     }
     let original = edit.view().iter().cloned().collect::<Vec<_>>();
     let mut outcome = resolve_indirect_right_recursion(edit);
+    let mut try_in_order = outcome.exceeded_budget;
     if outcome.exceeded_budget {
         // A branching right-recursion cycle cannot be broken by substituting
-        // one right boundary at a time. Restore the pre-inlining grammar and
-        // fall back to ordered substitution, which processes each pair once.
+        // one right boundary at a time.
         edit.replace_with_owned(original.clone());
         if expand_unit_sccs(edit) {
             outcome = resolve_indirect_right_recursion(edit);
         }
-        if outcome.exceeded_budget || !outcome.completed {
+    }
+    // A cycle of unit rules alone makes no rule longer. Later passes remove it.
+    let longest = |view: View<'_>| view.iter().map(|rule| rule.rhs.len()).max();
+    try_in_order |= longest(edit.view()) > longest(View::plain(&original));
+    if !outcome.completed && try_in_order {
+        edit.replace_with_owned(original.clone());
+        expand_unit_sccs(edit);
+        outcome.completed = eliminate_right_recursion_in_order(edit, fresh_nt);
+        if !outcome.completed {
             // No further sound rewrite is available. Keep the original
             // grammar rather than materialising an unbounded rule set; the
             // table-build normal-form check reports the remaining cycle.
             edit.replace_with_owned(original);
-            outcome.completed = false;
             *budget_exhausted = true;
         }
     }
