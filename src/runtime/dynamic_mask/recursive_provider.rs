@@ -394,8 +394,8 @@ impl FullWalkTransitionTable for RecursiveConfigTransitions<'_, '_> {
     fn cache_single_branch_products(&self) -> bool { true }
 
     #[inline]
-    fn terminal_is_ignore(&self, constraint: &Constraint, terminal: TerminalID) -> bool {
-        self.routing.terminal_is_ignore(constraint, terminal)
+    fn ends_for_good(&self, constraint: &Constraint, terminal: TerminalID) -> bool {
+        self.routing.ends_for_good(constraint, terminal)
     }
 
     fn scoped_reset_branches(

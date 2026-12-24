@@ -6275,6 +6275,7 @@ fn compile_prepared_with_profile_and_table_construction(
             tokenizer: tokenizer.into(),
             boundary_completion_index: None,
             tokenizer_has_epsilon_transitions: false,
+            open_gaps: Default::default(),
             ignore_terminal: prepared_grammar.ignore_terminal,
             special_token_terminals,
             dynamic_mask_vocab,

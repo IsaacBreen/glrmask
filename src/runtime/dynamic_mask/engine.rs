@@ -331,7 +331,12 @@ impl Walk<'_> {
     fn arrive(&mut self, parser: Set, lexer: u32, reached: &mut Vec<u32>) {
         let state = self.scanner.state(lexer);
         if state.ends_ignored {
-            reached.push(self.branch(parser, RESET, PASSED));
+            let guard = if state.open_gap {
+                self.scanner.guard_with(PASSED, lexer, self.ignored)
+            } else {
+                PASSED
+            };
+            reached.push(self.branch(parser, RESET, guard));
         }
         match state.ended {
             Terminals::None => {}
@@ -983,7 +988,7 @@ impl Walk<'_> {
         for (&raw, terminals) in guards.iter() {
             let lexer = self.scanner.committed_state(raw);
             for &terminal in terminals.iter() {
-                if self.scanner.state(lexer).ahead.contains(terminal) {
+                if self.scanner.state(lexer).goes_on(terminal, self.ignored) {
                     guard = self.scanner.guard_with(guard, lexer, terminal);
                 }
             }

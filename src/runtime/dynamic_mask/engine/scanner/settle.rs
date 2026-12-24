@@ -36,9 +36,10 @@ impl Plan {
         let mut sizes = Vec::<u32>::new();
         let mut known = FxHashMap::default();
         for (state, number) in self.states.iter().zip(0u32..) {
-            let &Stored { shape, ended, ahead, ends_ignored, ignored_ahead, .. } = state;
+            let &Stored { shape, ended, ahead, ends_ignored, ignored_ahead, open_gap, .. } = state;
             // The reset state is like no other.
-            let key = (shape, ended, ahead, ends_ignored, ignored_ahead, number == RESET);
+            let key =
+                (shape, ended, ahead, ends_ignored, ignored_ahead, open_gap, number == RESET);
             let kind = *known.entry(key).or_insert_with(|| {
                 sizes.push(0);
                 sizes.len() as u32 - 1

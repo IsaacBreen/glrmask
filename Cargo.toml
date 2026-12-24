@@ -346,6 +346,10 @@ name = "linked_exclusions"
 path = "tests/regressions/tokenizer/linked_exclusions.rs"
 
 [[test]]
+name = "gaps"
+path = "tests/regressions/tokenizer/gaps.rs"
+
+[[test]]
 name = "two_readings"
 path = "tests/regressions/tokenizer/two_readings.rs"
 
