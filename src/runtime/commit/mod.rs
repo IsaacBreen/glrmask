@@ -1229,11 +1229,15 @@ pub(super) fn admitted_special_terminals(
     for (&initial_state, initial_gss) in state.iter() {
         if !runtime_tokenizer_is_reset_state(constraint, initial_state) { continue; }
         for (stacks, accumulator) in initial_gss.partition_by_accumulator() {
-            let mut eligible = candidates.clone();
-            if let Some(blocked) = accumulator.get(&initial_state) {
-                for &terminal in blocked {
-                    if (terminal as usize) < eligible.len() { eligible.clear(terminal as usize); }
+            let mut eligible = crate::ds::bitset::BitSet::new(candidates.len());
+            for set in accumulator.alternatives() {
+                let mut open = candidates.clone();
+                if let Some(blocked) = set.get(&initial_state) {
+                    for &terminal in blocked {
+                        if (terminal as usize) < open.len() { open.clear(terminal as usize); }
+                    }
                 }
+                eligible.union_with(&open);
             }
             if eligible.is_empty() { continue; }
             let gss = stacks.apply(|_| TerminalsDisallowed::new());
@@ -2513,6 +2517,10 @@ fn advance_uniform_disallowed_interest_only(
     if constraint.tokenizer_has_epsilon_transitions {
         return None;
     }
+    if terminals_disallowed.has_alternatives() {
+        return terminals_disallowed
+            .filter_map(|set| advance_uniform_disallowed_interest_only(constraint, set, bytes));
+    }
 
     let mut remapped = BTreeMap::<u32, BTreeSet<u32>>::new();
     for (&continuation_state, disallowed) in terminals_disallowed.iter() {
@@ -2664,6 +2672,11 @@ fn advance_terminals_disallowed_over_bytes(
     if terminals_disallowed.is_empty() {
         return Some(TerminalsDisallowed::new());
     }
+    if terminals_disallowed.has_alternatives() {
+        return terminals_disallowed.filter_map(|set| {
+            advance_terminals_disallowed_over_bytes(constraint, set, bytes, reusable_execution)
+        });
+    }
 
     let mut remapped = BTreeMap::new();
     for (&continuation_tokenizer_state, disallowed) in terminals_disallowed.iter() {
@@ -2702,7 +2715,7 @@ fn advance_terminals_disallowed_over_bytes(
 }
 
 fn single_disallowed_pair(acc: &TerminalsDisallowed) -> Option<(u32, u32)> {
-    if acc.len() != 1 {
+    if acc.len() != 1 || acc.has_alternatives() {
         return None;
     }
     let mut states = acc.iter();
@@ -2827,23 +2840,16 @@ fn prune_single_initial_state_for_terminal(
     }
 
     gss.apply_and_prune_no_promote(|terminals_disallowed: &TerminalsDisallowed| {
-        if terminals_disallowed.is_empty() {
-            return Some(TerminalsDisallowed::new());
-        }
-        if let Some(disallowed) = terminals_disallowed.get(&tokenizer_state)
-            && disallowed.contains(&terminal) {
+        terminals_disallowed.filter_map(|set| {
+            let Some(disallowed) = set.get(&tokenizer_state) else {
+                return Some(TerminalsDisallowed::new());
+            };
+            if disallowed.contains(&terminal) {
                 return None;
             }
-
-        let mut remapped = BTreeMap::new();
-        if let Some(end_state) = end_state
-            && let Some(disallowed) = terminals_disallowed.get(&tokenizer_state) {
-                remapped
-                    .entry(end_state)
-                    .or_insert_with(BTreeSet::new)
-                    .extend(disallowed.iter().copied());
-            }
-        Some(TerminalsDisallowed::from_map(remapped))
+            let remapped = end_state.map(|end_state| (end_state, disallowed.to_btree_set()));
+            Some(TerminalsDisallowed::from_map(remapped.into_iter().collect()))
+        })
     })
 }
 
@@ -3740,6 +3746,18 @@ fn prune_uniform_accumulator_for_parts(
 ) -> Option<TerminalsDisallowed> {
     if accumulator.is_empty() {
         return Some(TerminalsDisallowed::new());
+    }
+    if accumulator.has_alternatives() {
+        return accumulator.filter_map(|set| {
+            prune_uniform_accumulator_for_parts(
+                constraint,
+                actionable_terminals,
+                set,
+                tokenizer_state,
+                end_states,
+                matches,
+            )
+        });
     }
 
     let accepted_terminals = matches

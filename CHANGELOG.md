@@ -56,6 +56,7 @@ From 1.0, GLRMask follows semantic versioning. A 1.x release won't break the pub
 - `x{2,}` no longer lifts the limit of every other bounded repeat of `x` in the grammar: next to it, `x{0,1}` accepted any number.
 - A counted group whose copies can have different lengths no longer loses texts when something follows it: `/(b+){2}a/` allowed nothing at all, and the JSON Schema pattern `^([A-Z]\w*){2}$` refused every string. Only a text that must be cut into shorter copies than the longest possible ones was affected. All versions since 0.1.0 have this fault.
 - FastMasks: a token that holds eight or more of the same terminal in a row no longer changes the masks of shorter ones. With `nt a = ("b" a "b")*` a right token like "bbc" was refused at the start and wrongly allowed after "b". It needs a terminal that can always be repeated while its number decides what may follow, such as `**` inside `**` in Markdown. FastCompile was right. All versions since 0.1.1 have this fault.
+- Where the output so far can be read in two ways that lead to the same place in the grammar, it stays possible while one of them is. GLRMask kept the restrictions of both, and so refused valid text: with `t T = /[^a]b?/`, `t W = / /`, `ignore W` and `nt s = T "b" T`, it refused "  bc". Versions 0.4.0 and 0.5.0 have this fault too.
 
 ## 0.5.0
 
