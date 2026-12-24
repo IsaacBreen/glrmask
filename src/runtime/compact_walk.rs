@@ -7,12 +7,22 @@
 
 use super::artifact::DynamicMaskTrie;
 
+// An edge's word: its byte, its depth, and the three marks below.
+const DEPTH_SHIFT: u32 = 8;
+const MAX_DEPTH: u32 = (1 << 21) - 1;
 /// The edge's child ends a token.
-pub(crate) const TOKEN: u32 = 1 << 16;
+pub(crate) const TOKEN: u32 = 1 << 29;
 /// [`HEADER`] words about the subtree below follow this edge's word.
-pub(crate) const BIG: u32 = 1 << 17;
+pub(crate) const BIG: u32 = 1 << 30;
 /// No edge follows below this one.
-pub(crate) const LEAF: u32 = 1 << 18;
+pub(crate) const LEAF: u32 = 1 << 31;
+
+/// How many bytes come before the one of this edge.
+#[inline(always)]
+pub(crate) fn depth(word: u32) -> usize {
+    (word >> DEPTH_SHIFT & MAX_DEPTH) as usize
+}
+
 /// Words below the edge, token ends below it, then its [needs](`needs_depth`)
 /// as two words, low half first.
 pub(crate) const HEADER: usize = 4;
@@ -24,7 +34,8 @@ const MIN_BIG_EDGES: usize = 8;
 //   MULTIBYTE         a complete or trailing partial multi-byte character occurs
 //   BROKEN            bytes occur that are not UTF-8
 //   PHASE + p         the subtree starts in phase `p` of a character
-// and the longest path below, in bytes, in the top eight bits.
+// and the longest path below, in bytes, in the top eight bits: 255 stands for
+// that or more.
 pub(crate) const ASCII_GROUPS: usize = 44;
 pub(crate) const MULTIBYTE: u32 = 44;
 const BROKEN: u32 = 45;
@@ -129,16 +140,17 @@ pub(crate) struct CompactPart {
 
 #[derive(Debug)]
 pub(crate) struct CompactWalk {
-    /// `byte | depth << 8 | TOKEN | BIG | LEAF` per edge, with a header after a
-    /// BIG one.
+    /// A word per edge, with a header after a BIG one.
     pub(crate) words: Box<[u32]>,
+    /// The length of the longest token.
+    pub(crate) longest: usize,
     pub(crate) parts: Box<[CompactPart]>,
     pub(crate) tokens: usize,
 }
 
 struct Edge {
     byte: u8,
-    depth: u8,
+    depth: u32,
     token: bool,
     phase: u8,
     need: u64,
@@ -148,7 +160,7 @@ struct Edge {
 
 impl CompactWalk {
     /// `None` when the trie has a shape the walk does not take: an empty
-    /// token, or tokens longer than a byte can count.
+    /// token, or a token of megabytes.
     pub(crate) fn build(trie: &DynamicMaskTrie) -> Option<Self> {
         if trie.node(0).token_id.is_some() {
             return None;
@@ -160,6 +172,7 @@ impl CompactWalk {
         // Byte depth and character phase at each radix depth of the current path.
         let mut at = vec![(0usize, 0u8); usize::from(trie.full_walk_max_parent_depth()) + 2];
         let (mut depth, mut phase) = (0usize, 0u8);
+        let mut longest = 0;
         // Edges whose subtree is still open.
         let mut open = Vec::<usize>::new();
         for op in ops {
@@ -171,7 +184,7 @@ impl CompactWalk {
                 if starts.is_empty() {
                     starts.push((None, 0));
                 }
-                while open.last().is_some_and(|&edge| usize::from(edges[edge].depth) >= depth) {
+                while open.last().is_some_and(|&edge| edges[edge].depth as usize >= depth) {
                     let edge = open.pop().expect("checked above");
                     edges[edge].end = edges.len() as u32;
                 }
@@ -179,7 +192,7 @@ impl CompactWalk {
                 open.push(edges.len());
                 edges.push(Edge {
                     byte: op.byte(),
-                    depth: u8::try_from(depth).ok().filter(|&depth| depth < u8::MAX)?,
+                    depth: u32::try_from(depth).ok().filter(|&depth| depth <= MAX_DEPTH)?,
                     token: op.ends_edge() && op.child_is_token(),
                     phase: next_phase,
                     need,
@@ -187,6 +200,7 @@ impl CompactWalk {
                 });
                 phase = next_phase;
                 depth += 1;
+                longest = longest.max(depth);
             } else {
                 // Only a structural class directly below the root is empty.
                 if parent != 0 || op.child_is_token() {
@@ -208,16 +222,16 @@ impl CompactWalk {
 
         // Needs below each edge, from the back: `below[d]` gathers what has been
         // seen at depth `d` since the last edge at a smaller depth.
-        let mut below = vec![(0u64, 0u8); 258];
+        let mut below = vec![(0u64, 0u8); longest + 1];
         let mut needs = vec![0u64; edges.len()];
         for (index, edge) in edges.iter().enumerate().rev() {
-            let depth = usize::from(edge.depth);
+            let depth = edge.depth as usize;
             let (need, longest) = std::mem::take(&mut below[depth + 1]);
             needs[index] = need
                 | 1 << (PHASE + u32::from(edge.phase))
                 | u64::from(longest) << DEPTH;
             below[depth].0 |= need | edge.need;
-            below[depth].1 = below[depth].1.max(longest + 1);
+            below[depth].1 = below[depth].1.max(longest.saturating_add(1));
         }
 
         let is_big = |index: usize| edges[index].end as usize - index > MIN_BIG_EDGES;
@@ -238,7 +252,7 @@ impl CompactWalk {
             let big = is_big(index);
             words.push(
                 u32::from(edge.byte)
-                    | u32::from(edge.depth) << 8
+                    | edge.depth << DEPTH_SHIFT
                     | if edge.token { TOKEN } else { 0 }
                     | if big { BIG } else { 0 }
                     | if edge.end as usize == index + 1 { LEAF } else { 0 },
@@ -271,6 +285,7 @@ impl CompactWalk {
             .collect::<Box<[_]>>();
         Some(Self {
             words: words.into_boxed_slice(),
+            longest,
             parts,
             tokens: tokens as usize,
         })
@@ -305,7 +320,7 @@ mod tests {
             });
             let word = walk.words[at];
             at += 1;
-            path.truncate((word >> 8 & 0xff) as usize);
+            path.truncate(depth(word));
             path.push(word as u8);
             if word & TOKEN != 0 {
                 found.push(path.clone());
@@ -317,6 +332,7 @@ mod tests {
             }
         }
         assert_eq!(walk.tokens, found.len());
+        assert_eq!(walk.longest, found.iter().map(Vec::len).max().unwrap_or(0));
         found
     }
 
@@ -329,6 +345,7 @@ mod tests {
                 tokens.push(vec![b'x', first, second, 0xE4, 0xB8]);
             }
         }
+        tokens.extend([254, 255, 256, 257, 5_000].map(|length| vec![b' '; length]));
         tokens.sort();
         let refs = tokens.iter().map(Vec::as_slice).collect::<Vec<_>>();
         assert_eq!(spelled(&walk(&refs)), tokens);
@@ -349,6 +366,17 @@ mod tests {
             groups.iter().sum::<u64>() | 1 << MULTIBYTE | 1 << PHASE
         );
         assert_eq!(needs_depth(needs), 4);
+    }
+
+    #[test]
+    fn long_paths_count_as_255() {
+        for length in [200usize, 255, 256, 257, 600] {
+            let token = vec![b' '; length];
+            let walk = walk(&[&token]);
+            assert_ne!(walk.words[0] & BIG, 0);
+            let needs = u64::from(walk.words[4]) << 32;
+            assert_eq!(usize::from(needs_depth(needs)), (length - 1).min(255));
+        }
     }
 
     #[test]

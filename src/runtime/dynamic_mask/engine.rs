@@ -39,8 +39,8 @@ use std::mem::MaybeUninit;
 use super::*;
 use crate::compiler::glr::table::GLRTable;
 use crate::runtime::compact_walk::{
-    ASCII_GROUPS, BIG, CompactPart, CompactWalk, HEADER, LEAF, MULTIBYTE, NEEDS, PHASE, TOKEN,
-    needs_depth,
+    self, ASCII_GROUPS, BIG, CompactPart, CompactWalk, HEADER, LEAF, MULTIBYTE, NEEDS, PHASE,
+    TOKEN, needs_depth,
 };
 pub(crate) use scanner::Plan;
 use scanner::{
@@ -802,6 +802,10 @@ impl Walk<'_> {
                 }
                 lexer = level.next;
                 depth += 1;
+                // 255 stands for longer strings too.
+                if depth == u8::MAX {
+                    break false;
+                }
                 if depth >= needs_depth(needs) {
                     break true;
                 }
@@ -813,10 +817,13 @@ impl Walk<'_> {
                 proof.depth = depth;
                 return true;
             }
-            far = far.max(depth + u8::from(!survived));
+            far = far.max(depth.saturating_add(u8::from(!survived)));
             if !survived {
                 possible_far |= survives;
             }
+        }
+        if far == u8::MAX {
+            possible_far = u64::MAX;
         }
         if phase == 0 {
             let proof = &mut self.memory.proofs[usize::from(frontier)];
@@ -841,11 +848,12 @@ impl Walk<'_> {
         let verdicts = self.memory.verdicts.as_mut_ptr();
         let cells = self.memory.cells.as_mut_ptr().cast::<u16>();
         // The frontier above each depth of the current path.
-        let mut above = [DEAD; 256];
+        let mut above = SmallVec::<[u16; 256]>::from_elem(DEAD, walk.longest + 1);
+        let above = &mut above[..];
         above[0] = root;
         let mut at = part.start as usize;
         let mut token = part.first_token as usize;
-        // SAFETY: `CompactWalk::build` keeps depths below 255, whole headers
+        // SAFETY: `CompactWalk::build` keeps depths below `longest`, whole headers
         // after BIG edges, and `token` at or below the part's `end_token`, which
         // was checked above. Only the numbers of frontiers whose rows were
         // written are stepped from (a LEAF edge has no edges below it, and only
@@ -854,7 +862,7 @@ impl Walk<'_> {
             while at < words.len() {
                 let word = *words.get_unchecked(at);
                 at += 1;
-                let depth = (word >> 8 & 0xff) as usize;
+                let depth = compact_walk::depth(word);
                 let from = *above.get_unchecked(depth);
                 let mut cell = *cells.add(usize::from(from) << 8 | (word & 0xff) as usize);
                 if cell >= ALIVE {

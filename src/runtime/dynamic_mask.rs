@@ -11798,7 +11798,7 @@ nt start = A B | B A;
         }
         entries.push((300, vec![b'a'; 301]));
         let vocab = Vocab::from_entries_unchecked(entries);
-        let dynamic = DynamicConstraint::from_glrm_grammar(
+        let mut dynamic = DynamicConstraint::from_glrm_grammar(
             r#"
 start start;
 t A = /a+b?/;
@@ -11807,6 +11807,8 @@ nt start = A;
             &vocab,
         )
         .unwrap();
+        // The engine takes tokens of any length: this is about the general walk.
+        dynamic.inner.leave_dynamic_engine();
         assert!(
             dynamic
                 .inner

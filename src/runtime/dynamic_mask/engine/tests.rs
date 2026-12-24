@@ -60,8 +60,9 @@ fn tokens() -> Vec<Vec<u8>> {
             }
         }
     }
-    // Plain text of many lengths, in characters of one to four bytes.
-    for characters in 1..=30 {
+    // Plain text of many lengths, in characters of one to four bytes. The walk
+    // counts bytes to 255 only.
+    for characters in (1..=30).chain([199, 200, 201, 202, 252, 253, 254, 255, 256, 600]) {
         for letters in ["x", "é", "日", "z\u{1f600}", "w w"] {
             tokens.push(letters.chars().cycle().take(characters).collect::<String>().into_bytes());
         }
@@ -76,9 +77,12 @@ fn compile(source: &str) -> Constraint {
 }
 
 fn compile_for(source: &str, tokens: Vec<Vec<u8>>) -> Constraint {
+    compile_grammar(Grammar::from_glrm(source).unwrap(), tokens)
+}
+
+fn compile_grammar(grammar: Grammar, tokens: Vec<Vec<u8>>) -> Constraint {
     let vocab = Vocab::new((0u32..).zip(tokens)).unwrap();
-    Grammar::from_glrm(source)
-        .unwrap()
+    grammar
         .compile_inner_with(
             &vocab,
             CompileOptions::default().mask_strategy(MaskStrategy::FAST_COMPILE),
@@ -87,10 +91,14 @@ fn compile_for(source: &str, tokens: Vec<Vec<u8>>) -> Constraint {
 }
 
 /// Follow some dozens of states, chosen by a fixed rule, and call `f` with each.
-fn walk_states(constraint: &Constraint, steps: usize, mut f: impl FnMut(&ConstraintState) -> Vec<u32>) {
+fn walk_states(constraint: &Constraint, steps: usize, f: impl FnMut(&ConstraintState) -> Vec<u32>) {
+    walk_states_from(&constraint.start_dynamic(), steps, f)
+}
+
+fn walk_states_from(start: &ConstraintState, steps: usize, mut f: impl FnMut(&ConstraintState) -> Vec<u32>) {
     let mut random = 0x9e37_79b9u32;
     for _ in 0..6 {
-        let mut state = constraint.start_dynamic();
+        let mut state = start.clone();
         for _ in 0..steps {
             let allowed = f(&state);
             if allowed.is_empty() {
@@ -103,30 +111,67 @@ fn walk_states(constraint: &Constraint, steps: usize, mut f: impl FnMut(&Constra
     }
 }
 
+/// The tokens that `state` takes, after checking that its mask holds just them.
+fn allowed_tokens(constraint: &Constraint, state: &ConstraintState, tokens: &[Vec<u8>], about: &str) -> Vec<u32> {
+    let mut mask = vec![0; constraint.mask_bit_len().div_ceil(32)];
+    assert!(try_fill(state, constraint.dynamic_mask_vocab_for_runtime(), None, &mut mask).unwrap());
+    (0u32..)
+        .zip(tokens)
+        .filter_map(|(id, token)| {
+            let commits = state.clone().commit_token(id);
+            let masked = mask[id as usize / 32] >> (id % 32) & 1 != 0;
+            assert_eq!(masked, commits, "{:?} in\n{about}", String::from_utf8_lossy(token));
+            commits.then_some(id)
+        })
+        .collect()
+}
+
 #[test]
 fn masks_allow_exactly_what_commits() {
     for source in [CALLS, AMBIGUOUS, TEXT, LIMITS] {
         let constraint = compile(source);
         assert_eq!(constraint.dynamic_engine_plan().err(), None, "{source}");
-        let vocab = constraint.dynamic_mask_vocab_for_runtime();
         let tokens = tokens();
         text::USES.set(0);
-        walk_states(&constraint, 12, |state| {
-            let mut mask = vec![0; constraint.mask_bit_len().div_ceil(32)];
-            assert!(try_fill(state, vocab, None, &mut mask).unwrap());
-            let mut allowed = Vec::new();
-            for (id, token) in (0u32..).zip(&tokens) {
-                let commits = state.clone().commit_token(id);
-                let masked = mask[id as usize / 32] >> (id % 32) & 1 != 0;
-                assert_eq!(masked, commits, "{:?} in\n{source}", String::from_utf8_lossy(token));
-                if commits {
-                    allowed.push(id);
-                }
-            }
-            allowed
-        });
+        walk_states(&constraint, 12, |state| allowed_tokens(&constraint, state, &tokens, source));
         // Only strings with limits need the vocabulary sorted by length.
         assert!(text::USES.get() > 0 || source != LIMITS);
+    }
+}
+
+/// Strings with a pattern whose least length is more than one token can hold.
+/// Their lexer counts characters instead of having a state for each number of
+/// them.
+#[test]
+fn counted_strings_end_at_their_limits() {
+    for (pattern, min, max, block) in [
+        ("^(?:ab|c|é)*d?$", 2_600, 4_000, "ab"),
+        ("^[a-c]*(?:x[0-9]{2}|é)?$", 2_600, 4_000, "ca"),
+        ("^(?:a|bb|日)+c?$", 2_600, 2_700, "bb"),
+    ] {
+        let schema = serde_json::json!({
+            "type": "object", "required": ["s"], "additionalProperties": false,
+            "properties": {
+                "s": {"type": "string", "pattern": pattern, "minLength": min, "maxLength": max},
+                "t": {"type": "integer"},
+            },
+        });
+        let mut tokens = tokens();
+        tokens.extend([1024, 256, 64, 16, 4, 1].map(|times| block.repeat(times).into_bytes()));
+        tokens.extend(["cé", "éé", "x1", "x12\"", "日日", "a\"}", "\"}", "c\"}"].map(|text| text.as_bytes().to_vec()));
+        tokens.sort();
+        tokens.dedup();
+        let grammar = Grammar::from_json_schema(&schema.to_string()).unwrap();
+        let constraint = compile_grammar(grammar, tokens.clone());
+        assert_eq!(constraint.dynamic_engine_plan().err(), None, "{pattern}");
+        let vocab = constraint.dynamic_mask_vocab_for_runtime();
+        let lexer = vocab.mask_runtime_tokenizer().unwrap_or(&constraint.tokenizer);
+        assert!(lexer.counted_lexers().is_some_and(|lexers| !lexers.is_empty()), "{pattern}");
+        for characters in [0, 2, min - 16, min - 2, min, max - 30, max - 16, max - 10, max - 4, max - 2, max] {
+            let mut state = constraint.start_dynamic();
+            assert!(state.commit_bytes(format!("{{\"s\": \"{}", block.repeat(characters / 2)).as_bytes()));
+            walk_states_from(&state, 4, |state| allowed_tokens(&constraint, state, &tokens, pattern));
+        }
     }
 }
 
