@@ -59,6 +59,10 @@ const MAX_FRONTIERS: usize = 16_384;
 /// Skipped runs of at least this many tokens are kept as spans instead of
 /// being written out token by token.
 const MIN_SPAN_TOKENS: usize = 64;
+/// In a frontier with more branches than this, those that differ only in their
+/// parsers become one. A text that can be cut into terminals in many ways, such
+/// as a long run of dashes, would otherwise get a branch for every way.
+const CROWD: usize = 16;
 /// A frontier is worth a proof once this many edges were met below it.
 const PROOF_EDGES: u32 = 48;
 
@@ -524,10 +528,41 @@ impl Walk<'_> {
         frontier as u16
     }
 
+    /// Make one branch of all that have the same lexer state and guards.
+    #[cold]
+    fn merge(&mut self, branches: &mut Vec<u32>) {
+        let all = &self.memory.branches;
+        branches.sort_unstable_by_key(|&branch| {
+            let Branch { lexer, guard, .. } = all[branch as usize];
+            (lexer, guard)
+        });
+        let (mut kept, mut at) = (0, 0);
+        while at < branches.len() {
+            let Branch { mut parser, lexer, guard, .. } =
+                self.memory.branches[branches[at] as usize];
+            at += 1;
+            while let Some(&next) = branches.get(at) {
+                let next = self.memory.branches[next as usize];
+                if (next.lexer, next.guard) != (lexer, guard) {
+                    break;
+                }
+                parser = self.memory.stacks.union(parser, next.parser);
+                at += 1;
+            }
+            branches[kept] = self.branch(parser, lexer, guard);
+            kept += 1;
+        }
+        branches.truncate(kept);
+        branches.sort_unstable();
+    }
+
     /// The number of the frontier of these branches, in any order.
     fn gather(&mut self, branches: &mut Vec<u32>) -> u16 {
         branches.sort_unstable();
         branches.dedup();
+        if branches.len() > CROWD {
+            self.merge(branches);
+        }
         let start = self.memory.lists.len() as u32;
         self.memory.lists.extend_from_slice(branches);
         let end = self.memory.lists.len() as u32;
@@ -905,13 +940,8 @@ impl Walk<'_> {
                 if let Some(guards) = stacks.single_path_top_first_and_acc(&mut path) {
                     return smallvec::smallvec![(self.memory.stacks.one(&path), self.root_guard(&guards))];
                 }
-                let parts = stacks.partition_by_accumulator().into_iter();
-                parts
-                    .map(|(stacks, guards)| {
-                        let parser = self.memory.stacks.import(&stacks, &mut known);
-                        (parser, self.root_guard(&guards))
-                    })
-                    .collect()
+                let parts = self.memory.stacks.import(stacks, &mut known).into_iter();
+                parts.map(|(guards, parser)| (parser, self.root_guard(&guards))).collect()
             });
             let state = self.scanner.state(lexer);
             for &(parser, guard) in parsers.iter() {

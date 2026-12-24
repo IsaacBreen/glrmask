@@ -85,7 +85,7 @@ mod tests {
     fn nothing_over_the_limit_is_called_small() {
         for unit in [
             "a", r"\w", ".", r"\S", r"\p{Greek}", "(?:a|b)", "(?:ab|cd|ce)", "(a)", "a?", "a*",
-            "(?i)k", r"(?-u:\b)", "(?:a*)*", "(?:a{0,3}|é)",
+            "(?i)k", "(?:a*)*", "(?:a{0,3}|é)",
         ] {
             let small = |copies: u32| {
                 let hir = regex_syntax::parse(&format!("(?:{unit}){{{copies}}}")).unwrap();

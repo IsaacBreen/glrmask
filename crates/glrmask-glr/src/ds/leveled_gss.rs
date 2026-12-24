@@ -6,9 +6,11 @@ use std::collections::{HashMap as StdHashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, OnceLock};
 
+mod fold;
 mod join;
 mod prefix_projection;
 
+pub use fold::StackFold;
 use join::{change_once, merge_lower, merge_upper, put_back};
 
 /// Type alias for segment values. Set `STACKVEC` before process startup:

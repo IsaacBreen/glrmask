@@ -5,13 +5,15 @@
 //! worked out once. A set is stored as its top states, in order, each with the
 //! set of stacks that continue below it.
 
+use std::hash::Hash;
+
 use rustc_hash::FxHashMap;
 use smallvec::{SmallVec, smallvec};
 
 use super::scanner::has;
 use super::table::{Table, list_key, pair};
 use crate::compiler::glr::table::{Action, GLRTable, StackShiftGuard};
-use crate::ds::leveled_gss::LeveledGSS;
+use crate::ds::leveled_gss::{LeveledGSS, Merge, StackFold};
 
 pub(super) type Set = u32;
 /// No stack at all.
@@ -241,7 +243,8 @@ impl Stacks {
         self.set(cells, empty)
     }
 
-    fn union(&mut self, left: Set, right: Set) -> Set {
+    /// The stacks of either set.
+    pub(super) fn union(&mut self, left: Set, right: Set) -> Set {
         if left == right || right == NOTHING {
             return left;
         }
@@ -682,36 +685,23 @@ impl Stacks {
         top_first.iter().rev().fold(BOTTOM, |set, &state| self.push(state, set))
     }
 
-    /// The set a parser state holds. `known` remembers shared parts by address
-    /// and keeps them alive meanwhile.
-    pub(super) fn import(
-        &mut self, stacks: &LeveledGSS<u32, ()>,
-        known: &mut FxHashMap<usize, (LeveledGSS<u32, ()>, Set)>,
-    ) -> Set {
-        if stacks.is_empty() {
-            return NOTHING;
-        }
-        let address = stacks.single_interface_lower_id();
-        if let Some((_, set)) = address.and_then(|address| known.get(&address)) {
-            return *set;
-        }
-        let mut path = SmallVec::<[u32; 64]>::new();
-        let set = if stacks.single_path_top_first_and_acc(&mut path).is_some() {
-            self.one(&path)
-        } else {
-            let mut parts = SmallVec::<[(u32, LeveledGSS<u32, ()>); 8]>::new();
-            stacks.for_each_decomposed(|state, below| parts.push((state, below)));
-            let mut cells = Vec::with_capacity(parts.len());
-            for (state, below) in parts {
-                cells.push((state, self.import(&below, known)));
-            }
-            cells.retain(|&(_, below)| below != NOTHING);
-            self.gather(&mut cells, stacks.contains_empty_stack())
-        };
-        if let Some(address) = address {
-            known.insert(address, (stacks.clone(), set));
-        }
-        set
+    /// The sets a parser state holds, one for each of its accumulators.
+    /// `known` remembers shared parts by address.
+    pub(super) fn import<A: Merge + Clone + Eq + Hash>(
+        &mut self, stacks: &LeveledGSS<u32, A>, known: &mut FxHashMap<usize, Set>,
+    ) -> SmallVec<[(A, Set); 1]> {
+        stacks.fold(known, self)
+    }
+}
+
+impl StackFold<u32, Set> for Stacks {
+    fn push(&mut self, &state: &u32, below: Set) -> Set {
+        Stacks::push(self, state, below)
+    }
+
+    fn gather(&mut self, cells: &mut Vec<Cell>, empty: bool) -> Set {
+        cells.retain(|&(_, below)| below != NOTHING);
+        Stacks::gather(self, cells, empty)
     }
 }
 

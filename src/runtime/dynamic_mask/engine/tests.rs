@@ -72,7 +72,11 @@ fn tokens() -> Vec<Vec<u8>> {
 }
 
 fn compile(source: &str) -> Constraint {
-    let vocab = Vocab::new((0u32..).zip(tokens())).unwrap();
+    compile_for(source, tokens())
+}
+
+fn compile_for(source: &str, tokens: Vec<Vec<u8>>) -> Constraint {
+    let vocab = Vocab::new((0u32..).zip(tokens)).unwrap();
     Grammar::from_glrm(source)
         .unwrap()
         .compile_inner_with(
@@ -83,11 +87,11 @@ fn compile(source: &str) -> Constraint {
 }
 
 /// Follow some dozens of states, chosen by a fixed rule, and call `f` with each.
-fn walk_states(constraint: &Constraint, mut f: impl FnMut(&ConstraintState) -> Vec<u32>) {
+fn walk_states(constraint: &Constraint, steps: usize, mut f: impl FnMut(&ConstraintState) -> Vec<u32>) {
     let mut random = 0x9e37_79b9u32;
     for _ in 0..6 {
         let mut state = constraint.start_dynamic();
-        for _ in 0..12 {
+        for _ in 0..steps {
             let allowed = f(&state);
             if allowed.is_empty() {
                 break;
@@ -107,7 +111,7 @@ fn masks_allow_exactly_what_commits() {
         let vocab = constraint.dynamic_mask_vocab_for_runtime();
         let tokens = tokens();
         text::USES.set(0);
-        walk_states(&constraint, |state| {
+        walk_states(&constraint, 12, |state| {
             let mut mask = vec![0; constraint.mask_bit_len().div_ceil(32)];
             assert!(try_fill(state, vocab, None, &mut mask).unwrap());
             let mut allowed = Vec::new();
@@ -126,6 +130,51 @@ fn masks_allow_exactly_what_commits() {
     }
 }
 
+/// A run of one character that can be cut into terminals in very many ways,
+/// each with a stack of its own.
+#[test]
+fn long_runs_are_read_in_all_ways_at_once() {
+    for rules in [
+        r#"nt root = "x" | "-" root | "--" root;"#,
+        r#"nt root = "x" | root "-" root | "-" root | "--" root;"#,
+        r#"nt root = "x" | "-" root "y" | "--" root "yy";"#,
+        r#"nt root = item*; nt item = "-" | "--" | "---" | "x" | "-" item "y";"#,
+        r#"t RUN = "-"+; nt root = "x" | "-" root | "--" root "y" | RUN "y" root;"#,
+    ] {
+        // The short runs come first: they are too many ways already to pass
+        // unnoticed, but not to wait for.
+        for (longest, steps) in [(20, 6), (128, 2)] {
+            let mut tokens = vec![b"x".to_vec(), b"y".to_vec(), b"-x".to_vec(), b"-y".to_vec()];
+            for length in [1, 2, 3, 7, 16, longest - 1, longest] {
+                for end in ["", "x", "xy", "y"] {
+                    tokens.push([&vec![b'-'; length], end.as_bytes()].concat());
+                }
+                tokens.push(vec![b'y'; length]);
+            }
+            tokens.sort();
+            tokens.dedup();
+            let constraint = compile_for(&format!("glrm 1; start root; {rules}"), tokens.clone());
+            let vocab = constraint.dynamic_mask_vocab_for_runtime();
+            walk_states(&constraint, steps, |state| {
+                let mut mask = vec![0; constraint.mask_bit_len().div_ceil(32)];
+                assert!(try_fill(state, vocab, None, &mut mask).unwrap());
+                let memory = MEMORY.take().unwrap();
+                let (branches, bytes) = (memory.branches.len(), tokens.concat().len());
+                assert!(branches < 40 * bytes, "{branches} branches for {bytes} bytes in {rules}");
+                MEMORY.set(Some(memory));
+                (0..tokens.len() as u32)
+                    .filter(|&id| {
+                        let commits = state.clone().commit_token(id);
+                        let masked = mask[id as usize / 32] >> (id % 32) & 1 != 0;
+                        assert_eq!(masked, commits, "{:?} in {rules}", tokens[id as usize]);
+                        commits
+                    })
+                    .collect()
+            });
+        }
+    }
+}
+
 #[test]
 fn sets_of_stacks_advance_like_the_parser() {
     for source in [CALLS, AMBIGUOUS, TEXT, LIMITS] {
@@ -133,13 +182,12 @@ fn sets_of_stacks_advance_like_the_parser() {
         let table: &GLRTable = &constraint.table;
         let mut stacks = Stacks::new();
         let mut compared = 0;
-        walk_states(&constraint, |state| {
+        walk_states(&constraint, 12, |state| {
             stacks.clear(table);
-            let mut known = FxHashMap::default();
-            let mut set = |stacks: &mut Stacks, gss: &ParserGSS| {
-                let parts = gss.partition_by_accumulator();
+            let set = |stacks: &mut Stacks, gss: &ParserGSS| {
+                let parts = stacks.import(gss, &mut FxHashMap::default());
                 assert!(parts.len() <= 1, "these states have one set of guards each");
-                parts.first().map_or(NOTHING, |(part, _)| stacks.import(part, &mut known))
+                parts.first().map_or(NOTHING, |&(_, set)| set)
             };
             for (_, gss) in &state.state {
                 if gss.partition_by_accumulator().len() != 1 {
