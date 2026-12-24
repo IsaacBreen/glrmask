@@ -14,7 +14,9 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use rayon::prelude::*;
 
 use super::ast::Expr;
-use super::compile::{compile_terminal_expr_dfa, expression_contains_large_bounded_repeat, VocabularyRepeatHorizonCache};
+use super::compile::{
+    compile_terminal_expr_dfa, expression_contains_large_bounded_repeat, keep_start_apart, VocabularyRepeatHorizonCache,
+};
 use super::dfa::DFA;
 use super::runtime_repeat_product::{VirtualRuntimeStateOwners, VirtualStateAllocator};
 use super::tokenizer::{CompressedTransitionEntries, CompressedTransitionSegment};
@@ -1709,11 +1711,14 @@ impl BoundedCodeIntersectionOracle {
         let body_started = profile.then(glrmask_invariant::Instant::now);
         let body_raw = compile_terminal_expr_dfa(&body_expr);
         let body_precanonical_states = body_raw.num_states();
-        let body = Arc::new(if canonicalize_coordinates {
+        let mut body = if canonicalize_coordinates {
             canonicalize_bounded_code_oracle_dfa(body_raw)
         } else {
             body_raw
-        });
+        };
+        // Body state 0 stands for "between two code words" below.
+        keep_start_apart(&mut body);
+        let body = Arc::new(body);
         let body_ms = body_started
             .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
         if pattern.num_states() == 0

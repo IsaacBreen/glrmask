@@ -14144,6 +14144,10 @@ impl Tokenizer {
     /// inspecting start-state finalizers, remove them from the DFA, and return
     /// the set.  After this call the tokenizer no longer reports those
     /// terminals as matched at state 0.
+    ///
+    /// The start state also means "between two terminals" at runtime. So no byte
+    /// may lead back to it, as in `[a-z]*g`, where "dogs" would then be a "dog"
+    /// that has just ended.
     pub fn isolate_start_state_and_drain_nullable_terminals(&mut self) -> BTreeSet<TerminalID> {
         let start = self.start_state();
         let initial_closure = self.dfa.epsilon_closure(&[start]);
@@ -14156,7 +14160,7 @@ impl Tokenizer {
                     .map(|terminal| terminal as TerminalID),
             );
         }
-        if nullable.is_empty() {
+        if nullable.is_empty() && !self.a_byte_leads_to(&initial_closure) {
             return nullable;
         }
         self.invalidate_derived_caches();
@@ -14233,6 +14237,17 @@ impl Tokenizer {
         // the whole union even though this transformation preserves all strict
         // futures by construction.
         nullable
+    }
+
+    fn a_byte_leads_to(&self, targets: &[u32]) -> bool {
+        // A lexer in parts has a start for each, so this must not search them.
+        let mut wanted = vec![false; self.dfa.num_states()];
+        for &target in targets {
+            wanted[target as usize] = true;
+        }
+        self.dfa.states().iter().any(|state| {
+            state.transitions.iter().any(|(_, &target)| wanted[target as usize])
+        })
     }
 
     fn step(&self, state: u32, byte: u8) -> Option<u32> {
@@ -17829,6 +17844,8 @@ mod tests {
     #[test]
     fn failed_or_noop_mutations_preserve_derived_caches() {
         let mut tokenizer = dispatch_prefix_tokenizer(false);
+        // Its `x*` leads back to the start. Once that is set apart, nothing is left to do.
+        tokenizer.isolate_start_state_and_drain_nullable_terminals();
         let loops = tokenizer.all_self_loop_bytes();
         let closures = tokenizer.all_singleton_epsilon_closures();
 

@@ -3736,11 +3736,13 @@ fn cached_direct_bounded_repeat_base_dfa(
 }
 
 fn compile_direct_bounded_repeat_base_dfa_unconditionally(expr: &Expr) -> Option<DFA> {
-    let base_dfa = compile_expr_to_dfa(expr);
+    let mut base_dfa = compile_expr_to_dfa(expr);
     if base_dfa.num_states() == 0 || !dfa_is_nonnullable_and_prefix_free(&base_dfa) {
         return None;
     }
 
+    // Everything built on this reads state 0 as "between two copies".
+    keep_start_apart(&mut base_dfa);
     Some(base_dfa)
 }
 
@@ -5224,6 +5226,27 @@ fn build_bounded_repeat_with_regex_suffix_with_options(
     )
 }
 
+/// Makes state 0 stand for "nothing read yet" and nothing else: where a loop comes
+/// back to it, as in `b*d`, a copy takes its place. What is then added to state 0
+/// holds only at the start.
+pub(super) fn keep_start_apart(dfa: &mut DFA) {
+    let reentered = |dfa: &DFA| {
+        dfa.states().iter().any(|state| state.transitions.iter().any(|(_, &target)| target == 0))
+    };
+    if !reentered(dfa) {
+        return;
+    }
+    let copy = dfa.clone_state(0);
+    for state in dfa.states_mut() {
+        for (_, target) in state.transitions.iter_mut() {
+            if *target == 0 {
+                *target = copy;
+            }
+        }
+    }
+}
+
+/// The start of `dfa` must have been kept apart.
 fn add_disjoint_literal_alternative_from_start(
     dfa: &mut DFA,
     literal: &[u8],
@@ -5358,6 +5381,7 @@ fn build_prefixed_bounded_repeat_with_suffix_dfa_with_options_and_cache(
         else {
             continue;
         };
+        keep_start_apart(&mut tail_dfa);
         if add_disjoint_literal_alternative_from_start(&mut tail_dfa, &suffix_bytes).is_none() {
             continue;
         }
@@ -5369,7 +5393,7 @@ fn build_prefixed_bounded_repeat_with_suffix_dfa_with_options_and_cache(
         let prefix_bytes = collect_suffix_bytes(&parts[..1])?;
         let tail_parts = optional_tail_parts(&parts[1])?;
         if tail_parts.len() >= 2 {
-            let (tail_dfa, needs_future_recompute) =
+            let (mut tail_dfa, needs_future_recompute) =
                 build_bounded_repeat_with_suffix_dfa_with_cache(&tail_parts, cache)
                     .or_else(|| {
                         build_bounded_repeat_with_regex_suffix_with_options_and_cache(
@@ -5378,6 +5402,7 @@ fn build_prefixed_bounded_repeat_with_suffix_dfa_with_options_and_cache(
                             cache,
                         )
                     })?;
+            keep_start_apart(&mut tail_dfa);
             let mut dfa = prepend_literal_prefix_to_dfa(&prefix_bytes, tail_dfa)?;
             mark_state_accepting(&mut dfa, prefix_bytes.len() as u32);
             return Some((dfa, needs_future_recompute));
@@ -9992,6 +10017,7 @@ fn compile_product_component_dfa_direct_with_options_and_cache(
                     preserve_coordinates,
                     cache,
                 )?;
+            keep_start_apart(&mut dfa);
             mark_state_accepting(&mut dfa, 0);
             Some((dfa, needs_future_recompute))
         }

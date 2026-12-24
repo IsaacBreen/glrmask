@@ -61,6 +61,7 @@ From 1.0, GLRMask follows semantic versioning. A 1.x release won't break the pub
 - FastMasks: commits and masks no longer take twice as long with every token on very ambiguous grammars. With `s = s s | s s s | "a"`, one step took 2 seconds after 18 letters.
 - FastMasks: `compile` waits until its worker threads have ended. They could still slow down the first few steps.
 - A terminal with the same pattern as the ignored one is no longer ignored with it. With `t WORDS = / +/`, `t GAP = / +/` and `ignore GAP`, the rule `"a" WORDS "b"` refused "a b"; so did a Lark grammar with `%ignore WS` that uses `WS` in a rule. A literal spelled like the name of the ignored terminal was ignored in its place. Versions 0.4.0 and 0.5.0 have this fault too.
+- A regular expression whose first part repeats, such as `/[a-z]*g/`, ends only where it should. As the only terminal of a grammar it took "dogs" for a complete match, and an optional or counted group that begins this way did the same anywhere: `/a(b*d)?/` could end after "ab", and a string with the JSON Schema pattern `^v([0-9]*[.])?$` could be "v12". Versions 0.4.0 and 0.5.0 have this fault too.
 
 ## 0.5.0
 
