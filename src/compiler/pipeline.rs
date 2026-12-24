@@ -5242,10 +5242,8 @@ fn compile_prepared_with_profile_and_table_construction(
                         );
                     }
                     let shared_transition_cache = Arc::new(std::sync::OnceLock::new());
-                    let token_groups = Arc::new(TokenGroups::new(&flat_global_tokenizer, vocab, &flat_trans));
 
                     if eager_possible_matches {
-                        let token_groups = Arc::clone(&token_groups);
                         let possible_matches_tokenizer = Arc::clone(&flat_global_tokenizer);
                         let possible_matches_flat_trans = Arc::clone(&flat_trans);
                         let possible_matches_transition_cache = Arc::clone(&shared_transition_cache);
@@ -5261,19 +5259,13 @@ fn compile_prepared_with_profile_and_table_construction(
                                     )
                                 })
                                 .byte_to_class;
-                            let groups = token_groups.as_ref().as_ref();
-                            let mut result =
+                            let result =
                                 cpm::compute_constraint_possible_matches_for_vocab_with_raw_byte_classes(
                                     &possible_matches_tokenizer,
-                                    groups.map_or(vocab, |groups| &groups.vocab),
+                                    vocab,
                                     cpm::ConstraintPossibleMatchesConfig::EAGER,
                                     &raw_byte_to_class,
                                 );
-                            if let Some(groups) = groups {
-                                let (matches, mut id_map) = result.mapped_possible_matches.into_parts();
-                                groups.expand_id_map(&mut id_map);
-                                result.mapped_possible_matches = MappedArtifact::new(matches, id_map);
-                            }
                             let possible_matches_finished_ms = elapsed_ms(compile_started_for_cpm);
                             if env_flag_enabled_by_default("GLRMASK_EARLY_TOKEN_CACHE_PREBUILD") {
                                 parser_state_ref
@@ -5292,6 +5284,7 @@ fn compile_prepared_with_profile_and_table_construction(
                         });
                     }
 
+                    let token_groups = Arc::new(TokenGroups::new(&flat_global_tokenizer, vocab, &flat_trans));
                     let global_max_length_started_at = Instant::now();
                     if crate::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some() {
                         eprintln!("[glrmask/profile][compile_dag_global_max_start]");
