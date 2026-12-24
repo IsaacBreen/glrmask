@@ -2588,6 +2588,8 @@ fn determinize_with_supports_mode(
         let mut pre_closure_key: Vec<(u32, usize)> = Vec::new();
         let label_started = (detail.is_some() || fast_support_profile).then(Instant::now);
 
+        // Built in one go: a row filled edge by edge leaves its tree nodes half empty.
+        let mut row_edges = Vec::<(i32, (u32, Weight))>::new();
         let mut process_label = |label: i32, mut contribs: TargetContribs| {
             if contribs.is_empty() {
                 return;
@@ -2675,7 +2677,7 @@ fn determinize_with_supports_mode(
                         });
                     } else {
                         let add_transition_started = detail.as_ref().map(|_| Instant::now());
-                        dwa.add_transition(from_state, label, to_state, only_weight.clone());
+                        row_edges.push((label, (to_state, only_weight.clone())));
                         if let (Some(detail), Some(started_at)) =
                             (detail.as_mut(), add_transition_started)
                         {
@@ -2742,7 +2744,7 @@ fn determinize_with_supports_mode(
                         fast_closure_hits += 1;
                     }
                     let add_transition_started = detail.as_ref().map(|_| Instant::now());
-                    dwa.add_transition(from_state, label, cached.to_state, cached.edge_weight);
+                    row_edges.push((label, (cached.to_state, cached.edge_weight)));
                     if let (Some(detail), Some(started_at)) =
                         (detail.as_mut(), add_transition_started)
                     {
@@ -2963,7 +2965,7 @@ fn determinize_with_supports_mode(
                     closure_cache.insert(pre_closure_key.clone(), cached);
                 }
                 let add_transition_started = detail.as_ref().map(|_| Instant::now());
-                dwa.add_transition(from_state, label, to_state, edge_weight);
+                row_edges.push((label, (to_state, edge_weight)));
                 if let (Some(detail), Some(started_at)) = (detail.as_mut(), add_transition_started) {
                     detail.add_transition_ms += elapsed_ms(started_at);
                 }
@@ -2988,6 +2990,9 @@ fn determinize_with_supports_mode(
             for (label, contribs) in sparse_raw_targets.drain() {
                 process_label(label, contribs);
             }
+        }
+        if !row_edges.is_empty() {
+            dwa.states_mut()[from_state as usize].transitions = row_edges.into_iter().collect();
         }
         if let Some(started_at) = label_started {
             let ms = elapsed_ms(started_at);
