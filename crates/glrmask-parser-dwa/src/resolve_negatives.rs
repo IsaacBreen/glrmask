@@ -1,7 +1,8 @@
 //! Resolve negative parser-state labels in weighted NWAs.
 
-use std::collections::VecDeque;
+use std::collections::{BinaryHeap, VecDeque};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use range_set_blaze::RangeSetBlaze;
 use rayon::prelude::*;
@@ -24,6 +25,9 @@ type SingleIntersectionMemo = FxHashMap<(usize, usize), (Weight, Weight, Weight)
 /// the small and large BFCL catalogs while leaving genuinely small parsers on
 /// the lower-overhead serial solver.
 const MIN_PARALLEL_FINALITY_EDGES_PER_WORKER: usize = 512;
+/// Solving one source after another needs an order of the whole automaton first,
+/// which doesn't pay on small ones.
+const CANCELLATION_BY_SOURCE_MIN_STATES: u32 = 4_096;
 /// Grouping identical cancellation queries pays for a wave/group build. Large
 /// parser NWAs amortize it heavily; small NWAs are faster with the direct FIFO.
 const GROUPED_CANCELLATION_MIN_STATES: usize = 4_096;
@@ -948,154 +952,248 @@ fn collect_non_empty_derived_epsilons(
 }
 
 
-fn reverse_topological_source_layers(nwa: &NWA) -> Option<Vec<Vec<u32>>> {
-    let n = nwa.states().len();
-    if n == 0 {
-        return Some(Vec::new());
-    }
-    let mut remaining_out = vec![0usize; n];
-    let mut predecessors = vec![Vec::<u32>::new(); n];
-    for (from, state) in nwa.states().iter().enumerate() {
-        let mut add_edge = |target: u32, weight: &Weight| {
-            if weight.is_empty() || target as usize >= n {
-                return;
-            }
-            remaining_out[from] += 1;
-            predecessors[target as usize].push(from as u32);
-        };
-        for targets in state.transitions.values() {
-            for (target, weight) in targets {
-                add_edge(*target, weight);
-            }
-        }
-        for (target, weight) in &state.epsilons {
-            add_edge(*target, weight);
-        }
-    }
-    let mut current = remaining_out
-        .iter()
-        .enumerate()
-        .filter_map(|(state, &degree)| (degree == 0).then_some(state as u32))
-        .collect::<Vec<_>>();
-    let mut layers = Vec::new();
-    let mut visited = 0usize;
-    while !current.is_empty() {
-        current.sort_unstable();
-        visited += current.len();
-        let mut next = Vec::new();
-        for &target in &current {
-            for &pred in &predecessors[target as usize] {
-                let degree = &mut remaining_out[pred as usize];
-                debug_assert!(*degree > 0);
-                *degree -= 1;
-                if *degree == 0 {
-                    next.push(pred);
-                }
-            }
-        }
-        layers.push(current);
-        current = next;
-    }
-    (visited == n).then_some(layers)
+/// The order in which an acyclic automaton's cancellations can be solved.
+struct CancellationOrder {
+    /// Every live edge leads to a state with a smaller rank.
+    ranks: Vec<u32>,
+    /// The states with negative transitions. The sources that a source can
+    /// reach are all in earlier layers.
+    layers: Vec<Vec<u32>>,
 }
 
-fn compute_cancellations_reverse_topological_parallel(
-    nwa: &NWA,
-    allow_grouped: bool,
-) -> Option<Vec<(u32, u32, Weight)>> {
-    if rayon::current_num_threads() <= 1 {
-        return None;
-    }
-    let started = glrmask_invariant::Instant::now();
-    let layers = reverse_topological_source_layers(nwa)?;
-    let layer_ms = started.elapsed().as_secs_f64() * 1000.0;
-    let mut completed: DerivedEpsilons =
-        vec![SmallTargetWeights::Empty; nwa.states().len()];
-    let solve_started = glrmask_invariant::Instant::now();
-    let mut parallel_sources = 0usize;
-    let mut max_width = 0usize;
-    let contiguous_runs = layers.iter().map(|layer| {
-        if layer.is_empty() {
-            return 0usize;
-        }
-        let mut sorted = layer.clone();
-        sorted.sort_unstable();
-        1 + sorted.windows(2).filter(|pair| pair[1] != pair[0] + 1).count()
-    }).sum::<usize>();
-    let max_runs_per_layer = layers.iter().map(|layer| {
-        if layer.is_empty() {
-            return 0usize;
-        }
-        let mut sorted = layer.clone();
-        sorted.sort_unstable();
-        1 + sorted.windows(2).filter(|pair| pair[1] != pair[0] + 1).count()
-    }).max().unwrap_or(0);
-    for layer in &layers {
-        max_width = max_width.max(layer.len());
-        parallel_sources += layer.len();
-        let foreign = &completed;
-        // States in one reverse-topological layer cannot reach one another:
-        // every live outgoing edge points into a layer already completed.  It
-        // is therefore exact to solve arbitrary groups of same-layer sources
-        // against the same immutable `foreign` relation.  Coarsen to at most
-        // one workspace per Rayon worker so the O(|states|) query/derived
-        // vectors are amortized across hundreds of sources instead of being
-        // allocated once per source.
-        let workers = rayon::current_num_threads().max(1).min(layer.len().max(1));
-        let chunk_size = layer.len().div_ceil(workers).max(1);
-        let grouped_requested = allow_grouped
-            && glrmask_invariant::env::var("GLRMASK_ENABLE_GROUPED_CANCELLATION")
-                .map(|value| {
-                    let value = value.trim();
-                    !value.is_empty() && value != "0" && !value.eq_ignore_ascii_case("false")
-                })
-                .unwrap_or(false);
-        let rows = layer
-            .par_chunks(chunk_size)
-            .map(|sources| {
-                if grouped_requested {
-                    // The grouped solver still takes a contiguous range and
-                    // cannot represent arbitrary layer chunks exactly.  Keep
-                    // grouped mode on the established source-local path until
-                    // it has a source-slice workspace implementation.
-                    sources
-                        .iter()
-                        .flat_map(|&source| {
-                            compute_cancellations_range_grouped_inner(
-                                nwa,
-                                source..source + 1,
-                                Some(foreign),
-                            )
-                        })
-                        .collect::<Vec<_>>()
-                } else {
-                    compute_cancellations_sources_serial_inner(
-                        nwa,
-                        sources.iter().copied(),
-                        Some(foreign),
-                    )
+impl CancellationOrder {
+    /// `None` if the automaton has a cycle.
+    fn new(nwa: &NWA) -> Option<Self> {
+        const UNSEEN: u32 = u32::MAX;
+        const OPEN: u32 = u32::MAX - 1;
+        let states = nwa.states();
+        let successors = |state_id: u32| {
+            let state = &states[state_id as usize];
+            state
+                .transitions
+                .values()
+                .flatten()
+                .chain(&state.epsilons)
+                .filter(|(target, weight)| !weight.is_empty() && (*target as usize) < states.len())
+                .map(|(target, _)| *target)
+        };
+        let mut ranks = vec![UNSEEN; states.len()];
+        // For finished states: how many layers the sources from here on take.
+        let mut depths = vec![0u32; states.len()];
+        let mut layers = Vec::<Vec<u32>>::new();
+        let mut finished = 0u32;
+        let mut open = Vec::new();
+        for root in 0..states.len() as u32 {
+            if ranks[root as usize] != UNSEEN {
+                continue;
+            }
+            ranks[root as usize] = OPEN;
+            open.push((root, successors(root)));
+            while let Some((state_id, rest)) = open.last_mut() {
+                let state_id = *state_id;
+                if let Some(target) = rest.next() {
+                    match ranks[target as usize] {
+                        UNSEEN => {
+                            ranks[target as usize] = OPEN;
+                            open.push((target, successors(target)));
+                        }
+                        OPEN => return None,
+                        _ => {
+                            let depth = depths[target as usize];
+                            let own = &mut depths[state_id as usize];
+                            *own = depth.max(*own);
+                        }
+                    }
+                    continue;
                 }
-            })
-            .collect::<Vec<_>>();
-        for row in rows {
-            for (from, to, weight) in row {
-                completed[from as usize].merge(to, weight);
+                open.pop();
+                ranks[state_id as usize] = finished;
+                finished += 1;
+                let layer = depths[state_id as usize];
+                if states[state_id as usize].transitions.range(..0).next().is_some() {
+                    if layers.len() <= layer as usize {
+                        layers.resize_with(layer as usize + 1, Vec::new);
+                    }
+                    layers[layer as usize].push(state_id);
+                    depths[state_id as usize] = layer + 1;
+                }
+                if let Some((parent, _)) = open.last() {
+                    let depth = depths[state_id as usize];
+                    let parent = &mut depths[*parent as usize];
+                    *parent = depth.max(*parent);
+                }
             }
         }
+        Some(Self { ranks, layers })
     }
-    let solve_ms = solve_started.elapsed().as_secs_f64() * 1000.0;
-    let result = collect_non_empty_derived_epsilons(completed);
+}
+
+/// What one thread needs to follow the pushes of one source after another.
+struct CancellationWorkspace {
+    /// Where each state is in `reached`, plus one. Zero: not reached.
+    slots: Vec<u32>,
+    reached: Vec<(u32, Weight)>,
+    /// The reached states still to visit, by rank, with their slots.
+    queue: BinaryHeap<(u32, u32)>,
+    intersections: SingleIntersectionMemo,
+}
+
+impl CancellationWorkspace {
+    fn new(state_count: usize) -> Self {
+        Self {
+            slots: vec![0; state_count],
+            reached: Vec::new(),
+            queue: BinaryHeap::new(),
+            intersections: SingleIntersectionMemo::default(),
+        }
+    }
+
+    fn reach(&mut self, state_id: u32, weight: Weight, ranks: &[u32]) {
+        if weight.is_empty() {
+            return;
+        }
+        let Some(slot) = self.slots.get_mut(state_id as usize) else {
+            return;
+        };
+        if *slot == 0 {
+            self.reached.push((state_id, weight));
+            *slot = self.reached.len() as u32;
+            self.queue.push((ranks[state_id as usize], *slot - 1));
+        } else {
+            merge_weight(&mut self.reached[*slot as usize - 1].1, weight);
+        }
+    }
+
+    /// The epsilons that the pushes of `source` cancel to. `solved` holds those
+    /// of every source that can be reached from it.
+    fn solve(
+        &mut self,
+        nwa: &NWA,
+        source: u32,
+        ranks: &[u32],
+        solved: &[SmallTargetWeights],
+    ) -> SmallTargetWeights {
+        let states = nwa.states();
+        let mut cancelled = SmallTargetWeights::Empty;
+        for (&label, targets) in states[source as usize].transitions.range(..0) {
+            for (target, weight) in targets {
+                self.reach(*target, weight.clone(), ranks);
+            }
+            let popped = negative_to_positive_label(label);
+            // Highest rank first: nothing left in the queue leads to the state
+            // taken out, so its weight is final and it is visited once.
+            while let Some((_, slot)) = self.queue.pop() {
+                let (state_id, weight) = self.reached[slot as usize].clone();
+                let single = weight.single_compact_entry_parts();
+                solved[state_id as usize].for_each(|target, epsilon| {
+                    let weight = intersect_with_single_weight_hint_cached(
+                        &weight,
+                        single.as_ref(),
+                        epsilon,
+                        &mut self.intersections,
+                    );
+                    self.reach(target, weight, ranks);
+                });
+                let state = &states[state_id as usize];
+                for (target, epsilon) in &state.epsilons {
+                    let weight = intersect_with_single_weight_hint_cached(
+                        &weight,
+                        single.as_ref(),
+                        epsilon,
+                        &mut self.intersections,
+                    );
+                    self.reach(*target, weight, ranks);
+                }
+                for label in [popped, DEFAULT_LABEL] {
+                    for (target, edge) in state.transitions.get(&label).into_iter().flatten() {
+                        let weight = intersect_with_single_weight_hint_cached(
+                            &weight,
+                            single.as_ref(),
+                            edge,
+                            &mut self.intersections,
+                        );
+                        if !weight.is_empty() && (*target as usize) < states.len() {
+                            cancelled.merge(*target, weight);
+                        }
+                    }
+                }
+            }
+            for (state_id, _) in self.reached.drain(..) {
+                self.slots[state_id as usize] = 0;
+            }
+        }
+        cancelled
+    }
+}
+
+/// The cancellations of an acyclic automaton, one source after another, from
+/// the end of the automaton to its start. The sources of a layer can't reach
+/// each other, so every thread takes some of them. `None` for a cyclic one.
+fn compute_cancellations_by_source(nwa: &NWA) -> Option<Vec<(u32, u32, Weight)>> {
+    /// How many sources a thread takes at a time.
+    const SOURCES_AT_ONCE: usize = 32;
+    let started = glrmask_invariant::Instant::now();
+    let CancellationOrder { ranks, layers } = CancellationOrder::new(nwa)?;
+    let order_ms = started.elapsed().as_secs_f64() * 1000.0;
+    let state_count = nwa.states().len();
+    let mut solved = vec![SmallTargetWeights::Empty; state_count];
+    let mut workspaces = (0..rayon::current_num_threads())
+        .map(|_| CancellationWorkspace::new(state_count))
+        .collect::<Vec<_>>();
+    for layer in &layers {
+        let next = AtomicUsize::new(0);
+        let solve_some = |workspace: &mut CancellationWorkspace| {
+            let mut results = Vec::new();
+            loop {
+                let start = next.fetch_add(SOURCES_AT_ONCE, Ordering::Relaxed);
+                let Some(sources) = layer.get(start..) else {
+                    return results;
+                };
+                if sources.is_empty() {
+                    return results;
+                }
+                for &source in sources.iter().take(SOURCES_AT_ONCE) {
+                    let cancelled = workspace.solve(nwa, source, &ranks, &solved);
+                    if !cancelled.is_empty() {
+                        results.push((source, cancelled));
+                    }
+                }
+            }
+        };
+        let workers = layer.len().div_ceil(SOURCES_AT_ONCE).min(workspaces.len());
+        let results = if workers <= 1 {
+            vec![solve_some(&mut workspaces[0])]
+        } else {
+            workspaces[..workers].par_iter_mut().with_max_len(1).map(solve_some).collect()
+        };
+        for (source, cancelled) in results.into_iter().flatten() {
+            solved[source as usize] = cancelled;
+        }
+    }
+    let solve_ms = started.elapsed().as_secs_f64() * 1000.0 - order_ms;
+    let (result, ()) = rayon::join(
+        || {
+            let mut result = Vec::new();
+            for (source, cancelled) in solved.into_iter().enumerate() {
+                let start = result.len();
+                result.extend(
+                    cancelled
+                        .into_entries()
+                        .map(|(target, weight)| (source as u32, target, weight)),
+                );
+                result[start..].sort_unstable_by_key(|&(_, target, _)| target);
+            }
+            result
+        },
+        || workspaces.into_par_iter().for_each(drop),
+    );
     if glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
         || glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some()
     {
         eprintln!(
-            "[glrmask/profile][parallel_reverse_topo_cancellation] states={} layers={} max_width={} sources={} contiguous_runs={} max_runs_per_layer={} derived_edges={} layer_ms={layer_ms:.3} solve_ms={solve_ms:.3} total_ms={:.3}",
-            nwa.states().len(),
+            "[glrmask/profile][cancellations_by_source] states={state_count} layers={} sources={} derived_edges={} order_ms={order_ms:.3} solve_ms={solve_ms:.3} total_ms={:.3}",
             layers.len(),
-            max_width,
-            parallel_sources,
-            contiguous_runs,
-            max_runs_per_layer,
+            layers.iter().map(Vec::len).sum::<usize>(),
             result.len(),
             started.elapsed().as_secs_f64() * 1000.0,
         );
@@ -2380,25 +2478,19 @@ fn resolve_negative_codes_in_nwa_impl(
 
     let cancellation_started_at = profile_enabled.then(glrmask_invariant::Instant::now);
     let state_count = nwa.states().len() as u32;
-    let use_parallel_reverse_topo =
-        glrmask_invariant::env::var_os("GLRMASK_EXPERIMENT_PARALLEL_REVERSE_TOPO_CANCELLATION").is_some()
-            && rayon::current_num_threads() > 1
-            && state_count >= 4_096;
     let compute_cancellations = || {
         if let Some(classes) = pop_classes {
             compute_cancellations_sources_with_pop_classes(nwa, 0..state_count, None, Some(classes))
-        } else if use_parallel_reverse_topo {
-            compute_cancellations_reverse_topological_parallel(nwa, allow_grouped_cancellation)
-                .unwrap_or_else(|| {
-                    compute_cancellations_range(nwa, 0..state_count, allow_grouped_cancellation)
-                })
+        } else if state_count >= CANCELLATION_BY_SOURCE_MIN_STATES
+            && let Some(cancellations) = compute_cancellations_by_source(nwa)
+        {
+            cancellations
         } else if state_count == 0 {
             Vec::new()
         } else {
             compute_cancellations_range(nwa, 0..state_count, allow_grouped_cancellation)
         }
     };
-    let precompute_finality = precompute_finality || use_parallel_reverse_topo;
     let (cancellations, mut finality_plan) = if precompute_finality {
         rayon::join(compute_cancellations, || prepare_acyclic_finality_plan(nwa))
     } else {
@@ -2657,7 +2749,7 @@ mod terminal_default_tests {
     }
 
     #[test]
-    fn reverse_topological_parallel_cancellation_matches_serial_on_generated_dags() {
+    fn cancellations_by_source_match_the_worklist_on_generated_dags() {
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(4)
             .build()
@@ -2670,11 +2762,10 @@ mod terminal_default_tests {
                     0..nwa.num_states(),
                     None,
                 ));
-                let parallel = normalize_cancellations(
-                    compute_cancellations_reverse_topological_parallel(&nwa, false)
-                        .expect("generated graph must admit reverse-topological layers"),
+                let by_source = normalize_cancellations(
+                    compute_cancellations_by_source(&nwa).expect("the generated graph is acyclic"),
                 );
-                assert_eq!(parallel, serial, "cancellation mismatch for seed {seed}");
+                assert_eq!(by_source, serial, "cancellation mismatch for seed {seed}");
             }
         });
     }
