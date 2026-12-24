@@ -694,6 +694,31 @@ fn advance_with_template(template: &CommitTemplateDfas, stack: ParserGSS) -> Par
     advance_with_prepared_template(template, stack, None)
 }
 
+/// The (phase, state, stack) triples of one template walk. A walk usually takes
+/// a few steps, which are searched in place; a long one moves to a map.
+#[derive(Default)]
+struct Visited {
+    few: SmallVec<[((Phase, u32, usize), ParserGSS); 8]>,
+    many: FxHashMap<(Phase, u32, usize), ParserGSS>,
+}
+
+impl Visited {
+    /// Keeps the triple and its stack; false if it was there already.
+    #[inline]
+    fn insert(&mut self, phase: Phase, state: u32, gss: &ParserGSS) -> bool {
+        let key = (phase, state, gss.ptr_key());
+        if self.many.is_empty() {
+            if self.few.iter().any(|(seen, _)| *seen == key) { return false; }
+            if self.few.len() < 16 {
+                self.few.push((key, gss.clone()));
+                return true;
+            }
+            self.many.extend(self.few.drain(..));
+        }
+        self.many.insert(key, gss.clone()).is_none()
+    }
+}
+
 pub(crate) fn advance_with_prepared_template(template: &CommitTemplateDfas, stack: ParserGSS,
     prepared: Option<&FastCommitTemplateDfas>) -> ParserGSS {
     let sparse_input = stack.single_interface_lower_id().is_some();
@@ -717,7 +742,7 @@ pub(crate) fn advance_with_prepared_template(template: &CommitTemplateDfas, stac
     // Retain every visited source GSS. Raw pointer keys alone are not safe:
     // temporary isolate/push results can be dropped and their addresses reused
     // later in the same evaluation.
-    let mut visited = FxHashMap::<(Phase, u32, usize), ParserGSS>::default();
+    let mut visited = Visited::default();
 
     while let Some((phase, state_id, gss)) = worklist.pop() {
         if gss.is_empty() {
@@ -735,12 +760,7 @@ pub(crate) fn advance_with_prepared_template(template: &CommitTemplateDfas, stac
             worklist.push((phase, state_id, gss));
             return plan.apply(template, worklist.drain(..), output);
         }
-        let visit_key = (phase, state_id, gss.ptr_key());
-        if let Some(source) = visited.get(&visit_key) {
-            debug_assert!(source.ptr_eq(&gss));
-            continue;
-        }
-        visited.insert(visit_key, gss.clone());
+        if !visited.insert(phase, state_id, &gss) { continue; }
 
         match phase {
             Phase::Pop => {
