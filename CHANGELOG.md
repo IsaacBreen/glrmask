@@ -60,6 +60,7 @@ From 1.0, GLRMask follows semantic versioning. A 1.x release won't break the pub
 - Lark: a grammar with a token extern or an inline `%json` beside a bound grammar extern compiles with FastMasks and Auto. It was refused with "extern unbound".
 - FastMasks: commits and masks no longer take twice as long with every token on very ambiguous grammars. With `s = s s | s s s | "a"`, one step took 2 seconds after 18 letters.
 - FastMasks: `compile` waits until its worker threads have ended. They could still slow down the first few steps.
+- A terminal with the same pattern as the ignored one is no longer ignored with it. With `t WORDS = / +/`, `t GAP = / +/` and `ignore GAP`, the rule `"a" WORDS "b"` refused "a b"; so did a Lark grammar with `%ignore WS` that uses `WS` in a rule. A literal spelled like the name of the ignored terminal was ignored in its place. Versions 0.4.0 and 0.5.0 have this fault too.
 
 ## 0.5.0
 

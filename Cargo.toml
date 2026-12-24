@@ -379,6 +379,10 @@ name = "o35155_tokenizer_scaling"
 path = "tests/regressions/tokenizer/o35155_scaling.rs"
 
 [[test]]
+name = "ignored_terminal"
+path = "tests/regressions/tokenizer/ignored_terminal.rs"
+
+[[test]]
 name = "unicode_escape_progression_glrm_mre"
 path = "tests/regressions/tokenizer/unicode_escape_progression.rs"
 
