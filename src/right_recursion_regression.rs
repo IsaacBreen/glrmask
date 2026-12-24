@@ -1,4 +1,4 @@
-//! Regression coverage for right-recursion elimination on a small grammar that
+//! Regression coverage for right-recursion elimination on small grammars that
 //! used to grow the rule set without bound.
 use glrmask_vocab::__private::VocabExt as _;
 #[cfg(test)]
@@ -146,6 +146,46 @@ fn minimal_right_recursion_grammar_compiles_and_masks_match_the_language() {
                         "{strategy:?} mask after {word:?} hides {token}",
                     );
                 }
+            }
+        }
+    }
+}
+
+/// Prefix operators and casts, as in C: two nonterminals that end in each
+/// other, one of them with right recursion of its own.
+#[test]
+fn casts_after_prefix_operators_compile_and_masks_match_the_language() {
+    const CASTS: &str = "start u\nnt u = 'x' | '&' c\nnt c = u | '(' 'i' ')' c\n";
+    // The language is regular: after each state, the token and the next state.
+    const DONE: usize = 4;
+    const NEXT: [&[(u32, usize)]; 5] = [
+        &[(0, DONE), (1, 1)],
+        &[(0, DONE), (1, 1), (2, 2)],
+        &[(3, 3)],
+        &[(4, 1)],
+        &[],
+    ];
+    let vocab = Vocab::from_entries_unchecked(
+        b"x&(i)".iter().enumerate().map(|(id, &byte)| (id as u32, vec![byte])).collect(),
+    );
+    let grammar = Grammar::from_glrm(CASTS).unwrap();
+    for strategy in MaskMode::ALL {
+        let constraint = Module::new(&grammar)
+            .compile_inner_with(&vocab, strategy.compile_options())
+            .unwrap();
+        let mut texts = vec![(Vec::<u32>::new(), 0)];
+        while let Some((text, state)) = texts.pop() {
+            let mut parser = constraint.start();
+            for &token in &text {
+                assert!(parser.commit_token(token), "{strategy:?} refuses {text:?}");
+            }
+            let mask = parser.mask();
+            let tokens = (0..5).filter(|&token| allowed(&mask, token)).collect::<Vec<_>>();
+            let expected = NEXT[state].iter().map(|&(token, _)| token).collect::<Vec<_>>();
+            assert_eq!(tokens, expected, "{strategy:?} after {text:?}");
+            assert_eq!(parser.is_accepting(), state == DONE, "{strategy:?} after {text:?}");
+            if text.len() < 8 {
+                texts.extend(NEXT[state].iter().map(|&(token, next)| ([&text[..], &[token]].concat(), next)));
             }
         }
     }

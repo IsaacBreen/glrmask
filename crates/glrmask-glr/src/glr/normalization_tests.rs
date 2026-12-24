@@ -560,3 +560,30 @@ fn unit_scc_collapse_keeps_unit_exits_from_the_component() {
         );
     }
 }
+
+/// The rules after normalization. Doesn't compare with the reference, which
+/// has no answer where only `eliminate_right_recursion_in_order` ends.
+fn normalized(input: &[Rule], start: u32) -> Vec<Rule> {
+    let mut rules = input.to_vec();
+    normalize_impl(&mut rules, start);
+    let nullable = Nullable::compute(View::plain(&rules));
+    assert!(nullable.is_empty());
+    assert!(!BoundaryGraph::build(View::plain(&rules), &nullable, Boundary::Right).has_indirect_cycle());
+    rules
+}
+
+#[test]
+fn right_recursion_cycle_through_a_right_recursive_nonterminal_stays_small() {
+    // Prefix operators and casts, as in C.
+    // 0: "x" | "&" 1
+    // 1: 0 | "(" "i" ")" 1
+    let casts = vec![
+        rule(0, vec![t(0)]),
+        rule(0, vec![t(1), nt(1)]),
+        rule(1, vec![nt(0)]),
+        rule(1, vec![t(2), t(3), t(4), nt(1)]),
+    ];
+    let rules = normalized(&casts, 0);
+    assert_eq!(bounded_language(&rules, 0, 9), bounded_language(&casts, 0, 9));
+    assert!(rules.len() <= 16, "{} rules", rules.len());
+}
