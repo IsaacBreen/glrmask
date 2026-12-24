@@ -145,6 +145,8 @@ pub(crate) struct SmallCommitQueueScratch {
     language_processing: [SmallLanguageParserStates; 17],
     language_pending: SmallLanguageParserStates,
     prune_union_starts: SmallVec<[u32; 8]>,
+    /// How many buckets of each row the last run may have filled.
+    used: usize,
 }
 
 impl Default for SmallCommitQueueScratch {
@@ -155,11 +157,19 @@ impl Default for SmallCommitQueueScratch {
             language_processing: std::array::from_fn(|_| SmallVec::new()),
             language_pending: SmallVec::new(),
             prune_union_starts: SmallVec::new(),
+            used: 0,
         }
     }
 }
 
 impl SmallCommitQueueScratch {
+    /// Empties what the last run left and opens the queue for `len` bytes.
+    /// The rows are far apart in memory, so only the buckets in use are touched.
+    fn open(&mut self, len: usize) {
+        self.clear();
+        self.used = len + 1;
+    }
+
     // Keep the fixed-array initialization frame outside callers which may be
     // recursively evaluating masks on a default-size worker stack. Normal
     // commit buffers call this at state construction, not at the first commit.
@@ -169,15 +179,16 @@ impl SmallCommitQueueScratch {
     }
 
     pub(crate) fn clear(&mut self) {
-        for bucket in &mut self.processing {
+        for bucket in &mut self.processing[..self.used] {
             bucket.clear();
         }
         self.pending.clear();
-        for bucket in &mut self.language_processing {
+        for bucket in &mut self.language_processing[..self.used] {
             bucket.clear();
         }
         self.language_pending.clear();
         self.prune_union_starts.clear();
+        self.used = 0;
     }
 }
 
@@ -3986,7 +3997,7 @@ fn simulate_language_commit_observed<O: CommitObserver>(
         return None;
     }
 
-    queue_scratch.clear();
+    queue_scratch.open(bytes.len());
     for (&tokenizer_state, gss) in state.iter() {
         let started = profile.is_some().then(glrmask_invariant::Instant::now);
         let components = template_runtime.language_components_from_gss(gss)?;
@@ -4605,7 +4616,7 @@ fn commit_bytes_small_queue_fast_path_observed<O: CommitObserver>(
     if bytes.len() > 16 || state.len() > 8 {
         return None;
     }
-    queue_scratch.clear();
+    queue_scratch.open(bytes.len());
     for (&tokenizer_state, gss) in state.iter() {
         merge_small_parser_state(
             &mut queue_scratch.processing[0],
