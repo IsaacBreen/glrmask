@@ -9142,6 +9142,11 @@ fn build_parser_nwa_from_terminal_dwa_for_terminal_count(
         );
     }
 
+    if allow_parallel {
+        // On one thread, freeing the bundles takes as long as a step of the build.
+        built_bundle_cache.into_par_iter().with_max_len(1).for_each(drop);
+    }
+
     Some((
         arena,
         ParserNwaBuildProfile {
