@@ -241,7 +241,7 @@ auto grammar = glrmask::Grammar::from_expr(glrmask::Expr::sequence({glrmask::Exp
 
 Grammar expressions must not contain modules, constraints or token sets, even indirectly. Bind model-specific values on a Module.
 
-`precompile(vocab)` compiles as much of a module as possible with its current bindings and ties the module to `vocab`, whatever the mask strategy. Binding a constraint, or a module that is already tied, ties the module the same way. After that, every `precompile` and `compile` must use the same vocabulary. `compile(vocab)` on a module that isn't tied leaves it untied, so one neutral module can compile for several vocabularies. `clone()` it before you precompile it for one of them.
+`precompile(vocab)` compiles as much of a module as possible with its current bindings and ties the module to `vocab`, whatever the mask strategy. Binding a constraint, or a module that is already tied, ties the module the same way. After that, every `precompile` and `compile` must use the same vocabulary. `compile(vocab)` on a module that isn't tied leaves it untied, so one neutral module can compile for several vocabularies. Copy it before you precompile it for one of them.
 
 A bound token set holds token IDs only. Its IDs must mean the same tokens in every vocabulary you compile the module for.
 
