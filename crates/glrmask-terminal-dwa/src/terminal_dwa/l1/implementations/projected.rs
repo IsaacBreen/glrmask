@@ -2708,7 +2708,9 @@ fn projected_kernel_auto(input: BuildInput<'_>) -> ProjectedKernel {
     // the vocabulary trie is the pathological side. Keeping the decision here
     // unconditional avoids a second, weaker shape heuristic fighting that
     // measured-work handoff.
-    if input.partition_label == "p1" && input.subset_parent_order.is_none() {
+    // p2 takes the same route: with few tokens the bounded finite scan would run
+    // out of its budget first and leave only the large residual machine.
+    if matches!(input.partition_label, "p1" | "p2") && input.subset_parent_order.is_none() {
         return ProjectedKernel::Residual;
     }
     let active_terminals = input.active_terminals.iter().filter(|&&active| active).count();
@@ -4266,7 +4268,9 @@ fn residual_finite_switch_states(input: BuildInput<'_>) -> usize {
         // constructing the residual automata and hands it to the exact finite
         // projected kernel instead.
         ("GLRMASK_P5_RESIDUAL_FINITE_SWITCH_STATES", 50_000)
-    } else if input.vocab.len() >= 50_000 {
+    } else if input.vocab.len() >= 50_000 || input.partition_label == "p2" {
+        // The residual machine costs the same for any number of tokens, the
+        // finite scan less with fewer, so a small p2 needs the handoff too.
         // The original 9K handoff predated the sparse-root, grouped-minimize,
         // dense-reverse, and reverse-trie residual improvements. Revalidation
         // on the 128K ordinary corpus shows the residual kernel remains cheaper
