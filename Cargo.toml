@@ -332,6 +332,10 @@ name = "word_limit_totality"
 path = "tests/regressions/json_schema/word_limit_totality.rs"
 
 [[test]]
+name = "counted_groups"
+path = "tests/regressions/tokenizer/counted_groups.rs"
+
+[[test]]
 name = "o4836_unicode_escape_key"
 path = "tests/regressions/json_schema/o4836_unicode_escape_key.rs"
 

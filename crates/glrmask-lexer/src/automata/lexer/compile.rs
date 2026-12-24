@@ -4718,6 +4718,154 @@ fn build_zero_min_repeat_suffix_dominance_dfa(
     .map(|built| built.dfa)
 }
 
+/// Everything a text can be in the middle of, in `body{min,max} suffix`.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct CountedRepeatState {
+    /// Live body states, each with the number of copies finished before it.
+    body: SmallVec<[(u32, u32); 4]>,
+    /// Live suffix states.
+    suffix: SmallVec<[u32; 4]>,
+}
+
+impl CountedRepeatState {
+    /// Drops what makes no difference. Once the copy being read is enough for
+    /// the minimum, the smallest count can do all that a larger one can, in the
+    /// same body state. Below the minimum every count matters.
+    fn reduce(&mut self, min: u32) {
+        self.body.sort_unstable();
+        self.body.dedup();
+        let mut enough_in = None;
+        self.body.retain(|&mut (state, done)| {
+            done + 1 < min || enough_in.replace(state) != Some(state)
+        });
+        self.suffix.sort_unstable();
+        self.suffix.dedup();
+    }
+
+    fn step(&self, body_dfa: &DFA, suffix_dfa: &DFA, min: u32, max: u32, byte: u8) -> Self {
+        let mut next = Self { body: SmallVec::new(), suffix: SmallVec::new() };
+        for &(state, done) in &self.body {
+            let Some(target) = body_dfa.step(state, byte) else {
+                continue;
+            };
+            if body_dfa.possible_future_group_ids(target).contains(0) {
+                next.body.push((target, done));
+            }
+            if body_dfa.finalizers(target).contains(0) {
+                if done + 1 < max {
+                    next.body.push((0, done + 1));
+                }
+                if done + 1 >= min {
+                    next.suffix.push(0);
+                }
+            }
+        }
+        for &state in &self.suffix {
+            if let Some(target) = suffix_dfa.step(state, byte)
+                && (suffix_dfa.finalizers(target).contains(0)
+                    || suffix_dfa.possible_future_group_ids(target).contains(0))
+            {
+                next.suffix.push(target);
+            }
+        }
+        next.reduce(min);
+        next
+    }
+
+    fn is_dead(&self) -> bool {
+        self.body.is_empty() && self.suffix.is_empty()
+    }
+
+    fn metadata(&self, suffix_dfa: &DFA) -> (BitSet, BitSet) {
+        let mut finalizers = BitSet::new(1);
+        let mut future = BitSet::new(1);
+        if self.suffix.iter().any(|&state| suffix_dfa.finalizers(state).contains(0)) {
+            finalizers.set(0);
+        }
+        if !self.body.is_empty()
+            || self
+                .suffix
+                .iter()
+                .any(|&state| suffix_dfa.possible_future_group_ids(state).contains(0))
+        {
+            future.set(0);
+        }
+        (finalizers, future)
+    }
+}
+
+/// Builds `body{min,max} suffix` for any body and suffix that aren't nullable,
+/// also where a text can be cut into copies in more than one way.
+fn build_counted_repeat_suffix_dfa(
+    body_dfa: &DFA,
+    suffix_dfa: &DFA,
+    min: usize,
+    max: usize,
+) -> Option<DFA> {
+    if min > max
+        || max == 0
+        || body_dfa.num_states() == 0
+        || suffix_dfa.num_states() == 0
+        || body_dfa.finalizers(0).contains(0)
+        || suffix_dfa.finalizers(0).contains(0)
+    {
+        return None;
+    }
+    let min = u32::try_from(min).ok()?;
+    let max = u32::try_from(max).ok()?;
+
+    let (byte_to_class, class_members) =
+        compute_dfa_byte_equivalence_classes(&[body_dfa, suffix_dfa]);
+    let mut start = CountedRepeatState {
+        body: SmallVec::from_slice(&[(0, 0)]),
+        suffix: SmallVec::new(),
+    };
+    if min == 0 {
+        start.suffix.push(0);
+    }
+
+    let mut dfa = DFA::new(1);
+    dfa.ensure_group_capacity(1);
+    let (finalizers, future) = start.metadata(suffix_dfa);
+    dfa.overwrite_state_metadata(0, finalizers, future);
+    let mut ids = FxHashMap::<CountedRepeatState, u32>::default();
+    ids.insert(start.clone(), 0);
+    let mut states = vec![start];
+    let mut target_by_class = vec![u32::MAX; class_members.len()];
+    let mut id = 0;
+    while id < states.len() {
+        for (members, target) in class_members.iter().zip(&mut target_by_class) {
+            let next = states[id].step(body_dfa, suffix_dfa, min, max, members[0]);
+            *target = if next.is_dead() {
+                u32::MAX
+            } else if let Some(&known) = ids.get(&next) {
+                known
+            } else {
+                let new = dfa.add_state();
+                let (finalizers, future) = next.metadata(suffix_dfa);
+                dfa.overwrite_state_metadata(new, finalizers, future);
+                ids.insert(next.clone(), new);
+                states.push(next);
+                new
+            };
+        }
+        let transitions = byte_to_class
+            .iter()
+            .enumerate()
+            .map(|(byte, &class)| (byte as u8, target_by_class[class as usize]))
+            .filter(|&(_, target)| target != u32::MAX)
+            .collect();
+        dfa.set_transitions_from_sorted_entries(id as u32, transitions);
+        id += 1;
+    }
+
+    // As for a zero minimum: only where it's cheap.
+    if dfa.num_states() <= 2_048 && dfa_transition_count(&dfa) <= 100_000 {
+        dfa = dfa.minimize();
+    }
+    Some(dfa)
+}
+
 fn build_bounded_repeat_with_regex_suffix_with_options_and_cache(
     parts: &[Expr],
     preserve_coordinates: bool,
@@ -4908,6 +5056,17 @@ fn build_bounded_repeat_with_regex_suffix_with_options_and_cache(
                     if fresh_s != suffix_dead {
                         return None;
                     }
+                }
+                // The next copy may start with `x` as well: `("b"+){2}` reads
+                // "bb" as two copies, not only as one long one. Going on is
+                // enough only where it can do all the next copy could: in the
+                // same body state, with no further copy needed for the minimum.
+                if new_c < max as u32
+                    && let Some(next_copy) = body_dfa.step(0, x)
+                    && (new_c < min as u32 || next_copy != b_next)
+                {
+                    return build_counted_repeat_suffix_dfa(&body_dfa, &suffix_dfa, min, max)
+                        .map(|dfa| (dfa, false));
                 }
             }
 
@@ -19923,6 +20082,52 @@ mod tests {
         .0;
 
         assert_eq!(virtualized, baseline);
+    }
+
+    /// Copies that can be cut in more than one way, with every small minimum
+    /// and maximum, against the general construction.
+    #[test]
+    fn counted_repeat_suffix_matches_the_general_construction() {
+        let bodies =
+            ["b+", "b|bb", "a|ab|bc", "b+c?", "[bc]b*", "a|aba", "(?:ab|a)", "[ab]+c?", "ab?", "abc|a|b"];
+        let suffixes = ["a", "c", "bc", "a+", "[ac]", "ca|a", "b+a"];
+        let inputs = enumerate_inputs(b"abc", 7);
+        let mut counted = 0;
+        for body in bodies {
+            for suffix in suffixes {
+                for (min, max) in [(0, 2), (1, 1), (1, 2), (1, 4), (2, 2), (2, 3), (3, 3), (2, 5), (4, 4)] {
+                    let expression = Expr::Seq(vec![
+                        Expr::Repeat { expr: Box::new(parse_regex(body, false)), min, max: Some(max) },
+                        parse_regex(suffix, false),
+                    ]);
+                    let mut nfa = super::build_regex_nfa(std::slice::from_ref(&expression));
+                    nfa.condense_epsilon_sccs();
+                    let observe = |dfa: DFA| {
+                        let tokenizer = super::Regex { dfa }.into_tokenizer(
+                            1,
+                            Some(Arc::from(vec![expression.clone()].into_boxed_slice())),
+                        );
+                        inputs
+                            .iter()
+                            .map(|input| tokenizer_observation(&tokenizer, input))
+                            .collect::<Vec<_>>()
+                    };
+                    let general = observe(nfa.to_minimized_dfa());
+                    let label = format!("({body}){{{min},{max}}}{suffix}");
+                    let body_dfa = super::compile_expr_to_dfa(&parse_regex(body, false));
+                    let suffix_dfa = super::compile_expr_to_dfa(&parse_regex(suffix, false));
+                    let direct =
+                        super::build_counted_repeat_suffix_dfa(&body_dfa, &suffix_dfa, min, max)
+                            .expect("body and suffix aren't nullable");
+                    assert!(observe(direct) == general, "counted states differ for {label}");
+                    if let Some((dfa, _)) = compile_product_component_dfa_direct(&expression) {
+                        counted += 1;
+                        assert!(observe(dfa) == general, "the direct build differs for {label}");
+                    }
+                }
+            }
+        }
+        assert!(counted > 200, "only {counted} went the direct way");
     }
 
     #[test]
