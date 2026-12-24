@@ -8485,49 +8485,65 @@ impl DWA {
             return self;
         }
 
-        let hash_row = |state: &DWAState| {
-            let mut hasher = FxHasher::default();
-            state.transitions.len().hash(&mut hasher);
-            for (label, (target, weight)) in state.transitions.iter() {
-                label.hash(&mut hasher);
-                target.hash(&mut hasher);
-                weight.ptr_key().hash(&mut hasher);
-            }
-            hasher.finish()
-        };
-        let hashes = if self.states.len() >= 4_096 && rayon::current_num_threads() > 1 {
-            self.states.par_iter().map(hash_row).collect::<Vec<_>>()
-        } else {
-            self.states.iter().map(hash_row).collect::<Vec<_>>()
-        };
+        // Rows with the same hash stand next to each other, in the order of
+        // their states. Each row then takes the place of the first equal one.
+        const ROWS_AT_ONCE: usize = 512;
+        let mut by_hash = self
+            .states
+            .par_iter()
+            .enumerate()
+            .with_min_len(ROWS_AT_ONCE)
+            .filter(|(_, state)| matches!(state.transitions, DwaTransitionMap::Owned(_)))
+            .map(|(number, state)| {
+                let mut hasher = FxHasher::default();
+                state.transitions.len().hash(&mut hasher);
+                for (label, (target, weight)) in state.transitions.iter() {
+                    label.hash(&mut hasher);
+                    target.hash(&mut hasher);
+                    weight.ptr_key().hash(&mut hasher);
+                }
+                (hasher.finish(), number)
+            })
+            .collect::<Vec<_>>();
+        by_hash.par_sort_unstable();
+        let states = &self.states;
+        let repeated = by_hash
+            .par_chunk_by(|left, right| left.0 == right.0)
+            .flat_map_iter(|same_hash| {
+                let mut different = SmallVec::<[usize; 1]>::new();
+                same_hash.iter().filter_map(move |&(_, number)| {
+                    let row = &states[number].transitions;
+                    let first = different
+                        .iter()
+                        .copied()
+                        .find(|first| states[*first].transitions.iter().eq(row.iter()));
+                    if first.is_none() {
+                        different.push(number);
+                    }
+                    Some((number, first?))
+                })
+            })
+            .collect::<Vec<_>>();
 
-        let mut buckets =
-            FxHashMap::<u64, Vec<Arc<BTreeMap<Label, (u32, Weight)>>>>::default();
-        buckets.reserve(self.states.len().min(32_768));
-        for (state, hash) in self.states.iter_mut().zip(hashes) {
-            let transitions = match std::mem::take(&mut state.transitions) {
-                DwaTransitionMap::Owned(transitions) => transitions,
-                DwaTransitionMap::Shared(transitions) => {
-                    state.transitions = DwaTransitionMap::Shared(transitions);
-                    continue;
-                }
-                DwaTransitionMap::Packed(transitions) => {
-                    state.transitions = DwaTransitionMap::Packed(transitions);
-                    continue;
-                }
+        self.states.par_iter_mut().with_min_len(ROWS_AT_ONCE).for_each(|state| {
+            state.transitions = match std::mem::take(&mut state.transitions) {
+                DwaTransitionMap::Owned(row) => DwaTransitionMap::Shared(Arc::new(row)),
+                row => row,
             };
-            let bucket = buckets.entry(hash).or_default();
-            let shared = bucket
-                .iter()
-                .find(|candidate| candidate.as_ref() == &transitions)
-                .cloned()
-                .unwrap_or_else(|| {
-                    let shared = Arc::new(transitions);
-                    bucket.push(Arc::clone(&shared));
-                    shared
-                });
-            state.transitions = DwaTransitionMap::Shared(shared);
+        });
+        let mut first_rows = vec![None; self.states.len()];
+        for (number, first) in repeated {
+            first_rows[number] = Some(self.states[first].transitions.clone());
         }
+        self.states
+            .par_iter_mut()
+            .zip(first_rows)
+            .with_min_len(ROWS_AT_ONCE)
+            .for_each(|(state, first_row)| {
+                if let Some(row) = first_row {
+                    state.transitions = row;
+                }
+            });
         self.shared_transition_rows = true;
         self
     }
@@ -8890,6 +8906,46 @@ mod cache_tests {
             0,
             RangeSetBlaze::from_iter(values.into_iter().map(|value| value..=value)),
         )))
+    }
+
+    #[test]
+    fn equal_rows_are_shared_on_every_thread() {
+        const STATES: u32 = 6_000;
+        // Rows of 0 to 3 edges: some many times, some twice, some once.
+        let states = (0..STATES)
+            .map(|state| {
+                let kind = if state % 3 == 0 { state % 24 } else { state % 2_500 };
+                let transitions = (0..kind % 4)
+                    .map(|label| {
+                        let weight = Weight::from_token_set_for_tsid(
+                            label,
+                            RangeSetBlaze::from_iter([kind..=kind + 3]),
+                        );
+                        (label as Label, ((kind * 7 + label) % STATES, weight))
+                    })
+                    .collect::<BTreeMap<_, _>>();
+                DWAState { transitions: transitions.into(), ..DWAState::default() }
+            })
+            .collect::<Vec<_>>();
+        for threads in [1, 4] {
+            let dwa = DWA::from_parts(states.clone(), 0);
+            let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().unwrap();
+            let shared = pool.install(|| dwa.share_exact_transition_rows_owned());
+            assert!(shared.has_shared_transition_rows());
+            let mut rows = FxHashMap::<Vec<(Label, u32, usize)>, *const _>::default();
+            for (before, after) in states.iter().zip(shared.states()) {
+                assert!(before.transitions.iter().eq(after.transitions.iter()));
+                let DwaTransitionMap::Shared(row) = &after.transitions else {
+                    panic!("a row is still owned");
+                };
+                let key = row
+                    .iter()
+                    .map(|(label, (target, weight))| (*label, *target, weight.ptr_key()))
+                    .collect();
+                assert_eq!(*rows.entry(key).or_insert(Arc::as_ptr(row)), Arc::as_ptr(row));
+            }
+            assert!(rows.len() > 1_000 && rows.len() < 3_000, "{}", rows.len());
+        }
     }
 
     #[test]
