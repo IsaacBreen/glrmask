@@ -5949,16 +5949,25 @@ fn exact_admission_may_advance_on_mode(
     let mut visited = FxHashSet::<ExactAdmissionSemanticKey>::default();
     let mut key_interner = ExactAdmissionKeyInterner::new();
 
-    for state in stack.peek_values() {
-        exact_admission_enqueue_frontier(
-            stack.isolate(Some(state)),
-            &mut queue,
-            &mut visited,
-            &mut key_interner,
-        );
-    }
-
-    while let Some(frontier) = queue.pop_front() {
+    // One top state after another: most answers need only the first that can
+    // take the terminal, and there can be hundreds.
+    let mut tops = stack.peek_values().into_iter();
+    loop {
+        let frontier = match queue.pop_front() {
+            Some(frontier) => frontier,
+            None => {
+                let Some(state) = tops.find(|&state| table.advance_row_allows(state, token)) else {
+                    break;
+                };
+                exact_admission_enqueue_frontier(
+                    stack.isolate(Some(state)),
+                    &mut queue,
+                    &mut visited,
+                    &mut key_interner,
+                );
+                continue;
+            }
+        };
         for source_state in frontier.peek_values() {
             if !table.advance_row_allows(source_state, token) {
                 continue;
@@ -6042,17 +6051,26 @@ fn exact_admission_may_advance_on_any(
     let mut visited = FxHashMap::<ExactAdmissionSemanticKey, BitSet>::default();
     let mut key_interner = ExactAdmissionKeyInterner::new();
 
-    for state in stack.peek_values() {
-        exact_admission_enqueue_frontier_any(
-            stack.isolate(Some(state)),
-            terminals,
-            &mut queue,
-            &mut visited,
-            &mut key_interner,
-        );
-    }
-
-    while let Some((frontier, frontier_terminals)) = queue.pop_front() {
+    // One top state after another, as above.
+    let mut tops = stack.peek_values().into_iter();
+    loop {
+        let (frontier, frontier_terminals) = match queue.pop_front() {
+            Some(next) => next,
+            None => {
+                let Some(state) = tops.find(|&state| table.advance_row_intersects(state, terminals))
+                else {
+                    break;
+                };
+                exact_admission_enqueue_frontier_any(
+                    stack.isolate(Some(state)),
+                    terminals,
+                    &mut queue,
+                    &mut visited,
+                    &mut key_interner,
+                );
+                continue;
+            }
+        };
         for source_state in frontier.peek_values() {
             if !table.advance_row_intersects(source_state, &frontier_terminals) {
                 continue;
@@ -6112,6 +6130,10 @@ fn exact_admission_admissible_terminals(
     let mut key_interner = ExactAdmissionKeyInterner::new();
 
     for state in stack.peek_values() {
+        // There can be hundreds of top states. Most take none of these terminals.
+        if !table.advance_row_intersects(state, terminals) {
+            continue;
+        }
         exact_admission_enqueue_frontier_any(
             stack.isolate(Some(state)),
             terminals,

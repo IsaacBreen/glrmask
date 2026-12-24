@@ -2208,6 +2208,16 @@ fn end_state_may_advance_from_row_words(
         || runtime_future_contains_ignore(constraint, future.as_ref())
 }
 
+fn first_common_terminal(
+    left: &crate::ds::bitset::BitSet,
+    right: &crate::ds::bitset::BitSet,
+) -> Option<usize> {
+    left.words().iter().zip(right.words()).enumerate().find_map(|(index, (left, right))| {
+        let both = left & right;
+        (both != 0).then(|| index * 64 + both.trailing_zeros() as usize)
+    })
+}
+
 /// Cached exact-set version of `batched_end_state_admitted_terminals`.
 /// Returns the cache entry with admission facts that decide each of these end
 /// states: terminals that can't change an answer may be left untested.
@@ -2233,7 +2243,7 @@ fn cached_batched_end_state_admission(
         return None;
     }
     let index = admission_cache_entry_index(cache, gss, candidates.len());
-    let mut delta = candidates.difference(&cache[index].tested);
+    let delta = candidates.difference(&cache[index].tested);
     if delta.is_empty() {
         return Some(index);
     }
@@ -2252,24 +2262,35 @@ fn cached_batched_end_state_admission(
         return Some(index);
     };
     cache[index].admitted.union_with(&guaranteed);
-    if !unresolved.is_empty() {
-        // Simulate only for the end states that aren't decided yet.
+    cache[index].tested.union_with(&delta.difference(&unresolved));
+    // One admitted terminal decides an end state. An end state often has many
+    // that depend on the stacks, nearly all admitted. So simulate one for each
+    // end state first, and all others only for those that it didn't decide.
+    for one_each in [true, false] {
+        if unresolved.is_empty() {
+            break;
+        }
         let mut needed = crate::ds::bitset::BitSet::new(candidates.len());
         for &end_state in end_states {
-            if !end_state_may_advance_from_cache_entry(constraint, end_state, &cache[index]) {
-                let future = runtime_tokenizer_future_terminals(constraint, end_state)?;
-                bitset_union_intersection_prefix(&mut needed, future.as_ref(), &unresolved);
+            if end_state_may_advance_from_cache_entry(constraint, end_state, &cache[index]) {
+                continue;
+            }
+            let future = runtime_tokenizer_future_terminals(constraint, end_state)?;
+            let future = future.as_ref();
+            if !one_each {
+                bitset_union_intersection_prefix(&mut needed, future, &unresolved);
+            } else if let Some(terminal) = first_common_terminal(future, &unresolved) {
+                needed.set(terminal);
             }
         }
-        if !needed.is_empty() {
-            let simulated = stack_admissible_terminals(&constraint.table, gss, &needed);
-            cache[index].admitted.union_with(&simulated);
+        if needed.is_empty() {
+            break;
         }
-        // What was left out stays untested.
+        let simulated = stack_admissible_terminals(&constraint.table, gss, &needed);
+        cache[index].admitted.union_with(&simulated);
+        cache[index].tested.union_with(&needed);
         unresolved = unresolved.difference(&needed);
-        delta = delta.difference(&unresolved);
     }
-    cache[index].tested.union_with(&delta);
     Some(index)
 }
 
