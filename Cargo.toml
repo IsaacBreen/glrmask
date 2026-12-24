@@ -379,6 +379,10 @@ path = "tests/regressions/json_schema/resjson_recursive_ref.rs"
 
 # Tokenizer and lexical-state regressions.
 [[test]]
+name = "ignored_text_at_the_end"
+path = "tests/regressions/tokenizer/ignored_text_at_the_end.rs"
+
+[[test]]
 name = "byte_restricted_state_equivalence_mre"
 path = "tests/regressions/tokenizer/byte_restricted_state_equivalence.rs"
 

@@ -69,6 +69,7 @@ From 1.0, GLRMask follows semantic versioning. A 1.x release won't break the pub
 - JSON Schema: A number may have fewer decimals than its limit: `{"maximum": 1.25, "multipleOf": 0.1}` allows `1.2`.
 - JSON Schema: Without a `type`, a number limit or an `anyOf` whose parts only have `required` allows values of every other type.
 - JSON Schema: Next to an `anyOf` with one part, the declared properties come first, as they do with several parts.
+- A grammar that allows the empty text also accepts a text of ignored parts only, when such a part could begin a terminal too: `('-' 'q')?` with `t W = ' '+ | '-'` and `ignore W` accepts "-". FastMasks was right.
 
 ## 0.5.0
 

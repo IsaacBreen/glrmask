@@ -6832,18 +6832,13 @@ pub fn stacks_finished_control_closed(table: &GLRTable, stack: &ParserGSS) -> bo
         return false;
     }
 
-    // Exact singleton initial-root completion. A table whose source start was
-    // nullable records that fact in its existing embedded-start metadata,
-    // because the compiler-only normalization removes the empty derivation.
-    // This accepts only the precise empty frontier: exactly one stack level
-    // whose sole top state is the initial state 0. Every other EOF action and
-    // completion rule is unchanged, so a non-empty prefix (a deeper stack or a
-    // different top state) is never accepted here.
-    if table.embedded_start_nullable() && stack.max_depth() == 1 {
-        let tops = stack.peek_values();
-        if tops.len() == 1 && tops[0] == 0 {
-            return true;
-        }
+    // A table whose source start was nullable records that in its embedded-start
+    // metadata, because the compiler-only normalization removes the empty
+    // derivation. So the stack that has read nothing, the initial state 0 alone,
+    // is complete, whatever other stacks stand beside it: ignored text can also
+    // be the start of a terminal.
+    if table.embedded_start_nullable() && stack.isolate(Some(0)).pop().contains_empty_stack() {
+        return true;
     }
 
     exact_admission_completes_on_eof(table, stack)
