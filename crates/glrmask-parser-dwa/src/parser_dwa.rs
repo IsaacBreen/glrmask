@@ -428,7 +428,7 @@ fn merge_sorted_target_contributions(
         } else {
             write += 1;
             if write != read {
-                contribs[write] = contribs[read].clone();
+                contribs.swap(write, read);
             }
         }
     }
@@ -1877,6 +1877,8 @@ fn determinize_with_supports_mode(
       struct UnionAllCache {
         entries: FxHashMap<SmallVec<[usize; 16]>, Weight>,
         ordered_keys: bool,
+        /// The number of weights from which their union is made directly.
+        direct_from: usize,
         profile_enabled: bool,
         hits: usize,
         misses: usize,
@@ -1945,11 +1947,7 @@ fn determinize_with_supports_mode(
             }
 
             self.misses += 1;
-            let direct_union =
-                glrmask_invariant::env::var_os("GLRMASK_DISABLE_PARSER_SUPPORT_DIRECT_UNION").is_none()
-                    && (glrmask_invariant::env::var_os("GLRMASK_PARSER_SUPPORT_DIRECT_UNION").is_some()
-                        || meaningful.len() >= 5);
-            let weight = if direct_union {
+            let weight = if meaningful.len() >= self.direct_from {
                 weight_ops.union_all_direct(meaningful)
             } else {
                 Weight::union_all(meaningful)
@@ -2149,6 +2147,13 @@ fn determinize_with_supports_mode(
         FxHashMap::<(u32, usize), Vec<(i32, u32, Weight)>>::default();
     let mut union_cache = UnionAllCache {
         ordered_keys: glrmask_invariant::env::var_os("GLRMASK_DISABLE_ORDERED_UNION_CACHE_KEY").is_none(),
+        direct_from: if glrmask_invariant::env::var_os("GLRMASK_DISABLE_PARSER_SUPPORT_DIRECT_UNION").is_some() {
+            usize::MAX
+        } else if glrmask_invariant::env::var_os("GLRMASK_PARSER_SUPPORT_DIRECT_UNION").is_some() {
+            0
+        } else {
+            5
+        },
         profile_enabled: detail.is_some(),
         ..UnionAllCache::default()
     };
@@ -2593,7 +2598,7 @@ fn determinize_with_supports_mode(
 
         // Built in one go: a row filled edge by edge leaves its tree nodes half empty.
         let mut row_edges = Vec::<(i32, (u32, Weight))>::new();
-        let mut process_label = |label: i32, mut contribs: TargetContribs| {
+        let mut process_label = |label: i32, contribs: &mut TargetContribs| {
             if contribs.is_empty() {
                 return;
             }
@@ -2613,7 +2618,7 @@ fn determinize_with_supports_mode(
             let sort_started = detail.as_ref().map(|_| Instant::now());
             if contribs.len() > 1 {
                 contribs.sort_unstable_by_key(|(state_id, _)| *state_id);
-                merge_sorted_target_contributions(&mut contribs, detail.as_mut());
+                merge_sorted_target_contributions(contribs, detail.as_mut());
             }
             if let (Some(detail), Some(started_at)) = (detail.as_mut(), sort_started) {
                 detail.contribution_sort_ms += elapsed_ms(started_at);
@@ -2765,7 +2770,7 @@ fn determinize_with_supports_mode(
                 fast_closure_misses += 1;
             }
             pins.pin(contribs.iter().map(|(_, weight)| weight));
-            let deferred_edge_weight = defer_edge_unions.then(|| defer_edge_weight(&contribs));
+            let deferred_edge_weight = defer_edge_unions.then(|| defer_edge_weight(&*contribs));
             let edge_weight = if defer_edge_unions {
                 None
             } else {
@@ -2787,7 +2792,7 @@ fn determinize_with_supports_mode(
                     nwa,
                     &mut weight_by_state,
                     &mut closure_queue,
-                    &contribs,
+                    &*contribs,
                     &mut closure_touched_states,
                     &mut closure_canon,
                     &mut intersection_cache,
@@ -2980,22 +2985,25 @@ fn determinize_with_supports_mode(
         };
 
         if let Some(labels) = prescanned_labels {
-            for (label, contribs) in labels {
-                process_label(label, contribs);
+            for (label, mut contribs) in labels {
+                process_label(label, &mut contribs);
             }
         } else {
+            // The lists are emptied, so the next state fills them without allocating.
             for label_idx in touched_dense_labels.drain(..) {
                 dense_label_touched[label_idx] = false;
-                process_label(label_idx as i32, std::mem::take(&mut dense_raw_targets[label_idx]));
+                process_label(label_idx as i32, &mut dense_raw_targets[label_idx]);
+                dense_raw_targets[label_idx].clear();
             }
 
             if default_touched {
                 default_touched = false;
-                process_label(DEFAULT_LABEL, std::mem::take(&mut default_raw_targets));
+                process_label(DEFAULT_LABEL, &mut default_raw_targets);
+                default_raw_targets.clear();
             }
 
-            for (label, contribs) in sparse_raw_targets.drain() {
-                process_label(label, contribs);
+            for (label, mut contribs) in sparse_raw_targets.drain() {
+                process_label(label, &mut contribs);
             }
         }
         if !row_edges.is_empty() {
