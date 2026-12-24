@@ -66,3 +66,12 @@ fn numbers_with_fewer_decimals_than_the_limit_are_allowed() {
     check(r#"{"type":"number","minimum":1.1,"maximum":1.15}"#, &["1.1", "1.15", "1.12"], &["1.2", "1", "1.16"]);
     check(r#"{"type":"number","maximum":89.999}"#, &["89.9", "89.99", "89"], &["90", "89.9991"]);
 }
+
+#[test]
+fn limits_without_a_type_allow_other_types() {
+    check(r#"{"minimum":2}"#, &["2", r#""a""#, "null"], &["1"]);
+    check(r#"{"multipleOf":0.5}"#, &["0.5", "[]"], &["0.3"]);
+    let required = r#"{"properties":{"a":{},"b":{}},"anyOf":[{"required":["a"]},{"required":["b"]}]"#;
+    check(&format!("{required}}}"), &[r#"{"a": 1}"#, "1"], &["{}"]);
+    check(&format!(r#"{required},"type":"object"}}"#), &[r#"{"a": 1}"#], &["{}", "1"]);
+}

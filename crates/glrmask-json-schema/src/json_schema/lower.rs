@@ -1173,7 +1173,7 @@ impl<'a> Lowerer<'a> {
             let inferred = self.inferred_constrained_types(assertions);
             if inferred.len() == 1 {
                 if self.llguidance_compat_enabled() {
-                    if matches!(inferred[0], SchemaType::Object | SchemaType::Array)
+                    if matches!(inferred[0], SchemaType::Object | SchemaType::Array | SchemaType::Number)
                         || (matches!(inferred[0], SchemaType::String)
                             && !assertions.string.as_ref().is_some_and(|string| {
                                 string.format.is_some()
@@ -1276,30 +1276,8 @@ impl<'a> Lowerer<'a> {
         constrained_type: SchemaType,
         assertions: &SchemaAssertions,
     ) -> ImportResult<GrammarExpr> {
-        let mut alternatives = vec![self.lower_for_type(constrained_type, assertions)?];
-
-        for fallback_type in [
-            SchemaType::Object,
-            SchemaType::Array,
-            SchemaType::String,
-            SchemaType::Number,
-            SchemaType::Boolean,
-            SchemaType::Null,
-        ] {
-            if fallback_type == constrained_type {
-                continue;
-            }
-            alternatives.push(match fallback_type {
-                SchemaType::Object => r(JSON_OBJECT_RULE),
-                SchemaType::Array => r(JSON_ARRAY_RULE),
-                SchemaType::String => r(JSON_STRING_RULE),
-                SchemaType::Number | SchemaType::Integer => r(JSON_NUMBER_RULE),
-                SchemaType::Boolean => r(JSON_BOOL_RULE),
-                SchemaType::Null => r(JSON_NULL_RULE),
-            });
-        }
-
-        Ok(choice(alternatives))
+        let constrained = self.lower_for_type(constrained_type, assertions)?;
+        Ok(with_other_types(constrained_type, constrained))
     }
 
     pub fn lower_json_literal(&mut self, value: &Value) -> GrammarExpr {
@@ -2300,6 +2278,33 @@ fn build_json_lexer_partition_classes(
             (rule.name.clone(), partition.to_string())
         })
         .collect()
+}
+
+/// `constrained`, which holds the allowed values of `constrained_type`, or any value of another type.
+pub(super) fn with_other_types(constrained_type: SchemaType, constrained: GrammarExpr) -> GrammarExpr {
+    let mut alternatives = vec![constrained];
+    for fallback_type in [
+        SchemaType::Object,
+        SchemaType::Array,
+        SchemaType::String,
+        SchemaType::Number,
+        SchemaType::Boolean,
+        SchemaType::Null,
+    ] {
+        if fallback_type == constrained_type {
+            continue;
+        }
+        alternatives.push(match fallback_type {
+            SchemaType::Object => r(JSON_OBJECT_RULE),
+            SchemaType::Array => r(JSON_ARRAY_RULE),
+            SchemaType::String => r(JSON_STRING_RULE),
+            SchemaType::Number | SchemaType::Integer => r(JSON_NUMBER_RULE),
+            SchemaType::Boolean => r(JSON_BOOL_RULE),
+            SchemaType::Null => r(JSON_NULL_RULE),
+        });
+    }
+
+    choice(alternatives)
 }
 
 fn json_literal_satisfies_declared_types(value: &Value, types: Option<&[SchemaType]>) -> bool {
