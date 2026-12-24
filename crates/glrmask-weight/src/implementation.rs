@@ -546,8 +546,12 @@ fn interner_clear_all() {
 }
 
 fn interner_clear_stale() {
-    prune_dead_token_sets();
-    prune_dead_weights();
+    if rayon::current_thread_index().is_some() {
+        rayon::join(prune_dead_token_sets, prune_dead_weights);
+    } else {
+        prune_dead_token_sets();
+        prune_dead_weights();
+    }
     TOKEN_INSERTS_SINCE_CLEANUP.store(0, Ordering::Relaxed);
     WEIGHT_INSERTS_SINCE_CLEANUP.store(0, Ordering::Relaxed);
     TOKEN_CLEANUP_IN_PROGRESS.store(false, Ordering::Release);

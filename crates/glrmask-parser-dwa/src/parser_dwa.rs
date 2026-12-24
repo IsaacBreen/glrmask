@@ -11,7 +11,7 @@ use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 use smallvec::SmallVec;
 
 use crate::Vocab;
-use crate::automata::weighted::dwa::{DWA, DWAState};
+use crate::automata::weighted::dwa::{map_rows, DWA, DWAState};
 use crate::automata::weighted::equivalence::find_difference;
 use crate::automata::weighted::minimize::minimize;
 use crate::automata::weighted::nwa::{NWA, NWAState, NwaBody};
@@ -1485,18 +1485,28 @@ fn trim_unreachable_dwa(mut dwa: DWA) -> DWA {
     let old_start = dwa.start_state() as usize;
     // Consume the state's owned BTreeMaps/weights instead of cloning the whole
     // DWA and then cloning every reachable row a second time.
-    let old_states = std::mem::take(dwa.states_mut());
-    let mut reachable = vec![false; old_states.len()];
+    let mut old_states = std::mem::take(dwa.states_mut());
+    let state_count = old_states.len();
+    let targets = map_rows(&mut old_states, |_, state| {
+        let mut targets = Vec::new();
+        state.transitions.retain(|_, (target, weight)| {
+            let keep = !weight.is_empty() && (*target as usize) < state_count;
+            if keep && targets.last() != Some(target) {
+                targets.push(*target);
+            }
+            keep
+        });
+        targets
+    });
+    let mut reachable = vec![false; state_count];
     let mut queue = VecDeque::from([old_start]);
     reachable[old_start] = true;
     while let Some(state_id) = queue.pop_front() {
-        for (target, weight) in old_states[state_id].transitions.values() {
-            let target = *target as usize;
-            if weight.is_empty() || target >= old_states.len() || reachable[target] {
-                continue;
+        for &target in &targets[state_id] {
+            if !reachable[target as usize] {
+                reachable[target as usize] = true;
+                queue.push_back(target as usize);
             }
-            reachable[target] = true;
-            queue.push_back(target);
         }
     }
 
@@ -1515,36 +1525,12 @@ fn trim_unreachable_dwa(mut dwa: DWA) -> DWA {
             new_states.push(state);
         }
     }
-    if rayon::current_num_threads() > 1 && new_states.len() >= 16_384 {
-        use rayon::prelude::*;
-        new_states.par_iter_mut().for_each(|state| {
-            state.transitions.retain(|_, (target, weight)| {
-                if weight.is_empty() || (*target as usize) >= remap.len() {
-                    return false;
-                }
-                let mapped = remap[*target as usize];
-                if mapped == u32::MAX {
-                    return false;
-                }
-                *target = mapped;
-                true
-            });
-        });
-    } else {
-        for state in &mut new_states {
-            state.transitions.retain(|_, (target, weight)| {
-                if weight.is_empty() || (*target as usize) >= remap.len() {
-                    return false;
-                }
-                let mapped = remap[*target as usize];
-                if mapped == u32::MAX {
-                    return false;
-                }
-                *target = mapped;
-                true
-            });
+    // Every edge that is left leads to a state that is left.
+    map_rows(&mut new_states, |_, state| {
+        for (target, _) in state.transitions.values_mut() {
+            *target = remap[*target as usize];
         }
-    }
+    });
     DWA::from_parts(new_states, remap[old_start])
 }
 
@@ -6887,7 +6873,7 @@ fn determinize_parser_dwa_with_fallbacks_and_classes_reuse(
 ) -> Result<DWA, String> {
     determinize_parser_dwa_with_fallbacks_and_classes_publication(
         dwa, possible_by_state, num_parser_states, normalize_singletons,
-        pop_classes, edge_budget, reuse_last_class_derivative, true,
+        pop_classes, edge_budget, reuse_last_class_derivative, true, None,
     )
 }
 
@@ -6900,7 +6886,7 @@ pub(crate) fn determinize_pop_classes_with_row_publication_for_test(
 ) -> Result<DWA, String> {
     determinize_parser_dwa_with_fallbacks_and_classes_publication(
         dwa, &[], classes.symbol_count(), true, Some(classes), edge_budget,
-        true, bulk_row_publication,
+        true, bulk_row_publication, None,
     )
 }
 
@@ -6913,6 +6899,9 @@ fn determinize_parser_dwa_with_fallbacks_and_classes_publication(
     edge_budget: usize,
     reuse_last_class_derivative: bool,
     bulk_row_publication: bool,
+    // Filled with the states whose row is the same as in `dwa`, apart from
+    // edges with an empty weight. Their rows are left out of the result.
+    mut unchanged: Option<&mut Vec<u32>>,
 ) -> Result<DWA, String> {
     fn emit_transition(
         result: &mut DWA,
@@ -7027,9 +7016,10 @@ fn determinize_parser_dwa_with_fallbacks_and_classes_publication(
 
     struct PreparedFallbackSingletonRow {
         from_state: u32,
-        state: DWAState,
+        state: Option<DWAState>,
         targets: Vec<u32>,
     }
+    let leave_out_unchanged = unchanged.is_some();
     let parallel_fixed_singletons = fixed_singleton_ids
         && detail.is_none()
         && rayon::current_num_threads() > 1
@@ -7083,13 +7073,18 @@ fn determinize_parser_dwa_with_fallbacks_and_classes_publication(
                 let prepared = eligible
                     .into_par_iter()
                     .map(|(from_state, dwa_state_id)| {
-                        let mut state = dwa.states()[dwa_state_id as usize].clone();
-                        state.transitions.retain(|_, (_, weight)| !weight.is_empty());
-                        let targets = state
-                            .transitions
-                            .values()
-                            .map(|(target, _)| *target)
-                            .collect::<Vec<_>>();
+                        let source = &dwa.states()[dwa_state_id as usize];
+                        let mut targets = Vec::new();
+                        for (target, weight) in source.transitions.values() {
+                            if targets.last() != Some(target) && !weight.is_empty() {
+                                targets.push(*target);
+                            }
+                        }
+                        let state = (!leave_out_unchanged).then(|| {
+                            let mut state = source.clone();
+                            state.transitions.retain(|_, (_, weight)| !weight.is_empty());
+                            state
+                        });
                         PreparedFallbackSingletonRow {
                             from_state,
                             state,
@@ -7114,7 +7109,11 @@ fn determinize_parser_dwa_with_fallbacks_and_classes_publication(
                     ));
                 }
             }
-            result.states_mut()[prepared.from_state as usize] = prepared.state;
+            if let Some(state) = prepared.state {
+                result.states_mut()[prepared.from_state as usize] = state;
+            } else if let Some(unchanged) = unchanged.as_deref_mut() {
+                unchanged.push(prepared.from_state);
+            }
             continue;
         }
 
@@ -7684,7 +7683,9 @@ fn determinize_parser_dwa_with_fallbacks_and_classes_publication(
         eprintln!("[pop_class_row_publication] bulk={bulk_row_publication} staged_rows={staged_rows} staged_edges={staged_edges} max_staged_edges={max_staged_edges} max_staged_capacity_bytes={max_staged_capacity_bytes}");
     }
 
-    charge_dwa_size("parser_dwa_fallback", result.states());
+    if !leave_out_unchanged {
+        charge_dwa_size("parser_dwa_fallback", result.states());
+    }
 
     if let Some(started) = fallback_started {
         eprintln!(
@@ -7714,6 +7715,43 @@ fn determinize_parser_dwa_with_fallbacks(
         num_parser_states,
         true,
     )
+}
+
+/// Like [`determinize_parser_dwa_with_fallbacks`], for an automaton that is not
+/// needed afterwards. Nearly every row of a large one stays as it is, so these
+/// rows move into the result, where the other function copies them.
+fn determinize_owned_parser_dwa_with_fallbacks(
+    mut dwa: DWA,
+    possible_by_state: &[PossibleOutgoingIds],
+    num_parser_states: u32,
+) -> DWA {
+    use rayon::prelude::*;
+
+    let mut unchanged = Vec::new();
+    let mut result = determinize_parser_dwa_with_fallbacks_and_classes_publication(
+        &dwa, possible_by_state, num_parser_states, true,
+        None, usize::MAX, true, true, Some(&mut unchanged),
+    )
+    .expect("ordinary fallback determinization has no optional class resource limit");
+    if !unchanged.is_empty() {
+        let mut moves = vec![false; dwa.states().len()];
+        for state in unchanged {
+            moves[state as usize] = true;
+        }
+        dwa.states_mut()
+            .par_iter_mut()
+            .zip(result.states_mut())
+            .zip(moves)
+            .filter(|(_, moves)| *moves)
+            .for_each(|((from, to), _)| {
+                *to = std::mem::take(from);
+                if to.transitions.values().any(|(_, weight)| weight.is_empty()) {
+                    to.transitions.retain(|_, (_, weight)| !weight.is_empty());
+                }
+            });
+    }
+    charge_dwa_size("parser_dwa_fallback", result.states());
+    result
 }
 
 fn optimize_parser_dwa_defaults(
@@ -7976,25 +8014,33 @@ fn subtract_final_weights_from_outgoing_dwa_impl(dwa: &mut DWA, parallel: bool) 
             // the exact difference once per live pointer pair, in parallel, then
             // make the multi-million-edge rewrite a lookup-only pass. All operand
             // Arcs remain live for this scope, so pointer identity is stable.
-            let mut unique_pairs =
-                FxHashMap::<(usize, usize), (Weight, Weight)>::default();
-            for state in dwa.states() {
-                let Some(final_weight) = state.final_weight.as_ref() else {
-                    continue;
-                };
-                if final_weight.is_empty() {
-                    continue;
-                }
-                for (_, edge_weight) in state.transitions.values() {
-                    unique_pairs
-                        .entry((edge_weight.ptr_key(), final_weight.ptr_key()))
-                        .or_insert_with(|| (edge_weight.clone(), final_weight.clone()));
-                }
-            }
+            type Pairs<'a> = FxHashMap<(usize, usize), (&'a Weight, &'a Weight)>;
+            let unique_pairs = dwa
+                .states()
+                .par_iter()
+                .with_min_len(4_096)
+                .fold(Pairs::default, |mut pairs, state| {
+                    if let Some(final_weight) = state.final_weight.as_ref()
+                        && !final_weight.is_empty()
+                    {
+                        for (_, edge_weight) in state.transitions.values() {
+                            pairs
+                                .entry((edge_weight.ptr_key(), final_weight.ptr_key()))
+                                .or_insert((edge_weight, final_weight));
+                        }
+                    }
+                    pairs
+                })
+                .reduce(Pairs::default, |left, right| {
+                    let (mut large, small) =
+                        if left.len() < right.len() { (right, left) } else { (left, right) };
+                    large.extend(small);
+                    large
+                });
             let differences = unique_pairs
                 .into_par_iter()
                 .map(|(key, (edge_weight, final_weight))| {
-                    (key, edge_weight.difference(&final_weight))
+                    (key, edge_weight.difference(final_weight))
                 })
                 .collect::<FxHashMap<_, _>>();
             dwa.states_mut().par_iter_mut().for_each(|state| {
@@ -11078,6 +11124,8 @@ pub fn build_parser_dwa_from_terminal_dwa_with_precomputed_templates(
         &determinized.supports,
         num_parser_states,
     );
+    let parser_nwa_states = parser_nwa.states().len();
+    let parser_nwa_start_states = parser_nwa.start_states().len();
     let possible_outgoing_ms = elapsed_ms(possible_outgoing_started_at);
 
     let default_opt_started_at = Instant::now();
@@ -11092,7 +11140,12 @@ pub fn build_parser_dwa_from_terminal_dwa_with_precomputed_templates(
     let validate_parallel_subtraction =
         glrmask_invariant::env::var_os("GLRMASK_VALIDATE_PARALLEL_FINAL_SUBTRACTION").is_some();
     let serial_reference = validate_parallel_subtraction.then(|| parser_dwa_pre_minimize.clone());
-    subtract_final_weights_from_outgoing_dwa(&mut parser_dwa_pre_minimize);
+    // Freeing a large NWA takes as long as a step of the build.
+    let finished = (parser_nwa, determinized.supports);
+    rayon::join(
+        || subtract_final_weights_from_outgoing_dwa(&mut parser_dwa_pre_minimize),
+        || drop(finished),
+    );
     if let Some(mut serial_reference) = serial_reference {
         subtract_final_weights_from_outgoing_dwa_impl(&mut serial_reference, false);
         assert_eq!(
@@ -11124,16 +11177,20 @@ pub fn build_parser_dwa_from_terminal_dwa_with_precomputed_templates(
 
     let fallback_determinize_started_at = Instant::now();
     let normalized_fallback_started_at = Instant::now();
-    let normalized_fallback = determinize_parser_dwa_with_fallbacks(
-        &parser_dwa_pre_minimize,
+    let fallback_input =
+        glrmask_invariant::env::var_os("GLRMASK_VALIDATE_FALLBACK_SINGLETON_NORMALIZATION")
+            .is_some()
+            .then(|| parser_dwa_pre_minimize.clone());
+    let normalized_fallback = determinize_owned_parser_dwa_with_fallbacks(
+        parser_dwa_pre_minimize,
         &possible_by_state,
         num_parser_states,
     );
     let normalized_fallback_ms = elapsed_ms(normalized_fallback_started_at);
-    if glrmask_invariant::env::var_os("GLRMASK_VALIDATE_FALLBACK_SINGLETON_NORMALIZATION").is_some() {
+    if let Some(fallback_input) = fallback_input {
         let reference_started_at = Instant::now();
         let reference = determinize_parser_dwa_with_fallbacks_impl(
-            &parser_dwa_pre_minimize,
+            &fallback_input,
             &possible_by_state,
             num_parser_states,
             false,
@@ -11198,8 +11255,8 @@ pub fn build_parser_dwa_from_terminal_dwa_with_precomputed_templates(
             terminal_dwa.num_states(),
             terminal_dwa_transition_count,
             terminal_dwa_interned_ranges,
-            parser_nwa.states().len(),
-            parser_nwa.start_states().len(),
+            parser_nwa_states,
+            parser_nwa_start_states,
             pre_minimize_state_count,
             pre_minimize_transition_count,
             post_minimize_state_count,
@@ -11233,13 +11290,15 @@ mod tests {
 
     use super::{
         PossibleOutgoingIds, build_parser_nwa_from_terminal_dwa,
-        collapse_final_leaf_targets, determinize_parser_dwa_with_fallbacks,
+        collapse_final_leaf_targets, determinize_owned_parser_dwa_with_fallbacks,
+        determinize_parser_dwa_with_fallbacks,
         determinize_with_supports, immediate_acceptance_certificates,
         local_epsilon_closure, local_epsilon_closure_canonical,
         try_build_direct_regular_parser_top_accept_parts,
         try_build_direct_regular_parser_top_accept_parts_table_product_reference,
         try_build_immediate_parser_top_accept_parts,
         subtract_final_weights_from_outgoing_dwa_impl,
+        trim_unreachable_dwa,
     };
     use crate::automata::weighted::dwa::DWA;
     use crate::automata::weighted::nwa::NWA;
@@ -11662,6 +11721,74 @@ mod tests {
             );
         }
         assert_eq!(determinized.states().len(), source.states().len());
+    }
+
+    /// Large enough for the paths that work on every thread. Some rows have a
+    /// default, some an empty weight, and some states can't be reached.
+    fn large_dwa() -> DWA {
+        const STATES: u32 = 20_000;
+        let mut dwa = DWA::new(1, 31);
+        while (dwa.states().len() as u32) < STATES {
+            dwa.add_state();
+        }
+        let mut seed = 1u32;
+        let mut below = |limit: u32| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) % limit
+        };
+        for state in 0..STATES {
+            for label in 0..below(6) as i32 {
+                let (target, from) = ((state * 3 + 1 + below(3)) % STATES, below(24));
+                let edge = if below(9) == 0 { Weight::empty() } else { weight(from..=from + below(8)) };
+                dwa.add_transition(state, label, target, edge);
+            }
+            if below(50) == 0 {
+                dwa.add_transition(state, DEFAULT_LABEL, below(STATES), weight(3..=20));
+            }
+            if below(3) == 0 {
+                dwa.set_final_weight(state, weight(5..=5 + below(12)));
+            }
+        }
+        dwa
+    }
+
+    fn assert_same_rows(left: &DWA, right: &DWA) {
+        assert_eq!(left.start_state(), right.start_state());
+        assert_eq!(left.states().len(), right.states().len());
+        for (state, (left, right)) in left.states().iter().zip(right.states()).enumerate() {
+            assert_eq!(left.final_weight, right.final_weight, "state {state}");
+            assert_eq!(left.transitions, right.transitions, "state {state}");
+        }
+    }
+
+    #[test]
+    fn large_automata_keep_their_rows_when_the_work_is_shared() {
+        let pool = |threads| rayon::ThreadPoolBuilder::new().num_threads(threads).build().unwrap();
+        let (one, four) = (pool(1), pool(4));
+        let source = large_dwa();
+        let possible = source.states().iter().map(|_| PossibleOutgoingIds::All).collect::<Vec<_>>();
+        for pool in [&one, &four] {
+            // The number of threads decides how states that are added are numbered.
+            let (borrowed, owned) = pool.install(|| {
+                (
+                    determinize_parser_dwa_with_fallbacks(&source, &possible, 32),
+                    determinize_owned_parser_dwa_with_fallbacks(source.clone(), &possible, 32),
+                )
+            });
+            assert!(borrowed.states().len() > source.states().len());
+            assert_same_rows(&owned, &borrowed);
+        }
+
+        let subtracted = |parallel| {
+            let mut dwa = source.clone();
+            four.install(|| subtract_final_weights_from_outgoing_dwa_impl(&mut dwa, parallel));
+            dwa
+        };
+        assert_same_rows(&subtracted(true), &subtracted(false));
+
+        let trimmed = one.install(|| trim_unreachable_dwa(source.clone()));
+        assert!(trimmed.states().len() < source.states().len());
+        assert_same_rows(&four.install(|| trim_unreachable_dwa(source.clone())), &trimmed);
     }
 
     #[test]
