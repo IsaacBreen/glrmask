@@ -6,7 +6,10 @@ use std::collections::{HashMap as StdHashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, OnceLock};
 
+mod join;
 mod prefix_projection;
+
+use join::{change_once, merge_lower, merge_upper, put_back};
 
 /// Type alias for segment values. Set `STACKVEC` before process startup:
 ///   normal builds: `vec` (default), `arc`
@@ -447,18 +450,7 @@ impl<T: Clone + Eq + Hash> Clone for Segment<T> {
     }
 }
 
-impl<T: Clone + Eq + Hash> PartialEq for Segment<T> {
-    fn eq(&self, other: &Self) -> bool {
-        self.values == other.values
-            && self.next == other.next
-            && self.max_depth == other.max_depth
-            && self.segments_len == other.segments_len
-    }
-}
-
-impl<T: Clone + Eq + Hash> Eq for Segment<T> {}
-
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone)]
 enum Lower<T: Clone + Eq + Hash> {
     General {
         children: Children<T, Lower<T>>,
@@ -681,20 +673,20 @@ impl<T: Clone + Eq + Hash> Lower<T> {
     }
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone)]
 struct Interface<T: Clone + Eq + Hash, A: Merge + Clone + Eq + Hash> {
     inner: Arc<Lower<T>>,
     acc: A,
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone)]
 struct UpperBranch<T: Clone + Eq + Hash, A: Merge + Clone + Eq + Hash> {
     children: Children<T, Upper<T, A>>,
     empty: Option<A>,
     max_depth: u32,
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone)]
 enum Upper<T: Clone + Eq + Hash, A: Merge + Clone + Eq + Hash> {
     Branch(Arc<UpperBranch<T, A>>),
     Interface(Arc<Interface<T, A>>),
@@ -810,10 +802,10 @@ where
         .map_or(0, |d| d + 1)
 }
 
-fn merge_children<T, N, F>(c1: &Children<T, N>, c2: &Children<T, N>, merge_fn: F) -> Children<T, N>
+fn merge_children<T, N, F>(c1: &Children<T, N>, c2: &Children<T, N>, mut merge_fn: F) -> Children<T, N>
 where
     T: Clone + Eq + Hash,
-    F: Fn(&Arc<N>, &Arc<N>) -> Arc<N>,
+    F: FnMut(&Arc<N>, &Arc<N>) -> Arc<N>,
 {
     if c1.ptr_eq(c2) {
         return c1.clone();
@@ -1091,7 +1083,7 @@ fn truncate_lower<T: Clone + Eq + Hash>(
                         if !Arc::ptr_eq(child, &new_child) || *depth != new_child.max_depth() {
                             kids_identical = false;
                         }
-                        new_kids_map.insert(new_child.max_depth(), new_child);
+                        put_back(&mut new_kids_map, new_child.max_depth(), new_child, merge_lower);
                     } else {
                         kids_identical = false;
                     }
@@ -1166,7 +1158,7 @@ where
                         if !Arc::ptr_eq(child, &new_child) || *depth != new_child.max_depth() {
                             kids_identical = false;
                         }
-                        new_kids_map.insert(new_child.max_depth(), new_child);
+                        put_back(&mut new_kids_map, new_child.max_depth(), new_child, merge_upper);
                     } else {
                         kids_identical = false;
                     }
@@ -1209,61 +1201,6 @@ where
 
 
 
-
-fn merge_lower<T: Clone + Eq + Hash>(l1: &Arc<Lower<T>>, l2: &Arc<Lower<T>>) -> Arc<Lower<T>> {
-    if Arc::ptr_eq(l1, l2) {
-        return l1.clone();
-    }
-
-    let new_empty = l1.empty() || l2.empty();
-    let merged_children = match (&**l1, &**l2) {
-        (Lower::Segment(s1), Lower::Segment(s2)) => {
-            // Fast path: if both segments share the same tail and have identical
-            // values, they are structurally identical — skip deep recursion.
-            if Arc::ptr_eq(&s1.next, &s2.next) && s1.values == s2.values {
-                return l1.clone();
-            }
-
-            let v1 = l1.segment_top_value();
-            let v2 = l2.segment_top_value();
-            let r1 = l1.segment_rest_arc();
-            let r2 = l2.segment_rest_arc();
-            if v1 == v2 {
-                let merged_next = merge_lower(&r1, &r2);
-                CompactMap::unit(v1.clone(), CompactOrdMap::unit(merged_next.max_depth(), merged_next))
-            } else {
-                let mut c = CompactMap::unit(v1.clone(), CompactOrdMap::unit(r1.max_depth(), r1));
-                c.insert(v2.clone(), CompactOrdMap::unit(r2.max_depth(), r2));
-                c
-            }
-        }
-        (Lower::Segment(_), Lower::General { children, .. }) |
-        (Lower::General { children, .. }, Lower::Segment(_)) => {
-            let seg = if l1.is_segment() { l1 } else { l2 };
-            let value = seg.segment_top_value();
-            let rest = seg.segment_rest_arc();
-            let mut merged = children.clone();
-            let seg_kids = CompactOrdMap::unit(rest.max_depth(), rest.clone());
-            if let Some(existing) = merged.get(value) {
-                let mut new_map = existing.clone();
-                let depth = rest.max_depth();
-                if let Some(existing_child) = new_map.get(&depth) {
-                    new_map.insert(depth, merge_lower(existing_child, &rest));
-                } else {
-                    new_map.insert(depth, rest);
-                }
-                merged.insert(value.clone(), new_map);
-            } else {
-                merged.insert(value.clone(), seg_kids);
-            }
-            merged
-        }
-        (Lower::General { children: c1, .. }, Lower::General { children: c2, .. }) => {
-            merge_children(c1, c2, |a, b| merge_lower(a, b))
-        }
-    };
-    new_lower(merged_children, new_empty)
-}
 
 fn interface_to_upperbranch<T, A>(it: &Arc<Interface<T, A>>) -> Arc<UpperBranch<T, A>>
 where
@@ -1357,92 +1294,6 @@ where
     }
 
     (prefix, left_rest, right_rest)
-}
-
-fn merge_upperbranches<T, A>(
-    a: &Arc<UpperBranch<T, A>>,
-    b: &Arc<UpperBranch<T, A>>,
-) -> Arc<Upper<T, A>>
-where
-    T: Clone + Eq + Hash,
-    A: Merge + Clone + Eq + Hash,
-{
-    if Arc::ptr_eq(a, b) {
-        return Arc::new(Upper::Branch(a.clone()));
-    }
-    let new_empty = merge_optional_acc(&a.empty, &b.empty);
-    let merged_children = merge_children(&a.children, &b.children, |x, y| merge_upper(x, y));
-    let new_b = Arc::new(Upper::Branch(Arc::new(UpperBranch {
-        children: merged_children,
-        empty: new_empty,
-        max_depth: a.max_depth.max(b.max_depth),
-    })));
-    try_promote(&new_b)
-}
-
-fn merge_interfaces<T, A>(a: &Arc<Interface<T, A>>, b: &Arc<Interface<T, A>>) -> Arc<Upper<T, A>>
-where
-    T: Clone + Eq + Hash,
-    A: Merge + Clone + Eq + Hash,
-{
-    let acc_equal = a.acc == b.acc;
-    let inner_ptr_eq = Arc::ptr_eq(&a.inner, &b.inner);
-    if inner_ptr_eq {
-        if b.acc.subsumes(&a.acc) {
-            return Arc::new(Upper::Interface(b.clone()));
-        }
-        if a.acc.subsumes(&b.acc) {
-            return Arc::new(Upper::Interface(a.clone()));
-        }
-        return new_interface(a.inner.clone(), a.acc.merge(&b.acc));
-    }
-    if acc_equal {
-        let merged_lower = merge_lower(&a.inner, &b.inner);
-        let new_acc = a.acc.merge(&b.acc);
-        new_interface(merged_lower, new_acc)
-    } else {
-        let (shared_prefix, left_rest, right_rest) =
-            shared_nonempty_deterministic_prefix(&a.inner, &b.inner);
-        if !shared_prefix.is_empty() {
-            let left_remainder = Arc::new(Interface {
-                inner: left_rest,
-                acc: a.acc.clone(),
-            });
-            let right_remainder = Arc::new(Interface {
-                inner: right_rest,
-                acc: b.acc.clone(),
-            });
-
-            let mut merged = merge_interfaces(&left_remainder, &right_remainder);
-            for value in shared_prefix.into_iter().rev() {
-                let children = CompactMap::unit(value, CompactOrdMap::unit(merged.max_depth(), merged));
-                merged = try_promote(&new_branch(children, None));
-            }
-            merged
-        } else {
-            let ub1 = interface_to_upperbranch(a);
-            let ub2 = interface_to_upperbranch(b);
-            merge_upperbranches(&ub1, &ub2)
-        }
-    }
-}
-
-fn merge_upper<T, A>(u1: &Arc<Upper<T, A>>, u2: &Arc<Upper<T, A>>) -> Arc<Upper<T, A>>
-where
-    T: Clone + Eq + Hash,
-    A: Merge + Clone + Eq + Hash,
-{
-    if Arc::ptr_eq(u1, u2) {
-        return u1.clone();
-    }
-    match (&**u1, &**u2) {
-        (Upper::Interface(i1), Upper::Interface(i2)) => merge_interfaces(i1, i2),
-        (Upper::Branch(b1), Upper::Branch(b2)) => merge_upperbranches(b1, b2),
-        (Upper::Branch(b), Upper::Interface(i)) | (Upper::Interface(i), Upper::Branch(b)) => {
-            let ub = interface_to_upperbranch(i);
-            merge_upperbranches(b, &ub)
-        }
-    }
 }
 
 fn try_promote<T, A>(node: &Arc<Upper<T, A>>) -> Arc<Upper<T, A>>
@@ -5418,6 +5269,7 @@ impl<T: Clone + Eq + Hash, A: Merge + Clone + Eq + Hash> LeveledGSS<T, A> {
         fn transform<T, A, B, F>(
             node: &Arc<Upper<T, A>>,
             memo_acc: &mut StdHashMap<A, B>,
+            seen: &mut FxHashMap<usize, Arc<Upper<T, B>>>,
             f: &mut F,
         ) -> Arc<Upper<T, B>>
         where
@@ -5432,25 +5284,25 @@ impl<T: Clone + Eq + Hash, A: Merge + Clone + Eq + Hash> LeveledGSS<T, A> {
                     let res = new_interface(i.inner.clone(), new_acc);
                     try_promote(&res)
                 }
-                Upper::Branch(b) => {
+                Upper::Branch(b) => change_once(node, seen, |seen| {
                     let new_empty = b.empty.as_ref().map(|e| map_acc(e, memo_acc, f));
                     let mut new_children: Children<T, Upper<T, B>> = CompactMap::new();
                     for (v, kids) in b.children.iter() {
                         let mut new_kids: CompactOrdMap<Arc<Upper<T, B>>> = CompactOrdMap::new();
                         for child in kids.values() {
-                            let new_child = transform::<T, A, B, F>(child, memo_acc, f);
-                            new_kids.insert(new_child.max_depth(), new_child);
+                            let new_child = transform::<T, A, B, F>(child, memo_acc, seen, f);
+                            put_back(&mut new_kids, new_child.max_depth(), new_child, merge_upper);
                         }
                         new_children.insert(v.clone(), new_kids);
                     }
                     let res = new_branch(new_children, new_empty);
                     try_promote(&res)
-                }
+                }),
             }
         }
 
         LeveledGSS {
-            inner: transform::<T, A, B, F>(&self.inner, &mut acc_memo, &mut func),
+            inner: transform::<T, A, B, F>(&self.inner, &mut acc_memo, &mut FxHashMap::default(), &mut func),
         }
     }
 
@@ -5568,6 +5420,7 @@ impl<T: Clone + Eq + Hash, A: Merge + Clone + Eq + Hash> LeveledGSS<T, A> {
         fn transform<T, A, B, M>(
             node: &Arc<Upper<T, A>>,
             memo: &mut Vec<(A, Option<B>)>,
+            seen: &mut FxHashMap<usize, Option<Arc<Upper<T, B>>>>,
             m: &mut M,
         ) -> Option<Arc<Upper<T, B>>>
         where
@@ -5586,14 +5439,14 @@ impl<T: Clone + Eq + Hash, A: Merge + Clone + Eq + Hash> LeveledGSS<T, A> {
                         None
                     }
                 }
-                Upper::Branch(b) => {
+                Upper::Branch(b) => change_once(node, seen, |seen| {
                     let new_empty_opt = b.empty.as_ref().and_then(|e| mutate_acc(e, memo, m));
                     let mut new_children: Children<T, Upper<T, B>> = CompactMap::new();
                     for (v, kids) in b.children.iter() {
                         let mut new_kids: CompactOrdMap<Arc<Upper<T, B>>> = CompactOrdMap::new();
                         for child in kids.values() {
-                            if let Some(nc) = transform::<T, A, B, M>(child, memo, m) {
-                                new_kids.insert(nc.max_depth(), nc);
+                            if let Some(nc) = transform::<T, A, B, M>(child, memo, seen, m) {
+                                put_back(&mut new_kids, nc.max_depth(), nc, merge_upper);
                             }
                         }
                         if !new_kids.is_empty() {
@@ -5607,11 +5460,11 @@ impl<T: Clone + Eq + Hash, A: Merge + Clone + Eq + Hash> LeveledGSS<T, A> {
                         let new_b = new_branch(new_children, new_empty_opt);
                         Some(try_promote(&new_b))
                     }
-                }
+                }),
             }
         }
 
-        let res_inner_opt = transform::<T, A, B, M>(&self.inner, &mut acc_memo, &mut mutator);
+        let res_inner_opt = transform::<T, A, B, M>(&self.inner, &mut acc_memo, &mut FxHashMap::default(), &mut mutator);
         res_inner_opt.map_or_else(LeveledGSS::<T, B>::empty, |inner| LeveledGSS::<T, B> { inner })
     }
 
@@ -5652,6 +5505,7 @@ impl<T: Clone + Eq + Hash, A: Merge + Clone + Eq + Hash> LeveledGSS<T, A> {
         fn transform_td<T, A, B, M>(
             node: &Arc<Upper<T, A>>,
             memo: &mut Vec<(A, Option<B>)>,
+            seen: &mut FxHashMap<usize, Option<Arc<Upper<T, B>>>>,
             m: &mut M,
         ) -> Option<Arc<Upper<T, B>>>
         where
@@ -5665,14 +5519,14 @@ impl<T: Clone + Eq + Hash, A: Merge + Clone + Eq + Hash> LeveledGSS<T, A> {
                     mutate_acc_td(&i.acc, memo, m)
                         .map(|new_acc| new_interface(i.inner.clone(), new_acc))
                 }
-                Upper::Branch(b) => {
+                Upper::Branch(b) => change_once(node, seen, |seen| {
                     let new_empty_opt = b.empty.as_ref().and_then(|e| mutate_acc_td(e, memo, m));
                     // Fast path: single child entry with single child.
                     if b.children.len() == 1 && new_empty_opt.is_none() {
                         let (v, kids) = b.children.iter().next().unwrap();
                         if kids.len() == 1 {
                             let child = kids.values().next().unwrap();
-                            let nc = transform_td::<T, A, B, M>(child, memo, m)?;
+                            let nc = transform_td::<T, A, B, M>(child, memo, seen, m)?;
                             let new_kids = CompactOrdMap::unit(nc.max_depth(), nc);
                             let new_children = CompactMap::unit(v.clone(), new_kids);
                             return Some(new_branch(new_children, None));
@@ -5680,10 +5534,12 @@ impl<T: Clone + Eq + Hash, A: Merge + Clone + Eq + Hash> LeveledGSS<T, A> {
                     }
                     let mut new_children: Children<T, Upper<T, B>> = CompactMap::new();
                     for (v, kids) in b.children.iter() {
-                        let new_kids: CompactOrdMap<Arc<Upper<T, B>>> = kids.values()
-                            .filter_map(|child| transform_td::<T, A, B, M>(child, memo, m))
-                            .map(|nc| (nc.max_depth(), nc))
-                            .collect();
+                        let mut new_kids: CompactOrdMap<Arc<Upper<T, B>>> = CompactOrdMap::new();
+                        for child in kids.values() {
+                            if let Some(nc) = transform_td::<T, A, B, M>(child, memo, seen, m) {
+                                put_back(&mut new_kids, nc.max_depth(), nc, merge_upper);
+                            }
+                        }
                         if !new_kids.is_empty() {
                             new_children.insert(v.clone(), new_kids);
                         }
@@ -5693,7 +5549,7 @@ impl<T: Clone + Eq + Hash, A: Merge + Clone + Eq + Hash> LeveledGSS<T, A> {
                     } else {
                         Some(new_branch(new_children, new_empty_opt))
                     }
-                }
+                }),
             }
         }
 
@@ -5741,11 +5597,12 @@ impl<T: Clone + Eq + Hash, A: Merge + Clone + Eq + Hash> LeveledGSS<T, A> {
                     .filter_map(|e| mutate_acc_td(e, &mut acc_memo, &mut mutator))
                     .collect();
                 let mut result = Vec::with_capacity(b.children.len());
+                let mut seen = FxHashMap::default();
                 for (val, kids) in b.children.iter() {
                     // Transform each child, collect into new_kids.
                     let mut new_kids: Vec<Arc<Upper<T, B>>> = Vec::new();
                     for child in kids.values() {
-                        if let Some(nc) = transform_td::<T, A, B, M>(child, &mut acc_memo, &mut mutator) {
+                        if let Some(nc) = transform_td::<T, A, B, M>(child, &mut acc_memo, &mut seen, &mut mutator) {
                             new_kids.push(nc);
                         }
                     }
@@ -5810,6 +5667,7 @@ impl<T: Clone + Eq + Hash, A: Merge + Clone + Eq + Hash> LeveledGSS<T, A> {
         fn transform_np<T, A, M>(
             node: &Arc<Upper<T, A>>,
             memo: &mut Vec<(A, Option<A>)>,
+            seen: &mut FxHashMap<usize, Option<Arc<Upper<T, A>>>>,
             m: &mut M,
         ) -> Option<Arc<Upper<T, A>>>
         where
@@ -5828,7 +5686,7 @@ impl<T: Clone + Eq + Hash, A: Merge + Clone + Eq + Hash> LeveledGSS<T, A> {
                         }
                     })
                 }
-                Upper::Branch(b) => {
+                Upper::Branch(b) => change_once(node, seen, |seen| {
                     let new_empty_opt = b.empty.as_ref().and_then(|e| mutate_acc_np(e, memo, m));
                     let empty_unchanged = match (&b.empty, &new_empty_opt) {
                         (None, None) => true,
@@ -5840,7 +5698,7 @@ impl<T: Clone + Eq + Hash, A: Merge + Clone + Eq + Hash> LeveledGSS<T, A> {
                         let (v, kids) = b.children.iter().next().unwrap();
                         if kids.len() == 1 {
                             let child = kids.values().next().unwrap();
-                            let nc = transform_np::<T, A, M>(child, memo, m)?;
+                            let nc = transform_np::<T, A, M>(child, memo, seen, m)?;
                             if empty_unchanged && Arc::ptr_eq(&nc, child) {
                                 return Some(node.clone());
                             }
@@ -5854,12 +5712,12 @@ impl<T: Clone + Eq + Hash, A: Merge + Clone + Eq + Hash> LeveledGSS<T, A> {
                     for (v, kids) in b.children.iter() {
                         let mut new_kids: CompactOrdMap<Arc<Upper<T, A>>> = CompactOrdMap::new();
                         for child in kids.values() {
-                            let Some(nc) = transform_np::<T, A, M>(child, memo, m) else {
+                            let Some(nc) = transform_np::<T, A, M>(child, memo, seen, m) else {
                                 unchanged = false;
                                 continue;
                             };
                             unchanged &= Arc::ptr_eq(&nc, child);
-                            new_kids.insert(nc.max_depth(), nc);
+                            put_back(&mut new_kids, nc.max_depth(), nc, merge_upper);
                         }
                         unchanged &= new_kids.len() == kids.len();
                         if !new_kids.is_empty() {
@@ -5873,11 +5731,11 @@ impl<T: Clone + Eq + Hash, A: Merge + Clone + Eq + Hash> LeveledGSS<T, A> {
                     } else {
                         Some(new_branch(new_children, new_empty_opt))
                     }
-                }
+                }),
             }
         }
 
-        let res_inner_opt = transform_np::<T, A, _>(&self.inner, &mut acc_memo, &mut mutator);
+        let res_inner_opt = transform_np::<T, A, _>(&self.inner, &mut acc_memo, &mut FxHashMap::default(), &mut mutator);
         res_inner_opt.map_or_else(Self::empty, |inner| Self { inner })
     }
 
