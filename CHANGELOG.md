@@ -62,6 +62,13 @@ From 1.0, GLRMask follows semantic versioning. A 1.x release won't break the pub
 - FastMasks: `compile` waits until its worker threads have ended. They could still slow down the first few steps.
 - A terminal with the same pattern as the ignored one is no longer ignored with it. With `t WORDS = / +/`, `t GAP = / +/` and `ignore GAP`, the rule `"a" WORDS "b"` refused "a b"; so did a Lark grammar with `%ignore WS` that uses `WS` in a rule. A literal spelled like the name of the ignored terminal was ignored in its place. Versions 0.4.0 and 0.5.0 have this fault too.
 - A regular expression whose first part repeats, such as `/[a-z]*g/`, ends only where it should. As the only terminal of a grammar it took "dogs" for a complete match, and an optional or counted group that begins this way did the same anywhere: `/a(b*d)?/` could end after "ab", and a string with the JSON Schema pattern `^v([0-9]*[.])?$` could be "v12". Versions 0.4.0 and 0.5.0 have this fault too.
+- JSON Schema: `^` and `$` in the middle of a `pattern` are checked: `a$b` matches nothing.
+- JSON Schema: Character classes in a `pattern` mean what they mean in ECMAScript. `[^é]` leaves out "é", `\W` contains it, `[a&&b]` and `[[:alpha:]]` are plain lists of characters, and a class without characters matches nothing.
+- JSON Schema: An excluded limit that is a whole number is refused when the other limit is less than 1 away, as in `{"exclusiveMinimum": 0, "maximum": 0.5}`.
+- JSON Schema: `multipleOf` allows negative numbers. This changes behaviour: they were refused on purpose, as llguidance does.
+- JSON Schema: A number may have fewer decimals than its limit: `{"maximum": 1.25, "multipleOf": 0.1}` allows `1.2`.
+- JSON Schema: Without a `type`, a number limit or an `anyOf` whose parts only have `required` allows values of every other type.
+- JSON Schema: Next to an `anyOf` with one part, the declared properties come first, as they do with several parts.
 
 ## 0.5.0
 
