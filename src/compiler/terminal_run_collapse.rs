@@ -18,7 +18,8 @@
 //! The rewritten weighted terminal NWA is then determinized and minimized
 //! before parser-DWA composition.
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
+use rustc_hash::FxHashMap;
 use glrmask_invariant::Instant;
 
 use crate::automata::weighted::determinize::determinize;
@@ -103,49 +104,93 @@ fn terminal_power(terminal: TerminalID, exponent: usize) -> TerminalAutomaton {
     TerminalAutomaton::Dwa(dwa)
 }
 
+/// Every state that can be reached from `starts` through live epsilons, `starts`
+/// included. `seen` holds the round in which each state was last visited.
+fn close_over_epsilons(nwa: &NWA, states: &mut Vec<u32>, seen: &mut [u32], round: u32) {
+    let mut kept = 0;
+    for index in 0..states.len() {
+        let state_id = states[index];
+        if seen
+            .get_mut(state_id as usize)
+            .is_some_and(|seen| std::mem::replace(seen, round) != round)
+        {
+            states[kept] = state_id;
+            kept += 1;
+        }
+    }
+    states.truncate(kept);
+    let mut next = 0;
+    while next < states.len() {
+        for (target, weight) in &nwa.states()[states[next] as usize].epsilons {
+            if !weight.is_empty()
+                && seen
+                    .get_mut(*target as usize)
+                    .is_some_and(|seen| std::mem::replace(seen, round) != round)
+            {
+                states.push(*target);
+            }
+        }
+        next += 1;
+    }
+}
+
+/// The longest run of each terminal on a path from a start state, counted up to
+/// `MAX_DISCOVERED_RUN`.
+///
+/// One terminal's runs depend only on its own transitions and the epsilons, so
+/// each terminal is followed by itself, one label a round.
 fn repeated_label_maxima(automaton: &TerminalAutomaton) -> BTreeMap<TerminalID, u8> {
     let nwa = as_nwa(automaton);
-    let mut maxima = BTreeMap::<TerminalID, u8>::new();
-    let mut queue = VecDeque::<(u32, Option<TerminalID>, u8)>::new();
-    let mut seen = HashSet::<(u32, Option<TerminalID>, u8)>::new();
-    for &start in nwa.start_states() {
-        queue.push_back((start, None, 0));
-    }
-
-    while let Some((state_id, last, run)) = queue.pop_front() {
-        if !seen.insert((state_id, last, run)) {
-            continue;
-        }
-        let Some(state) = nwa.states().get(state_id as usize) else {
+    let states = nwa.states();
+    let mut readers = BTreeMap::<i32, Vec<u32>>::new();
+    let mut reached = vec![false; states.len()];
+    let mut queue = nwa.start_states().to_vec();
+    while let Some(state_id) = queue.pop() {
+        let Some(reached) = reached.get_mut(state_id as usize) else {
             continue;
         };
-        for (target, weight) in &state.epsilons {
-            if !weight.is_empty() {
-                queue.push_back((*target, last, run));
-            }
+        if std::mem::replace(reached, true) {
+            continue;
         }
-        for (&label, targets) in &state.transitions {
-            if label < 0 {
-                continue;
-            }
-            let terminal = label as TerminalID;
-            let next_run = if last == Some(terminal) {
-                run.saturating_add(1).min(MAX_DISCOVERED_RUN)
-            } else {
-                1
-            };
-            maxima
-                .entry(terminal)
-                .and_modify(|existing| *existing = (*existing).max(next_run))
-                .or_insert(next_run);
-            for (target, weight) in targets {
-                if !weight.is_empty() {
-                    queue.push_back((*target, Some(terminal), next_run));
-                }
-            }
+        let state = &states[state_id as usize];
+        let live = |(target, weight): &(u32, Weight)| (!weight.is_empty()).then_some(*target);
+        queue.extend(state.epsilons.iter().filter_map(live));
+        for (&label, targets) in state.transitions.range(0..) {
+            readers.entry(label).or_default().push(state_id);
+            queue.extend(targets.iter().filter_map(live));
         }
     }
-    maxima
+
+    let mut seen = vec![0u32; states.len()];
+    let mut round = 0u32;
+    let mut after = Vec::<u32>::new();
+    readers
+        .into_iter()
+        .map(|(label, mut readers)| {
+            let mut run = 1u8;
+            while run < MAX_DISCOVERED_RUN {
+                after.clear();
+                for &reader in &readers {
+                    for (target, weight) in &states[reader as usize].transitions[&label] {
+                        if !weight.is_empty() {
+                            after.push(*target);
+                        }
+                    }
+                }
+                round += 1;
+                close_over_epsilons(&nwa, &mut after, &mut seen, round);
+                readers.clear();
+                readers.extend(after.iter().copied().filter(|&state_id| {
+                    states[state_id as usize].transitions.contains_key(&label)
+                }));
+                if readers.is_empty() {
+                    break;
+                }
+                run += 1;
+            }
+            (label as TerminalID, run)
+        })
+        .collect()
 }
 
 fn parser_effect_for_power(
@@ -291,13 +336,13 @@ fn cap_runs(automaton: &TerminalAutomaton, caps: &BTreeMap<TerminalID, u8>) -> D
         .map(|&terminal| (terminal, states_before_another_label(&source, terminal)))
         .collect::<BTreeMap<_, _>>();
     let mut result = NWA::new(0, 0);
-    let mut product_ids = HashMap::<(u32, RunMode), u32>::new();
+    let mut product_ids = FxHashMap::<(u32, RunMode), u32>::default();
     let mut queue = VecDeque::<(u32, RunMode)>::new();
 
     let get_or_create = |source_state: u32,
                          mode: RunMode,
                          result: &mut NWA,
-                         product_ids: &mut HashMap<(u32, RunMode), u32>,
+                         product_ids: &mut FxHashMap<(u32, RunMode), u32>,
                          queue: &mut VecDeque<(u32, RunMode)>|
      -> u32 {
         if let Some(&existing) = product_ids.get(&(source_state, mode)) {
@@ -522,6 +567,87 @@ mod tests {
         }
         nwa.set_final_weight(state, Weight::all());
         TerminalAutomaton::EpsilonNwa(nwa)
+    }
+
+    /// The definition: every state with the label read last and the length of
+    /// its run.
+    fn repeated_label_maxima_by_product(automaton: &TerminalAutomaton) -> BTreeMap<TerminalID, u8> {
+        let nwa = as_nwa(automaton);
+        let mut maxima = BTreeMap::<TerminalID, u8>::new();
+        let mut queue = VecDeque::<(u32, Option<TerminalID>, u8)>::new();
+        let mut seen = std::collections::HashSet::<(u32, Option<TerminalID>, u8)>::new();
+        for &start in nwa.start_states() {
+            queue.push_back((start, None, 0));
+        }
+
+        while let Some((state_id, last, run)) = queue.pop_front() {
+            if !seen.insert((state_id, last, run)) {
+                continue;
+            }
+            let Some(state) = nwa.states().get(state_id as usize) else {
+                continue;
+            };
+            for (target, weight) in &state.epsilons {
+                if !weight.is_empty() {
+                    queue.push_back((*target, last, run));
+                }
+            }
+            for (&label, targets) in &state.transitions {
+                if label < 0 {
+                    continue;
+                }
+                let terminal = label as TerminalID;
+                let next_run = if last == Some(terminal) {
+                    run.saturating_add(1).min(MAX_DISCOVERED_RUN)
+                } else {
+                    1
+                };
+                maxima
+                    .entry(terminal)
+                    .and_modify(|existing| *existing = (*existing).max(next_run))
+                    .or_insert(next_run);
+                for (target, weight) in targets {
+                    if !weight.is_empty() {
+                        queue.push_back((*target, Some(terminal), next_run));
+                    }
+                }
+            }
+        }
+        maxima
+    }
+
+    #[test]
+    fn longest_runs_match_the_walk_over_states_and_runs() {
+        let mut random = 0x9e37_79b9_7f4a_7c15u64;
+        let mut below = |bound: u64| {
+            random ^= random << 13;
+            random ^= random >> 7;
+            random ^= random << 17;
+            random % bound
+        };
+        let mut lengths = std::collections::BTreeSet::new();
+        for _ in 0..400 {
+            let states = 1 + below(12) as u32;
+            let mut nwa = NWA::new(0, 0);
+            for _ in 0..states {
+                nwa.add_state();
+            }
+            nwa.set_start_states(vec![below(states.into()) as u32]);
+            for _ in 0..below(4 * u64::from(states)) {
+                let from = below(states.into()) as u32;
+                let to = below(states.into()) as u32;
+                let weight = if below(8) == 0 { Weight::empty() } else { Weight::all() };
+                match below(6) {
+                    0 => nwa.add_epsilon(from, to, weight),
+                    label => nwa.add_transition(from, label as i32 / 2, to, weight),
+                }
+            }
+            let automaton = TerminalAutomaton::EpsilonNwa(nwa);
+            let maxima = repeated_label_maxima(&automaton);
+            assert_eq!(maxima, repeated_label_maxima_by_product(&automaton));
+            lengths.extend(maxima.into_values());
+        }
+        assert_eq!(lengths, (1..=MAX_DISCOVERED_RUN).collect());
     }
 
     fn identity_id_map() -> InternalIdMap {
