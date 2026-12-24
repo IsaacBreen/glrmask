@@ -1891,7 +1891,11 @@ fn determinize_with_supports_mode(
             }
         }
 
-        fn union_all<'a>(&mut self, weights: impl IntoIterator<Item = &'a Weight>) -> Weight {
+        fn union_all<'a>(
+            &mut self,
+            weight_ops: &mut ScopedWeightOpCache,
+            weights: impl IntoIterator<Item = &'a Weight>,
+        ) -> Weight {
             let started = self.profile_enabled.then(Instant::now);
             let mut meaningful = SmallVec::<[&Weight; 8]>::new();
             for weight in weights {
@@ -1945,7 +1949,7 @@ fn determinize_with_supports_mode(
                     && (glrmask_invariant::env::var_os("GLRMASK_PARSER_SUPPORT_DIRECT_UNION").is_some()
                         || meaningful.len() >= 5);
             let weight = if direct_union {
-                Weight::union_all_direct(meaningful)
+                weight_ops.union_all_direct(meaningful)
             } else {
                 Weight::union_all(meaningful)
             };
@@ -2763,7 +2767,8 @@ fn determinize_with_supports_mode(
                 None
             } else {
                 let edge_weight_started = detail.as_ref().map(|_| Instant::now());
-                let edge_weight = union_cache.union_all(contribs.iter().map(|(_, weight)| weight));
+                let edge_weight = union_cache
+                    .union_all(&mut intersection_cache, contribs.iter().map(|(_, weight)| weight));
                 if let (Some(detail), Some(started_at)) = (detail.as_mut(), edge_weight_started) {
                     detail.edge_weight_union_ms += elapsed_ms(started_at);
                 }
@@ -3238,7 +3243,8 @@ fn determinize_with_supports_mode(
                     component_results.iter().map(|(_, _, ms)| *ms).sum::<f64>();
             }
             let output_started_at = Instant::now();
-            let compute_signature = |component_ids: &SmallVec<[usize; 8]>| {
+            let compute_signature = |weight_ops: &mut ScopedWeightOpCache,
+                                     component_ids: &SmallVec<[usize; 8]>| {
                 let weights = component_ids
                     .iter()
                     .filter_map(|&component_id| component_results[component_id].0.as_ref());
@@ -3247,7 +3253,7 @@ fn determinize_with_supports_mode(
                         && (glrmask_invariant::env::var_os("GLRMASK_PARSER_FINAL_DIRECT_UNION").is_some()
                             || component_ids.len() >= 5);
                 let weight = if direct_final_union {
-                    Weight::union_all_direct(weights)
+                    weight_ops.union_all_direct(weights)
                 } else {
                     Weight::union_all(weights)
                 };
@@ -3256,12 +3262,13 @@ fn determinize_with_supports_mode(
             let results = if use_parallel_final_signatures {
                 signature_components
                     .par_iter()
-                    .map(compute_signature)
+                    .map_init(ScopedWeightOpCache::default, compute_signature)
                     .collect::<Vec<_>>()
             } else {
+                let mut weight_ops = ScopedWeightOpCache::default();
                 signature_components
                     .iter()
-                    .map(compute_signature)
+                    .map(|component_ids| compute_signature(&mut weight_ops, component_ids))
                     .collect::<Vec<_>>()
             };
             if glrmask_invariant::env::var_os("GLRMASK_VALIDATE_INTERNED_FINAL_GROUPS").is_some() {
