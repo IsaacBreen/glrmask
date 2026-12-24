@@ -2,6 +2,7 @@
 mod finite_read_support;
 pub use finite_read_support::FiniteParserReadSupport;
 
+use std::borrow::Cow;
 use std::collections::{hash_map::Entry, BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 use std::hash::{Hash, Hasher};
@@ -6528,7 +6529,7 @@ pub fn normalize_signed_weighted_parser_stack_nwa_small_boundary_for_parser_stat
     let subtract_ms = elapsed_ms(subtract_started);
     let fallback_started = Instant::now();
     parser_dwa = determinize_parser_dwa_with_fallbacks(
-        &parser_dwa,
+        Cow::Owned(parser_dwa),
         &possible_by_state,
         num_parser_states,
     );
@@ -6852,7 +6853,7 @@ pub(crate) fn determinize_opaque_stack_symbols(nwa: &NWA, concrete_symbols: u32)
 }
 
 fn determinize_parser_dwa_with_fallbacks_impl(
-    dwa: &DWA,
+    dwa: Cow<'_, DWA>,
     possible_by_state: &[PossibleOutgoingIds],
     num_parser_states: u32,
     normalize_singletons: bool,
@@ -6872,12 +6873,12 @@ pub(crate) fn determinize_parser_dwa_with_pop_classes(
     edge_budget: usize,
 ) -> Result<DWA, String> {
     determinize_parser_dwa_with_fallbacks_and_classes(
-        dwa, &[], classes.symbol_count(), true, Some(classes), edge_budget,
+        Cow::Borrowed(dwa), &[], classes.symbol_count(), true, Some(classes), edge_budget,
     )
 }
 
 fn determinize_parser_dwa_with_fallbacks_and_classes(
-    dwa: &DWA,
+    dwa: Cow<'_, DWA>,
     possible_by_state: &[PossibleOutgoingIds],
     num_parser_states: u32,
     normalize_singletons: bool,
@@ -6891,7 +6892,7 @@ fn determinize_parser_dwa_with_fallbacks_and_classes(
 }
 
 fn determinize_parser_dwa_with_fallbacks_and_classes_reuse(
-    dwa: &DWA,
+    dwa: Cow<'_, DWA>,
     possible_by_state: &[PossibleOutgoingIds],
     num_parser_states: u32,
     normalize_singletons: bool,
@@ -6913,13 +6914,14 @@ pub(crate) fn determinize_pop_classes_with_row_publication_for_test(
     bulk_row_publication: bool,
 ) -> Result<DWA, String> {
     determinize_parser_dwa_with_fallbacks_and_classes_publication(
-        dwa, &[], classes.symbol_count(), true, Some(classes), edge_budget,
+        Cow::Borrowed(dwa), &[], classes.symbol_count(), true, Some(classes), edge_budget,
         true, bulk_row_publication,
     )
 }
 
+/// Rows of an owned input that come out as they went in are moved, not copied.
 fn determinize_parser_dwa_with_fallbacks_and_classes_publication(
-    dwa: &DWA,
+    mut dwa: Cow<'_, DWA>,
     possible_by_state: &[PossibleOutgoingIds],
     num_parser_states: u32,
     normalize_singletons: bool,
@@ -6957,6 +6959,14 @@ fn determinize_parser_dwa_with_fallbacks_and_classes_publication(
         DWA::new(0, 0)
     };
     let mut fixed_singleton_scheduled = fixed_singleton_ids.then(|| vec![false; dwa.states().len()]);
+
+    // A moved row stands in `result` under the same number.
+    let move_rows = fixed_singleton_ids && matches!(dwa, Cow::Owned(_));
+    let mut moved = vec![false; if move_rows { dwa.states().len() } else { 0 }];
+    fn input_row<'a>(dwa: &'a DWA, result: &'a DWA, moved: &[bool], id: u32) -> &'a DWAState {
+        let source = if moved.get(id as usize) == Some(&true) { result } else { dwa };
+        &source.states()[id as usize]
+    }
 
     let mut start_subset = FxHashMap::default();
     start_subset.insert(dwa.start_state(), Weight::all());
@@ -7096,10 +7106,21 @@ fn determinize_parser_dwa_with_fallbacks_and_classes_publication(
             if !eligible.is_empty() {
                 fallback_parallel_waves += 1;
                 fallback_parallel_rows += eligible.len();
-                let prepared = eligible
-                    .into_par_iter()
+                let taken = eligible
+                    .into_iter()
                     .map(|(from_state, dwa_state_id)| {
-                        let mut state = dwa.states()[dwa_state_id as usize].clone();
+                        let row = move_rows.then(|| {
+                            moved[dwa_state_id as usize] = true;
+                            std::mem::take(&mut dwa.to_mut().states_mut()[dwa_state_id as usize])
+                        });
+                        (from_state, dwa_state_id, row)
+                    })
+                    .collect::<Vec<_>>();
+                let prepared = taken
+                    .into_par_iter()
+                    .map(|(from_state, dwa_state_id, row)| {
+                        let mut state =
+                            row.unwrap_or_else(|| dwa.states()[dwa_state_id as usize].clone());
                         state.transitions.retain(|_, (_, weight)| !weight.is_empty());
                         let targets = state
                             .transitions
@@ -7148,7 +7169,8 @@ fn determinize_parser_dwa_with_fallbacks_and_classes_publication(
         final_contributions.clear();
         let scan_started = detail.as_ref().map(|_| Instant::now());
         for (state_id, path_weight) in &subset_entries {
-            let Some(state_final) = dwa.states()[*state_id as usize].final_weight.as_ref() else {
+            let row = input_row(&dwa, &result, &moved, *state_id);
+            let Some(state_final) = row.final_weight.as_ref() else {
                 continue;
             };
             if let Some(detail) = detail.as_mut() {
@@ -7171,17 +7193,27 @@ fn determinize_parser_dwa_with_fallbacks_and_classes_publication(
         // state has no DEFAULT edge. In that case every output transition stays
         // singleton, so staging contributions by label and running the generic
         // subset path is pure overhead.
-        if normalize_singletons
+        let plain_row = if normalize_singletons
             && let [(dwa_state_id, path_weight)] = subset_entries.as_slice()
             && path_weight.is_full()
             && let Some(state) = dwa.states().get(*dwa_state_id as usize)
             && !state.transitions.contains_key(&DEFAULT_LABEL)
             && pop_classes.is_none_or(|classes| !state.transitions.keys().any(|&label| classes.exclusion(label).is_some()))
         {
+            Some(*dwa_state_id as usize)
+        } else {
+            None
+        };
+        if let Some(row) = plain_row {
             // Preserve the already-sorted row allocation and rewrite only its
             // targets/weights. This avoids millions of individual BTreeMap
             // insertions in the dominant singleton fallback path.
-            let mut rewritten = state.transitions.clone();
+            let mut rewritten = if move_rows {
+                moved[row] = true;
+                std::mem::take(&mut dwa.to_mut().states_mut()[row].transitions)
+            } else {
+                dwa.states()[row].transitions.clone()
+            };
             let mut remove = Vec::new();
             for (&label, (target, transition_weight)) in &mut rewritten {
                 if let Some(detail) = detail.as_mut() {
@@ -7242,7 +7274,7 @@ fn determinize_parser_dwa_with_fallbacks_and_classes_publication(
         }
 
         for (dwa_state_id, path_weight) in &subset_entries {
-            let state = &dwa.states()[*dwa_state_id as usize];
+            let state = input_row(&dwa, &result, &moved, *dwa_state_id);
             // Subset determinization visits every member transition of every
             // published subset; charge that work so a blow-up declines.
             glrmask_invariant::__private::charge_template_build_budget(
@@ -7722,7 +7754,7 @@ fn determinize_parser_dwa_with_fallbacks_and_classes_publication(
 }
 
 fn determinize_parser_dwa_with_fallbacks(
-    dwa: &DWA,
+    dwa: Cow<'_, DWA>,
     possible_by_state: &[PossibleOutgoingIds],
     num_parser_states: u32,
 ) -> DWA {
@@ -9321,7 +9353,7 @@ pub fn determinize_boolean_parser_stack_domain_nwa(
         optimize_parser_dwa_defaults(&mut result, &possible_by_state, table.num_states);
     }
     subtract_final_weights_from_outgoing_dwa_impl(&mut result, false);
-    determinize_parser_dwa_with_fallbacks(&result, &possible_by_state, table.num_states)
+    determinize_parser_dwa_with_fallbacks(Cow::Owned(result), &possible_by_state, table.num_states)
 }
 
 pub fn normalize_parser_stack_domain_nwa(table: &GLRTable, domain: &NWA) -> DWA {
@@ -9346,7 +9378,7 @@ pub fn normalize_parser_stack_domain_nwa_preserving_explicit(
     );
     subtract_final_weights_from_outgoing_dwa_impl(&mut result, false);
     let result = determinize_parser_dwa_with_fallbacks(
-        &result,
+        Cow::Owned(result),
         &possible_by_state,
         table.num_states,
     );
@@ -9432,7 +9464,7 @@ fn normalize_weighted_parser_stack_nwa_mode(
     let fallback_started_at = Instant::now();
     if !compact_fallback {
         parser_dwa = determinize_parser_dwa_with_fallbacks(
-            &parser_dwa,
+            Cow::Owned(parser_dwa),
             &possible_by_state,
             num_parser_states,
         );
@@ -11142,16 +11174,22 @@ pub fn build_parser_dwa_from_terminal_dwa_with_precomputed_templates(
 
     let fallback_determinize_started_at = Instant::now();
     let normalized_fallback_started_at = Instant::now();
+    let validate_singletons =
+        glrmask_invariant::env::var_os("GLRMASK_VALIDATE_FALLBACK_SINGLETON_NORMALIZATION").is_some();
     let normalized_fallback = determinize_parser_dwa_with_fallbacks(
-        &parser_dwa_pre_minimize,
+        if validate_singletons {
+            Cow::Borrowed(&parser_dwa_pre_minimize)
+        } else {
+            Cow::Owned(std::mem::replace(&mut parser_dwa_pre_minimize, DWA::new(0, 0)))
+        },
         &possible_by_state,
         num_parser_states,
     );
     let normalized_fallback_ms = elapsed_ms(normalized_fallback_started_at);
-    if glrmask_invariant::env::var_os("GLRMASK_VALIDATE_FALLBACK_SINGLETON_NORMALIZATION").is_some() {
+    if validate_singletons {
         let reference_started_at = Instant::now();
         let reference = determinize_parser_dwa_with_fallbacks_impl(
-            &parser_dwa_pre_minimize,
+            Cow::Borrowed(&parser_dwa_pre_minimize),
             &possible_by_state,
             num_parser_states,
             false,
@@ -11244,6 +11282,7 @@ pub fn build_parser_dwa_from_terminal_dwa_with_precomputed_templates(
 
 #[cfg(test)]
 mod tests {
+    use std::borrow::Cow;
     use std::collections::VecDeque;
 
     use range_set_blaze::RangeSetBlaze;
@@ -11728,7 +11767,7 @@ mod tests {
         let possible = (0..source.states().len())
             .map(|_| PossibleOutgoingIds::Empty)
             .collect::<Vec<_>>();
-        let determinized = determinize_parser_dwa_with_fallbacks(&source, &possible, 32);
+        let determinized = determinize_parser_dwa_with_fallbacks(Cow::Borrowed(&source), &possible, 32);
 
         for word in [
             vec![],
@@ -11767,7 +11806,7 @@ mod tests {
             PossibleOutgoingIds::Empty,
             PossibleOutgoingIds::Empty,
         ];
-        let determinized = determinize_parser_dwa_with_fallbacks(&source, &possible, 32);
+        let determinized = determinize_parser_dwa_with_fallbacks(Cow::Borrowed(&source), &possible, 32);
 
         let explicit_result = weight(0..=5);
         let fallback_result = weight(12..=23);
@@ -11940,6 +11979,45 @@ mod checked_topology_reuse_tests {
         }
     }
     #[test]
+    fn moved_fallback_rows_match_copied_ones() {
+        const STATES: u32 = 17_000;
+        let some = Weight::from_uniform(0..=3, range_set_blaze::RangeSetBlaze::from_iter([2..=9u32]));
+        let mut input = DWA::from_parts(vec![DWAState::default(); STATES as usize + 8], 0);
+        for state in 0..STATES {
+            let block = (state / 4 + 1) * 4;
+            // Every eighth block meets in one state, so the subsets stay few.
+            let spread = if (state / 4) % 8 == 7 { 1 } else { 4 };
+            for label in 0..6u32 {
+                let weight = match (state + label) % 5 {
+                    0 => Weight::empty(),
+                    1 => some.clone(),
+                    _ => Weight::all(),
+                };
+                input.add_transition(state, label as i32, block + (label * 3 + state) % spread, weight);
+            }
+            if state % 32 == 5 {
+                input.add_transition(state, DEFAULT_LABEL, block + 2 % spread, Weight::all());
+            }
+            if state % 9 == 0 {
+                input.set_final_weight(state, some.clone());
+            }
+        }
+        let possible: Vec<_> = input.states().iter().map(|_| PossibleOutgoingIds::All).collect();
+        for threads in [1, 2] {
+            let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().unwrap();
+            let run = |dwa| pool.install(|| determinize_parser_dwa_with_fallbacks(dwa, &possible, 8));
+            let copied = run(Cow::Borrowed(&input));
+            let moved = run(Cow::Owned(input.clone()));
+            assert!(copied.states().len() > input.states().len(), "no subset was made");
+            assert_eq!(copied.states().len(), moved.states().len());
+            for (left, right) in copied.states().iter().zip(moved.states()) {
+                assert_eq!(left.transitions, right.transitions);
+                assert_eq!(left.final_weight, right.final_weight);
+            }
+        }
+    }
+
+    #[test]
     fn reused_topology_declines_bad_permutations_and_incompatible_graphs() {
         assert!(CheckedNativeTopology::from_order(vec![0,0]).is_none());
         assert!(CheckedNativeTopology::from_order(vec![0,2]).is_none());
@@ -12027,9 +12105,9 @@ fn consecutive_pop_derivative_reuse_matches_predecessor_rows_and_budgets() {
         input.set_final_weight(6, Weight::all());
         for budget in [0, 1, 5, 24, 48, 100, 100_000] {
             let expected = determinize_parser_dwa_with_fallbacks_and_classes_reuse(
-                &input, &[], 24, true, Some(&classes), budget, false);
+                Cow::Borrowed(&input), &[], 24, true, Some(&classes), budget, false);
             let actual = determinize_parser_dwa_with_fallbacks_and_classes_reuse(
-                &input, &[], 24, true, Some(&classes), budget, true);
+                Cow::Borrowed(&input), &[], 24, true, Some(&classes), budget, true);
             match (expected, actual) {
                 (Err(a), Err(b)) => assert_eq!(a, b, "seed={seed} budget={budget}"),
                 (Ok(a), Ok(b)) => {
@@ -12113,7 +12191,7 @@ mod partial_default_domain_regressions {
             let mut candidate = built.dwa;
             optimize_parser_dwa_defaults(&mut candidate, &possible, alphabet);
             subtract_final_weights_from_outgoing_dwa_impl(&mut candidate, false);
-            let candidate = determinize_parser_dwa_with_fallbacks(&candidate, &possible, alphabet);
+            let candidate = determinize_parser_dwa_with_fallbacks(Cow::Borrowed(&candidate), &possible, alphabet);
             let comparison = crate::parser_equivalence::compare_parser_mask_prefix_languages(
                 &candidate, &reference, alphabet, 1000,
             ).unwrap();
