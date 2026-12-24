@@ -2,11 +2,10 @@
 //! stop if EOS is chosen, otherwise commit it.
 //!
 //! Random numbers stand in for the model.
-use glrmask_vocab::__private::VocabExt as _;
 use glrmask::{Grammar, Vocab};
 
 fn main() -> glrmask::Result<()> {
-    // One token per character, plus a caller-managed EOS ID.
+    // One token per character, plus a caller-managed EOS ID. A token's ID is its place in `chars`.
     let chars = b"0123456789+*()";
     let eos = chars.len() as u32;
     let vocab = Vocab::new(chars.iter().enumerate().map(|(id, &c)| (id as u32, vec![c])).collect::<Vec<_>>()).unwrap();
@@ -44,7 +43,7 @@ fn main() -> glrmask::Result<()> {
         }
 
         assert!(state.commit_token(token as u32));
-        text.extend_from_slice(vocab.get(token as u32).unwrap_or_default());
+        text.push(chars[token]);
     }
     assert!(state.is_accepting());
     println!("{}", String::from_utf8_lossy(&text));
