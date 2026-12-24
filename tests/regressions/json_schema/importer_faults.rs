@@ -50,3 +50,12 @@ fn an_excluded_zero_below_one_is_refused() {
     check(r#"{"type":"number","minimum":-0.5,"maximum":0.5}"#, &["0", "-0", "0.5", "-0.5"], &["0.6", "-0.6"]);
     check(r#"{"type":"number","exclusiveMinimum":3,"maximum":3.5}"#, &["3.5", "3.1"], &["3", "3.0"]);
 }
+
+#[test]
+fn negative_multiples_are_allowed() {
+    check(r#"{"type":"number","multipleOf":0.01}"#, &["0.01", "-0.01", "-3", "-99.9"], &["-0.001", "-"]);
+    check(r#"{"type":"number","multipleOf":1.0}"#, &["3", "-3"], &["-3.5"]);
+    check(r#"{"type":"number","multipleOf":10}"#, &["20", "-20"], &["-21"]);
+    check(r#"{"type":"number","minimum":0,"multipleOf":0.5}"#, &["1.5"], &["-1.5"]);
+    check(r#"{"type":"integer","minimum":-2032,"maximum":2031,"multipleOf":16}"#, &["16", "-16", "-2032"], &["-15", "-2048", "2032"]);
+}

@@ -134,7 +134,7 @@ impl<'a> Lowerer<'a> {
         };
 
         let base_expr = if let Some(multiple) = schema.multiple_of {
-            if let Some(regex) = power_of_ten_multiple_regex(multiple, false) {
+            if let Some(regex) = power_of_ten_multiple_regex(multiple) {
                 GrammarExpr::RawRegex(regex)
             } else if let Some(regex) = decimal_multiple_regex(multiple) {
                 GrammarExpr::RawRegex(regex)
@@ -199,23 +199,15 @@ impl<'a> Lowerer<'a> {
     }
 
     fn lower_integer(&mut self, schema: &NumberSchema) -> ImportResult<GrammarExpr> {
-        let mut lower = integer_lower_bound(schema);
+        let lower = integer_lower_bound(schema);
         let upper = integer_upper_bound(schema);
-        if self.llguidance_compat_enabled()
-            && schema.multiple_of.is_some()
-            && lower.is_some_and(|value| value < 0)
-            && upper.is_some_and(|value| value >= 0)
-        {
-            lower = Some(0);
-        }
         if let (Some(lower), Some(upper)) = (lower, upper)
             && lower > upper
         {
             return Ok(never());
         }
         // `multipleOf: 1` is vacuous for an integer schema. Normalize it to
-        // the ordinary integer-range representation after applying the optional
-        // llguidance compatibility bound adjustment above. This avoids expanding
+        // the ordinary integer-range representation. This avoids expanding
         // a finite [L,U] interval into one parser terminal per integer solely
         // because the schema redundantly states `multipleOf: 1`.
         if integer_multiple_is_vacuous(schema.multiple_of) {
@@ -352,7 +344,7 @@ fn ceil_div_i64(value: i64, divisor: i64) -> i64 {
 }
 
 fn integer_multiple_expr(multiple: f64) -> Option<GrammarExpr> {
-    power_of_ten_multiple_regex(multiple, true).map(GrammarExpr::RawRegex)
+    power_of_ten_multiple_regex(multiple).map(GrammarExpr::RawRegex)
 }
 
 /// Exact signed canonical-decimal integers divisible by `divisor`.
@@ -427,14 +419,13 @@ fn positive_integer_multiple_i64(multiple: f64) -> Option<i64> {
     i64::try_from(value).ok()
 }
 
-fn power_of_ten_multiple_regex(multiple: f64, allow_sign: bool) -> Option<String> {
+fn power_of_ten_multiple_regex(multiple: f64) -> Option<String> {
     if !multiple.is_finite() || multiple < 1.0 || multiple.fract() != 0.0 {
         return None;
     }
     let mut value = multiple as u64;
-    let sign = if allow_sign { "-?" } else { "" };
     if value == 1 {
-        return Some(format!(r#"{sign}(0|[1-9][0-9]*)"#));
+        return Some(r#"-?(0|[1-9][0-9]*)"#.to_string());
     }
 
     let mut zeros = 0usize;
@@ -446,20 +437,15 @@ fn power_of_ten_multiple_regex(multiple: f64, allow_sign: bool) -> Option<String
         return None;
     }
 
-    Some(format!(r#"{sign}(0|[1-9][0-9]*{})"#, "0".repeat(zeros)))
+    Some(format!(r#"-?(0|[1-9][0-9]*{})"#, "0".repeat(zeros)))
 }
 
 fn decimal_multiple_regex(multiple: f64) -> Option<String> {
     let step = parse_decimal_step(multiple)?;
     let fraction = decimal_fraction_regex(&step)?;
-    // Local llguidance-parity compromise for simple decimal multiples:
-    // llguidance-native rejects a signed numeric start for `multipleOf: 0.01`
-    // in mask sweeps, while zero and integer spellings are valid. Keep this
-    // compact language non-negative, but do not tighten to a fixed fractional
-    // scale: redundant trailing zeros are normal JSON number spellings of the
-    // same decimal value and should not be rejected without direct evidence
-    // from llguidance/derivre.
-    Some(format!(r#"(?:0|[1-9][0-9]*)(?:\.(?:{fraction}))?"#))
+    // Redundant trailing zeros up to the scale of the step are normal spellings
+    // of the same value.
+    Some(format!(r#"-?(?:0|[1-9][0-9]*)(?:\.(?:{fraction}))?"#))
 }
 
 struct DecimalStep {

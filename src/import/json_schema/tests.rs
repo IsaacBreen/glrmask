@@ -1042,7 +1042,7 @@ fn simple_decimal_multiple_of_matches_llguidance_scale() {
     assert!(schema_accepts_bytes(&schema, br#"0.00"#));
     assert!(schema_accepts_bytes(&schema, br#"99.9"#));
     assert!(schema_accepts_bytes(&schema, br#"99.99"#));
-    assert!(!schema_accepts_bytes(&schema, br#"-0.01"#));
+    assert!(schema_accepts_bytes(&schema, br#"-0.01"#));
     assert!(!schema_accepts_bytes(&schema, br#"99.999"#));
     assert!(!schema_accepts_bytes(&schema, br#"99.000"#));
     assert!(!schema_mask_allows_token_after_prefix(
@@ -4997,7 +4997,7 @@ fn format_annotation_uri_preserves_ordinary_json_string_language() {
 }
 
 #[test]
-fn decimal_multiple_of_cent_uses_nonnegative_compact_language_without_fixed_scale() {
+fn decimal_multiple_of_cent_uses_compact_language_without_fixed_scale() {
     let schema = json!({
         "type": "number",
         "multipleOf": 0.01
@@ -5009,8 +5009,8 @@ fn decimal_multiple_of_cent_uses_nonnegative_compact_language_without_fixed_scal
     assert!(schema_accepts_bytes(&schema, b"99.99"));
     assert!(!schema_accepts_bytes(&schema, b"99.9900"));
     assert!(!schema_accepts_bytes(&schema, b"99.000"));
-    assert!(!schema_accepts_bytes(&schema, b"-0.01"));
-    assert!(!schema_accepts_bytes(&schema, b"-99.99"));
+    assert!(schema_accepts_bytes(&schema, b"-0.01"));
+    assert!(schema_accepts_bytes(&schema, b"-99.99"));
     assert!(!schema_accepts_bytes(&schema, b"0.001"));
     assert!(!schema_accepts_bytes(&schema, b"99.999"));
 }
@@ -6785,7 +6785,7 @@ fn recursive_root_array_ref_allows_split_object_opener() {
 }
 
 #[test]
-fn llguidance_bounded_integer_multiple_rejects_signed_start() {
+fn bounded_integer_multiple_allows_signed_start() {
     let _lock = ENV_LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
     let _guard = EnvVarGuard::set(GLRMASK_LLGUIDANCE_COMPAT_ENV, "1");
     let schema = json!({
@@ -6800,7 +6800,7 @@ fn llguidance_bounded_integer_multiple_rejects_signed_start() {
         }
     });
 
-    assert!(!schema_mask_allows_token_after_prefix(
+    assert!(schema_mask_allows_token_after_prefix(
         &schema,
         br#"{"min_y":"#,
         482,
