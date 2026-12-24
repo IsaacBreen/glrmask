@@ -1904,11 +1904,28 @@ fn rule_suffix_first_sets(grammar: &AnalyzedGrammar) -> Vec<RuleSuffixFirst> {
         .collect()
 }
 
-fn union_lookaheads(item_set: &mut LR1ItemSet, core: LR1ItemCore, lookaheads: &BitSet) -> BitSet {
-    let entry = item_set
+/// Add `lookaheads` to an item and return the ones it did not have, if any.
+fn union_lookaheads(
+    item_set: &mut LR1ItemSet,
+    core: LR1ItemCore,
+    lookaheads: &BitSet,
+) -> Option<BitSet> {
+    use std::collections::btree_map::Entry;
+    match item_set.entry(core) {
+        Entry::Vacant(entry) => {
+            entry.insert(lookaheads.clone());
+            (!lookaheads.is_empty()).then(|| lookaheads.clone())
+        }
+        Entry::Occupied(entry) if lookaheads.is_subset(entry.get()) => None,
+        Entry::Occupied(mut entry) => Some(entry.get_mut().union_with_delta(lookaheads)),
+    }
+}
+
+fn add_kernel_item(kernel: &mut LR1ItemSet, core: LR1ItemCore, lookaheads: &BitSet) {
+    kernel
         .entry(core)
-        .or_insert_with(|| BitSet::new(lookaheads.len()));
-    entry.union_with_delta(lookaheads)
+        .and_modify(|existing| existing.union_with(lookaheads))
+        .or_insert_with(|| lookaheads.clone());
 }
 
 /// Cache only emissions completed in this closure. A first empty request must
@@ -1957,8 +1974,8 @@ fn lr1_closure<const CACHE_EMISSIONS: bool>(
             let suffix_index = item.dot as usize + 1;
             let base_lookaheads = &suffix.first[suffix_index];
             if suffix.nullable[suffix_index] {
-                let mut propagated_lookaheads = base_lookaheads.clone();
-                propagated_lookaheads.union_with(&lookahead_delta);
+                let mut propagated_lookaheads = lookahead_delta;
+                propagated_lookaheads.union_with(base_lookaheads);
                 if CACHE_EMISSIONS && grammar.rules_by_lhs[*nt as usize].len() > 1
                     && !emitted_lr1_lookaheads_changed(&mut emitted_by_nonterminal, *nt, &propagated_lookaheads)
                 {
@@ -1968,12 +1985,9 @@ fn lr1_closure<const CACHE_EMISSIONS: bool>(
                 for &i in &grammar.rules_by_lhs[*nt as usize] {
                     let sd = grammar.rules[i as usize].rhs.len() as u32;
                     let new_item = LR1ItemCore::new(i, 0, sd);
-                    let delta = union_lookaheads(
-                        &mut result,
-                        new_item,
-                        &propagated_lookaheads,
-                    );
-                    if !delta.is_empty() {
+                    if let Some(delta) =
+                        union_lookaheads(&mut result, new_item, &propagated_lookaheads)
+                    {
                         queue.push_back((new_item, delta));
                     }
                 }
@@ -1987,8 +2001,7 @@ fn lr1_closure<const CACHE_EMISSIONS: bool>(
                 for &i in &grammar.rules_by_lhs[*nt as usize] {
                     let sd = grammar.rules[i as usize].rhs.len() as u32;
                     let new_item = LR1ItemCore::new(i, 0, sd);
-                    let delta = union_lookaheads(&mut result, new_item, base_lookaheads);
-                    if !delta.is_empty() {
+                    if let Some(delta) = union_lookaheads(&mut result, new_item, base_lookaheads) {
                         queue.push_back((new_item, delta));
                     }
                 }
@@ -2156,7 +2169,7 @@ fn expand_lr1_state<const CACHE_EMISSIONS: bool>(
                     stack_depth: item.stack_depth,
                     transferred: false,
                 };
-                union_lookaheads(
+                add_kernel_item(
                     kernels.entry(Symbol::Nonterminal(*nt)).or_default(),
                     advanced,
                     lookaheads,
@@ -2166,7 +2179,7 @@ fn expand_lr1_state<const CACHE_EMISSIONS: bool>(
         }
         if let Some(symbol) = item.next_symbol(rules) {
             let advanced = LR1ItemCore::new(item.rule, item.dot + 1, item.stack_depth);
-            union_lookaheads(kernels.entry(symbol.clone()).or_default(), advanced, lookaheads);
+            add_kernel_item(kernels.entry(symbol.clone()).or_default(), advanced, lookaheads);
         }
     }
 
@@ -2182,19 +2195,19 @@ fn expand_lr1_state<const CACHE_EMISSIONS: bool>(
             };
             let adjusted_kernel: LR1ItemSet = if is_replace {
                 kernel
-                    .iter()
+                    .into_iter()
                     .map(|(item, lookaheads)| {
                         let adjusted = if item.transferred {
-                            *item
+                            item
                         } else {
                             LR1ItemCore {
                                 rule: item.rule,
                                 dot: item.dot,
                                 stack_depth: item.stack_depth.saturating_sub(1),
-                                ..*item
+                                ..item
                             }
                         };
-                        (adjusted, lookaheads.clone())
+                        (adjusted, lookaheads)
                     })
                     .collect()
             } else {
