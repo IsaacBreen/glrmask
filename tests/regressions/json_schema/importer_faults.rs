@@ -30,3 +30,15 @@ fn a_class_without_characters_matches_nothing() {
     pattern(r"^(a|[^\s\S])$", &[r#""a""#], &[r#"""""#, r#""x""#, r#""é""#]);
     pattern(r"(a|[^\s\S])b$", &[r#""ab""#, r#""xab""#], &[r#"""b""#, r#""xb""#]);
 }
+
+#[test]
+fn anchors_inside_a_pattern_hold() {
+    pattern("a$b", &[], &[r#""ab""#, r#""a$b""#]);
+    pattern("a^b|c", &[r#""c""#, r#""xc""#], &[r#""ab""#]);
+    pattern("x(^a)|y", &[r#""y""#], &[r#""xa""#]);
+    pattern("(^a|b)$", &[r#""a""#, r#""b""#, r#""xb""#], &[r#""xa""#, r#""bx""#]);
+    pattern("(a$|b)c", &[r#""bc""#, r#""xbcx""#], &[r#""ac""#]);
+    pattern("a($|x)", &[r#""a""#, r#""ba""#, r#""axb""#], &[r#""ab""#]);
+    pattern("^(a|b$)", &[r#""a""#, r#""ax""#, r#""b""#], &[r#""bx""#, r#""xa""#]);
+    pattern("(^|,)a(,|$)", &[r#""a""#, r#""b,a""#, r#""a,b""#], &[r#""ba""#, r#""ab""#]);
+}

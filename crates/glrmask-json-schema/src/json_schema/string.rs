@@ -2,7 +2,6 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use regex::{Regex, escape as regex_escape};
 use regex_syntax::hir::{Class, Hir, HirKind, Literal, Look, Repetition};
-use regex_syntax::Parser;
 
 use crate::import::ast::{GrammarExpr, Quantifier};
 
@@ -23,6 +22,7 @@ use super::lower::{
     JSON_STRING_CHAR_RULE,
     JSON_STRING_PATTERN_DOT_CHAR_RULE, JSON_STRING_RULE, MAX_SHARED_ADDITIONAL_EXCLUSION_KEYS,
 };
+use super::anchors::parse_pattern;
 use super::pattern_splitting::{
     analyze_complex_anchored_pattern, ComplexPatternBranch, ComplexPatternPlan,
     CountedPatternBranch,
@@ -534,7 +534,7 @@ impl<'a> Lowerer<'a> {
         {
             return Ok(None);
         }
-        let hir = Parser::new().parse(&preprocessed).map_err(|error| {
+        let hir = parse_pattern(&preprocessed).map_err(|error| {
             SchemaImportError::new(format!("invalid string pattern {pattern:?}: {error}"))
         })?;
         let (body, anchored_start, anchored_end) = strip_outer_anchors(hir);
@@ -916,8 +916,7 @@ impl<'a> Lowerer<'a> {
 
     fn lower_string_pattern_expr(&mut self, pattern: &str) -> ImportResult<Option<GrammarExpr>> {
         let pattern = preprocess_ascii_shorthand(pattern);
-        let hir = Parser::new()
-            .parse(&pattern)
+        let hir = parse_pattern(&pattern)
             .map_err(|error| SchemaImportError::new(format!("invalid string pattern {pattern:?}: {error}")))?;
         if matches!(json_string_compat_mode(), JsonStringCompatMode::LlGuidanceNative)
             && hir_contains_pattern_non_whitespace_class(&hir)
@@ -1031,8 +1030,7 @@ impl<'a> Lowerer<'a> {
         pattern: &str,
     ) -> ImportResult<Option<GrammarExpr>> {
         let pattern = preprocess_ascii_shorthand(pattern);
-        let hir = Parser::new()
-            .parse(&pattern)
+        let hir = parse_pattern(&pattern)
             .map_err(|error| SchemaImportError::new(format!("invalid string pattern {pattern:?}: {error}")))?;
         if matches!(json_string_compat_mode(), JsonStringCompatMode::JsonSchema)
             && pattern.len() >= LARGE_ORDINARY_PATTERN_STRUCTURAL_THRESHOLD
@@ -2871,8 +2869,7 @@ impl<'a> Lowerer<'a> {
 
 fn string_pattern_as_body_regex(pattern: &str, context: JsonStringContext) -> ImportResult<String> {
     let pattern = preprocess_ascii_shorthand(pattern);
-    let hir = Parser::new()
-        .parse(&pattern)
+    let hir = parse_pattern(&pattern)
         .map_err(|error| SchemaImportError::new(format!("invalid string pattern {pattern:?}: {error}")))?;
     string_pattern_hir_as_body_regex(&hir, context)
 }
@@ -3211,7 +3208,7 @@ fn fixed_decoded_pattern_length(hir: &Hir) -> Option<usize> {
         HirKind::Empty => Some(0),
         HirKind::Look(_) => None,
         HirKind::Literal(Literal(bytes)) => Some(std::str::from_utf8(bytes).ok()?.chars().count()),
-        HirKind::Class(_) => Some(1),
+        HirKind::Class(class) => (!class.is_empty()).then_some(1),
         HirKind::Capture(capture) => fixed_decoded_pattern_length(&capture.sub),
         HirKind::Concat(parts) => parts.iter().try_fold(0usize, |total, part| {
             total.checked_add(fixed_decoded_pattern_length(part)?)
@@ -3242,7 +3239,7 @@ struct PatternLengthComplexity {
 }
 
 fn pattern_max_length_complexity_score(pattern: &str, max_length: usize) -> usize {
-    let Ok(hir) = Parser::new().parse(pattern) else {
+    let Ok(hir) = parse_pattern(pattern) else {
         return usize::MAX;
     };
     let (hir, _, _) = strip_outer_anchors(hir);
@@ -3261,7 +3258,7 @@ fn pattern_length_envelope_relation(
     min_length: usize,
     max_length: usize,
 ) -> Option<PatternLengthEnvelopeRelation> {
-    let Ok(hir) = Parser::new().parse(pattern) else {
+    let Ok(hir) = parse_pattern(pattern) else {
         // Invalid patterns are diagnosed by the normal lowering path. Until
         // then, never use a failed analysis either to remove a sibling
         // constraint or to replace the parse error with a budget error.
@@ -3379,7 +3376,7 @@ fn clamp_absolute_single_fixed_width_repetition(
     min_length: usize,
     max_length: usize,
 ) -> Option<FixedWidthRepeatClamp> {
-    let hir = Parser::new().parse(pattern).ok()?;
+    let hir = parse_pattern(pattern).ok()?;
     let (body, anchored_start, anchored_end) = strip_outer_absolute_anchors(hir);
     if !anchored_start || !anchored_end {
         return None;
@@ -3451,7 +3448,7 @@ fn pattern_array_repeat_complexity_score(
     pattern: &str,
     explicit_max_length: Option<usize>,
 ) -> Option<usize> {
-    let Ok(hir) = Parser::new().parse(pattern) else {
+    let Ok(hir) = parse_pattern(pattern) else {
         return None;
     };
     let (hir, _, _) = strip_outer_anchors(hir);
@@ -3692,8 +3689,7 @@ fn pattern_key_colon_lowered(
             common_anchored_end: false,
         });
     }
-    let hir = Parser::new()
-        .parse(&preprocessed)
+    let hir = parse_pattern(&preprocessed)
         .map_err(|error| SchemaImportError::new(format!(
             "invalid string pattern {preprocessed:?}: {error}"
         )))?;
@@ -3865,11 +3861,11 @@ pub(super) fn strip_outer_anchors(hir: Hir) -> (Hir, bool, bool) {
     (hir, anchored_start, anchored_end)
 }
 
-fn is_start_look(look: Look) -> bool {
+pub(super) fn is_start_look(look: Look) -> bool {
     matches!(look, Look::Start | Look::StartLF | Look::StartCRLF)
 }
 
-fn is_end_look(look: Look) -> bool {
+pub(super) fn is_end_look(look: Look) -> bool {
     matches!(look, Look::End | Look::EndLF | Look::EndCRLF)
 }
 
@@ -3886,7 +3882,7 @@ fn hir_contains_pattern_non_whitespace_class(hir: &Hir) -> bool {
     }
 }
 
-fn hir_can_match_empty(hir: &Hir) -> bool {
+pub(super) fn hir_can_match_empty(hir: &Hir) -> bool {
     match hir.kind() {
         HirKind::Empty => true,
         HirKind::Literal(Literal(bytes)) => bytes.is_empty(),
