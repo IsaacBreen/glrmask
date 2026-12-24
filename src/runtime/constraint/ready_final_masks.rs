@@ -6,7 +6,7 @@
 use super::*;
 
 /// Upper bound on the memory of one table. The costliest sets come first.
-const MAX_BYTES: usize = 64 * 1024 * 1024;
+const MAX_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy)]
 enum ReadyMask {
