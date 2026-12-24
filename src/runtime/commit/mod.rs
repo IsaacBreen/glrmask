@@ -8736,10 +8736,12 @@ impl ConstraintState {
                 // is currently proved for retaining a composed result.
                 && !self.constraint.uses_compact_segmented_parser_runtime()
                 && (self.dynamic_mask_projection_state_eq(&previous_state, &self.state)
-                    || (crate::env::var_os(
-                        "GLRMASK_DISABLE_DYNAMIC_MASK_PARSER_RELATIVE_COMMIT_REUSE",
-                    )
-                    .is_none()
+                    // Costs more than a mask of the engine does.
+                    || (self.constraint.dynamic_engine_plan().is_err()
+                        && crate::env::var_os(
+                            "GLRMASK_DISABLE_DYNAMIC_MASK_PARSER_RELATIVE_COMMIT_REUSE",
+                        )
+                        .is_none()
                         && self.dynamic_parser_relative_vocab_mask_eq(&previous_state))));
         if !mask_state_unchanged {
             return;
