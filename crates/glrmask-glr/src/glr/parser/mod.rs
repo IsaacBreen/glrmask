@@ -428,6 +428,7 @@ where
         admission_policy: AdmissionPolicy::RowPresenceExact,
         advance: Vec::new(),
         unconditional_advance: Vec::new(),
+        sole_reduction: Vec::new(),
         forwarded_shifts: FxHashSet::default(),
         control_terminals,
         skip_terminals,

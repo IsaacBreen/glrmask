@@ -428,6 +428,19 @@ impl Stacks {
             if self.full {
                 break;
             }
+            if let Some(reduction) = table.sole_reduction(cell.0)
+                && !table.unconditional_advance_row(cell.0).is_some_and(|row| has(row.words(), terminal))
+            {
+                let may = table.advance_row(cell.0).is_none_or(|row| has(row.words(), terminal));
+                if may {
+                    debug_assert_eq!(
+                        table.action(cell.0, terminal),
+                        Some(&Action::Reduce(reduction.0, reduction.1)),
+                    );
+                    self.reduce(table, cell, reduction, Self::queue);
+                }
+                continue;
+            }
             match table.action(cell.0, terminal) {
                 None | Some(Action::Accept) => {}
                 Some(Action::Skip) => found.push(cell),
@@ -538,6 +551,8 @@ impl Stacks {
         let mut takes: Row = smallvec![0; words];
         let mut all: Row = smallvec![0; words];
         all.iter_mut().zip(wanted).for_each(|(all, wanted)| *all = *wanted);
+        // The end of the text has a bit after the terminals, and is never asked for.
+        all[table.num_terminals as usize / 64] &= (1 << (table.num_terminals % 64)) - 1;
         self.queue.start();
         self.asked.clear();
         let node = self.node(set);
@@ -563,6 +578,10 @@ impl Stacks {
                 any |= *rest;
             }
             if any == 0 {
+                continue;
+            }
+            if let Some(reduction) = table.sole_reduction(cell.0) {
+                self.reduce(table, cell, reduction, |stacks, cell| stacks.ask(cell, &rest));
                 continue;
             }
             reductions.clear();
