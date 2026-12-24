@@ -4661,6 +4661,9 @@ fn build_runtime_state_predecessors(
         successors.sort_unstable();
         successors.dedup();
     }
+    // Many terminals of a row pop to the same depth and go on in the same states.
+    deep_edges.sort_unstable();
+    deep_edges.dedup();
 
     // Deep edges walk depth-k predecessor sets straight from the live rows.
     // The scratch is one bit per state, so it stays O(states); allocate it
@@ -4687,18 +4690,21 @@ fn build_runtime_state_predecessors(
             }
         }
         let mut deep_changed = false;
-        for &(src, pop, dst) in &deep_edges {
+        for edges in deep_edges.chunk_by(|a, b| (a.0, a.1) == (b.0, b.1)) {
+            let (src, pop, _) = edges[0];
             // Phase 1 sets `has_deep_shifts` for every pop > 1 shift, so the
             // scratch exists for exactly the edges that need it.
             let scratch = walk_scratch
                 .as_mut()
                 .expect("deep shifts allocate the walk scratch in phase 1");
             let at_depth = states_at_predecessor_depth(src, pop, &predecessors, scratch);
-            if merge_sorted_predecessors(&mut predecessors[dst as usize], &at_depth) {
-                deep_changed = true;
-                if !queued[dst as usize] {
-                    queued[dst as usize] = true;
-                    queue.push_back(dst);
+            for &(_, _, dst) in edges {
+                if merge_sorted_predecessors(&mut predecessors[dst as usize], &at_depth) {
+                    deep_changed = true;
+                    if !queued[dst as usize] {
+                        queued[dst as usize] = true;
+                        queue.push_back(dst);
+                    }
                 }
             }
         }
