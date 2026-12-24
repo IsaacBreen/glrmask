@@ -59,6 +59,8 @@ pub(crate) fn charge(stage: &'static str, units: u64) {
 pub(crate) struct BuildBudgetScope {
     handle: Option<Arc<TemplateBuildBudget>>,
     pool: Option<rayon::ThreadPool>,
+    /// The threads of `pool`.
+    threads: Vec<std::thread::JoinHandle<()>>,
     owns_caller_handle: bool,
     /// Test-only experiment override captured on the caller thread and
     /// propagated to pool workers, whose thread-locals are separate.
@@ -77,6 +79,7 @@ impl BuildBudgetScope {
             return Self {
                 handle: None,
                 pool: None,
+                threads: Vec::new(),
                 owns_caller_handle: false,
                 #[cfg(test)]
                 epsfree_prepass_override:
@@ -93,7 +96,21 @@ impl BuildBudgetScope {
         if let Some(threads) = super::pipeline::compile_thread_count() {
             builder = builder.num_threads(threads);
         }
-        let pool = builder.build().ok();
+        let mut threads = Vec::new();
+        let pool = builder
+            .spawn_handler(|worker| {
+                let mut thread = std::thread::Builder::new();
+                if let Some(name) = worker.name() {
+                    thread = thread.name(name.to_owned());
+                }
+                if let Some(size) = worker.stack_size() {
+                    thread = thread.stack_size(size);
+                }
+                threads.push(thread.spawn(|| worker.run())?);
+                Ok(())
+            })
+            .build()
+            .ok();
         // Install on the caller as well: the pool's workers are the only place
         // template work normally runs, but an inline fallback or a nested
         // scope must still see the handle.
@@ -107,6 +124,7 @@ impl BuildBudgetScope {
         Self {
             handle: Some(handle),
             pool,
+            threads,
             owns_caller_handle: true,
             #[cfg(test)]
             epsfree_prepass_override:
@@ -149,6 +167,7 @@ impl BuildBudgetScope {
         Self {
             handle: Some(handle),
             pool: None,
+            threads: Vec::new(),
             owns_caller_handle: true,
             #[cfg(test)]
             epsfree_prepass_override:
@@ -158,7 +177,14 @@ impl BuildBudgetScope {
 }
 
 impl Drop for BuildBudgetScope {
+    /// Waits until the threads are gone. They still free the caches of the
+    /// build after their last job, and would take that time from the first
+    /// tokens.
     fn drop(&mut self) {
+        drop(self.pool.take());
+        for thread in self.threads.drain(..) {
+            let _ = thread.join();
+        }
         if self.owns_caller_handle {
             if crate::env::var_os("GLRMASK_PROFILE_TEMPLATE_BUILD_BUDGET").is_some() {
                 eprintln!(
@@ -217,6 +243,30 @@ mod tests {
             }
             other => panic!("expected a resource-limit error, got {other:?}"),
         }
+    }
+
+    /// A build leaves no thread behind that still frees its caches.
+    #[test]
+    fn the_threads_are_gone_after_the_scope() {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        static FREED: AtomicUsize = AtomicUsize::new(0);
+        struct Cache;
+        impl Drop for Cache {
+            fn drop(&mut self) {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                FREED.fetch_add(1, SeqCst);
+            }
+        }
+        thread_local!(static CACHE: Cache = const { Cache });
+        let scope = BuildBudgetScope::enter_with_limit(64);
+        assert_eq!(scope.install(|| CACHE.with(|_| charge_and_count())), 5);
+        drop(scope);
+        assert_eq!(FREED.load(SeqCst), 1);
+    }
+
+    fn charge_and_count() -> u64 {
+        charge("unit_test", 5);
+        template_build_budget_units()
     }
 
     #[test]
