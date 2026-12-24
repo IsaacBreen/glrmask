@@ -2979,13 +2979,26 @@ fn determinize_with_supports_mode(
         }
     }
 
+    let component_cache_entries = component_row_cache.len();
     if defer_edge_unions {
         use rayon::prelude::*;
         let union_started = (detail.is_some() || fast_support_profile).then(Instant::now);
-        let union_results = deferred_union_jobs
-            .par_iter()
-            .map(|weights| Weight::union_all_direct(weights.iter()))
-            .collect::<Vec<_>>();
+        // The caches of the walk hold millions of weights. Free them meanwhile.
+        let finished = (
+            (component_row_cache, subset_map),
+            (deferred_closure_cache, deferred_singleton_closure_cache, deferred_union_ids),
+        );
+        let (union_results, ()) = rayon::join(
+            || {
+                deferred_union_jobs
+                    .par_iter()
+                    .map(|weights| Weight::union_all_direct(weights.iter()))
+                    .collect::<Vec<_>>()
+            },
+            || {
+                rayon::join(|| drop(finished.0), || drop(finished.1));
+            },
+        );
         if let Some(started_at) = union_started {
             let ms = elapsed_ms(started_at);
             if let Some(detail) = detail.as_mut() {
@@ -2996,36 +3009,28 @@ fn determinize_with_supports_mode(
             }
         }
         let add_started = (detail.is_some() || fast_support_profile).then(Instant::now);
-        let resolved = deferred_transitions
-            .into_par_iter()
-            .map(|transition| {
-                let edge_weight = match transition.edge_weight {
-                    DeferredEdgeWeight::Immediate(weight) => weight,
-                    DeferredEdgeWeight::Job(job) => union_results[job].clone(),
-                };
-                debug_assert!(!edge_weight.is_empty());
-                (
-                    transition.from_state,
-                    transition.label,
-                    transition.to_state,
-                    edge_weight,
-                )
+        // The edges of a state are neighbours, because each state is expanded once.
+        let rows = deferred_transitions
+            .par_chunk_by_mut(|left, right| left.from_state == right.from_state)
+            .map(|edges| {
+                let row = edges.iter_mut().map(|edge| {
+                    let taken = std::mem::replace(&mut edge.edge_weight, DeferredEdgeWeight::Job(0));
+                    let weight = match taken {
+                        DeferredEdgeWeight::Immediate(weight) => weight,
+                        DeferredEdgeWeight::Job(job) => union_results[job].clone(),
+                    };
+                    debug_assert!(!weight.is_empty());
+                    (edge.label, (edge.to_state, weight))
+                });
+                let row = row.collect::<BTreeMap<_, _>>();
+                (edges[0].from_state, row)
             })
             .collect::<Vec<_>>();
-
-        let mut rows: Vec<Vec<(i32, (u32, Weight))>> =
-            (0..dwa.states().len()).map(|_| Vec::new()).collect();
-        for (from_state, label, to_state, edge_weight) in resolved {
-            rows[from_state as usize].push((label, (to_state, edge_weight)));
+        for (from_state, row) in rows {
+            let transitions = &mut dwa.states_mut()[from_state as usize].transitions;
+            debug_assert!(transitions.is_empty(), "state {from_state} was expanded twice");
+            *transitions = row.into();
         }
-        dwa.states_mut()
-            .par_iter_mut()
-            .zip(rows.into_par_iter())
-            .for_each(|(state, row)| {
-                if !row.is_empty() {
-                    state.transitions = row.into_iter().collect();
-                }
-            });
         if let Some(started_at) = add_started {
             let ms = elapsed_ms(started_at);
             if let Some(detail) = detail.as_mut() {
@@ -3316,7 +3321,7 @@ fn determinize_with_supports_mode(
             fast_component_refs,
             fast_component_rows_computed,
             fast_component_row_edges,
-            component_row_cache.len(),
+            component_cache_entries,
             fast_labels,
             fast_label_contribs,
             fast_singleton_no_epsilon,
