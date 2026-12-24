@@ -11,6 +11,7 @@ use super::ast::{
 };
 use super::error::{ImportResult, SchemaImportError};
 use super::place::Place;
+use super::self_reference::remove_self_references;
 
 /// Raw-document facts needed before typed loading. A single scan avoids
 /// repeatedly walking large schemas that have neither definitions nor refs.
@@ -313,11 +314,13 @@ pub fn load_document_with_features(
         );
     }
 
-    Ok(SchemaDocument {
+    let mut document = SchemaDocument {
         root: loaded_root,
         definitions,
         ref_targets,
-    })
+    };
+    remove_self_references(&mut document);
+    Ok(document)
 }
 
 fn collect_definitions(
