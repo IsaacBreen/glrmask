@@ -3157,18 +3157,20 @@ impl Weight {
     }
 
     pub fn is_full(&self) -> bool {
-        let mut entries = self.0.range_values();
-        let Some((range, tokens)) = entries.next() else {
+        // The full weight is one range, and the map knows its number of ranges.
+        if self.0.ranges_len() != 1 {
+            return false;
+        }
+        let Some((range, tokens)) = self.0.range_values().next() else {
             return false;
         };
-        entries.next().is_none()
-            && *range.start() == WEIGHT_ALL_SENTINEL
+        *range.start() == WEIGHT_ALL_SENTINEL
             && *range.end() == WEIGHT_ALL_SENTINEL
             && is_sentinel_token_set(tokens.as_ref())
     }
 
     pub fn is_empty(&self) -> bool {
-        self.0.ranges().next().is_none()
+        self.0.is_empty()
     }
 
     #[cfg(feature = "internal-api")]
