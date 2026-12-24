@@ -7,6 +7,7 @@ def _bound_snapshot(module, name, value):
     return result
 
 import glrmask
+import pytest
 
 
 from mask_helpers import token_allowed, unpack_mask
@@ -445,3 +446,23 @@ def test_documented_quickstart():
     exec(code, scope)
     assert scope["state"].is_accepting()
     assert json.loads(bytes(scope["output"]))["color"] in {"red", "green", "blue"}
+
+
+@pytest.mark.parametrize("strategy", ["AUTO", "FAST_MASKS", "FAST_COMPILE"])
+def test_documented_lark_externs(strategy):
+    from pathlib import Path
+
+    doc = Path(__file__).resolve().parents[2] / "docs/lark-dialect.md"
+    section = doc.read_text(encoding="utf-8").split("### Externs\n", 1)[1]
+    code = section.split("```python\n", 1)[1].split("\n```", 1)[0]
+    begin_call_id = 9
+    scope = {"glrmask": glrmask, "begin_call_id": begin_call_id}
+    exec(code, scope)
+    vocab = glrmask.Vocab({0: b"<", 1: b">", 2: b"null", 3: b"x", begin_call_id: b"<|begin_call|>"})
+    constraint = scope["call"].compile(vocab, mask_strategy=getattr(glrmask.MaskStrategy, strategy))
+    state = constraint.start()
+    for token in [begin_call_id, 0, 2, 1]:
+        allowed = unpack_mask(state.mask(), state.mask_bit_len).nonzero()[0]
+        assert list(allowed) == [token]
+        assert state.commit_token(token)
+    assert state.is_accepting()
