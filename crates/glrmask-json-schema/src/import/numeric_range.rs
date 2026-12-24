@@ -329,6 +329,7 @@ fn same_integer_float_part(
     );
 
     if mode == FloatRangeMode::AllowIntegers
+        && left_inclusive
         && bounds.left_fraction.parse::<i64>().unwrap_or(0) == 0
     {
         Ok(format!("({}({suffix})?)", bounds.left_integer))
@@ -501,8 +502,10 @@ pub fn rx_float_range(
                     ))
                 } else {
                     let mut parts = vec![];
+                    // Below 1 there is no whole part, and `-0` is written like any other zero.
+                    let zero = left > -1.0 && (right > 0.0 || right_inclusive);
                     let neg_part =
-                        rx_float_range(Some(0.0), Some(-left), false, left_inclusive)?;
+                        rx_float_range(Some(0.0), Some(-left), zero, left_inclusive)?;
                     parts.push(format!("(-{neg_part})"));
 
                     if right > 0.0 || right_inclusive {

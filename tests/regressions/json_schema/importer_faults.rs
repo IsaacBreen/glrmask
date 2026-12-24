@@ -42,3 +42,11 @@ fn anchors_inside_a_pattern_hold() {
     pattern("^(a|b$)", &[r#""a""#, r#""ax""#, r#""b""#], &[r#""bx""#, r#""xa""#]);
     pattern("(^|,)a(,|$)", &[r#""a""#, r#""b,a""#, r#""a,b""#], &[r#""ba""#, r#""ab""#]);
 }
+
+#[test]
+fn an_excluded_zero_below_one_is_refused() {
+    check(r#"{"type":"number","exclusiveMinimum":0,"maximum":0.5}"#, &["0.5", "0.05", "0.1"], &["0", "0.0", "0.6", "-0"]);
+    check(r#"{"type":"number","minimum":-0.5,"exclusiveMaximum":0}"#, &["-0.5", "-0.05"], &["0", "-0", "-0.0", "-0.6"]);
+    check(r#"{"type":"number","minimum":-0.5,"maximum":0.5}"#, &["0", "-0", "0.5", "-0.5"], &["0.6", "-0.6"]);
+    check(r#"{"type":"number","exclusiveMinimum":3,"maximum":3.5}"#, &["3.5", "3.1"], &["3", "3.0"]);
+}
