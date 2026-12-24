@@ -480,13 +480,16 @@ impl FlatFrontierScratch {
 
     fn recycle_old_entries(&mut self, old_entries: impl IntoIterator<Item = (u32, ParserGSS)>) {
         for (_, gss) in old_entries {
-            if gss.can_replace_single_path_state_in_place(&[0]) {
-                debug_assert!(self.gss_pool.len() < FLAT_FRONTIER_GSS_POOL_CAPACITY);
+            if self.gss_pool.len() < FLAT_FRONTIER_GSS_POOL_CAPACITY
+                && gss.can_replace_single_path_state_in_place(&[0])
+            {
                 self.gss_pool.push(gss);
-            } else {
-                debug_assert!(self.retired_gss.len() < FLAT_FRONTIER_RETIRED_GSS_CAPACITY);
+            } else if self.retired_gss.len() < FLAT_FRONTIER_RETIRED_GSS_CAPACITY {
                 self.retired_gss.push(gss);
             }
+            // Else both are full, and this one is dropped. Only the lexer-only
+            // path gets here, as it doesn't check for room first: it can happen
+            // when many clones of a state each commit a part of a word.
         }
         // The preflight reserved capacity for these active entries. Reclaim
         // retired entries only after that reservation has been consumed;
