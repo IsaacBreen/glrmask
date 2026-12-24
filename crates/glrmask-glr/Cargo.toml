@@ -10,6 +10,8 @@ repository = "https://github.com/IsaacBreen/glrmask"
 [features]
 default = []
 internal-api = []
+# Counts the parts of stack graphs that joins visit. Only for tests.
+count-work = []
 
 [dependencies]
 glrmask-invariant = { version = "=0.4.0", path = "../glrmask-invariant", features = ["internal-api"] }

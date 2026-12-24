@@ -78,6 +78,8 @@ pretty_assertions = "1"
 # Enable the unstable bridge only while building this package's tests,
 # examples, and benchmarks. Normal dependency builds keep the narrow API.
 glrmask_internal_dev = { package = "glrmask", path = ".", features = ["internal-api"] }
+# Counts the work of joins for `ambiguity_work`.
+glrmask-glr = { version = "=0.6.0", path = "crates/glrmask-glr", features = ["internal-api", "count-work"] }
 
 [[bench]]
 name = "cfa_sweep_schema_build_single_threaded"
@@ -222,6 +224,10 @@ path = "examples/dev/selected10_programmatic_tools.rs"
 required-features = ["internal-api"]
 
 # Public API suites.
+[[test]]
+name = "ambiguity_work"
+path = "tests/regressions/parser/ambiguity_work.rs"
+
 [[test]]
 name = "lark_compatibility"
 path = "tests/lark_compatibility.rs"

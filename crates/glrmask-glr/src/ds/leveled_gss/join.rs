@@ -10,8 +10,10 @@
 //! all the way down, and a long nested text would pay that at every token. But
 //! two such children can hold the same stacks, and then the copies can double
 //! with every token. So a join that turns out long starts again, and leaves one
-//! child for each value.
+//! child for each value. If it gets very long, it starts once more and keeps
+//! every set of stacks once, see `keep_once`.
 
+use super::keep_once::{KeepOnce, count_work, segment_on};
 use super::*;
 
 /// The steps of a short walk.
@@ -19,7 +21,15 @@ const FEW: usize = 64;
 
 /// Children of different depths are joined down to here, which bounds the
 /// depth of the recursion.
-const DEEP: u32 = 2048;
+pub(super) const DEEP: u32 = 2048;
+
+/// The steps of a long walk. After that the join keeps every set of stacks
+/// once, see `keep_once`.
+const MANY: usize = 512;
+
+/// A long walk cuts what is left of a segment where its height is a multiple of
+/// this. Each step copies what is left, and a deep stack is one long segment.
+pub(super) const PIECE: usize = 64;
 
 pub(super) fn merge_lower<T>(a: &Arc<Lower<T>>, b: &Arc<Lower<T>>) -> Arc<Lower<T>>
 where
@@ -30,7 +40,12 @@ where
     if !joins.stopped {
         return joined;
     }
-    LowerJoins { long: true, ..Default::default() }.join(a, b)
+    let mut joins = LowerJoins { long: true, ..Default::default() };
+    let joined = joins.join(a, b);
+    if !joins.stopped {
+        return joined;
+    }
+    KeepOnce::<T, ()>::default().merge_lower(a, b)
 }
 
 pub(super) fn merge_upper<T, A>(a: &Arc<Upper<T, A>>, b: &Arc<Upper<T, A>>) -> Arc<Upper<T, A>>
@@ -44,7 +59,12 @@ where
         return joined;
     }
     let lower = LowerJoins { long: true, ..Default::default() };
-    UpperJoins { done: FxHashMap::default(), lower }.join(a, b)
+    let mut joins = UpperJoins { done: FxHashMap::default(), lower };
+    let joined = joins.join(a, b);
+    if !joins.lower.stopped {
+        return joined;
+    }
+    KeepOnce::default().merge_upper(a, b)
 }
 
 /// Puts a changed node back among its siblings, under its new depth. A change
@@ -116,24 +136,50 @@ fn same_nodes<T: Clone + Eq + Hash, N>(new: &Children<T, N>, old: &Children<T, N
 
 struct LowerJoins<T: Clone + Eq + Hash> {
     steps: usize,
-    /// A short walk that took too many steps. Its result means nothing.
+    /// A walk that took too many steps. Its result means nothing.
     stopped: bool,
     long: bool,
     done: FxHashMap<(usize, usize), Joined<Lower<T>>>,
+    /// Segments of a long walk and what is below their top value, by address.
+    /// The segments don't keep it: they can live much longer than the walk.
+    rests: FxHashMap<usize, [Arc<Lower<T>>; 2]>,
 }
 
 impl<T: Clone + Eq + Hash> Default for LowerJoins<T> {
     fn default() -> Self {
-        Self { steps: 0, stopped: false, long: false, done: FxHashMap::default() }
+        Self { steps: 0, stopped: false, long: false, done: FxHashMap::default(), rests: FxHashMap::default() }
     }
 }
 
 impl<T: Clone + Eq + Hash> LowerJoins<T> {
-    /// Counts a step of a short walk, and says whether to go on.
+    /// Counts a step, and says whether to go on.
     fn go_on(&mut self) -> bool {
         self.steps += 1;
-        self.stopped |= self.steps > FEW;
+        self.stopped |= self.steps > if self.long { MANY } else { FEW };
         !self.stopped
+    }
+
+    /// What is below the top value of a segment.
+    fn rest(&mut self, node: &Arc<Lower<T>>) -> Arc<Lower<T>> {
+        let Lower::Segment(segment) = &**node else { panic!("only a segment has a rest") };
+        let below = segment.next.segments_len();
+        let height = segment.segments_len - 1;
+        if !self.long || height == below {
+            return node.segment_rest_arc();
+        }
+        let cut = || {
+            let mut values = segment.values.to_vec();
+            values.pop();
+            let cut = height / PIECE * PIECE;
+            let mut next = segment.next.clone();
+            if below < cut && cut < height {
+                let top = values.split_off(cut - below);
+                next = segment_on(values, next);
+                values = top;
+            }
+            [node.clone(), segment_on(values, next)]
+        };
+        self.rests.entry(lower_node_id(node)).or_insert_with(cut)[1].clone()
     }
 
     fn join(&mut self, a: &Arc<Lower<T>>, b: &Arc<Lower<T>>) -> Arc<Lower<T>> {
@@ -147,12 +193,16 @@ impl<T: Clone + Eq + Hash> LowerJoins<T> {
         if let Some([_, _, joined]) = self.done.get(&pair) {
             return joined.clone();
         }
+        if !self.go_on() {
+            return a.clone();
+        }
         let joined = self.join_anew(a, b);
         self.done.insert(pair, [a.clone(), b.clone(), joined.clone()]);
         joined
     }
 
     fn join_anew(&mut self, a: &Arc<Lower<T>>, b: &Arc<Lower<T>>) -> Arc<Lower<T>> {
+        count_work();
         let mut children = match (&**a, &**b) {
             (Lower::Segment(s), Lower::Segment(t)) => {
                 // The same values on the same rest are the same stacks.
@@ -160,7 +210,7 @@ impl<T: Clone + Eq + Hash> LowerJoins<T> {
                     return a.clone();
                 }
                 let (value, other) = (a.segment_top_value(), b.segment_top_value());
-                let (rest, other_rest) = (a.segment_rest_arc(), b.segment_rest_arc());
+                let (rest, other_rest) = (self.rest(a), self.rest(b));
                 if value == other {
                     let rest = self.join(&rest, &other_rest);
                     CompactMap::unit(value.clone(), CompactOrdMap::unit(rest.max_depth(), rest))
@@ -198,7 +248,7 @@ impl<T: Clone + Eq + Hash> LowerJoins<T> {
         children: &Children<T, Lower<T>>,
         segment: &Arc<Lower<T>>,
     ) -> Children<T, Lower<T>> {
-        let (value, rest) = (segment.segment_top_value(), segment.segment_rest_arc());
+        let (value, rest) = (segment.segment_top_value(), self.rest(segment));
         let mut kids = children.get(value).cloned().unwrap_or_else(CompactOrdMap::new);
         put_back(&mut kids, rest.max_depth(), rest, |sibling, rest| self.join(sibling, rest));
         let mut children = children.clone();
@@ -257,12 +307,16 @@ impl<T: Clone + Eq + Hash, A: Merge + Clone + Eq + Hash> UpperJoins<T, A> {
         if let Some([_, _, joined]) = known {
             return joined.clone();
         }
+        if !self.lower.go_on() {
+            return a.clone();
+        }
         let joined = self.join_anew(a, b);
         self.done.entry(pair).or_default().push([a.clone(), b.clone(), joined.clone()]);
         joined
     }
 
     fn join_anew(&mut self, a: &Arc<Upper<T, A>>, b: &Arc<Upper<T, A>>) -> Arc<Upper<T, A>> {
+        count_work();
         match (&**a, &**b) {
             (Upper::Interface(a), Upper::Interface(b)) => self.join_interfaces(a, b),
             (Upper::Branch(a), Upper::Branch(b)) => self.join_branches(a, b),
