@@ -69,6 +69,7 @@ use super::artifact::{
 };
 pub(crate) use super::artifact::Constraint;
 pub(crate) use super::mask_mapping::{DeltaReplayProfileStats, DenseToBufProfileStats};
+use super::dynamic_mask::DynamicEnginePlan;
 use super::mask_mapping::FinalMaskMapping;
 use super::state::{ConstraintState, StateMaskCache};
 
@@ -4116,6 +4117,16 @@ impl Constraint {
     }
 
     pub(crate) fn prepare_dynamic_mask_runtime_artifacts(&self, vocab: &mut DynamicMaskVocab) {
+        self.prepare_dynamic_mask_lexer(vocab);
+        self.prepare_master_slice_artifacts(vocab);
+
+        // Projected-terminal containment quotients are proof accelerators, not
+        // prerequisites for exact masking. Build them only once a master-slice
+        // proof survives the cheap runtime eligibility gates.
+    }
+
+    /// The lexer that masks are made with, and its tables.
+    fn prepare_dynamic_mask_lexer(&self, vocab: &mut DynamicMaskVocab) {
         let profile_runtime_mask = crate::env::var_os("GLRMASK_PROFILE_DYNAMIC_MASK").is_some();
         let max_token_started = profile_runtime_mask.then(glrmask_invariant::Instant::now);
         let max_token_len = self.dynamic_runtime_max_token_byte_len(vocab);
@@ -4181,6 +4192,12 @@ impl Constraint {
                 started.elapsed().as_secs_f64() * 1e3,
             );
         }
+    }
+
+    /// Proofs about slices of the vocabulary for lexers with counters. They are
+    /// kept in the lexer.
+    fn prepare_master_slice_artifacts(&self, vocab: &DynamicMaskVocab) {
+        let profile_runtime_mask = crate::env::var_os("GLRMASK_PROFILE_DYNAMIC_MASK").is_some();
         let master_slice_started = profile_runtime_mask.then(glrmask_invariant::Instant::now);
         let max_safe_chars = u32::from(vocab.llg_master_max_safe_chars());
         for &slice_id in &[0u32, 3u32] {
@@ -4202,10 +4219,6 @@ impl Constraint {
                 started.elapsed().as_secs_f64() * 1e3,
             );
         }
-
-        // Projected-terminal containment quotients are proof accelerators, not
-        // prerequisites for exact masking. Build them only once a master-slice
-        // proof survives the cheap runtime eligibility gates.
     }
 
     /// Only a selected dynamic walker needs the dynamic vocabulary.
@@ -8033,9 +8046,72 @@ impl Constraint {
             ));
     }
 
+    /// Work out what the dynamic mask engine needs, so that no mask has to.
+    fn prepare_dynamic_engine(&self) {
+        if self.uses_dynamic_runtime() {
+            self.prepare_dynamic_mask_vocabulary();
+            self.make_dynamic_engine_plan(self.dynamic_mask_vocab_for_runtime());
+        }
+    }
+
+    /// The parser was exchanged for one the dynamic engine does not take. The
+    /// general walk's proofs, left out for the engine, are made here and not in
+    /// the first mask.
+    pub(crate) fn leave_dynamic_engine(&mut self) {
+        let had_plan = self.dynamic_engine.take().is_some_and(|plan| plan.is_ok());
+        if had_plan
+            && let Some(vocab) = self.initialized_dynamic_mask_vocab_for_runtime()
+            && self.wants_eager_containment_quotients(vocab)
+        {
+            self.prepare_containment_quotients(vocab, Some(Self::eager_containment_state_cap()));
+        }
+    }
+
+    /// Pay bounded scalar-proof setup before serving rather than during a cold
+    /// mask. This is a performance policy only; skipped or failed proof
+    /// candidates retain the exact vocabulary walk. O2 keeps its own policy.
+    fn wants_eager_containment_quotients(&self, vocab: &DynamicMaskVocab) -> bool {
+        self.uses_dynamic_runtime()
+            && !vocab.is_grammar_quotiented()
+            && crate::env::var_os("GLRMASK_DISABLE_EAGER_CONTAINMENT_QUOTIENTS").is_none()
+    }
+
+    fn eager_containment_state_cap() -> usize {
+        crate::env::var("GLRMASK_EAGER_CONTAINMENT_MAX_STATES")
+            .ok().and_then(|value| value.parse::<usize>().ok())
+            .unwrap_or(3_000)
+    }
+
+    fn prepare_containment_quotients(&self, vocab: &DynamicMaskVocab, state_cap: Option<usize>) {
+        let safe_plus = vocab
+            .llg_slice_by_cache_id(0)
+            .expect("safe+ slice prepared before containment quotient construction");
+        vocab.prepare_runtime_projected_terminal_quotients(
+            &self.tokenizer,
+            &safe_plus.slice_token_bytes(),
+            state_cap,
+        );
+    }
+
+    fn make_dynamic_engine_plan(&self, vocab: &DynamicMaskVocab) {
+        self.dynamic_engine.get_or_init(|| DynamicEnginePlan::new(self, vocab).map(Arc::new));
+    }
+
+    /// What the dynamic mask engine needs, or why it does not take this
+    /// constraint.
+    #[inline]
+    pub(crate) fn dynamic_engine_plan(&self) -> Result<&DynamicEnginePlan, &'static str> {
+        match self.dynamic_engine.get() {
+            Some(Ok(plan)) => Ok(plan),
+            Some(Err(why)) => Err(why),
+            None => Err("not prepared"),
+        }
+    }
+
     /// Prepare shared immutable reset metadata at compile/load publication.
     /// The narrow builder visits reset and one-byte targets, not every state.
     pub(crate) fn prepare_commit_reset_frontier(&self) {
+        self.prepare_dynamic_engine();
         if self.tokenizer.cached_initial_byte_frontiers().is_some() { return; }
         let reset = self.tokenizer.initial_state();
         if !self.tokenizer.state_has_epsilon_transitions(reset) { return; }
@@ -8051,7 +8127,16 @@ impl Constraint {
     }
 
     pub(crate) fn rebuild_dynamic_runtime_caches(&mut self) {
+        self.rebuild_dynamic_runtime_caches_beside(|_, _| {});
+    }
+
+    /// The same, with other work that needs the lexer and its finite copy in the
+    /// vocabulary, but none of these caches, done while they are made.
+    pub(crate) fn rebuild_dynamic_runtime_caches_beside(
+        &mut self, work: impl FnOnce(&Self, &DynamicMaskVocab) + Send,
+    ) {
         self.prepared_dynamic_execution_vocab = Default::default();
+        self.dynamic_engine = Default::default();
         self.rebuild_token_mask_domain();
         self.tokenizer_has_epsilon_transitions = self.tokenizer.has_epsilon_transitions();
         if !self.has_template_parser() && (self.table.unconditional_advance.len() != self.parser_symbol_count() as usize
@@ -8082,6 +8167,19 @@ impl Constraint {
             && self.tokenizer.num_states() <= 64
             && self.parser_symbol_count() <= 32
             && !self.uses_sparse_direct_regular_runtime();
+        let recursive_provider = self.uses_compact_segmented_parser_runtime();
+        let engine_first = |vocab: &DynamicMaskVocab| {
+            self.wants_eager_containment_quotients(vocab)
+                && !recursive_provider
+                && vocab.trie.compact_walk().is_some()
+        };
+        // The passes over a large lexer are made at the same time, on several
+        // threads. For a small one they take less time than another thread needs
+        // to start.
+        let large_lexer =
+            self.tokenizer.num_states() >= 1024 && rayon::current_num_threads() > 1;
+        let fast_beside_plan =
+            large_lexer && dynamic_mask_vocab.is_initialized() && engine_first(&dynamic_mask_vocab);
         let build_vocab = || {
             let started_at = profile.then(glrmask_invariant::Instant::now);
             if !dynamic_mask_vocab.is_initialized() {
@@ -8122,18 +8220,19 @@ impl Constraint {
             (support, elapsed)
         };
         let (
-            ((mut dynamic_mask_vocab, dynamic_vocab_ms), (tokenizer_fast_transitions, tokenizer_fast_ms)),
+            ((mut dynamic_mask_vocab, dynamic_vocab_ms), mut fast),
             (direct_regular_terminal_support, support_ms),
         ) = if rayon::current_num_threads() == 1 || small_ready_runtime {
-            ((build_vocab(), build_fast()), build_support())
+            ((build_vocab(), Some(build_fast())), build_support())
+        } else if fast_beside_plan {
+            rayon::join(|| (build_vocab(), None), build_support)
         } else {
-            rayon::join(|| rayon::join(build_vocab, build_fast), build_support)
+            rayon::join(|| rayon::join(build_vocab, || Some(build_fast())), build_support)
         };
         dynamic_mask_vocab.set_direct_regular_terminal_support(
             direct_regular_terminal_support,
         );
         let slice_leftovers_started_at = profile.then(glrmask_invariant::Instant::now);
-        let recursive_provider = self.uses_compact_segmented_parser_runtime();
         if !recursive_provider {
             self.prepare_llg_slice_leftovers(&mut dynamic_mask_vocab);
         }
@@ -8149,19 +8248,56 @@ impl Constraint {
             && crate::env::var_os("GLRMASK_DISABLE_O2_PREPARED_MASTER_PROVERS").is_none();
         let restored_complete_master = dynamic_mask_vocab
             .has_complete_prepared_master_prover_rows(self.tokenizer.num_states() as usize);
-        // Pay bounded scalar-proof setup before serving rather than during a
-        // cold mask. This is a performance policy only; skipped or failed proof
-        // candidates retain the exact vocabulary walk. O2 keeps its own policy.
-        let ordinary_eager = self.uses_dynamic_runtime()
-            && !dynamic_mask_vocab.is_grammar_quotiented()
-            && crate::env::var_os("GLRMASK_DISABLE_EAGER_CONTAINMENT_QUOTIENTS").is_none();
-        let eager_containment_quotients = !recursive_provider && (o2_prepared_master || ordinary_eager
-            || crate::env::var_os("GLRMASK_EXPERIMENT_EAGER_CONTAINMENT_QUOTIENTS").is_some());
-        let eager_component_state_cap = ordinary_eager.then(|| {
-            crate::env::var("GLRMASK_EAGER_CONTAINMENT_MAX_STATES")
-                .ok().and_then(|value| value.parse::<usize>().ok())
-                .unwrap_or(3_000)
-        });
+        // The proofs prepared below are the general walk's. The engine has its
+        // own, so what it needs is made first, and the rest only if it does not
+        // take this constraint.
+        let ordinary_eager = self.wants_eager_containment_quotients(&dynamic_mask_vocab);
+        let engine_first = engine_first(&dynamic_mask_vocab);
+        let observe = |vocab: &DynamicMaskVocab| {
+            let started_at = profile.then(glrmask_invariant::Instant::now);
+            let classes = if !self.dynamic_terminal_observation_classes_enabled(vocab) {
+                Vec::new()
+            } else if vocab.has_dense_mask_tokenizer_projection()
+                || vocab.has_terminal_observation_classes()
+            {
+                vocab.terminal_observation_classes_cloned()
+            } else {
+                self.build_dynamic_terminal_observation_classes()
+            };
+            let elapsed = started_at
+                .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
+            (classes, elapsed)
+        };
+        let mut observed = None;
+        let mut work = Some(work);
+        if engine_first {
+            self.prepare_dynamic_mask_lexer(&mut dynamic_mask_vocab);
+            let vocab = &dynamic_mask_vocab;
+            let plan = || self.make_dynamic_engine_plan(vocab);
+            let mut work = || work.take().expect("not done yet")(self, vocab);
+            let mut others = || {
+                self.prepare_master_slice_artifacts(vocab);
+                observed = Some(observe(vocab));
+            };
+            let mut fast = || {
+                fast.get_or_insert_with(build_fast);
+            };
+            if large_lexer {
+                rayon::join(|| rayon::join(plan, work), || rayon::join(others, fast));
+            } else {
+                plan();
+                work();
+                others();
+                fast();
+            }
+        }
+        let engine_ready = engine_first
+            && crate::runtime::dynamic_mask::dynamic_engine_enabled()
+            && self.dynamic_engine_plan().is_ok();
+        let eager_containment_quotients = !recursive_provider
+            && (o2_prepared_master || ordinary_eager && !engine_ready
+                || crate::env::var_os("GLRMASK_EXPERIMENT_EAGER_CONTAINMENT_QUOTIENTS").is_some());
+        let eager_component_state_cap = ordinary_eager.then(Self::eager_containment_state_cap);
         if eager_containment_quotients {
             let started = glrmask_invariant::Instant::now();
             let force_partition_provers =
@@ -8173,14 +8309,7 @@ impl Constraint {
                     .build_terminal_projected_quotients_for_containment_candidates(&candidates);
                 dynamic_mask_vocab.set_projected_terminal_quotients(quotients);
             } else if !restored_complete_master {
-                let safe_plus = dynamic_mask_vocab
-                    .llg_slice_by_cache_id(0)
-                    .expect("safe+ slice prepared before containment quotient construction");
-                dynamic_mask_vocab.prepare_runtime_projected_terminal_quotients(
-                    &self.tokenizer,
-                    &safe_plus.slice_token_bytes(),
-                    eager_component_state_cap,
-                );
+                self.prepare_containment_quotients(&dynamic_mask_vocab, eager_component_state_cap);
             }
             if profile || crate::env::var_os("GLRMASK_PROFILE_PREPARED_MASTER_PROVERS").is_some() {
                 eprintln!(
@@ -8239,24 +8368,14 @@ impl Constraint {
         // cost milliseconds on pathological schemas. Deferring it would turn
         // build work into an unaccounted first-mask latency spike and make
         // warmup semantics affect measured TBM.
-        self.prepare_dynamic_mask_runtime_artifacts(&mut dynamic_mask_vocab);
-        let has_dense_mask_projection =
-            dynamic_mask_vocab.has_dense_mask_tokenizer_projection();
-        let terminal_observation_enabled =
-            self.dynamic_terminal_observation_classes_enabled(&dynamic_mask_vocab);
-        let terminal_observation_started_at = profile.then(glrmask_invariant::Instant::now);
-        let terminal_observation_classes = if !terminal_observation_enabled {
-            Vec::new()
-        } else if has_dense_mask_projection
-            || dynamic_mask_vocab.has_terminal_observation_classes()
-        {
-            dynamic_mask_vocab.terminal_observation_classes_cloned()
-        } else {
-            self.build_dynamic_terminal_observation_classes()
-        };
+        if let Some(work) = work.take() {
+            self.prepare_dynamic_mask_runtime_artifacts(&mut dynamic_mask_vocab);
+            work(self, &dynamic_mask_vocab);
+        }
+        let (terminal_observation_classes, terminal_observation_ms) =
+            observed.unwrap_or_else(|| observe(&dynamic_mask_vocab));
         dynamic_mask_vocab.set_terminal_observation_classes(terminal_observation_classes);
-        let terminal_observation_ms = terminal_observation_started_at
-            .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
+        let (tokenizer_fast_transitions, tokenizer_fast_ms) = fast.unwrap_or_else(build_fast);
         let hot_frontier_started_at = profile.then(glrmask_invariant::Instant::now);
         self.direct_regular_dynamic_hot_frontiers = self
             .compute_direct_regular_dynamic_hot_frontiers(
@@ -9885,6 +10004,7 @@ impl Constraint {
         prepared_template_indices: Option<FastTemplateDfasByTerminal>,
     ) {
         self.prepared_dynamic_execution_vocab = Default::default();
+        self.dynamic_engine = Default::default();
         self.rebuild_token_mask_domain();
         let mut packed_weight_token_sets =
             crate::automata::weighted::dwa::take_packed_decode_token_set_inventory();

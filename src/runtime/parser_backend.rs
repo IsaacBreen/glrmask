@@ -903,6 +903,7 @@ impl Constraint {
         self.deferred_table_rules = Default::default();
         self.template_parser = Some(Arc::new(prepared.parser));
         self.table = ParserTableStorage::absent();
+        self.leave_dynamic_engine();
         if let Some(queries) = &self.marker_queries {
             let terminals = queries.terminals.to_vec();
             self.install_marker_terminals(terminals).map_err(crate::Error::Compilation)?;

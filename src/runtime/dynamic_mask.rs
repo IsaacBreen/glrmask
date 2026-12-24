@@ -32,8 +32,11 @@ use super::artifact::{
 use super::state::ConstraintState;
 
 mod boundary_cache;
+mod engine;
 mod full_walk_dense;
 mod recursive_provider;
+
+pub(crate) use engine::{Plan as DynamicEnginePlan, enabled as dynamic_engine_enabled};
 
 type ParserStacks = LeveledGSS<u32, ()>;
 
@@ -9595,6 +9598,26 @@ fn fill_mask_dynamic_impl(
         && !cache_key_only
         && !cache_lookup_only)
         .then(glrmask_invariant::Instant::now);
+    let store = |mask: &[u32]| {
+        let probation_if_absent = cache_miss_started.is_some_and(|started| {
+            started.elapsed().as_micros() < u128::from(cache_min_store_us)
+        });
+        if !cache_key_only && !cache_lookup_only
+            && let Some((hash, ref query)) = lookup_query
+        {
+            vocab.cache_mask(query.to_owned_state_key(), hash, mask, probation_if_absent);
+        }
+    };
+
+    if !additive_static_baseline
+        && !profile
+        && dynamic_engine_enabled()
+        && engine::try_fill(state, vocab, deadline, buf)?
+    {
+        state.or_live_special_and_clear_late(buf);
+        store(buf);
+        return Ok(());
+    }
 
     let exact_initial_tsid = state.constraint.tokenizer.initial_state();
     let initial_tsid = vocab.mask_runtime_state(exact_initial_tsid);
@@ -10133,20 +10156,7 @@ fn fill_mask_dynamic_impl(
                 total_started_at.map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0),
             );
         }
-        let probation_if_absent = cache_miss_started.is_some_and(|started| {
-            started.elapsed().as_micros() < u128::from(cache_min_store_us)
-        });
-        if !cache_key_only && !cache_lookup_only
-            && let Some((hash, ref query)) = lookup_query
-        {
-            let cache_key = query.to_owned_state_key();
-            vocab.cache_mask(
-                cache_key,
-                hash,
-                buf,
-                probation_if_absent,
-            );
-        }
+        store(buf);
         return Ok(());
     }
 
@@ -10412,8 +10422,14 @@ mod tests {
                     "start start; ignore WS; t WS = (' ' | '-')+; {groups} {pair} nt item = A | B; nt start = item item? item?;"
                 );
                 let static_constraint = Constraint::from_glrm_grammar(&grammar, &vocab).unwrap();
-                let dynamic = DynamicConstraint::from_glrm_grammar(&grammar, &vocab).unwrap();
-                for prefix in std::iter::once(&[][..]).chain(words.iter().map(Vec::as_slice)) {
+                let engine = DynamicConstraint::from_glrm_grammar(&grammar, &vocab).unwrap();
+                // Scopes belong to the general walk.
+                let mut general = DynamicConstraint::from_glrm_grammar(&grammar, &vocab).unwrap();
+                general.inner.leave_dynamic_engine();
+                let prefixes = std::iter::once(&[][..]).chain(words.iter().map(Vec::as_slice));
+                for (prefix, dynamic) in prefixes
+                    .flat_map(|prefix| [(prefix, &engine), (prefix, &general)])
+                {
                     let mut reference = static_constraint.start();
                     let mut candidate = dynamic.inner.start();
                     let reference_result = reference.commit_bytes(prefix);
@@ -11782,7 +11798,7 @@ nt start = A B | B A;
         }
         entries.push((300, vec![b'a'; 301]));
         let vocab = Vocab::from_entries_unchecked(entries);
-        let dynamic = DynamicConstraint::from_glrm_grammar(
+        let mut dynamic = DynamicConstraint::from_glrm_grammar(
             r#"
 start start;
 t A = /a+b?/;
@@ -11791,6 +11807,8 @@ nt start = A;
             &vocab,
         )
         .unwrap();
+        // The engine takes tokens of any length: this is about the general walk.
+        dynamic.inner.leave_dynamic_engine();
         assert!(
             dynamic
                 .inner

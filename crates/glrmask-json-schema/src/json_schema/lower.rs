@@ -1,15 +1,15 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::hash::Hasher;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::hash::{Hash, Hasher};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use regex::Regex;
-use rustc_hash::FxHasher;
-use serde::Serialize;
+use rustc_hash::{FxHashMap, FxHasher};
 use serde_json::Value;
 
 use crate::automata::lexer::{Lexer, compile::build_regex};
 use crate::automata::lexer::ast::Expr;
-use crate::grammar::ast::resolved_named_terminal_exprs;
+use crate::grammar::ast::{number_terminal_exprs, resolved_terminal_exprs_where};
 use crate::grammar::expr_nfa::ExprNFA;
 use crate::grammar::named_simplify::simplify_named_grammar_expressions;
 use crate::import::ast::{GrammarExpr, NamedGrammar, NamedRule, Quantifier};
@@ -21,6 +21,7 @@ use super::ast::{
 
 use super::config::JsonSchemaConfig;
 use super::error::{ImportResult, SchemaImportError};
+use super::shape::{same_shape, ShapeHashes};
 use super::string::{property_name_matches_pattern, string_value_satisfies_schema};
 use super::{
     JsonNamePredicateProvenance, JsonNameProvenanceSidecar, JsonNameRuleProvenance,
@@ -61,20 +62,21 @@ pub const JSON_OTHER_LEXER_PARTITION: &str = "json_other";
 pub const JSON_PATTERN_LEXER_PARTITION: &str = "json_patterns";
 pub const JSON_PATTERN_FAMILY_LEXER_PARTITION_PREFIX: &str = "json_pattern_family_";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum JsonTerminalPartitionClass {
     Other,
     Literal,
     Pattern,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum StructuralSchemaSite {
     Ordinary,
     AdditionalProperties,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+/// Two keys are equal when their schemas are the same but for where they stand.
+#[derive(Debug, Clone)]
 struct StructuralSchemaCacheKey {
     schema: Schema,
     terminal_partition_class: JsonTerminalPartitionClass,
@@ -83,15 +85,25 @@ struct StructuralSchemaCacheKey {
 }
 
 impl StructuralSchemaCacheKey {
-    fn fingerprint(&self) -> u64 {
+    fn fingerprint(&self, shapes: &mut ShapeHashes) -> u64 {
         // The fingerprint is only a bucket selector. Cache lookup always
         // confirms full typed equality, so hash collisions cannot change the
         // imported language.
-        let encoded = bincode::serialize(self)
-            .expect("loaded JSON Schema AST must remain binary-serializable");
         let mut hasher = FxHasher::default();
-        hasher.write(&encoded);
+        shapes.of(&self.schema).hash(&mut hasher);
+        self.terminal_partition_class.hash(&mut hasher);
+        self.site.hash(&mut hasher);
+        self.object_variant_ref_stack.hash(&mut hasher);
         hasher.finish()
+    }
+}
+
+impl PartialEq for StructuralSchemaCacheKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.terminal_partition_class == other.terminal_partition_class
+            && self.site == other.site
+            && self.object_variant_ref_stack == other.object_variant_ref_stack
+            && same_shape(&self.schema, &other.schema)
     }
 }
 
@@ -223,6 +235,25 @@ pub(crate) fn lower_document_with_runtime_pruning(
         .map(|started_at| started_at.elapsed().as_secs_f64() * 1000.0)
         .unwrap_or(0.0);
     let lowered = lowerer.finish_with_early_rule_pruning(early_prune)?;
+    emit_lower_document_profile(started_at, setup_ms);
+    Ok(lowered)
+}
+
+/// Lowers for static compilation, and keeps what
+/// [`LoweredDocument::into_runtime_dynamic`] needs.
+pub(crate) fn lower_document_for_either(
+    document: &SchemaDocument,
+    config: JsonSchemaConfig,
+) -> ImportResult<LoweredDocument> {
+    let profile_enabled = glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
+        || glrmask_invariant::env::var_os("GLRMASK_PROFILE_DYNAMIC_TOP").is_some();
+    let started_at = profile_enabled.then(glrmask_invariant::Instant::now);
+    let lowered = Lowerer::new(document, config).finish_rules(false)?;
+    emit_lower_document_profile(started_at, 0.0);
+    Ok(lowered)
+}
+
+fn emit_lower_document_profile(started_at: Option<glrmask_invariant::Instant>, setup_ms: f64) {
     if let Some(started_at) = started_at {
         eprintln!(
             "[glrmask/profile][json_schema_lower_document] setup_ms={:.3} finish_ms={:.3} total_ms={:.3}",
@@ -231,12 +262,59 @@ pub(crate) fn lower_document_with_runtime_pruning(
             started_at.elapsed().as_secs_f64() * 1000.0,
         );
     }
-    Ok(lowered)
+}
+
+/// A lowered grammar with what its lexer partitions were made from.
+#[derive(Debug)]
+pub(crate) struct LoweredDocument {
+    pub(crate) grammar: NamedGrammar,
+    /// One per rule, see [`number_terminal_exprs`].
+    expr_numbers: Vec<Option<u32>>,
+    terminal_partition_classes: BTreeMap<String, JsonTerminalPartitionClass>,
+    terminal_pattern_partition_keys: BTreeMap<String, JsonPatternPartitionKey>,
+    /// The rules dynamic lowering would have kept, one mark per rule; `None` if
+    /// lowering read an option that dynamic lowering sets differently.
+    kept_for_dynamic: Option<Vec<bool>>,
+}
+
+impl LoweredDocument {
+    /// Dynamic lowering would have made the same rules.
+    pub(crate) fn serves_runtime_dynamic(&self) -> bool {
+        self.kept_for_dynamic.is_some()
+    }
+
+    /// What dynamic lowering makes when [`Self::serves_runtime_dynamic`] holds:
+    /// with `prune`, the rules that can't be reached are gone and have no say
+    /// in the lexer partitions.
+    pub(crate) fn into_runtime_dynamic(mut self, prune: bool) -> NamedGrammar {
+        let keep = self.kept_for_dynamic.take().expect("this lowering must serve dynamic");
+        if prune && keep.contains(&false) {
+            retain_marked(&mut self.grammar.rules, &keep);
+            retain_marked(&mut self.expr_numbers, &keep);
+            self.assign_partitions();
+        }
+        self.grammar
+    }
+
+    fn assign_partitions(&mut self) {
+        self.grammar.lexer_partitions = build_json_lexer_partition_classes(
+            &self.grammar,
+            &self.terminal_partition_classes,
+            &self.terminal_pattern_partition_keys,
+            &self.expr_numbers,
+        );
+        let literals = self.grammar.emitted_anonymous_literals();
+        self.grammar.lexer_literal_partitions.clear();
+        self.grammar.set_literal_lexer_partition(JSON_LITERAL_LEXER_PARTITION, literals);
+    }
 }
 
 pub struct Lowerer<'a> {
     pub document: &'a SchemaDocument,
     pub config: JsonSchemaConfig,
+    /// Set once lowering has read an option that differs between static and
+    /// dynamic compilation. Shared with the lowerers of isolated fragments.
+    read_dynamic_option: Arc<AtomicBool>,
     pub rules: Vec<NamedRule>,
     pub shared_string_exact_rules: BTreeMap<usize, String>,
     pub shared_string_upto_rules: BTreeMap<usize, String>,
@@ -272,6 +350,7 @@ pub struct Lowerer<'a> {
     structural_schema_expr_cache: HashMap<u64, Vec<StructuralSchemaCacheEntry>>,
     // In-flight calls are separate from completed memo entries, preserving the
     // original result lookup and completion order for all terminating imports.
+    schema_shapes: ShapeHashes,
     active_schema_lowerings: Vec<(u64, StructuralSchemaCacheKey, usize)>,
     structural_schema_cache_hits: usize,
     structural_schema_cache_misses: usize,
@@ -330,6 +409,28 @@ fn collect_pattern_property_key_counts(
     }
     if let Some(not) = assertions.not.as_ref() {
         collect_pattern_property_key_counts(not, counts);
+    }
+}
+
+/// The options that dynamic lowering sets and static lowering doesn't. Ask last
+/// among the conditions of a decision: asking means that the two may differ
+/// here, and that this lowering can't serve both.
+impl Lowerer<'_> {
+    fn dynamic_option(&self, value: bool) -> bool {
+        self.read_dynamic_option.store(true, Ordering::Relaxed);
+        value
+    }
+
+    pub(super) fn lazy_ordinary_bounded_strings(&self) -> bool {
+        self.dynamic_option(self.config.lazy_ordinary_bounded_strings)
+    }
+
+    pub(super) fn split_pattern_property_prefix(&self) -> bool {
+        self.dynamic_option(self.config.split_pattern_property_prefix)
+    }
+
+    pub(super) fn sparse_large_optional_objects(&self) -> bool {
+        self.dynamic_option(self.config.sparse_large_optional_objects)
     }
 }
 
@@ -416,6 +517,7 @@ impl<'a> Lowerer<'a> {
         let mut lowerer = Self {
             document,
             config,
+            read_dynamic_option: Arc::default(),
             rules: Vec::new(),
             shared_string_exact_rules: BTreeMap::new(),
             shared_string_upto_rules: BTreeMap::new(),
@@ -452,6 +554,7 @@ impl<'a> Lowerer<'a> {
             object_variant_ref_stack: BTreeSet::new(),
             structural_schema_memo_enabled: structural_schema_memo_enabled(),
             structural_schema_expr_cache: HashMap::new(),
+            schema_shapes: ShapeHashes::default(),
             active_schema_lowerings: Vec::new(),
             structural_schema_cache_hits: 0,
             structural_schema_cache_misses: 0,
@@ -469,6 +572,7 @@ impl<'a> Lowerer<'a> {
         let mut lowerer = Self {
             document: self.document,
             config: self.config.clone(),
+            read_dynamic_option: Arc::clone(&self.read_dynamic_option),
             rules: Vec::new(),
             shared_string_exact_rules: BTreeMap::new(),
             shared_string_upto_rules: BTreeMap::new(),
@@ -502,6 +606,7 @@ impl<'a> Lowerer<'a> {
             object_variant_ref_stack: BTreeSet::new(),
             structural_schema_memo_enabled: self.structural_schema_memo_enabled,
             structural_schema_expr_cache: HashMap::new(),
+            schema_shapes: ShapeHashes::default(),
             active_schema_lowerings: Vec::new(),
             structural_schema_cache_hits: 0,
             structural_schema_cache_misses: 0,
@@ -610,7 +715,23 @@ impl<'a> Lowerer<'a> {
         self.finish_with_early_rule_pruning(false)
     }
 
-    fn finish_with_early_rule_pruning(mut self, early_prune: bool) -> ImportResult<JsonSchemaNamedGrammar> {
+    fn finish_with_early_rule_pruning(self, early_prune: bool) -> ImportResult<JsonSchemaNamedGrammar> {
+        let provenance = self.json_name_provenance.clone();
+        let grammar = self.finish_rules(early_prune)?.grammar;
+        let name_provenance = provenance
+            .map(|provenance| {
+                let provenance = provenance.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                if early_prune {
+                    provenance.sidecar.projected_to_named_grammar(&grammar)
+                } else {
+                    provenance.sidecar.clone()
+                }
+            })
+            .unwrap_or_default();
+        Ok(JsonSchemaNamedGrammar { grammar, name_provenance })
+    }
+
+    fn finish_rules(mut self, early_prune: bool) -> ImportResult<LoweredDocument> {
         let profile_enabled = glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
             || glrmask_invariant::env::var_os("GLRMASK_PROFILE_DYNAMIC_TOP").is_some();
         let root_started_at = profile_enabled.then(glrmask_invariant::Instant::now);
@@ -682,8 +803,14 @@ impl<'a> Lowerer<'a> {
         // Ordinary and provenance-bearing imports must return the same grammar.
         // Project only rule metadata below; predicate IDs and source predicates
         // remain stable, just as in the existing alternative-pruning API.
+        // Simplifying can cut more rules off. Those stay, so the marks for a
+        // later dynamic compile have to be made here as well.
+        let mut kept_for_dynamic = None;
         if early_prune {
-            prune_generated_rules_in_place(&mut grammar.rules, &grammar.start);
+            let keep = reachable_rules(&grammar.rules, &grammar.start);
+            retain_marked(&mut grammar.rules, &keep);
+        } else if !self.read_dynamic_option.load(Ordering::Relaxed) {
+            kept_for_dynamic = Some(reachable_rules(&grammar.rules, &grammar.start));
         }
         let terminal_simplify_started_at = profile_enabled.then(glrmask_invariant::Instant::now);
         simplify_terminal_rules(&mut grammar.rules);
@@ -696,35 +823,31 @@ impl<'a> Lowerer<'a> {
             .map(|started_at| started_at.elapsed().as_secs_f64() * 1000.0)
             .unwrap_or(0.0);
         let resolve_started_at = profile_enabled.then(glrmask_invariant::Instant::now);
-        let resolved_terminals = resolved_named_terminal_exprs(&grammar)
+        let expr_numbers = number_terminal_exprs(&grammar)
             .map_err(|error| SchemaImportError::new(error.to_string()))?;
         let resolve_ms = resolve_started_at
             .map(|started_at| started_at.elapsed().as_secs_f64() * 1000.0)
             .unwrap_or(0.0);
         let partition_started_at = profile_enabled.then(glrmask_invariant::Instant::now);
-        grammar.lexer_partitions = build_json_lexer_partition_classes(
-            &grammar,
-            &self.terminal_partition_classes,
-            &self.terminal_pattern_partition_keys,
-            &resolved_terminals,
-        );
+        let mut lowered = LoweredDocument {
+            grammar,
+            expr_numbers,
+            terminal_partition_classes: self.terminal_partition_classes,
+            terminal_pattern_partition_keys: self.terminal_pattern_partition_keys,
+            kept_for_dynamic,
+        };
+        lowered.assign_partitions();
         let partition_ms = partition_started_at
             .map(|started_at| started_at.elapsed().as_secs_f64() * 1000.0)
             .unwrap_or(0.0);
         let repeat_audit_started_at = profile_enabled.then(glrmask_invariant::Instant::now);
-        emit_repeated_single_byte_terminal_warnings(&grammar, &resolved_terminals);
+        emit_repeated_single_byte_terminal_warnings(&lowered.grammar)?;
         let repeat_audit_ms = repeat_audit_started_at
-            .map(|started_at| started_at.elapsed().as_secs_f64() * 1000.0)
-            .unwrap_or(0.0);
-        let literals_started_at = profile_enabled.then(glrmask_invariant::Instant::now);
-        let literals = grammar.emitted_anonymous_literals();
-        grammar.set_literal_lexer_partition(JSON_LITERAL_LEXER_PARTITION, literals);
-        let literals_ms = literals_started_at
             .map(|started_at| started_at.elapsed().as_secs_f64() * 1000.0)
             .unwrap_or(0.0);
         if let Some(simplify_started_at) = simplify_started_at {
             eprintln!(
-                "[glrmask/profile][json_schema_lower_finish] root_lower_ms={:.3} simplify_ms={:.3} terminal_simplify_ms={:.3} expr_simplify_ms={:.3} resolve_terminals_ms={:.3} partition_ms={:.3} repeated_single_byte_terminal_audit_ms={:.3} literals_ms={:.3} rules={}",
+                "[glrmask/profile][json_schema_lower_finish] root_lower_ms={:.3} simplify_ms={:.3} terminal_simplify_ms={:.3} expr_simplify_ms={:.3} resolve_terminals_ms={:.3} partition_ms={:.3} repeated_single_byte_terminal_audit_ms={:.3} rules={}",
                 root_lower_ms,
                 simplify_started_at.elapsed().as_secs_f64() * 1000.0,
                 terminal_simplify_ms,
@@ -732,27 +855,10 @@ impl<'a> Lowerer<'a> {
                 resolve_ms,
                 partition_ms,
                 repeat_audit_ms,
-                literals_ms,
-                grammar.rules.len(),
+                lowered.grammar.rules.len(),
             );
         }
-        let name_provenance = self
-            .json_name_provenance
-            .as_ref()
-            .map(|provenance| {
-                provenance
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .sidecar
-                    .clone()
-            })
-            .unwrap_or_default();
-        let name_provenance = if early_prune {
-            name_provenance.projected_to_named_grammar(&grammar)
-        } else {
-            name_provenance
-        };
-        Ok(JsonSchemaNamedGrammar { grammar, name_provenance })
+        Ok(lowered)
     }
 
     fn install_json_builtins(&mut self) {
@@ -903,10 +1009,8 @@ impl<'a> Lowerer<'a> {
     fn lower_schema_memoized(&mut self, schema: &Schema) -> ImportResult<GrammarExpr> {
         debug_assert!(matches!(schema.kind, SchemaKind::Assertions(_)));
 
-        let mut canonical = schema.clone();
-        canonical.normalize_locations_relative();
         let key = StructuralSchemaCacheKey {
-            schema: canonical,
+            schema: schema.clone(),
             terminal_partition_class: self.terminal_partition_class,
             site: if schema.location.ends_with("/additionalProperties") {
                 StructuralSchemaSite::AdditionalProperties
@@ -919,7 +1023,7 @@ impl<'a> Lowerer<'a> {
                 .cloned()
                 .collect(),
         };
-        let fingerprint = key.fingerprint();
+        let fingerprint = key.fingerprint(&mut self.schema_shapes);
         // Completed results always have precedence, exactly as before the
         // cycle guard. An active ancestor must not hide an existing result.
         let hit_expr = self.structural_schema_memo_enabled.then(|| {
@@ -2013,6 +2117,10 @@ pub fn find_repeated_single_byte_terminal_hazards(
     grammar: &NamedGrammar,
     resolved_terminals: &BTreeMap<String, Expr>,
 ) -> Vec<RepeatedSingleByteTerminalHazard> {
+    repeated_single_byte_terminal_hazards(repeated_terminal_sites(grammar), resolved_terminals)
+}
+
+fn repeated_terminal_sites(grammar: &NamedGrammar) -> Vec<RepeatedTerminalSite> {
     let terminal_names = grammar
         .rules
         .iter()
@@ -2028,10 +2136,13 @@ pub fn find_repeated_single_byte_terminal_hazards(
             &mut sites,
         );
     }
-    if sites.is_empty() {
-        return Vec::new();
-    }
+    sites
+}
 
+fn repeated_single_byte_terminal_hazards(
+    sites: Vec<RepeatedTerminalSite>,
+    resolved_terminals: &BTreeMap<String, Expr>,
+) -> Vec<RepeatedSingleByteTerminalHazard> {
     let candidate_names = sites
         .iter()
         .map(|site| site.terminal_name.as_str())
@@ -2100,11 +2211,15 @@ fn quantifier_warning_text(quantifier: &Quantifier) -> String {
     }
 }
 
-fn emit_repeated_single_byte_terminal_warnings(
-    grammar: &NamedGrammar,
-    resolved_terminals: &BTreeMap<String, Expr>,
-) {
-    for hazard in find_repeated_single_byte_terminal_hazards(grammar, resolved_terminals) {
+fn emit_repeated_single_byte_terminal_warnings(grammar: &NamedGrammar) -> ImportResult<()> {
+    let sites = repeated_terminal_sites(grammar);
+    if sites.is_empty() {
+        return Ok(());
+    }
+    let repeated = sites.iter().map(|site| site.terminal_name.as_str()).collect::<HashSet<_>>();
+    let resolved_terminals = resolved_terminal_exprs_where(grammar, |name| repeated.contains(name))
+        .map_err(|error| SchemaImportError::new(error.to_string()))?;
+    for hazard in repeated_single_byte_terminal_hazards(sites, &resolved_terminals) {
         eprintln!(
             "[glrmask/warn][json_schema_repeated_single_byte_terminal] nonterminal={:?} terminal={:?} repeat={} alphanumeric_single_byte_count={} alphanumeric_bytes={:?} problematic_bytes={:?} warning=\"repeating a single-byte-like terminal at grammar level can create pathological token-internal terminal paths; prefer a wider terminal or grammar-level chunking\"",
             hazard.rule_name,
@@ -2115,18 +2230,17 @@ fn emit_repeated_single_byte_terminal_warnings(
             format_warning_bytes(&hazard.problematic_bytes),
         );
     }
+    Ok(())
 }
 
 fn build_json_lexer_partition_classes(
     grammar: &NamedGrammar,
     terminal_partition_classes: &BTreeMap<String, JsonTerminalPartitionClass>,
     terminal_pattern_partition_keys: &BTreeMap<String, JsonPatternPartitionKey>,
-    resolved_terminals: &BTreeMap<String, Expr>,
+    expr_numbers: &[Option<u32>],
 ) -> BTreeMap<String, String> {
-    let mut class_by_terminal_expr = HashMap::<&Expr, JsonTerminalPartitionClass>::new();
     let pattern_partition_by_key = terminal_pattern_partition_keys
         .values()
-        .cloned()
         .collect::<BTreeSet<_>>()
         .into_iter()
         .enumerate()
@@ -2137,63 +2251,51 @@ fn build_json_lexer_partition_classes(
             )
         })
         .collect::<BTreeMap<_, _>>();
-    let mut pattern_partition_by_terminal_expr = HashMap::<&Expr, String>::new();
+    let mut class_by_expr = FxHashMap::<u32, JsonTerminalPartitionClass>::default();
+    let mut pattern_partition_by_expr = FxHashMap::<u32, &String>::default();
+    let emitting = || {
+        grammar
+            .rules
+            .iter()
+            .zip(expr_numbers)
+            .filter(|(rule, _)| rule.is_terminal && !rule.is_internal)
+            .map(|(rule, number)| {
+                (rule, number.expect("emitting JSON terminals have byte expressions"))
+            })
+    };
 
     // Terminal lowering deduplicates equal resolved lexer expressions to one
     // TerminalID. Merge importer provenance on that same identity before
     // assigning coarse JSON partitions, so generated aliases cannot place one
     // eventual terminal in two lexer groups.
-    for rule in grammar
-        .rules
-        .iter()
-        .filter(|rule| rule.is_terminal && !rule.is_internal)
-    {
-        let terminal_expr = resolved_terminals
-            .get(&rule.name)
-            .expect("resolved emitting JSON terminal expression");
+    for (rule, expr) in emitting() {
         let class = terminal_partition_classes
             .get(&rule.name)
             .copied()
             .unwrap_or(JsonTerminalPartitionClass::Other);
-        class_by_terminal_expr
-            .entry(terminal_expr)
-            .and_modify(|existing: &mut JsonTerminalPartitionClass| {
-                *existing = existing.merge(class);
-            })
+        class_by_expr
+            .entry(expr)
+            .and_modify(|existing| *existing = existing.merge(class))
             .or_insert(class);
         if let Some(key) = terminal_pattern_partition_keys.get(&rule.name) {
             let partition = pattern_partition_by_key
                 .get(key)
                 .expect("pattern partition key must have an assigned family");
-            pattern_partition_by_terminal_expr
-                .entry(terminal_expr)
-                .and_modify(|existing: &mut String| {
-                    if partition < existing {
-                        *existing = partition.clone();
-                    }
-                })
-                .or_insert_with(|| partition.clone());
+            pattern_partition_by_expr
+                .entry(expr)
+                .and_modify(|existing| *existing = partition.min(*existing))
+                .or_insert(partition);
         }
     }
 
-    grammar
-        .rules
-        .iter()
-        .filter(|rule| rule.is_terminal && !rule.is_internal)
-        .map(|rule| {
-            let terminal_expr = resolved_terminals
-                .get(&rule.name)
-                .expect("resolved emitting JSON terminal expression");
-            let partition = match *class_by_terminal_expr
-                .get(terminal_expr)
-                .expect("resolved JSON terminal has a partition class")
-            {
+    emitting()
+        .map(|(rule, expr)| {
+            let partition = match class_by_expr[&expr] {
                 JsonTerminalPartitionClass::Other => JSON_OTHER_LEXER_PARTITION,
                 JsonTerminalPartitionClass::Literal => JSON_LITERAL_LEXER_PARTITION,
-                JsonTerminalPartitionClass::Pattern => pattern_partition_by_terminal_expr
-                    .get(terminal_expr)
-                    .map(String::as_str)
-                    .unwrap_or(JSON_PATTERN_LEXER_PARTITION),
+                JsonTerminalPartitionClass::Pattern => pattern_partition_by_expr
+                    .get(&expr)
+                    .map_or(JSON_PATTERN_LEXER_PARTITION, |partition| partition.as_str()),
             };
             (rule.name.clone(), partition.to_string())
         })
@@ -2405,11 +2507,10 @@ fn simplify_terminal_rules(rules: &mut [NamedRule]) {
     }
 }
 
-/// Same reference closure as NamedGrammar::prune_unreachable, but this pass
-/// owns the generated rules and has not assigned any partition metadata yet.
-/// Borrow names during discovery, then retain/move live rules without cloning
-/// their expression trees. The public borrowed pruning API cannot do this.
-fn prune_generated_rules_in_place(rules: &mut Vec<NamedRule>, start: &str) {
+/// Same reference closure as NamedGrammar::prune_unreachable, as one mark per
+/// rule. Callers own the generated rules: they can drop the others in place
+/// without cloning expression trees, which the borrowed pruning API cannot do.
+fn reachable_rules(rules: &[NamedRule], start: &str) -> Vec<bool> {
     fn references<'a>(expr: &'a GrammarExpr, pending: &mut Vec<&'a str>) {
         match expr {
             GrammarExpr::Ref(name) => pending.push(name.as_str()),
@@ -2435,19 +2536,20 @@ fn prune_generated_rules_in_place(rules: &mut Vec<NamedRule>, start: &str) {
             | GrammarExpr::LexerDfa(_) | GrammarExpr::AnyByte => {}
         }
     }
-    let keep = {
-        let by_name = rules.iter().map(|r| (r.name.as_str(), &r.expr))
-            .collect::<rustc_hash::FxHashMap<_, _>>();
-        let mut reached = rustc_hash::FxHashSet::default();
-        let mut pending = vec![start];
-        while let Some(name) = pending.pop() {
-            if !reached.insert(name) { continue; }
-            if let Some(expr) = by_name.get(name) { references(expr, &mut pending); }
-        }
-        rules.iter().map(|r| reached.contains(r.name.as_str())).collect::<Vec<_>>()
-    };
-    let mut index = 0;
-    rules.retain(|_| { let retain = keep[index]; index += 1; retain });
+    let by_name = rules.iter().map(|r| (r.name.as_str(), &r.expr))
+        .collect::<rustc_hash::FxHashMap<_, _>>();
+    let mut reached = rustc_hash::FxHashSet::default();
+    let mut pending = vec![start];
+    while let Some(name) = pending.pop() {
+        if !reached.insert(name) { continue; }
+        if let Some(expr) = by_name.get(name) { references(expr, &mut pending); }
+    }
+    rules.iter().map(|r| reached.contains(r.name.as_str())).collect()
+}
+
+fn retain_marked<T>(items: &mut Vec<T>, keep: &[bool]) {
+    let mut keep = keep.iter();
+    items.retain(|_| *keep.next().expect("one mark for every item"));
 }
 
 #[cfg(test)]
@@ -2893,23 +2995,19 @@ mod structural_schema_memo_tests {
             },
         );
 
-        let mut canonical_wanted = wanted.clone();
-        canonical_wanted.normalize_locations_relative();
         let wanted_key = StructuralSchemaCacheKey {
-            schema: canonical_wanted,
+            schema: wanted.clone(),
             terminal_partition_class: JsonTerminalPartitionClass::Other,
             site: StructuralSchemaSite::Ordinary,
             object_variant_ref_stack: Vec::new(),
         };
-        let mut canonical_other = other;
-        canonical_other.normalize_locations_relative();
         let other_key = StructuralSchemaCacheKey {
-            schema: canonical_other,
+            schema: other,
             terminal_partition_class: JsonTerminalPartitionClass::Other,
             site: StructuralSchemaSite::Ordinary,
             object_variant_ref_stack: Vec::new(),
         };
-        let fingerprint = wanted_key.fingerprint();
+        let fingerprint = wanted_key.fingerprint(&mut lowerer.schema_shapes);
         lowerer.structural_schema_expr_cache.insert(
             fingerprint,
             vec![StructuralSchemaCacheEntry {
@@ -3132,7 +3230,7 @@ mod recursive_lowering_guard_tests {
         let mut lowerer = Lowerer::new(&document, JsonSchemaConfig::default());
         let expected = lowerer.lower_schema(&document.root).unwrap();
         let entry = lowerer.structural_schema_expr_cache.values().next().unwrap()[0].clone();
-        let fingerprint = entry.key.fingerprint();
+        let fingerprint = entry.key.fingerprint(&mut lowerer.schema_shapes);
         lowerer.active_schema_lowerings.push((fingerprint, entry.key, lowerer.definition_rules.len()));
         assert_eq!(lowerer.lower_schema(&document.root).unwrap(), expected);
         assert_eq!(lowerer.active_schema_lowerings.len(), 1);

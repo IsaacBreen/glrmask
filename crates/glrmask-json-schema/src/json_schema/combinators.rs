@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use crate::import::ast::{GrammarExpr, NamedRule, Quantifier};
 use serde_json::Value;
@@ -483,7 +484,7 @@ impl<'a> Lowerer<'a> {
                     return Ok(branch.clone());
                 };
                 if assertions.all_of.is_empty()
-                    || !assertions.clone_without_combinators().is_empty()
+                    || assertions.has_value_assertions_without_combinators()
                 {
                     return Ok(branch.clone());
                 }
@@ -878,6 +879,7 @@ impl<'a> Lowerer<'a> {
                 if let Some(explicit_types) = explicit_types_before_vacuous_prune {
                     let explicit_types_vec = explicit_types.into_iter().collect::<Vec<_>>();
                     if let SchemaKind::Assertions(assertions) = &mut branch.kind {
+                        let assertions = Arc::make_mut(assertions);
                         if assertions.types.is_none() {
                             assertions.types = Some(explicit_types_vec.clone());
                         } else if let Some(types) = &mut assertions.types {
@@ -928,6 +930,7 @@ impl<'a> Lowerer<'a> {
             let explicit_types_vec = explicit_types.into_iter().collect::<Vec<_>>();
             for branch in &mut branches {
                 if let SchemaKind::Assertions(assertions) = &mut branch.kind {
+                    let assertions = Arc::make_mut(assertions);
                     if assertions.types.is_none() {
                         assertions.types = Some(explicit_types_vec.clone());
                     } else if let Some(types) = &mut assertions.types {
@@ -1037,7 +1040,7 @@ impl<'a> Lowerer<'a> {
             .all(|expr| all_of_intersection_terminal_safe(expr, &self.rules))
         {
             return Err(SchemaImportError::at(
-                branches.first().map_or("#", |branch| branch.location.as_str()),
+                branches.first().map_or("#", |branch| &*branch.location),
                 "unsupported allOf: exact intersection of these object/array grammar operands is unsupported",
             ));
         }
@@ -1269,7 +1272,7 @@ impl<'a> Lowerer<'a> {
                 let SchemaKind::Assertions(assertions) = &branch.kind else {
                     return branch;
                 };
-                if assertions.all_of.is_empty() || !assertions.clone_without_combinators().is_empty() {
+                if assertions.all_of.is_empty() || assertions.has_value_assertions_without_combinators() {
                     return branch;
                 }
                 merge_all_of_object_like_schema(&assertions.all_of).unwrap_or(branch)
@@ -2245,7 +2248,7 @@ fn flatten_pure_all_of_branches(branches: Vec<Schema>) -> Vec<Schema> {
         match &branch.kind {
             SchemaKind::Assertions(assertions)
                 if !assertions.all_of.is_empty()
-                    && assertions.clone_without_combinators().is_empty() =>
+                    && !assertions.has_value_assertions_without_combinators() =>
             {
                 out.extend(flatten_pure_all_of_branches(assertions.all_of.clone()));
             }
@@ -3746,9 +3749,7 @@ fn merge_all_of_object_like_schema(branches: &[Schema]) -> Option<Schema> {
         {
             return None;
         }
-        if let Some(object) = assertions.object {
-            objects.push(object.clone());
-        }
+        objects.extend(Arc::unwrap_or_clone(assertions).object);
     }
 
     for i in 0..objects.len() {
@@ -3859,7 +3860,7 @@ fn choice_branch_singleton_discriminator_object(branch: &Schema) -> Option<Objec
     let SchemaKind::Assertions(assertions) = &branch.kind else {
         return None;
     };
-    if !assertions.clone_without_combinators().is_empty() {
+    if assertions.has_value_assertions_without_combinators() {
         return None;
     }
     let merged = merge_all_of_object_like_schema(&assertions.all_of)?;

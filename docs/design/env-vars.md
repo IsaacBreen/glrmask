@@ -99,6 +99,13 @@ intended as diagnostic kill switches.
 | `GLRMASK_SIGNED_SHARD_NO_CONTROLS` | presence toggle | off; diagnostic size oracle only. When set, control (Entry/Finish) fragments are omitted and only ordinary transfers compose, isolating the control-closure size contribution. The result is not a valid shard (controls are required for exactness). |
 | `GLRMASK_SIGNED_SHARD_MINIMIZE_ORDER` | `descending` (case-insensitive) or unset | unset (`stable` order); diagnostic representation control. `descending` places denser partial behavior functions first for greedy absorption during signed-shard minimization. Affects only representation choices among already compatible classes, never the accepted weighted language; the DynamicDirect differential remains the arbiter. |
 
+## Dynamic Masks
+
+| Variable | Valid values | Default |
+|---|---|---|
+| `GLRMASK_DISABLE_DYNAMIC_ENGINE` | truthy bool | off; every dynamic mask then comes from the general trie walk, which otherwise only serves what the engine declines. |
+| `GLRMASK_PROFILE_DYNAMIC_ENGINE` | truthy bool | off; one line for each engine plan and each mask, with the reason when a mask is declined. |
+
 ## JSON Schema Import
 
 | Variable | Valid values | Default |

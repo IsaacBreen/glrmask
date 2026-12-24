@@ -6273,6 +6273,7 @@ fn compile_prepared_with_profile_and_table_construction(
             special_token_terminals,
             dynamic_mask_vocab,
             prepared_dynamic_execution_vocab: std::sync::OnceLock::new(),
+            dynamic_engine: std::sync::OnceLock::new(),
             empty_byte_token_ids: crate::compiler::compile::vocab_empty_byte_token_ids(vocab),
             possible_matches: possible_matches.into_artifact(),
             possible_matches_complete,
@@ -6660,6 +6661,7 @@ fn compile_dynamic_owned_with_vocab_partition_impl(
     quotient.inherit_dynamic_lexer_metadata_from(&constraint.inner.dynamic_mask_vocab);
     constraint.inner.dynamic_mask_vocab = quotient;
     constraint.inner.prepared_dynamic_execution_vocab = std::sync::OnceLock::new();
+    constraint.inner.dynamic_engine = Default::default();
     let rebuild_started = profile.then(Instant::now);
     if finalize_runtime {
         {
@@ -6677,7 +6679,7 @@ fn compile_dynamic_owned_with_vocab_partition_impl(
                 && constraint.inner.tokenizer.num_states() <= 64
                 && constraint.inner.parser_symbol_count() <= 32;
             if !tiny_save_artifact {
-                constraint.cache_external_vocab_artifact_for_save();
+                constraint.cache_external_vocab_artifact_for_save(None);
             }
         }
     }
@@ -6986,10 +6988,11 @@ fn compile_dynamic_owned_early_overlap(
                 .dynamic_mask_vocab
                 .set_virtual_residuals_mask_projection(mask_tokenizer, projections);
         }
+        let mut saved_lexer = None;
         if finalize_runtime {
             let _span = crate::dynamic_constraint::remainder_trace::Span::new(
                 "dynamic.runtime_caches", remainder_parent);
-            constraint.inner.rebuild_dynamic_runtime_caches();
+            saved_lexer = constraint.rebuild_caches_and_save_lexer();
         }
         {
             let _span = crate::dynamic_constraint::remainder_trace::Span::new(
@@ -6998,7 +7001,7 @@ fn compile_dynamic_owned_early_overlap(
             constraint.set_composition_grammar(prepared_grammar);
         }
         if finalize_runtime {
-            constraint.cache_external_vocab_artifact_for_save();
+            constraint.cache_external_vocab_artifact_for_save(saved_lexer);
         }
         if profile {
             eprintln!(
@@ -7351,10 +7354,11 @@ fn compile_dynamic_owned_impl(
                 .dynamic_mask_vocab
                 .set_virtual_residuals_mask_projection(mask_tokenizer, projections);
         }
+        let mut saved_lexer = None;
         if finalize_runtime {
             let _span = crate::dynamic_constraint::remainder_trace::Span::new(
                 "dynamic.runtime_caches", remainder_parent);
-            constraint.inner.rebuild_dynamic_runtime_caches();
+            saved_lexer = constraint.rebuild_caches_and_save_lexer();
         }
         {
             let _span = crate::dynamic_constraint::remainder_trace::Span::new(
@@ -7363,7 +7367,7 @@ fn compile_dynamic_owned_impl(
             constraint.set_composition_grammar(prepared_grammar);
         }
         if finalize_runtime {
-            constraint.cache_external_vocab_artifact_for_save();
+            constraint.cache_external_vocab_artifact_for_save(saved_lexer);
         }
         if let Some(total_started_at) = total_started_at {
             eprintln!(

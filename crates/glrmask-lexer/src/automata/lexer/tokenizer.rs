@@ -10,6 +10,8 @@ use serde::ser::{SerializeSeq, SerializeStruct};
 use serde::{Deserialize, Serialize, Serializer};
 use smallvec::SmallVec;
 
+mod transition_runs;
+
 use super::dfa::DFA;
 use super::runtime_unit_repeat::{
     VirtualZeroMinUnitRepeatMaskProjection, VirtualZeroMinUnitRepeatRuntime,
@@ -19,7 +21,7 @@ use super::runtime_repeat_product::{
     VirtualBinaryRepeatIntersectionRuntime, VirtualRuntimeStateOwners, VirtualStateAllocator,
 };
 pub use super::runtime_residual::{
-    VirtualResidualDirectCoordinate, VirtualResidualMaskProjection,
+    CountedLexer, CountedState, VirtualResidualDirectCoordinate, VirtualResidualMaskProjection,
     VirtualResidualMaskProjectionArtifact, VirtualResidualMasterSliceArtifact,
 };
 #[doc(hidden)]
@@ -11341,6 +11343,24 @@ impl Tokenizer {
             .map(VirtualResidualRuntime::terminal)
     }
 
+    /// A read-only view of every virtual part of this lexer. `None` when one of
+    /// them is not a counted string.
+    #[doc(hidden)]
+    pub fn counted_lexers(&self) -> Option<Vec<CountedLexer>> {
+        if self.virtual_unit_repeat.is_some() || !self.virtual_repeat_intersections.is_empty() {
+            return None;
+        }
+        self.virtual_residuals.iter().map(|runtime| CountedLexer::new(runtime)).collect()
+    }
+
+    /// The place in [`Self::counted_lexers`] of the lexer that owns `state`, and
+    /// its state there. `None` for a state that is not virtual.
+    #[doc(hidden)]
+    pub fn counted_state(&self, state: u32) -> Option<(usize, CountedState)> {
+        let coordinate = self.virtual_residual_direct_coordinate(state)?;
+        Some((coordinate.runtime_index as usize, CountedLexer::state(coordinate)))
+    }
+
     #[doc(hidden)]
     pub fn virtual_residual_direct_coordinate(
         &self,
@@ -13469,26 +13489,58 @@ impl Tokenizer {
     /// an epsilon transition.
     pub fn has_scalar_deterministic_dispatch(&self) -> bool {
         *self.scalar_deterministic_dispatch_cache.get_or_init(|| {
-            let Some(roots) = self.deterministic_dispatch_roots() else {
+            self.deterministic_dispatch_roots().is_some_and(|roots| self.is_scalar_from(roots))
+        })
+    }
+
+    /// Whether no state that bytes lead to from `roots` is virtual or has an
+    /// epsilon transition.
+    #[doc(hidden)]
+    pub fn is_scalar_from(&self, roots: &[u32]) -> bool {
+        if self.never_returns_to_epsilon_start(roots) {
+            return true;
+        }
+        let mut seen = vec![false; self.num_states() as usize];
+        let mut pending = roots.to_vec();
+        while let Some(state) = pending.pop() {
+            let Some(slot) = seen.get_mut(state as usize) else {
                 return false;
             };
-            let mut seen = vec![false; self.num_states() as usize];
-            let mut pending = roots.to_vec();
-            while let Some(state) = pending.pop() {
-                let Some(slot) = seen.get_mut(state as usize) else {
-                    return false;
-                };
-                if *slot {
-                    continue;
-                }
-                *slot = true;
-                if self.state_has_epsilon_transitions(state) {
-                    return false;
-                }
-                pending.extend(self.transitions_from(state).map(|(_, target)| target));
+            if *slot {
+                continue;
             }
-            true
-        })
+            *slot = true;
+            if self.state_has_epsilon_transitions(state) {
+                return false;
+            }
+            pending.extend(self.transitions_from(state).map(|(_, target)| target));
+        }
+        true
+    }
+
+    /// Whether the start state is the only one with epsilon transitions and no
+    /// byte leads to it. This is how partitions of terminals are put together, and
+    /// it can be seen from the rows as they are stored, without following them.
+    /// `false` also when the rows are stored in a way that is not read here.
+    fn never_returns_to_epsilon_start(&self, roots: &[u32]) -> bool {
+        if self.has_any_virtual_runtime()
+            || self.packed_runtime_transitions.is_some()
+            || !self.packed_runtime_transition_segments.is_empty()
+            || !self.packed_compressed_transition_segments.is_empty()
+        {
+            return false;
+        }
+        let (start, states) = (self.start_state(), self.num_states());
+        roots.iter().all(|&root| root != start && root < states)
+            && (0..states)
+                .all(|state| state == start || !self.state_has_epsilon_transitions(state))
+            // Their targets are counted from their first state.
+            && self.compressed_transition_segments.iter().all(|segment| segment.state_offset > start)
+            && self
+                .dfa
+                .states()
+                .iter()
+                .all(|state| state.transitions.values().all(|&target| target != start))
     }
 
     /// Return the closed, pairwise-disjoint state sets below the global
@@ -15851,6 +15903,35 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn scalar_dispatch_is_seen_from_the_rows_or_by_following_them() {
+        // An extra edge or two, whether the rows alone decide, and the answer.
+        type Edges<'a> = &'a [(u32, Option<u8>, u32)];
+        let cases: [(Edges, bool, bool); 6] = [
+            (&[], true, true),
+            // Back to the start.
+            (&[(2, Some(b'b'), 0)], false, false),
+            (&[(3, Some(b'b'), 4), (4, Some(b'b'), 0)], false, false),
+            // Another state with epsilon transitions, reached and not reached.
+            (&[(2, None, 3)], false, false),
+            (&[(2, Some(b'b'), 4), (4, None, 3)], false, false),
+            (&[(4, None, 3)], false, true),
+        ];
+        for (edges, by_rows, scalar) in cases {
+            let mut dfa = dispatch_prefix_tokenizer(true).dfa;
+            for &(source, byte, target) in edges {
+                match byte {
+                    Some(byte) => dfa.add_transition(source, byte, target),
+                    None => dfa.add_epsilon_transition(source, target),
+                }
+            }
+            let tokenizer = Tokenizer::from_parts(dfa, 1, None);
+            let roots = tokenizer.deterministic_dispatch_roots().unwrap();
+            assert_eq!(tokenizer.never_returns_to_epsilon_start(roots), by_rows, "{edges:?}");
+            assert_eq!(tokenizer.has_scalar_deterministic_dispatch(), scalar, "{edges:?}");
         }
     }
 

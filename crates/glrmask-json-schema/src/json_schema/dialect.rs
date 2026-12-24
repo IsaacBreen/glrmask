@@ -3,6 +3,8 @@
 //! descriptive annotations are opaque, never recursively interpreted as schemas.
 use serde_json::{Map, Value};
 use super::error::{ImportResult, SchemaImportError};
+use super::place::Place;
+use super::regex_check::regex_error;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Dialect { Draft4, Draft6, Draft7, Draft2019, Draft2020 }
@@ -10,16 +12,16 @@ impl Dialect {
     fn modern(self) -> bool { matches!(self, Self::Draft2019 | Self::Draft2020) }
     fn conditional(self) -> bool { !matches!(self, Self::Draft4 | Self::Draft6) }
 }
-fn malformed(path: &str, message: &str) -> SchemaImportError {
+fn malformed(path: &Place<'_>, message: &str) -> SchemaImportError {
     SchemaImportError::at(path, format!("malformed schema: {message}"))
 }
-fn unsupported(path: &str, message: &str) -> SchemaImportError {
+fn unsupported(path: &Place<'_>, message: &str) -> SchemaImportError {
     SchemaImportError::at(path, format!("unsupported feature: {message}"))
 }
-fn pointer(path: &str, key: &str) -> String {
-    format!("{path}/{}", key.replace('~', "~0").replace('/', "~1"))
+fn pointer<'a>(path: &'a Place<'a>, key: &'a str) -> Place<'a> {
+    Place::Key(path, key)
 }
-fn declaration(value: &Value, path: &str) -> ImportResult<Dialect> {
+fn declaration(value: &Value, path: &Place<'_>) -> ImportResult<Dialect> {
     let uri = value.as_str().ok_or_else(|| malformed(path, "$schema must be a string"))?;
     match uri.trim_end_matches('#') {
         "http://json-schema.org/draft-04/schema" => Ok(Dialect::Draft4),
@@ -33,15 +35,15 @@ fn declaration(value: &Value, path: &str) -> ImportResult<Dialect> {
 /// Return a schema-only tree with draft-specific assertions normalized. This
 /// must precede scans/preflight so annotation data cannot trigger assertions.
 pub fn prepare_document(root: &Value) -> ImportResult<Value> {
-    let dialect = root.get("$schema").map(|v| declaration(v, "#/$schema"))
+    let dialect = root.get("$schema").map(|v| declaration(v, &pointer(&Place::Root, "$schema")))
         .transpose()?.unwrap_or(Dialect::Draft2020);
-    let prepared = prepare(root, "#", dialect, true, false)?;
-    check_reference_targets(&prepared, root, &prepared, "#")?;
+    let prepared = prepare(root, &Place::Root, dialect, true, false)?;
+    check_reference_targets(&prepared, root, &prepared, &Place::Root)?;
     Ok(prepared)
 }
 // Referencing an annotation payload is legal in JSON Schema, but that payload
 // has not been normalized as a schema. Fail closed instead of losing its rules.
-fn check_reference_targets(value: &Value, original: &Value, prepared: &Value, path: &str) -> ImportResult<()> {
+fn check_reference_targets(value: &Value, original: &Value, prepared: &Value, path: &Place<'_>) -> ImportResult<()> {
     if let Some(object) = value.as_object() {
         if let Some(reference) = object.get("$ref").and_then(Value::as_str)
             && let Some(pointer) = reference.strip_prefix('#')
@@ -55,13 +57,13 @@ fn check_reference_targets(value: &Value, original: &Value, prepared: &Value, pa
         }
     } else if let Some(items) = value.as_array() {
         for (i, child) in items.iter().enumerate() {
-            check_reference_targets(child, original, prepared, &pointer(path, &i.to_string()))?;
+            check_reference_targets(child, original, prepared, &Place::Index(path, i))?;
         }
     }
     Ok(())
 }
-fn pointer_path(path: &str) -> String { pointer(path, "$ref") }
-fn prepare(value: &Value, path: &str, dialect: Dialect, root: bool, draft4_bool: bool) -> ImportResult<Value> {
+fn pointer_path<'a>(path: &'a Place<'a>) -> Place<'a> { pointer(path, "$ref") }
+fn prepare(value: &Value, path: &Place<'_>, dialect: Dialect, root: bool, draft4_bool: bool) -> ImportResult<Value> {
     if value.is_boolean() {
         if dialect == Dialect::Draft4 && !draft4_bool {
             return Err(malformed(path, "Draft 4 schemas must be objects"));
@@ -152,14 +154,14 @@ fn prepare(value: &Value, path: &str, dialect: Dialect, root: bool, draft4_bool:
                 if key == "prefixItems" && dialect != Dialect::Draft2020 { continue; }
                 let entries = child.as_array().ok_or_else(|| malformed(&child_path, "must be an array of schemas"))?;
                 if entries.is_empty() { return Err(malformed(&child_path, "schema array must not be empty")); }
-                let children = entries.iter().enumerate().map(|(i, v)| prepare(v, &pointer(&child_path, &i.to_string()), dialect, false, false)).collect::<ImportResult<Vec<_>>>()?;
+                let children = entries.iter().enumerate().map(|(i, v)| prepare(v, &Place::Index(&child_path, i), dialect, false, false)).collect::<ImportResult<Vec<_>>>()?;
                 out.insert(key.clone(), Value::Array(children));
             },
             "items" if child.is_array() => {
                 if dialect == Dialect::Draft2020 { return Err(malformed(&child_path, "Draft 2020-12 items must be a schema; use prefixItems for tuples")); }
                 let entries = child.as_array().unwrap();
                 if entries.is_empty() { return Err(malformed(&child_path, "tuple items must not be empty")); }
-                let children = entries.iter().enumerate().map(|(i, v)| prepare(v, &pointer(&child_path, &i.to_string()), dialect, false, false)).collect::<ImportResult<Vec<_>>>()?;
+                let children = entries.iter().enumerate().map(|(i, v)| prepare(v, &Place::Index(&child_path, i), dialect, false, false)).collect::<ImportResult<Vec<_>>>()?;
                 // Retain the legacy tuple spelling so JSON pointers stay valid.
                 out.insert(key.clone(), Value::Array(children));
             },
@@ -187,7 +189,7 @@ fn prepare(value: &Value, path: &str, dialect: Dialect, root: bool, draft4_bool:
                 let count = if let Some(count) = child.as_u64() { count } else {
                     let count = child.as_f64().ok_or_else(|| malformed(&child_path, "count must be a nonnegative integer"))?;
                     if count < 0.0 || count.fract() != 0.0 { return Err(malformed(&child_path, "count must be a nonnegative integer")); }
-                    if count >= u64::MAX as f64 { return Err(SchemaImportError::at(&child_path, "resource limit: count exceeds supported integer range")); }
+                    if count >= u64::MAX as f64 { return Err(SchemaImportError::at(child_path, "resource limit: count exceeds supported integer range")); }
                     count as u64
                 };
                 out.insert(key.clone(), Value::from(count));
@@ -200,7 +202,7 @@ fn prepare(value: &Value, path: &str, dialect: Dialect, root: bool, draft4_bool:
     Ok(Value::Object(out))
 }
 
-fn validate_scalar_keywords(object: &Map<String, Value>, path: &str, dialect: Dialect) -> ImportResult<()> {
+fn validate_scalar_keywords(object: &Map<String, Value>, path: &Place<'_>, dialect: Dialect) -> ImportResult<()> {
     for (key, value) in object {
         let at = pointer(path, key);
         match key.as_str() {
@@ -243,11 +245,12 @@ fn validate_scalar_keywords(object: &Map<String, Value>, path: &str, dialect: Di
             "pattern" => {
                 let pattern = value.as_str().ok_or_else(|| malformed(&at, "pattern must be a string"))?;
                 let normalized = super::string::preprocess_ascii_shorthand(pattern);
-                regex::Regex::new(&normalized).map_err(|error| {
-                    if error.to_string().contains("not supported") || error.to_string().contains("size limit") {
+                if let Some(error) = regex_error(&normalized) {
+                    let error = error.to_string();
+                    return Err(if error.contains("not supported") || error.contains("size limit") {
                         unsupported(&at, &format!("regex constraint: {error}"))
-                    } else { malformed(&at, &format!("invalid regex: {error}")) }
-                })?;
+                    } else { malformed(&at, &format!("invalid regex: {error}")) });
+                }
             },
             "dependentRequired" if dialect.modern() => validate_dependencies(value, &at, false, true)?,
             "dependencies" if !dialect.modern() => validate_dependencies(value, &at, dialect == Dialect::Draft4, false)?,
@@ -261,7 +264,7 @@ fn validate_scalar_keywords(object: &Map<String, Value>, path: &str, dialect: Di
     Ok(())
 }
 
-fn validate_dependencies(value: &Value, path: &str, nonempty: bool, arrays_only: bool) -> ImportResult<()> {
+fn validate_dependencies(value: &Value, path: &Place<'_>, nonempty: bool, arrays_only: bool) -> ImportResult<()> {
     let entries = value.as_object().ok_or_else(|| malformed(path, "dependencies must be an object"))?;
     for (key, value) in entries {
         let at = pointer(path, key);

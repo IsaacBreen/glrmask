@@ -8,7 +8,7 @@ pub struct BitSet {
 }
 
 impl BitSet {
-    pub(crate) fn from_dense_words(len: usize, words: &[u64]) -> Option<Self> {
+    pub fn from_dense_words(len: usize, words: &[u64]) -> Option<Self> {
         if words.len() != len.div_ceil(64) {
             return None;
         }

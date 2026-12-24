@@ -63,6 +63,7 @@ impl<'a> Lowerer<'a> {
             && schema.prefix_items.is_empty()
             && let Some(max) = schema.max_items
             && max >= 2
+            && Self::plain_string_array_item(&schema.items).is_some()
             && self.should_terminalize_bounded_scalar_array(max)
                 && let Some((item, partition_class)) =
                     self.lower_inline_bounded_array_string_item_expr(&schema.items)?
@@ -99,8 +100,8 @@ impl<'a> Lowerer<'a> {
         // the item residual by every array position (for example a 25-item
         // array of maxLength=1024 strings). Keep the exact item-count bound in
         // the grammar instead.
-        !self.config.lazy_ordinary_bounded_strings
-            && max_items <= self.config.repeat_chunk_size.max(2)
+        max_items <= self.config.repeat_chunk_size.max(2)
+            && !self.lazy_ordinary_bounded_strings()
     }
 
     fn isolated_homogeneous_array_terminal(

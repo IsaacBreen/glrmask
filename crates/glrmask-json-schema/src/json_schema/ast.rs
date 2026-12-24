@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
-use serde::Serialize;
 use serde_json::Value;
 
 /// A loaded JSON Schema document.
@@ -22,13 +22,14 @@ pub struct SchemaDefinition {
     pub schema: Schema,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+/// A schema and where it stands. Copies share their contents.
+#[derive(Debug, Clone, PartialEq)]
 pub struct Schema {
-    pub location: String,
+    pub location: Arc<str>,
     pub kind: SchemaKind,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum SchemaKind {
     /// JSON Schema boolean `true`.
     Any,
@@ -37,10 +38,10 @@ pub enum SchemaKind {
     /// A local JSON pointer such as `#/$defs/node`.
     Ref(String),
     /// A normal object-form schema.
-    Assertions(Box<SchemaAssertions>),
+    Assertions(Arc<SchemaAssertions>),
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct SchemaAssertions {
     pub types: Option<Vec<SchemaType>>,
     pub const_value: Option<Value>,
@@ -97,7 +98,7 @@ impl SchemaAssertions {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum SchemaType {
     Null,
     Boolean,
@@ -108,7 +109,7 @@ pub enum SchemaType {
     Integer,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ObjectSchema {
     pub properties: Vec<PropertySchema>,
     pub required: BTreeSet<String>,
@@ -137,26 +138,26 @@ impl Default for ObjectSchema {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct PropertySchema {
     pub name: String,
     pub schema: Schema,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct PatternPropertySchema {
     pub pattern: String,
     pub schema: Schema,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum AdditionalProperties {
     AllowAny,
     Deny,
     Schema(Box<Schema>),
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ArraySchema {
     pub items: Box<Schema>,
     pub prefix_items: Vec<Schema>,
@@ -175,7 +176,7 @@ impl Default for ArraySchema {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct StringSchema {
     pub min_length: usize,
     pub max_length: Option<usize>,
@@ -183,7 +184,7 @@ pub struct StringSchema {
     pub format: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct NumberSchema {
     pub integer: bool,
     pub minimum: Option<f64>,
@@ -195,64 +196,16 @@ pub struct NumberSchema {
 }
 
 impl Schema {
-    pub fn normalize_locations_relative(&mut self) {
-        let root = self.location.clone();
-        self.normalize_locations_relative_to(&root);
-    }
-
-    fn normalize_locations_relative_to(&mut self, root: &str) {
-        if self.location == root {
-            self.location = "#".to_string();
-        } else if let Some(suffix) = self.location.strip_prefix(root)
-            && suffix.starts_with('/') {
-                self.location = format!("#{suffix}");
-            }
-        let SchemaKind::Assertions(assertions) = &mut self.kind else {
-            return;
-        };
-        for schema in assertions
-            .any_of
-            .iter_mut()
-            .chain(assertions.one_of.iter_mut())
-            .chain(assertions.all_of.iter_mut())
-        {
-            schema.normalize_locations_relative_to(root);
-        }
-        if let Some(schema) = assertions.not.as_mut() {
-            schema.normalize_locations_relative_to(root);
-        }
-        if let Some(object) = assertions.object.as_mut() {
-            for property in &mut object.properties {
-                property.schema.normalize_locations_relative_to(root);
-            }
-            for property in &mut object.pattern_properties {
-                property.schema.normalize_locations_relative_to(root);
-            }
-            if let Some(schema) = object.property_names.as_mut() {
-                schema.normalize_locations_relative_to(root);
-            }
-            if let AdditionalProperties::Schema(schema) = &mut object.additional_properties {
-                schema.normalize_locations_relative_to(root);
-            }
-        }
-        if let Some(array) = assertions.array.as_mut() {
-            array.items.normalize_locations_relative_to(root);
-            for schema in &mut array.prefix_items {
-                schema.normalize_locations_relative_to(root);
-            }
-        }
-    }
-
-    pub fn any(location: impl Into<String>) -> Self {
+    pub fn any(location: impl Into<Arc<str>>) -> Self {
         Self { location: location.into(), kind: SchemaKind::Any }
     }
 
-    pub fn never(location: impl Into<String>) -> Self {
+    pub fn never(location: impl Into<Arc<str>>) -> Self {
         Self { location: location.into(), kind: SchemaKind::Never }
     }
 
-    pub fn assertions(location: impl Into<String>, assertions: SchemaAssertions) -> Self {
-        Self { location: location.into(), kind: SchemaKind::Assertions(Box::new(assertions)) }
+    pub fn assertions(location: impl Into<Arc<str>>, assertions: SchemaAssertions) -> Self {
+        Self { location: location.into(), kind: SchemaKind::Assertions(Arc::new(assertions)) }
     }
 }
 

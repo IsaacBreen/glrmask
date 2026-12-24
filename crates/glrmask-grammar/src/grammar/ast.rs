@@ -6,6 +6,7 @@ use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 use rayon::prelude::*;
 
 use crate::GlrMaskError;
+use crate::automata::lexer::added_back::without_added_back;
 use crate::automata::lexer::ast::Expr;
 use crate::automata::lexer::compile::compile_expression_labeled_nfa;
 use crate::automata::lexer::DFA as LexerDFA;
@@ -19,7 +20,10 @@ use crate::grammar::flat::{
 };
 use crate::grammar::expr_nfa::ExprNFA;
 
+mod expr_numbers;
 pub mod parser_grammar;
+
+pub use expr_numbers::number_terminal_exprs;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Quantifier {
@@ -3186,6 +3190,14 @@ pub fn validate_shortest_operands(grammar: &NamedGrammar) -> Result<(), GlrMaskE
 pub fn resolved_named_terminal_exprs(
     grammar: &NamedGrammar,
 ) -> Result<BTreeMap<String, Expr>, GlrMaskError> {
+    resolved_terminal_exprs_where(grammar, |_| true)
+}
+
+/// [`resolved_named_terminal_exprs`] for the rules whose names are `wanted`.
+pub fn resolved_terminal_exprs_where(
+    grammar: &NamedGrammar,
+    wanted: impl Fn(&str) -> bool,
+) -> Result<BTreeMap<String, Expr>, GlrMaskError> {
     let terminal_bodies = grammar
         .rules
         .iter()
@@ -3198,7 +3210,7 @@ pub fn resolved_named_terminal_exprs(
     for rule in grammar
         .rules
         .iter()
-        .filter(|rule| rule.is_terminal && !rule.is_internal)
+        .filter(|rule| rule.is_terminal && !rule.is_internal && wanted(&rule.name))
     {
         if matches!(rule.expr, GrammarExpr::SpecialToken(_) | GrammarExpr::SpecialTokenRange(_, _) | GrammarExpr::MarkerProbe(_)) {
             continue;
@@ -4104,6 +4116,27 @@ fn lower_with_resolved_terminal_exprs_impl(
             lexer_partitions
                 .entry(terminal_id)
                 .or_insert_with(|| default_partition.clone());
+        }
+    }
+
+    // Everything after this reads the terminals: write them the short way first.
+    let shorter = without_added_back(lowerer.terminals.iter().filter_map(|terminal| {
+        match terminal {
+            Terminal::Expr { expr, .. } => Some(expr),
+            _ => None,
+        }
+    }));
+    if !shorter.is_empty() {
+        let mut exprs = lowerer
+            .terminals
+            .iter_mut()
+            .filter_map(|terminal| match terminal {
+                Terminal::Expr { expr, .. } => Some(expr),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        for (index, expr) in shorter {
+            *exprs[index] = expr;
         }
     }
 

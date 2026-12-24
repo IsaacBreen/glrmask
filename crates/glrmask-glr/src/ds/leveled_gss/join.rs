@@ -1,0 +1,573 @@
+//! Joining two graphs of stacks, and comparing them.
+//!
+//! Both walk two graphs side by side. Stacks share their lower parts, so one
+//! pair of parts can be met along exponentially many ways: after a run of
+//! dashes that may be read as `-` or `--`, there are two ways into every part.
+//! So these walks remember the pairs they are done with. Almost all of them
+//! are over in a few steps, and only longer ones start to remember.
+//!
+//! A value usually keeps one child per depth, since joining two depths walks
+//! all the way down, and a long nested text would pay that at every token. But
+//! two such children can hold the same stacks, and then the copies can double
+//! with every token. So a join that turns out long starts again, and leaves one
+//! child for each value.
+
+use super::*;
+
+/// The steps of a short walk.
+const FEW: usize = 64;
+
+/// Children of different depths are joined down to here, which bounds the
+/// depth of the recursion.
+const DEEP: u32 = 2048;
+
+pub(super) fn merge_lower<T>(a: &Arc<Lower<T>>, b: &Arc<Lower<T>>) -> Arc<Lower<T>>
+where
+    T: Clone + Eq + Hash,
+{
+    let mut joins = LowerJoins::default();
+    let joined = joins.join(a, b);
+    if !joins.stopped {
+        return joined;
+    }
+    LowerJoins { long: true, ..Default::default() }.join(a, b)
+}
+
+pub(super) fn merge_upper<T, A>(a: &Arc<Upper<T, A>>, b: &Arc<Upper<T, A>>) -> Arc<Upper<T, A>>
+where
+    T: Clone + Eq + Hash,
+    A: Merge + Clone + Eq + Hash,
+{
+    let mut joins = UpperJoins::default();
+    let joined = joins.join(a, b);
+    if !joins.lower.stopped {
+        return joined;
+    }
+    let lower = LowerJoins { long: true, ..Default::default() };
+    UpperJoins { done: FxHashMap::default(), lower }.join(a, b)
+}
+
+/// Puts a changed node back among its siblings, under its new depth. A change
+/// can bring two of them to the same depth, and then both must be kept.
+pub(super) fn put_back<N>(
+    kids: &mut CompactOrdMap<Arc<N>>,
+    depth: u32,
+    node: Arc<N>,
+    join: impl FnOnce(&Arc<N>, &Arc<N>) -> Arc<N>,
+) {
+    let node = match kids.get(&depth) {
+        Some(sibling) => join(sibling, &node),
+        None => node,
+    };
+    kids.insert(depth, node);
+}
+
+/// Changes a node once, however many ways lead to it. `changed` holds what
+/// nodes became, by their address before the change.
+pub(super) fn change_once<N, R: Clone>(
+    node: &Arc<N>,
+    changed: &mut FxHashMap<usize, R>,
+    change: impl FnOnce(&mut FxHashMap<usize, R>) -> R,
+) -> R {
+    if Arc::strong_count(node) == 1 {
+        return change(changed);
+    }
+    let address = Arc::as_ptr(node) as usize;
+    if let Some(known) = changed.get(&address) {
+        return known.clone();
+    }
+    let result = change(changed);
+    changed.insert(address, result.clone());
+    result
+}
+
+/// Two joined parts and the result. Holding on to the parts keeps their
+/// addresses from being used again.
+type Joined<N> = [Arc<N>; 3];
+
+/// Leaves one child for each value, whatever the depths of its children.
+fn one_each<T: Clone + Eq + Hash, N>(
+    children: &mut Children<T, N>,
+    depth: impl Fn(&Arc<N>) -> u32,
+    mut join: impl FnMut(&Arc<N>, &Arc<N>) -> Arc<N>,
+) {
+    let several = children.iter().filter(|(_, kids)| kids.len() > 1);
+    let several: Vec<T> = several.map(|(value, _)| value.clone()).collect();
+    for value in several {
+        let kids = children.get(&value).expect("a value just seen");
+        if kids.keys().any(|&depth| depth > DEEP) {
+            continue;
+        }
+        let one = kids.values().cloned().reduce(|a, b| join(&a, &b)).expect("several children");
+        children.insert(value, CompactOrdMap::unit(depth(&one), one));
+    }
+}
+
+/// Whether nothing was changed or added.
+fn same_nodes<T: Clone + Eq + Hash, N>(new: &Children<T, N>, old: &Children<T, N>) -> bool {
+    new.len() == old.len()
+        && new.iter().all(|(value, kids)| {
+            old.get(value).is_some_and(|old| {
+                kids.len() == old.len()
+                    && kids.iter().zip(old.iter()).all(|((x, a), (y, b))| x == y && Arc::ptr_eq(a, b))
+            })
+        })
+}
+
+struct LowerJoins<T: Clone + Eq + Hash> {
+    steps: usize,
+    /// A short walk that took too many steps. Its result means nothing.
+    stopped: bool,
+    long: bool,
+    done: FxHashMap<(usize, usize), Joined<Lower<T>>>,
+}
+
+impl<T: Clone + Eq + Hash> Default for LowerJoins<T> {
+    fn default() -> Self {
+        Self { steps: 0, stopped: false, long: false, done: FxHashMap::default() }
+    }
+}
+
+impl<T: Clone + Eq + Hash> LowerJoins<T> {
+    /// Counts a step of a short walk, and says whether to go on.
+    fn go_on(&mut self) -> bool {
+        self.steps += 1;
+        self.stopped |= self.steps > FEW;
+        !self.stopped
+    }
+
+    fn join(&mut self, a: &Arc<Lower<T>>, b: &Arc<Lower<T>>) -> Arc<Lower<T>> {
+        let pair = (lower_node_id(a), lower_node_id(b));
+        if pair.0 == pair.1 {
+            return a.clone();
+        }
+        if !self.long {
+            return if self.go_on() { self.join_anew(a, b) } else { a.clone() };
+        }
+        if let Some([_, _, joined]) = self.done.get(&pair) {
+            return joined.clone();
+        }
+        let joined = self.join_anew(a, b);
+        self.done.insert(pair, [a.clone(), b.clone(), joined.clone()]);
+        joined
+    }
+
+    fn join_anew(&mut self, a: &Arc<Lower<T>>, b: &Arc<Lower<T>>) -> Arc<Lower<T>> {
+        let mut children = match (&**a, &**b) {
+            (Lower::Segment(s), Lower::Segment(t)) => {
+                // The same values on the same rest are the same stacks.
+                if Arc::ptr_eq(&s.next, &t.next) && s.values == t.values {
+                    return a.clone();
+                }
+                let (value, other) = (a.segment_top_value(), b.segment_top_value());
+                let (rest, other_rest) = (a.segment_rest_arc(), b.segment_rest_arc());
+                if value == other {
+                    let rest = self.join(&rest, &other_rest);
+                    CompactMap::unit(value.clone(), CompactOrdMap::unit(rest.max_depth(), rest))
+                } else {
+                    let kids = CompactOrdMap::unit(rest.max_depth(), rest);
+                    let mut children = CompactMap::unit(value.clone(), kids);
+                    let kids = CompactOrdMap::unit(other_rest.max_depth(), other_rest);
+                    children.insert(other.clone(), kids);
+                    children
+                }
+            }
+            (Lower::General { children, .. }, Lower::Segment(_)) => self.add_segment(children, b),
+            (Lower::Segment(_), Lower::General { children, .. }) => self.add_segment(children, a),
+            (Lower::General { children: a, .. }, Lower::General { children: b, .. }) => {
+                merge_children(a, b, |a, b| self.join(a, b))
+            }
+        };
+        let empty = a.empty() || b.empty();
+        if self.long {
+            one_each(&mut children, |node| node.max_depth(), |a, b| self.join(a, b));
+            for node in [a, b] {
+                if let Lower::General { children: old, .. } = &**node
+                    && node.empty() == empty
+                    && same_nodes(&children, old)
+                {
+                    return node.clone();
+                }
+            }
+        }
+        new_lower(children, empty)
+    }
+
+    fn add_segment(
+        &mut self,
+        children: &Children<T, Lower<T>>,
+        segment: &Arc<Lower<T>>,
+    ) -> Children<T, Lower<T>> {
+        let (value, rest) = (segment.segment_top_value(), segment.segment_rest_arc());
+        let mut kids = children.get(value).cloned().unwrap_or_else(CompactOrdMap::new);
+        put_back(&mut kids, rest.max_depth(), rest, |sibling, rest| self.join(sibling, rest));
+        let mut children = children.clone();
+        children.insert(value.clone(), kids);
+        children
+    }
+}
+
+struct UpperJoins<T: Clone + Eq + Hash, A: Merge + Clone + Eq + Hash> {
+    done: FxHashMap<(usize, usize), Vec<Joined<Upper<T, A>>>>,
+    /// Also counts the steps up here.
+    lower: LowerJoins<T>,
+}
+
+impl<T: Clone + Eq + Hash, A: Merge + Clone + Eq + Hash> Default for UpperJoins<T, A> {
+    fn default() -> Self {
+        Self { done: FxHashMap::default(), lower: LowerJoins::default() }
+    }
+}
+
+impl<T: Clone + Eq + Hash, A: Merge + Clone + Eq + Hash> UpperJoins<T, A> {
+    fn join(&mut self, a: &Arc<Upper<T, A>>, b: &Arc<Upper<T, A>>) -> Arc<Upper<T, A>> {
+        if Arc::ptr_eq(a, b) {
+            return a.clone();
+        }
+        if !self.lower.long {
+            return if self.lower.go_on() { self.join_anew(a, b) } else { a.clone() };
+        }
+        // Interfaces are mostly made on the way, so their own address says
+        // nothing. They are known by the part they hold and its accumulator.
+        fn address<T, A>(node: &Upper<T, A>) -> usize
+        where
+            T: Clone + Eq + Hash,
+            A: Merge + Clone + Eq + Hash,
+        {
+            match node {
+                Upper::Branch(branch) => Arc::as_ptr(branch) as usize,
+                Upper::Interface(interface) => lower_node_id(&interface.inner),
+            }
+        }
+        fn matches<T, A>(known: &Upper<T, A>, node: &Upper<T, A>) -> bool
+        where
+            T: Clone + Eq + Hash,
+            A: Merge + Clone + Eq + Hash,
+        {
+            match (known, node) {
+                (Upper::Interface(known), Upper::Interface(node)) => known.acc == node.acc,
+                (Upper::Branch(_), Upper::Branch(_)) => true,
+                _ => false,
+            }
+        }
+        let pair = (address(a), address(b));
+        let known = self.done.get(&pair).and_then(|known| {
+            known.iter().find(|[left, right, _]| matches(left, a) && matches(right, b))
+        });
+        if let Some([_, _, joined]) = known {
+            return joined.clone();
+        }
+        let joined = self.join_anew(a, b);
+        self.done.entry(pair).or_default().push([a.clone(), b.clone(), joined.clone()]);
+        joined
+    }
+
+    fn join_anew(&mut self, a: &Arc<Upper<T, A>>, b: &Arc<Upper<T, A>>) -> Arc<Upper<T, A>> {
+        match (&**a, &**b) {
+            (Upper::Interface(a), Upper::Interface(b)) => self.join_interfaces(a, b),
+            (Upper::Branch(a), Upper::Branch(b)) => self.join_branches(a, b),
+            (Upper::Branch(branch), Upper::Interface(interface))
+            | (Upper::Interface(interface), Upper::Branch(branch)) => {
+                self.join_branches(branch, &interface_to_upperbranch(interface))
+            }
+        }
+    }
+
+    fn join_branches(
+        &mut self,
+        a: &Arc<UpperBranch<T, A>>,
+        b: &Arc<UpperBranch<T, A>>,
+    ) -> Arc<Upper<T, A>> {
+        if Arc::ptr_eq(a, b) {
+            return Arc::new(Upper::Branch(a.clone()));
+        }
+        let mut children = merge_children(&a.children, &b.children, |a, b| self.join(a, b));
+        let empty = merge_optional_acc(&a.empty, &b.empty);
+        if self.lower.long {
+            one_each(&mut children, |node| node.max_depth(), |a, b| self.join(a, b));
+            for branch in [a, b] {
+                if branch.empty == empty && same_nodes(&children, &branch.children) {
+                    return Arc::new(Upper::Branch(branch.clone()));
+                }
+            }
+        }
+        try_promote(&Arc::new(Upper::Branch(Arc::new(UpperBranch {
+            children,
+            empty,
+            max_depth: a.max_depth.max(b.max_depth),
+        }))))
+    }
+
+    fn join_interfaces(
+        &mut self,
+        a: &Arc<Interface<T, A>>,
+        b: &Arc<Interface<T, A>>,
+    ) -> Arc<Upper<T, A>> {
+        if Arc::ptr_eq(&a.inner, &b.inner) {
+            if b.acc.subsumes(&a.acc) {
+                return Arc::new(Upper::Interface(b.clone()));
+            }
+            if a.acc.subsumes(&b.acc) {
+                return Arc::new(Upper::Interface(a.clone()));
+            }
+            return new_interface(a.inner.clone(), a.acc.merge(&b.acc));
+        }
+        if a.acc == b.acc {
+            return new_interface(self.lower.join(&a.inner, &b.inner), a.acc.merge(&b.acc));
+        }
+        let (prefix, a_rest, b_rest) = shared_nonempty_deterministic_prefix(&a.inner, &b.inner);
+        if prefix.is_empty() {
+            let (a, b) = (interface_to_upperbranch(a), interface_to_upperbranch(b));
+            return self.join_branches(&a, &b);
+        }
+        let a = Arc::new(Interface { inner: a_rest, acc: a.acc.clone() });
+        let b = Arc::new(Interface { inner: b_rest, acc: b.acc.clone() });
+        let mut joined = self.join_interfaces(&a, &b);
+        for value in prefix.into_iter().rev() {
+            let kids = CompactOrdMap::unit(joined.max_depth(), joined);
+            joined = try_promote(&new_branch(CompactMap::unit(value, kids), None));
+        }
+        joined
+    }
+}
+
+impl<T: Clone + Eq + Hash> PartialEq for Lower<T> {
+    fn eq(&self, other: &Self) -> bool {
+        Comparison::default().lower(self, other)
+    }
+}
+
+impl<T: Clone + Eq + Hash> Eq for Lower<T> {}
+
+impl<T: Clone + Eq + Hash, A: Merge + Clone + Eq + Hash> PartialEq for Upper<T, A> {
+    fn eq(&self, other: &Self) -> bool {
+        Comparison::default().upper(self, other)
+    }
+}
+
+impl<T: Clone + Eq + Hash, A: Merge + Clone + Eq + Hash> Eq for Upper<T, A> {}
+
+/// One comparison of two graphs. It stops at the first difference, so all the
+/// pairs it is done with are the same.
+#[derive(Default)]
+struct Comparison {
+    steps: usize,
+    same: FxHashSet<(usize, usize)>,
+}
+
+impl Comparison {
+    fn shared(&mut self, a: usize, b: usize, compare: impl FnOnce(&mut Self) -> bool) -> bool {
+        if a == b {
+            return true;
+        }
+        self.steps += 1;
+        if self.steps <= FEW {
+            return compare(self);
+        }
+        if self.same.contains(&(a, b)) {
+            return true;
+        }
+        let same = compare(self);
+        if same {
+            self.same.insert((a, b));
+        }
+        same
+    }
+
+    fn lower<T: Clone + Eq + Hash>(&mut self, a: &Lower<T>, b: &Lower<T>) -> bool {
+        match (a, b) {
+            (Lower::Segment(a), Lower::Segment(b)) => {
+                Arc::ptr_eq(a, b)
+                    || a.max_depth == b.max_depth
+                        && a.segments_len == b.segments_len
+                        && a.values == b.values
+                        && self.lower_nodes(&a.next, &b.next)
+            }
+            (
+                Lower::General { children: a, empty: a_empty, max_depth: a_depth },
+                Lower::General { children: b, empty: b_empty, max_depth: b_depth },
+            ) => {
+                a_empty == b_empty
+                    && a_depth == b_depth
+                    && same_children(a, b, |a, b| self.lower_nodes(a, b))
+            }
+            _ => false,
+        }
+    }
+
+    fn lower_nodes<T: Clone + Eq + Hash>(&mut self, a: &Arc<Lower<T>>, b: &Arc<Lower<T>>) -> bool {
+        self.shared(lower_node_id(a), lower_node_id(b), |this| this.lower(a, b))
+    }
+
+    fn upper<T, A>(&mut self, a: &Upper<T, A>, b: &Upper<T, A>) -> bool
+    where
+        T: Clone + Eq + Hash,
+        A: Merge + Clone + Eq + Hash,
+    {
+        match (a, b) {
+            (Upper::Interface(a), Upper::Interface(b)) => {
+                Arc::ptr_eq(a, b) || a.acc == b.acc && self.lower_nodes(&a.inner, &b.inner)
+            }
+            (Upper::Branch(a), Upper::Branch(b)) => {
+                Arc::ptr_eq(a, b)
+                    || a.max_depth == b.max_depth
+                        && a.empty == b.empty
+                        && same_children(&a.children, &b.children, |a, b| {
+                            let (a_id, b_id) = (Arc::as_ptr(a) as usize, Arc::as_ptr(b) as usize);
+                            self.shared(a_id, b_id, |this| this.upper(a, b))
+                        })
+            }
+            _ => false,
+        }
+    }
+}
+
+/// What `==` says of two maps of children, with `same` to compare the nodes.
+fn same_children<T: Clone + Eq + Hash, N>(
+    a: &Children<T, N>,
+    b: &Children<T, N>,
+    mut same: impl FnMut(&Arc<N>, &Arc<N>) -> bool,
+) -> bool {
+    let mut same_kids = |a: &CompactOrdMap<Arc<N>>, b: &CompactOrdMap<Arc<N>>| {
+        a.len() == b.len()
+            && a.iter().zip(b.iter()).all(|((a_depth, a), (b_depth, b))| {
+                a_depth == b_depth && same(a, b)
+            })
+    };
+    a.len() == b.len()
+        && match (a, b) {
+            (CompactMap::Inline(a), CompactMap::Inline(b)) => {
+                a.iter().zip(b).all(|((x, a), (y, b))| x == y && same_kids(a, b))
+            }
+            (CompactMap::Large(large), CompactMap::Large(_)) => {
+                a.ptr_eq(b) || large.iter().all(|(x, a)| b.get(x).is_some_and(|b| same_kids(a, b)))
+            }
+            _ => false,
+        }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+    struct Guard(u32);
+
+    impl Merge for Guard {
+        fn merge(&self, other: &Self) -> Self {
+            Self(self.0.max(other.0))
+        }
+    }
+
+    type Stacks = LeveledGSS<u32, Guard>;
+
+    /// All stacks of ones and twos that add up to `sum`, on two stacks with
+    /// the guards of `ends`: every part is shared by two others.
+    fn ladder(ends: [u32; 2], sum: usize) -> Stacks {
+        let end = |value| Stacks::from_single_stack(vec![7, value], Guard(ends[value as usize]));
+        let mut below = [end(0), end(1)];
+        for _ in 0..sum {
+            let next = below[1].push(1).merge(&below[0].push(2));
+            below = [below[1].clone(), next];
+        }
+        below[1].clone()
+    }
+
+    fn listed(stacks: &Stacks) -> Vec<(Vec<u32>, Guard)> {
+        let mut all = stacks.to_stacks(1 << 16).unwrap();
+        all.sort();
+        all
+    }
+
+    fn joined(parts: &[&Stacks]) -> Vec<(Vec<u32>, Guard)> {
+        let mut all = std::collections::BTreeMap::new();
+        for (stack, guard) in parts.iter().flat_map(|part| listed(part)) {
+            all.entry(stack).and_modify(|known: &mut Guard| *known = known.merge(&guard)).or_insert(guard);
+        }
+        all.into_iter().collect()
+    }
+
+    /// Prefix operators `-` and `--` on a run of dashes: the stacks are only
+    /// `7 6 .. 6 9` and `7 6 .. 6 8`, but every one is reached in many ways.
+    #[test]
+    fn stacks_reached_in_many_ways_are_kept_once() {
+        for guards in [[0, 0], [0, 1]] {
+            let end = |value: u32, guard| Stacks::from_single_stack(vec![7, value], Guard(guards[guard]));
+            let mut runs = [end(9, 0), end(6, 0).push(9).merge(&end(8, 1))];
+            for length in 2..=300u32 {
+                let one = runs[1].popn(1).push(6).push(9);
+                let two = runs[0].popn(1).push(6).push(8);
+                runs = [runs[1].clone(), one.merge(&two)];
+                assert!(runs[1].node_count_at_most(1 << 16) < 20 * length as usize + 200, "{length}");
+                if length < 14 {
+                    let mut all: Vec<_> = listed(&runs[1]).into_iter().map(|(stack, _)| stack).collect();
+                    all.dedup();
+                    assert!(all.iter().all(|stack| stack[0] == 7 && stack.len() <= length as usize + 2), "{length} {all:?}");
+                    assert!(all.len() <= 2 * length as usize);
+                }
+            }
+        }
+    }
+
+    /// The bound is on ways to walk, not on time: at 200 there are more than
+    /// 10^40, so a walk that forgets what it has seen never ends.
+    #[test]
+    fn long_ladders_are_walked_once() {
+        for ends in [[0, 0], [0, 1]] {
+            for sum in [3, 12, 200] {
+                let (one, two) = (ladder(ends, sum), ladder(ends, sum));
+                assert!(one == two);
+                assert!(one != ladder([ends[0], 2], sum));
+                assert!(one != two.push(1));
+                let (more, less) = (ladder(ends, sum + 1), ladder([1, 1], sum));
+                let results = [one.merge(&two), one.merge(&more), more.merge(&less), one.merge(&more.popn(1))];
+                if sum < 20 {
+                    assert_eq!(listed(&results[0]), listed(&one));
+                    assert_eq!(listed(&results[1]), joined(&[&one, &more]));
+                    assert_eq!(listed(&results[2]), joined(&[&more, &less]));
+                }
+                let changed = one.apply(|guard| Guard(guard.0 + 5));
+                let pruned = one.apply_and_prune(|guard| (guard.0 == 0).then_some(Guard(3)));
+                let kept = one.apply_and_prune_no_promote(|guard| (guard.0 == 0).then_some(Guard(3)));
+                let (parts, _) = one.apply_transform_and_decompose(|guard| (guard.0 == 0).then_some(Guard(3)));
+                if sum < 20 {
+                    let only = |keep: fn(u32) -> bool, guard: fn(u32) -> u32| {
+                        let all = listed(&one).into_iter().filter(|(_, own)| keep(own.0));
+                        all.map(|(stack, own)| (stack, Guard(guard(own.0)))).collect::<Vec<_>>()
+                    };
+                    assert_eq!(listed(&changed), only(|_| true, |own| own + 5));
+                    assert_eq!(listed(&pruned), only(|own| own == 0, |_| 3));
+                    assert_eq!(listed(&kept), listed(&pruned));
+                    let parts: Vec<_> = parts.iter().map(|(top, rest)| rest.push(*top)).collect();
+                    assert_eq!(joined(&parts.iter().collect::<Vec<_>>()), listed(&pruned));
+                }
+            }
+        }
+    }
+
+    /// Two children of one value are kept apart by their depth. When the
+    /// deepest stacks of one are dropped, it may become as deep as the other.
+    #[test]
+    fn dropping_stacks_keeps_the_others() {
+        let stacks = [
+            (vec![1, 2, 3, 4, 9], Guard(0)),
+            (vec![5, 4, 9], Guard(1)),
+            (vec![6, 9], Guard(2)),
+            (vec![7, 8, 9], Guard(1)),
+            (vec![8, 9], Guard(3)),
+        ];
+        let deep = Stacks::from_stacks(&stacks[..2]);
+        let shallow = Stacks::from_stacks(&stacks[2..]);
+        let all = deep.merge(&shallow);
+        for dropped in 0..4 {
+            let mut expected: Vec<_> = stacks.iter().filter(|(_, own)| own.0 != dropped).cloned().collect();
+            expected.sort();
+            let keep = |own: &Guard| (own.0 != dropped).then_some(*own);
+            assert_eq!(listed(&all.apply_and_prune(keep)), expected);
+            assert_eq!(listed(&all.apply_and_prune_no_promote(keep)), expected);
+            let (parts, _) = all.apply_transform_and_decompose(keep);
+            let parts: Vec<_> = parts.iter().map(|(top, rest)| rest.push(*top)).collect();
+            assert_eq!(joined(&parts.iter().collect::<Vec<_>>()), expected);
+        }
+    }
+}

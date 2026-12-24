@@ -11,6 +11,9 @@ pub(crate) mod number;
 pub(crate) mod object;
 pub(crate) mod pattern_splitting;
 pub(crate) mod preflight;
+mod place;
+mod regex_check;
+mod shape;
 pub(crate) mod string;
 
 
@@ -553,10 +556,39 @@ pub fn load_schema(schema: &Value) -> Result<LoadedSchema, GlrMaskError> {
     load_schema_with_config(schema, &JsonSchemaConfig::from_env())
 }
 
-/// Same result as [`schema_to_named_grammar`] on the schema `loaded` came from.
+/// A schema lowered with the options of static compilation. Most schemas have
+/// nothing that dynamic lowering treats differently; then this serves both.
 #[doc(hidden)]
-pub fn lower_loaded_schema(loaded: &LoadedSchema) -> Result<NamedGrammar, GlrMaskError> {
-    Ok(lower_loaded_schema_profiled(loaded, JsonSchemaConfig::from_env(), false, false, None)?.grammar)
+#[derive(Debug)]
+pub struct LoweredSchema(lower::LoweredDocument);
+
+impl LoweredSchema {
+    /// Same result as [`schema_to_named_grammar`] on the schema.
+    pub fn into_static(self) -> NamedGrammar {
+        self.0.grammar
+    }
+
+    /// Whether [`Self::into_runtime_dynamic`] may be called.
+    pub fn serves_runtime_dynamic(&self) -> bool {
+        self.0.serves_runtime_dynamic()
+    }
+
+    /// Same result as [`lower_loaded_schema_for_runtime_dynamic`] on the schema.
+    pub fn into_runtime_dynamic(self) -> NamedGrammar {
+        self.0.into_runtime_dynamic(runtime_dynamic_config(false).1)
+    }
+}
+
+/// Lowers the schema `loaded` came from with the options of static compilation.
+#[doc(hidden)]
+pub fn lower_loaded_schema(loaded: &LoadedSchema) -> Result<LoweredSchema, GlrMaskError> {
+    let config = JsonSchemaConfig::from_env();
+    if config.coerce_one_of_to_any_of {
+        return Err(one_of_policy_error());
+    }
+    lower::lower_document_for_either(&loaded.document, config)
+        .map(LoweredSchema)
+        .map_err(GlrMaskError::from)
 }
 
 /// Same result as [`schema_to_named_grammar_for_runtime_dynamic`] on the schema `loaded` came from.
@@ -672,6 +704,33 @@ mod dynamic_fixed_object_policy_tests {
             for literal in literals {
                 assert_eq!(a.lexer_literal_partitions.get(&literal), b.lexer_literal_partitions.get(&literal));
             }
+        }
+    }
+
+    #[test]
+    fn one_lowering_serves_static_and_dynamic_unless_their_options_matter() {
+        for (schema, shared) in [
+            (json!({"type": "boolean"}), true),
+            (json!({"type": "object", "properties": {"a": {"type": "string"}, "b": {"enum": ["x", 1]}}}), true),
+            // Simplification cuts off a rule here that dynamic lowering keeps.
+            (json!({"type": "object", "patternProperties": {".*": {"type": "number"}}}), true),
+            (json!({"type": "array", "items": {"type": "integer"}, "maxItems": 4}), true),
+            (json!({"type": "array", "items": {"type": "string"}, "maxItems": 4}), false),
+            (json!({"type": "string", "maxLength": 20}), false),
+            (object_schema(63, 0), true),
+            (object_schema(64, 0), false),
+        ] {
+            let loaded = super::load_schema(&schema).unwrap();
+            let lowered = super::lower_loaded_schema(&loaded).unwrap();
+            assert_eq!(lowered.serves_runtime_dynamic(), shared, "{schema}");
+            if shared {
+                let dynamic = super::lower_loaded_schema_for_runtime_dynamic(&loaded, false).unwrap();
+                assert_eq!(format!("{:?}", lowered.into_runtime_dynamic()), format!("{dynamic:?}"));
+            }
+            assert_eq!(
+                format!("{:?}", super::lower_loaded_schema(&loaded).unwrap().into_static()),
+                format!("{:?}", schema_to_named_grammar(&schema).unwrap()),
+            );
         }
     }
 
@@ -867,7 +926,7 @@ fn load_schema_with_config(
     }
     preflight::check_schema_size(schema).map_err(GlrMaskError::from)?;
     let dialect_schema = dialect::prepare_document(schema).map_err(GlrMaskError::from)?;
-    let imported_schema = acceptance::prepare_document(&dialect_schema).map_err(GlrMaskError::from)?;
+    let imported_schema = acceptance::prepare_document(dialect_schema).map_err(GlrMaskError::from)?;
     let document_features = scan_document_features(&imported_schema);
     let preflight_started_at = profile_enabled.then(glrmask_invariant::Instant::now);
     preflight::check_schema_preflight(&imported_schema).map_err(GlrMaskError::from)?;

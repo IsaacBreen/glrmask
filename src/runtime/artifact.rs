@@ -33,6 +33,7 @@ use crate::grammar::flat::{DirectRegularAutomaton, TerminalID};
 use crate::ds::bitset::BitSet;
 use crate::ds::u8set::U8Set;
 
+use super::compact_walk::CompactWalk;
 use super::mask_mapping::FinalMaskMapping;
 use super::mask_cache_payload::DynamicMaskCachePayload;
 
@@ -1781,6 +1782,10 @@ pub(crate) struct DynamicMaskTrie {
     /// class is valid UTF-8. Logical-scalar subtree proofs require this exact
     /// vocabulary property before treating non-ASCII bytes as UTF-8 scalars.
     root_layout_all_valid_utf8: Vec<bool>,
+    /// The same edges laid out for the engine's walk. Filled when the runtime
+    /// vocabulary is built or loaded (`prime_compact_walk`), never at mask time.
+    #[serde(default, skip)]
+    compact_walk: OnceLock<Option<Arc<CompactWalk>>>,
 }
 
 mod optional_u32_256_serde {
@@ -1870,6 +1875,7 @@ impl DynamicMaskTrie {
             full_walk_max_parent_depth: 0,
             root_layout_classes: Vec::new(),
             root_layout_all_valid_utf8: Vec::new(),
+            compact_walk: OnceLock::new(),
         }
     }
 
@@ -1926,6 +1932,17 @@ impl DynamicMaskTrie {
     #[inline]
     pub(crate) fn full_walk_ops(&self) -> &[DynamicMaskTrieFullWalkOp] {
         &self.full_walk_ops
+    }
+
+    /// Lays the edges out for the engine's walk now, so no mask has to.
+    fn prime_compact_walk(&self) {
+        self.compact_walk.get_or_init(|| CompactWalk::build(self).map(Arc::new));
+    }
+
+    /// The layout the engine's walk reads; `None` when this trie has none.
+    #[inline]
+    pub(crate) fn compact_walk(&self) -> Option<&CompactWalk> {
+        self.compact_walk.get()?.as_deref()
     }
 
     /// Exact strict-walk operation count after skipping structural root classes
@@ -2292,6 +2309,7 @@ impl DynamicMaskTrie {
             full_walk_max_parent_depth: 0,
             root_layout_classes: Vec::new(),
             root_layout_all_valid_utf8: Vec::new(),
+            compact_walk: OnceLock::new(),
         };
         let root = Self::flatten_vocab_node(node, &mut output);
         debug_assert_eq!(root, 0);
@@ -2339,6 +2357,7 @@ impl DynamicMaskTrie {
             full_walk_max_parent_depth: 0,
             root_layout_classes: Vec::new(),
             root_layout_all_valid_utf8: Vec::new(),
+            compact_walk: OnceLock::new(),
         };
         output.nodes.push(DynamicMaskTrieNode {
             token_id: root.has_token().then_some(root.token_id() as u32),
@@ -4048,6 +4067,7 @@ impl DynamicMaskVocab {
             );
             let full_walk_token_markers =
                 Self::build_full_walk_token_markers(trie.as_ref(), &node_token_markers);
+            trie.prime_compact_walk();
             (node_token_markers, full_walk_token_markers)
         };
         let build_subtree = || {
@@ -4401,6 +4421,7 @@ impl DynamicMaskVocab {
         );
         let full_walk_token_markers =
             Self::build_full_walk_token_markers(trie.as_ref(), &node_token_markers);
+        trie.prime_compact_walk();
         let (subtree_original_token_offsets, subtree_original_tokens) =
             Self::flatten_subtree_original_tokens(
                 trie.as_ref(),
@@ -4855,7 +4876,7 @@ impl DynamicMaskVocab {
             }));
         }
         self.llg_slice_leftovers = Arc::new(built);
-        self.prime_llg_slice_first_bytes();
+        self.prime_llg_slices();
         self.rebuild_llg_master_residual_ops_from_master_trie();
     }
 
@@ -6454,10 +6475,11 @@ impl DynamicMaskVocab {
         self.llg_slice_leftovers.as_ref()
     }
 
-    /// Fills every slice's first-byte set at build or load time.
-    fn prime_llg_slice_first_bytes(&self) {
+    /// Fills what every slice derives lazily, at build or load time.
+    fn prime_llg_slices(&self) {
         for slice in self.llg_slice_leftovers.iter() {
             slice.prime_first_bytes();
+            slice.trie.prime_compact_walk();
         }
     }
 
@@ -8556,7 +8578,7 @@ impl DynamicMaskVocab {
                 );
                 slice
             }).collect());
-            result.prime_llg_slice_first_bytes();
+            result.prime_llg_slices();
             if result.llg_master_admitted_words.is_empty() {
                 result.rebuild_llg_master_admitted_words_from_master_trie();
             } else {
@@ -10888,6 +10910,8 @@ pub struct ConstraintData {
     pub(crate) dynamic_mask_vocab: DynamicMaskVocab,
     /// Eager execution vocabulary for the selected dynamic walker.
     pub(crate) prepared_dynamic_execution_vocab: OnceLock<DynamicMaskVocab>,
+    /// What the dynamic mask engine needs to know before its first walk.
+    pub(crate) dynamic_engine: OnceLock<Result<Arc<super::dynamic_mask::DynamicEnginePlan>, &'static str>>,
     /// Original IDs with an empty byte spelling. Derived at compile/load,
     /// never by constructing the full vocabulary trie on a mask call. Shared
     /// with clones; special-token admission is checked against the live state.
@@ -11272,6 +11296,8 @@ pub(crate) struct ConstraintSerde {
     /// possible-matches table encounters a token-start exclusion.
     #[serde(skip, default)]
     pub(crate) prepared_dynamic_execution_vocab: OnceLock<DynamicMaskVocab>,
+    #[serde(skip, default)]
+    pub(crate) dynamic_engine: OnceLock<Result<Arc<super::dynamic_mask::DynamicEnginePlan>, &'static str>>,
     #[serde(skip, default)]
     pub(crate) empty_byte_token_ids: Arc<[u32]>,
 

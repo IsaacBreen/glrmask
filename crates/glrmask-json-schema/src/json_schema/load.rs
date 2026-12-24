@@ -10,6 +10,7 @@ use super::ast::{
     SchemaType, StringSchema,
 };
 use super::error::{ImportResult, SchemaImportError};
+use super::place::Place;
 
 /// Raw-document facts needed before typed loading. A single scan avoids
 /// repeatedly walking large schemas that have neither definitions nor refs.
@@ -41,9 +42,11 @@ fn scan_document_features_inner(value: &Value, is_root: bool, features: &mut Doc
                 .and_then(Value::as_str)
                 .is_some_and(|alias| alias.starts_with('#') || (is_root && alias.ends_with('#')));
             features.has_local_id_alias |= has_local_alias;
-            for (_, child) in schema_children(object) {
+            let scanned = visit_schema_children(object, &Place::Root, |_, _, child| {
                 scan_document_features_inner(child, false, features);
-            }
+                Ok(())
+            });
+            debug_assert!(scanned.is_ok());
         }
         Value::Array(items) => {
             for child in items {
@@ -59,9 +62,11 @@ fn singleton_all_of_ref_without_siblings(assertions: &SchemaAssertions) -> Optio
         return None;
     }
 
-    let mut siblings = assertions.clone();
-    siblings.all_of.clear();
-    if !siblings.is_empty() {
+    if assertions.has_value_assertions_without_combinators()
+        || !assertions.any_of.is_empty()
+        || !assertions.one_of.is_empty()
+        || assertions.not.is_some()
+    {
         return None;
     }
 
@@ -189,36 +194,44 @@ fn normalize_mixed_ref_one_of_branches(branches: &mut [Schema]) {
     }
 }
 
-/// Enumerate only schema-valued keyword positions. Literal data (const/enum)
-/// and annotations must never be interpreted as schemas by indexing scans.
-pub(super) fn schema_children(object: &Map<String, Value>) -> Vec<(String, &Value)> {
-    let mut children = Vec::new();
+/// Visits the schema-valued keyword positions of `object`, which stands at
+/// `place`: the keyword, where the child stands, and the child. Literal data
+/// (const/enum) and annotations must never be interpreted as schemas by
+/// indexing scans.
+pub(super) fn visit_schema_children<'a>(
+    object: &'a Map<String, Value>,
+    place: &Place<'_>,
+    mut visit: impl FnMut(&str, &Place<'_>, &'a Value) -> ImportResult<()>,
+) -> ImportResult<()> {
     for (key, value) in object {
+        let place = Place::Key(place, key);
         match key.as_str() {
             "$defs" | "definitions" | "properties" | "patternProperties" | "dependentSchemas" | "dependencies" => {
-                if let Some(map) = value.as_object() {
-                    for (name, child) in map {
-                        if key == "dependencies" && child.is_array() { continue; }
-                        children.push((format!("{}/{}", escape_pointer_segment(key), escape_pointer_segment(name)), child));
-                    }
+                for (name, child) in value.as_object().into_iter().flatten() {
+                    if key == "dependencies" && child.is_array() { continue; }
+                    visit(key, &Place::Key(&place, name), child)?;
                 }
             },
             "allOf" | "anyOf" | "oneOf" | "prefixItems" => {
-                if let Some(items) = value.as_array() {
-                    children.extend(items.iter().enumerate().map(|(i, child)| (format!("{key}/{i}"), child)));
+                for (index, child) in value.as_array().into_iter().flatten().enumerate() {
+                    visit(key, &Place::Index(&place, index), child)?;
                 }
             },
             "items" if value.is_array() => {
-                children.extend(value.as_array().unwrap().iter().enumerate().map(|(i, child)| (format!("items/{i}"), child)));
+                for (index, child) in value.as_array().into_iter().flatten().enumerate() {
+                    visit(key, &Place::Index(&place, index), child)?;
+                }
             },
-            "items" | "additionalItems" | "additionalProperties" | "not" | "if" | "then" | "else" | "contains" | "propertyNames" | "unevaluatedProperties" | "unevaluatedItems" => children.push((key.clone(), value)),
+            "items" | "additionalItems" | "additionalProperties" | "not" | "if" | "then" | "else" | "contains" | "propertyNames" | "unevaluatedProperties" | "unevaluatedItems" => {
+                visit(key, &place, value)?;
+            },
             _ => {},
         }
     }
-    children
+    Ok(())
 }
 
-fn local_id_alias(object: &Map<String, Value>, location: &str) -> Option<String> {
+fn local_id_alias(object: &Map<String, Value>, is_root: bool) -> Option<String> {
     let alias = object
         .get("$id")
         .or_else(|| object.get("id"))
@@ -226,7 +239,7 @@ fn local_id_alias(object: &Map<String, Value>, location: &str) -> Option<String>
     if alias.starts_with("#") {
         return Some(alias.to_string());
     }
-    if location == "#" && alias.ends_with("#") {
+    if is_root && alias.ends_with("#") {
         return Some(alias.to_string());
     }
     None
@@ -246,7 +259,7 @@ pub fn load_document_with_features(
     let definitions_started = profile.then(glrmask_invariant::Instant::now);
     let mut definitions = Vec::new();
     if features.has_definitions {
-        collect_definitions(root, "#", &mut definitions)?;
+        collect_definitions(root, &Place::Root, &mut definitions)?;
     }
     let definitions_ms = definitions_started
         .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
@@ -256,7 +269,7 @@ pub fn load_document_with_features(
     let aliases_started = profile.then(glrmask_invariant::Instant::now);
     let mut ref_targets = Vec::new();
     if features.has_local_id_alias {
-        collect_local_id_aliases(root, "#", &mut ref_targets)?;
+        collect_local_id_aliases(root, &Place::Root, &mut ref_targets)?;
     }
     let aliases_ms = aliases_started
         .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
@@ -309,7 +322,7 @@ pub fn load_document_with_features(
 
 fn collect_definitions(
     value: &Value,
-    location: &str,
+    place: &Place<'_>,
     out: &mut Vec<SchemaDefinition>,
 ) -> ImportResult<()> {
     let Some(object) = value.as_object() else {
@@ -318,6 +331,7 @@ fn collect_definitions(
 
     for container_key in ["$defs", "definitions"] {
         if let Some(defs) = object.get(container_key).and_then(Value::as_object) {
+            let container = Place::Key(place, container_key);
             let parallel = defs.len() >= 16
                 && glrmask_invariant::env::var("GLRMASK_JSON_SCHEMA_PARALLEL_DEFINITIONS")
                     .map(|value| {
@@ -332,66 +346,53 @@ fn collect_definitions(
                 let batches = entries
                     .par_iter()
                     .map(|(name, schema_value)| {
-                        let pointer = format!(
-                            "{location}/{}/{}",
-                            escape_pointer_segment(container_key),
-                            escape_pointer_segment(name),
-                        );
-                        let mut local = vec![SchemaDefinition {
-                            pointer: pointer.clone(),
-                            schema: load_schema_at(schema_value, &pointer)?,
-                        }];
-                        collect_definitions(schema_value, &pointer, &mut local)?;
+                        let place = Place::Key(&container, name);
+                        let pointer = place.to_string();
+                        let schema = load_schema_at(schema_value, &pointer)?;
+                        let mut local = vec![SchemaDefinition { pointer, schema }];
+                        collect_definitions(schema_value, &place, &mut local)?;
                         Ok(local)
                     })
                     .collect::<ImportResult<Vec<_>>>()?;
                 out.extend(batches.into_iter().flatten());
             } else {
                 for (name, schema_value) in defs {
-                    let pointer = format!(
-                        "{location}/{}/{}",
-                        escape_pointer_segment(container_key),
-                        escape_pointer_segment(name),
-                    );
-                    out.push(SchemaDefinition {
-                        pointer: pointer.clone(),
-                        schema: load_schema_at(schema_value, &pointer)?,
-                    });
-                    collect_definitions(schema_value, &pointer, out)?;
+                    let place = Place::Key(&container, name);
+                    let pointer = place.to_string();
+                    let schema = load_schema_at(schema_value, &pointer)?;
+                    out.push(SchemaDefinition { pointer, schema });
+                    collect_definitions(schema_value, &place, out)?;
                 }
             }
         }
     }
 
-    for (relative, child) in schema_children(object) {
-        if relative.starts_with("$defs/") || relative.starts_with("definitions/") { continue; }
-        collect_definitions(child, &format!("{location}/{relative}"), out)?;
-    }
-    Ok(())
+    visit_schema_children(object, place, |keyword, place, child| {
+        if matches!(keyword, "$defs" | "definitions") { return Ok(()); }
+        collect_definitions(child, place, out)
+    })
 }
 
 /// Index explicit local `$id` aliases without eagerly parsing every schema-position path.
 fn collect_local_id_aliases(
     value: &Value,
-    location: &str,
+    place: &Place<'_>,
     out: &mut Vec<SchemaDefinition>,
 ) -> ImportResult<()> {
     let Some(object) = value.as_object() else {
         return Ok(());
     };
 
-    if let Some(alias) = local_id_alias(object, location) {
+    if let Some(alias) = local_id_alias(object, matches!(place, Place::Root)) {
         out.push(SchemaDefinition {
             pointer: alias,
-            schema: load_schema_at(value, location)?,
+            schema: load_schema_at(value, &place.to_string())?,
         });
     }
 
-    for (relative, child) in schema_children(object) {
-        collect_local_id_aliases(child, &format!("{location}/{relative}"), out)?;
-    }
-
-    Ok(())
+    visit_schema_children(object, place, |_, place, child| {
+        collect_local_id_aliases(child, place, out)
+    })
 }
 
 fn load_schema_at(value: &Value, location: &str) -> ImportResult<Schema> {
@@ -415,13 +416,13 @@ fn load_object_schema(object: &Map<String, Value>, location: &str) -> ImportResu
     if let Some(reference) = object.get("$ref").and_then(Value::as_str) {
         let siblings = load_assertions(object, location)?;
         if siblings.is_empty() {
-            return Ok(Schema { location: location.to_string(), kind: SchemaKind::Ref(reference.to_string()) });
+            return Ok(Schema { location: location.into(), kind: SchemaKind::Ref(reference.to_string()) });
         }
         return Ok(Schema::assertions(
             location,
             SchemaAssertions {
                 all_of: vec![
-                    Schema { location: location.to_string(), kind: SchemaKind::Ref(reference.to_string()) },
+                    Schema { location: location.into(), kind: SchemaKind::Ref(reference.to_string()) },
                     Schema::assertions(format!("{location}/<ref-siblings>"), siblings),
                 ],
                 ..SchemaAssertions::default()
@@ -431,7 +432,7 @@ fn load_object_schema(object: &Map<String, Value>, location: &str) -> ImportResu
 
     let assertions = load_assertions(object, location)?;
     if let Some(reference) = singleton_all_of_ref_without_siblings(&assertions) {
-        return Ok(Schema { location: location.to_string(), kind: SchemaKind::Ref(reference.to_string()) });
+        return Ok(Schema { location: location.into(), kind: SchemaKind::Ref(reference.to_string()) });
     }
 
     Ok(Schema::assertions(location, assertions))
@@ -1028,7 +1029,7 @@ mod tests {
                 panic!("expected assertions for {schema}");
             };
             assert!(assertions.types.is_none());
-            let object = assertions.object.expect("untyped object keywords must load");
+            let object = assertions.object.as_ref().expect("untyped object keywords must load");
             assert_eq!(object.max_properties, count);
             if let Some((trigger, required)) = dependency {
                 assert!(object.property_dependencies[trigger].contains(required));

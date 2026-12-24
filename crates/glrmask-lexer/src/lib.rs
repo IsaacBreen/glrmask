@@ -60,6 +60,9 @@ pub mod __private {
 
         pub mod lexer {
             pub use crate::automata::lexer::{DFA, Lexer};
+            pub mod added_back {
+                pub use crate::automata::lexer::added_back::*;
+            }
             pub mod ast {
                 pub use crate::automata::lexer::ast::*;
             }

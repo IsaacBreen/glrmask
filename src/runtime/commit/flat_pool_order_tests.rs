@@ -28,3 +28,13 @@ fn independent_replacement_does_not_lose_reusable_objects() {
  assert_eq!(state.entries.len(),1);assert_eq!(state.entries[0].0,5);
  assert_eq!(f.gss_pool.len(),256);assert_eq!(f.retired_gss.len(),1);
 }
+#[test]
+fn old_entries_without_room_are_dropped() {
+ let mut f=cache(256);let held=(0..300).map(unique).collect::<Vec<_>>();
+ f.recycle_old_entries(held.iter().map(|gss|(0,gss.clone())));
+ assert_eq!(f.gss_pool.len(),256);assert_eq!(f.retired_gss.len(),256);
+ f.recycle_old_entries([(0,unique(1000))]);
+ assert_eq!(f.gss_pool.len(),256);assert_eq!(f.retired_gss.len(),256);
+ drop(held);f.gss_pool.clear();f.recycle_old_entries([(0,unique(1001))]);
+ assert_eq!(f.gss_pool.len(),256);assert_eq!(f.retired_gss.len(),1);
+}

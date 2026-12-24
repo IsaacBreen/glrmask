@@ -12,7 +12,7 @@ impl SchemaImportError {
         Self { message: message.into() }
     }
 
-    pub fn at(location: &str, message: impl AsRef<str>) -> Self {
+    pub fn at(location: impl std::fmt::Display, message: impl AsRef<str>) -> Self {
         Self::new(format!("{location}: {}", message.as_ref()))
     }
 

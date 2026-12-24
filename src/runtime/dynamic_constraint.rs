@@ -637,6 +637,12 @@ struct DynamicConstraintTransferSectionsV11 {
     metadata: Vec<u8>,
 }
 
+/// See [`DynamicConstraint::rebuild_caches_and_save_lexer`].
+pub(crate) struct SavedLexer {
+    tokenizer: Vec<u8>,
+    virtual_residual_wire: Vec<u8>,
+}
+
 struct DynamicConstraintTransferSectionsV12 {
     table: Vec<u8>,
     tokenizer: Vec<u8>,
@@ -1027,6 +1033,7 @@ impl DynamicConstraint {
             special_token_terminals,
             dynamic_mask_vocab,
             prepared_dynamic_execution_vocab: std::sync::OnceLock::new(),
+            dynamic_engine: std::sync::OnceLock::new(),
             empty_byte_token_ids,
             possible_matches: BTreeMap::new(),
             possible_matches_complete: false,
@@ -1655,14 +1662,27 @@ impl DynamicConstraint {
         }
     }
 
-    fn transfer_sections_v12_from_constraint(
-        constraint: &Constraint,
-    ) -> DynamicConstraintTransferSectionsV12 {
+    /// The parts of the bytes to save that only depend on the lexer, and on its
+    /// finite copy in `vocab`. They are most of the work of saving.
+    fn saved_lexer(constraint: &Constraint, vocab: &crate::runtime::DynamicMaskVocab) -> SavedLexer {
         let profile_transfer = crate::env::var_os("GLRMASK_PROFILE_SERIALIZATION").is_some();
-        let total_started = profile_transfer.then(glrmask_invariant::Instant::now);
-        let base_started = profile_transfer.then(glrmask_invariant::Instant::now);
-        let table = Self::compact_table_bytes_for_transfer(constraint);
-        let tokenizer = if constraint.tokenizer.has_deterministic_dispatch() {
+        let tokenizer = || Self::saved_tokenizer(constraint, profile_transfer);
+        let projection = || Self::saved_residual_projection(constraint, vocab, profile_transfer);
+        let (tokenizer, virtual_residual_wire) = if Self::has_large_lexer(constraint) {
+            rayon::join(tokenizer, projection)
+        } else {
+            (tokenizer(), projection())
+        };
+        SavedLexer { tokenizer, virtual_residual_wire }
+    }
+
+    /// Writing it takes longer than handing the work to another thread.
+    fn has_large_lexer(constraint: &Constraint) -> bool {
+        constraint.tokenizer.num_states() >= 1024
+    }
+
+    fn saved_tokenizer(constraint: &Constraint, profile_transfer: bool) -> Vec<u8> {
+        if constraint.tokenizer.has_deterministic_dispatch() {
             // TKF3 serialization is longer than the live scalar-dispatch proof on
             // the dynamic tail. Run them together, then add the proof certificate
             // to the already-built header. Tokenizers without reset dispatch keep
@@ -1699,16 +1719,106 @@ impl DynamicConstraint {
             crate::automata::lexer::tokenizer::artifact_serde::to_fast_bytes_with_packed_metadata(
                 &constraint.tokenizer,
             )
+        }
+    }
+
+    fn saved_residual_projection(
+        constraint: &Constraint, vocab: &crate::runtime::DynamicMaskVocab, profile_transfer: bool,
+    ) -> Vec<u8> {
+        let residual_enabled = crate::env::var("GLRMASK_DYNAMIC_TRANSFER_VIRTUAL_RESIDUAL_PROJECTIONS")
+            .ok()
+            .is_none_or(|value| !matches!(value.trim(), "0" | "false" | "no" | "off"));
+        let mut residual_prepare_ms = 0.0;
+        let mut residual_encode_ms = 0.0;
+        let mut residual_existing = false;
+        let decoded_exprs;
+        let fallback_exprs = match (constraint.tokenizer.terminal_exprs(), &constraint.deferred_terminal_exprs_blob) {
+            (Some(exprs), _) => Some(exprs),
+            (None, Some(blob)) => {
+                decoded_exprs = blob.decode_exprs().ok();
+                decoded_exprs.as_deref()
+            }
+            (None, None) => None,
         };
-        let decoded_fallback_exprs;
-        let (terminal_exprs_compressed, fallback_exprs) = if let Some(exprs) = constraint.tokenizer.terminal_exprs() {
-            (
-                compressed_terminal_exprs_serde::encode(exprs)
-                    .expect("dynamic transfer terminal expression compression should succeed"),
-                Some(exprs),
-            )
+        let virtual_residual_wire = if residual_enabled {
+            if let Some((mask_tokenizer, projections)) = vocab.virtual_residual_mask_projection_parts()
+            {
+                residual_existing = true;
+                let started = profile_transfer.then(glrmask_invariant::Instant::now);
+                let wire = crate::runtime::serde::encode_static_virtual_residual_mask_wire_with_fallback(
+                    &constraint.tokenizer,
+                    fallback_exprs,
+                    mask_tokenizer,
+                    projections,
+                );
+                residual_encode_ms = started
+                    .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
+                wire
+            } else if constraint.tokenizer.has_any_virtual_runtime() {
+                let mut local_vocab = vocab.clone();
+                let started = profile_transfer.then(glrmask_invariant::Instant::now);
+                constraint.prepare_dynamic_virtual_residual_mask_projection(&mut local_vocab);
+                residual_prepare_ms = started
+                    .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
+                if let Some((mask_tokenizer, projections)) =
+                    local_vocab.virtual_residual_mask_projection_parts()
+                {
+                    let started = profile_transfer.then(glrmask_invariant::Instant::now);
+                    let wire = crate::runtime::serde::encode_static_virtual_residual_mask_wire_with_fallback(
+                        &constraint.tokenizer,
+                        fallback_exprs,
+                        mask_tokenizer,
+                        projections,
+                    );
+                    residual_encode_ms = started
+                        .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
+                    wire
+                } else {
+                    Vec::new()
+                }
+            } else {
+                Vec::new()
+            }
+        } else {
+            Vec::new()
+        };
+        if profile_transfer {
+            eprintln!(
+                "[glrmask/profile][dynamic_transfer_residual] existing={} prepare_ms={:.3} encode_ms={:.3} bytes={}",
+                residual_existing, residual_prepare_ms, residual_encode_ms, virtual_residual_wire.len(),
+            );
+        }
+        virtual_residual_wire
+    }
+
+    /// Finish the runtime of a new constraint. Returns what
+    /// [`Self::cache_external_vocab_artifact_for_save`] would otherwise write
+    /// after it, made on another thread at the same time.
+    pub(crate) fn rebuild_caches_and_save_lexer(&mut self) -> Option<SavedLexer> {
+        if self.inner.has_template_parser() || !Self::has_large_lexer(&self.inner) {
+            self.inner.rebuild_dynamic_runtime_caches();
+            return None;
+        }
+        let mut saved = None;
+        self.inner.rebuild_dynamic_runtime_caches_beside(|constraint, vocab| {
+            saved = Some(Self::saved_lexer(constraint, vocab));
+        });
+        saved
+    }
+
+    fn transfer_sections_v12_from_constraint(
+        constraint: &Constraint,
+        lexer: SavedLexer,
+    ) -> DynamicConstraintTransferSectionsV12 {
+        let profile_transfer = crate::env::var_os("GLRMASK_PROFILE_SERIALIZATION").is_some();
+        let total_started = profile_transfer.then(glrmask_invariant::Instant::now);
+        let base_started = profile_transfer.then(glrmask_invariant::Instant::now);
+        let table = Self::compact_table_bytes_for_transfer(constraint);
+        let terminal_exprs_compressed = if let Some(exprs) = constraint.tokenizer.terminal_exprs() {
+            compressed_terminal_exprs_serde::encode(exprs)
+                .expect("dynamic transfer terminal expression compression should succeed")
         } else if let Some(blob) = constraint.deferred_terminal_exprs_blob.as_ref() {
-            let bytes = match blob {
+            match blob {
                 crate::runtime::DeferredTerminalExprBytes::CompressedOwned(_)
                 | crate::runtime::DeferredTerminalExprBytes::CompressedBacked { .. } => {
                     blob.as_slice().to_vec()
@@ -1718,11 +1828,9 @@ impl DynamicConstraint {
                     crate::zstd::bulk::compress(blob.as_slice(), 1)
                         .expect("deferred terminal expression compression should succeed")
                 }
-            };
-            decoded_fallback_exprs = blob.decode_exprs().ok();
-            (bytes, decoded_fallback_exprs.as_deref())
+            }
         } else {
-            (Vec::new(), None)
+            Vec::new()
         };
         let virtual_runtimes = constraint.tokenizer.virtual_runtime_metadata();
         let residual_runtime_oracles = if crate::env::var("GLRMASK_DYNAMIC_TRANSFER_RESIDUAL_ORACLE_SIDECAR")
@@ -1777,80 +1885,27 @@ impl DynamicConstraint {
 
         let base_ms = base_started
             .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
-        let residual_enabled = crate::env::var("GLRMASK_DYNAMIC_TRANSFER_VIRTUAL_RESIDUAL_PROJECTIONS")
-            .ok()
-            .is_none_or(|value| !matches!(value.trim(), "0" | "false" | "no" | "off"));
-        let mut residual_prepare_ms = 0.0;
-        let mut residual_encode_ms = 0.0;
-        let mut residual_existing = false;
-        let virtual_residual_wire = if residual_enabled {
-            if let Some((mask_tokenizer, projections)) = constraint
-                .dynamic_mask_vocab
-                .virtual_residual_mask_projection_parts()
-            {
-                residual_existing = true;
-                let started = profile_transfer.then(glrmask_invariant::Instant::now);
-                let wire = crate::runtime::serde::encode_static_virtual_residual_mask_wire_with_fallback(
-                    &constraint.tokenizer,
-                    fallback_exprs,
-                    mask_tokenizer,
-                    projections,
-                );
-                residual_encode_ms = started
-                    .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
-                wire
-            } else if constraint.tokenizer.has_any_virtual_runtime() {
-                let mut local_vocab = constraint.dynamic_mask_vocab.clone();
-                let started = profile_transfer.then(glrmask_invariant::Instant::now);
-                constraint.prepare_dynamic_virtual_residual_mask_projection(&mut local_vocab);
-                residual_prepare_ms = started
-                    .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
-                if let Some((mask_tokenizer, projections)) =
-                    local_vocab.virtual_residual_mask_projection_parts()
-                {
-                    let started = profile_transfer.then(glrmask_invariant::Instant::now);
-                    let wire = crate::runtime::serde::encode_static_virtual_residual_mask_wire_with_fallback(
-                        &constraint.tokenizer,
-                        fallback_exprs,
-                        mask_tokenizer,
-                        projections,
-                    );
-                    residual_encode_ms = started
-                        .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
-                    wire
-                } else {
-                    Vec::new()
-                }
-            } else {
-                Vec::new()
-            }
-        } else {
-            Vec::new()
-        };
         if profile_transfer {
             eprintln!(
-                "[glrmask/profile][dynamic_transfer_v12_save_sections] base_ms={:.3} residual_existing={} residual_prepare_ms={:.3} residual_encode_ms={:.3} residual_bytes={} total_ms={:.3}",
+                "[glrmask/profile][dynamic_transfer_v12_save_sections] base_ms={:.3} total_ms={:.3}",
                 base_ms,
-                residual_existing,
-                residual_prepare_ms,
-                residual_encode_ms,
-                virtual_residual_wire.len(),
                 total_started.map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0),
             );
         }
 
         DynamicConstraintTransferSectionsV12 {
             table,
-            tokenizer,
+            tokenizer: lexer.tokenizer,
             terminal_exprs_compressed,
             recursive_constraint_artifact,
             metadata: bincode::serialize(&metadata)
                 .expect("dynamic v12 transfer metadata serialization should succeed"),
-            virtual_residual_wire,
+            virtual_residual_wire: lexer.virtual_residual_wire,
         }
     }
 
-    fn build_external_vocab_artifact_bytes(&self) -> Vec<u8> {
+    /// `lexer` is the first alternative's, if it is there already.
+    fn build_external_vocab_artifact_bytes(&self, mut lexer: Option<SavedLexer>) -> Vec<u8> {
         if self.inner.has_template_parser() || self.alternatives.iter().any(Constraint::has_template_parser) {
             return self.save_template_alternatives();
         }
@@ -1859,7 +1914,12 @@ impl DynamicConstraint {
         let sections_started = profile_transfer.then(glrmask_invariant::Instant::now);
         let alternatives = std::iter::once(&self.inner)
             .chain(self.alternatives.iter())
-            .map(Self::transfer_sections_v12_from_constraint)
+            .map(|constraint| {
+                let lexer = lexer.take();
+                let lexer = lexer
+                    .unwrap_or_else(|| Self::saved_lexer(constraint, &constraint.dynamic_mask_vocab));
+                Self::transfer_sections_v12_from_constraint(constraint, lexer)
+            })
             .collect::<Vec<_>>();
         let sections_ms = sections_started
             .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
@@ -1938,11 +1998,11 @@ impl DynamicConstraint {
     /// constraint is still inside compilation/finalization. This keeps
     /// persistence honest: `save()` later copies bytes rather than running
     /// another serializer/finalizer whose cost would be hidden outside build.
-    pub(crate) fn cache_external_vocab_artifact_for_save(&mut self) {
+    pub(crate) fn cache_external_vocab_artifact_for_save(&mut self, lexer: Option<SavedLexer>) {
         if self.external_vocab_artifact_cache.is_some() {
             return;
         }
-        let bytes = self.build_external_vocab_artifact_bytes();
+        let bytes = self.build_external_vocab_artifact_bytes(lexer);
         self.external_vocab_artifact_cache = Some(Arc::new(bytes));
     }
 
@@ -1953,14 +2013,14 @@ impl DynamicConstraint {
         if let Some(bytes) = &self.external_vocab_artifact_cache {
             return bytes.as_ref().clone();
         }
-        self.build_external_vocab_artifact_bytes()
+        self.build_external_vocab_artifact_bytes(None)
     }
 
     pub(crate) fn into_saved(mut self) -> Vec<u8> {
         match self.external_vocab_artifact_cache.take() {
             Some(bytes) => Arc::try_unwrap(bytes)
                 .unwrap_or_else(|bytes| bytes.as_ref().clone()),
-            None => self.build_external_vocab_artifact_bytes(),
+            None => self.build_external_vocab_artifact_bytes(None),
         }
     }
 
@@ -4033,6 +4093,25 @@ mod tests {
     }
 
     #[test]
+    fn lexer_bytes_written_beside_the_caches_are_those_written_later() {
+        let tokens = (0..=u8::MAX).map(|byte| vec![byte]);
+        let words = ["the", " a", "\": \"", "ab12", "\",\"", "{\"", "é", "0000"].map(|word| word.as_bytes().to_vec());
+        let vocab = Vocab::from_entries_unchecked((0..).zip(tokens.chain(words)).collect());
+        for schema in [
+            r#"{"type": "string", "pattern": "^[a-f0-9]{1500}$"}"#,
+            r#"{"type": "object", "properties": {"a": {"type": "string", "pattern": "^([a-c]{3}x?){400}$"},
+                "b": {"type": "string", "maxLength": 5000}, "c": {"type": "number"}}}"#,
+            r#"{"type": "array", "items": {"type": "string", "pattern": "^([0-9]+ ){0,900}z$"}}"#,
+        ] {
+            let constraint = DynamicConstraint::from_json_schema(schema, &vocab).unwrap();
+            let states = constraint.inner.tokenizer.num_states();
+            assert!(DynamicConstraint::has_large_lexer(&constraint.inner), "{states} states: {schema}");
+            let cached = constraint.external_vocab_artifact_cache.as_ref().unwrap();
+            assert!(**cached == constraint.build_external_vocab_artifact_bytes(None), "{schema}");
+        }
+    }
+
+    #[test]
     fn dynamic_constraint_matches_constraint_masks_and_commits() {
         let vocab = vocab();
         let grammar = r#"
@@ -4954,7 +5033,7 @@ mod tests {
         // continues to cover the wire representation produced from the
         // mutated fixture. Production constraints are immutable after build.
         constraint.external_vocab_artifact_cache = None;
-        constraint.cache_external_vocab_artifact_for_save();
+        constraint.cache_external_vocab_artifact_for_save(None);
 
         let saved = constraint.save();
         assert_eq!(
@@ -7289,7 +7368,7 @@ mod tests {
         // See the Snowplow sidecar test below: this is a test-only mutation of
         // otherwise immutable post-build persistence metadata.
         constraint.external_vocab_artifact_cache = None;
-        constraint.cache_external_vocab_artifact_for_save();
+        constraint.cache_external_vocab_artifact_for_save(None);
 
         let saved = constraint.save();
         assert_eq!(
@@ -7499,7 +7578,7 @@ mod tests {
         // canonical transfer artifact. Refresh it explicitly for wire-format
         // coverage; ordinary callers cannot mutate a compiled constraint.
         constraint.external_vocab_artifact_cache = None;
-        constraint.cache_external_vocab_artifact_for_save();
+        constraint.cache_external_vocab_artifact_for_save(None);
 
         let saved = constraint.save();
         assert_eq!(
@@ -7577,7 +7656,7 @@ mod tests {
         // See the nonempty sidecar test above: this is a test-only mutation of
         // otherwise immutable post-build persistence metadata.
         constraint.external_vocab_artifact_cache = None;
-        constraint.cache_external_vocab_artifact_for_save();
+        constraint.cache_external_vocab_artifact_for_save(None);
 
         let loaded = DynamicConstraint::load(&constraint.save(), &vocab).unwrap();
         assert!(loaded.inner.dynamic_mask_vocab.projected_terminal_quotients_prepared());
