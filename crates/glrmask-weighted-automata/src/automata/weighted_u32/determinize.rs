@@ -1705,7 +1705,7 @@ mod tests {
             Weight::from_per_tsid_token_sets((0..12u32).filter_map(|tsid| {
                 let first = bound(20);
                 let last = first + 10 + bound(30);
-                (bound(4) != 0).then(|| (tsid, RangeSetBlaze::from_iter([first..=last])))
+                (bound(4) != 0).then(|| (tsid, RangeSetBlaze::from_iter(std::iter::once(first..=last))))
             }))
         };
         const WIDTH: u32 = 40;
@@ -1733,7 +1733,7 @@ mod tests {
         let weights = (1..=8u32)
             .map(|size| {
                 Weight::from_per_tsid_token_sets(
-                    (0..size + 2).map(|tsid| (tsid, RangeSetBlaze::from_iter([0..=7 * size]))),
+                    (0..size + 2).map(|tsid| (tsid, RangeSetBlaze::from_iter(std::iter::once(0..=7 * size)))),
                 )
             })
             .collect::<Vec<_>>();

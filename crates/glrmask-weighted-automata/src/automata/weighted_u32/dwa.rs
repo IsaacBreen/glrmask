@@ -8919,7 +8919,7 @@ mod cache_tests {
                     .map(|label| {
                         let weight = Weight::from_token_set_for_tsid(
                             label,
-                            RangeSetBlaze::from_iter([kind..=kind + 3]),
+                            RangeSetBlaze::from_iter(std::iter::once(kind..=kind + 3)),
                         );
                         (label as Label, ((kind * 7 + label) % STATES, weight))
                     })

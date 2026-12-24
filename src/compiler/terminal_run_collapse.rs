@@ -626,7 +626,7 @@ mod tests {
             random % bound
         };
         let mut lengths = std::collections::BTreeSet::new();
-        for case in 0..400 {
+        for case in 0..2_000 {
             let states = 1 + below(12) as u32;
             let mut nwa = NWA::new(0, 0);
             for _ in 0..states {
