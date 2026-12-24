@@ -2,7 +2,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use glrmask_invariant::Instant;
 
-use range_set_blaze::{CheckSortedDisjointMap, RangeMapBlaze, RangeSetBlaze};
+use range_set_blaze::{CheckSortedDisjoint, CheckSortedDisjointMap, RangeMapBlaze, RangeSetBlaze};
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -1126,16 +1126,30 @@ fn remap_token_set_with_disjoint_runs_uncached(
             },
         )))
     } else {
-        let mut mapped = RangeSetBlaze::new();
+        let mut runs = Vec::new();
         for local_token in tokens.iter() {
-            if let Some(runs) = token_map.runs_by_local.get(local_token as usize) {
-                for &(start, end) in runs {
-                    mapped.ranges_insert(start..=end);
-                }
+            if let Some(destinations) = token_map.runs_by_local.get(local_token as usize) {
+                runs.extend_from_slice(destinations);
             }
         }
-        Arc::new(mapped)
+        Arc::new(token_set_from_runs(runs))
     }
+}
+
+/// The set covered by `runs`, which may come in any order, touch and overlap.
+fn token_set_from_runs(mut runs: Vec<(u32, u32)>) -> RangeSetBlaze<u32> {
+    // One sort instead of a tree search and rebalance for each run.
+    runs.sort_unstable();
+    runs.dedup_by(|&mut (start, end), (_, last)| {
+        let joins = start <= last.saturating_add(1);
+        if joins {
+            *last = end.max(*last);
+        }
+        joins
+    });
+    RangeSetBlaze::from_sorted_disjoint(CheckSortedDisjoint::new(
+        runs.into_iter().map(|(start, end)| start..=end),
+    ))
 }
 
 fn remap_local_token_range_with_disjoint_runs(
@@ -1164,17 +1178,15 @@ fn remap_token_set_with_precomputed_local_ranges(
     tokens: &SharedTokenSet,
     remapped_ranges: &FxHashMap<(u32, u32), SharedTokenSet>,
 ) -> SharedTokenSet {
-    let mut mapped = RangeSetBlaze::new();
+    let mut runs = Vec::new();
     for local_range in tokens.ranges() {
         let key = (*local_range.start(), *local_range.end());
         let remapped = remapped_ranges
             .get(&key)
             .expect("precomputed token-range remap must cover every source range");
-        for destination in remapped.ranges() {
-            mapped.ranges_insert(*destination.start()..=*destination.end());
-        }
+        runs.extend(remapped.ranges().map(|range| (*range.start(), *range.end())));
     }
-    Arc::new(mapped)
+    Arc::new(token_set_from_runs(runs))
 }
 
 fn remap_weight_with_injective_maps(
@@ -2135,6 +2147,24 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![(0, 5), (7, 9)],
         );
+    }
+
+    #[test]
+    fn token_set_from_runs_matches_inserting_each_run() {
+        let max = u32::MAX;
+        for runs in [
+            vec![],
+            vec![(7, 7)],
+            vec![(8, 9), (0, 2), (3, 3), (5, 6)],
+            vec![(4, 20), (6, 8), (4, 5), (21, 21), (30, 31), (4, 20)],
+            vec![(max, max), (0, 0), (max - 1, max - 1), (max - 3, max - 3)],
+        ] {
+            let mut reference = RangeSetBlaze::new();
+            for &(start, end) in &runs {
+                reference.ranges_insert(start..=end);
+            }
+            assert_eq!(token_set_from_runs(runs), reference);
+        }
     }
 
     #[test]
