@@ -2874,60 +2874,79 @@ fn string_pattern_as_body_regex(pattern: &str, context: JsonStringContext) -> Im
     string_pattern_hir_as_body_regex(&hir, context)
 }
 
+/// Writes an ECMAScript pattern so that the `regex` crate reads it the same way: `\d`, `\w` and their
+/// opposites are ASCII, and a class has no nested classes and no set operators.
 pub fn preprocess_ascii_shorthand(pattern: &str) -> String {
     let mut lowered = String::with_capacity(pattern.len());
     let mut chars = pattern.chars().peekable();
-    let mut in_class = false;
-
     while let Some(ch) = chars.next() {
-        if ch == '\\' {
-            match chars.next() {
-                Some('d') => {
-                    if in_class {
-                        lowered.push_str("0-9");
-                    } else {
-                        lowered.push_str("[0-9]");
-                    }
-                }
-                Some('w') => {
-                    if in_class {
-                        lowered.push_str("A-Za-z0-9_");
-                    } else {
-                        lowered.push_str("[A-Za-z0-9_]");
-                    }
-                }
-                Some('D') => {
-                    if in_class {
-                        lowered.push_str(r"\x00-/:-\x{10FFFF}");
-                    } else {
-                        lowered.push_str("[^0-9]");
-                    }
-                }
-                Some('W') => {
-                    if in_class {
-                        lowered.push_str(r"\x00-/:-@\[-\^`{-\x{10FFFF}");
-                    } else {
-                        lowered.push_str("[^A-Za-z0-9_]");
-                    }
-                }
-                Some(next) => {
+        match ch {
+            '[' => lower_pattern_class(&mut chars, &mut lowered),
+            '\\' => match chars.next() {
+                Some('d') => lowered.push_str("[0-9]"),
+                Some('D') => lowered.push_str("[^0-9]"),
+                Some('w') => lowered.push_str("[A-Za-z0-9_]"),
+                Some('W') => lowered.push_str("[^A-Za-z0-9_]"),
+                next => {
                     lowered.push('\\');
-                    lowered.push(next);
+                    lowered.extend(next);
                 }
-                None => lowered.push('\\'),
-            }
+            },
+            _ => lowered.push(ch),
+        }
+    }
+    lowered
+}
+
+/// Writes the class whose `[` was just read, up to its `]`.
+fn lower_pattern_class(chars: &mut std::iter::Peekable<std::str::Chars<'_>>, lowered: &mut String) {
+    lowered.push('[');
+    lowered.extend(chars.next_if_eq(&'^'));
+    let mut is_first = true;
+    // Whether the last character can begin a range, and whether this one ends it.
+    let mut can_begin_range = false;
+    let mut ends_range = false;
+    while let Some(ch) = chars.next() {
+        let next = chars.peek().copied();
+        let is_last = next == Some(']');
+        let shorthand = |ch, next| if ch != '\\' { None } else { match next {
+            Some('d') => Some("0-9"),
+            Some('D') => Some(r"\x00-/:-\x{10FFFF}"),
+            Some('w') => Some("A-Za-z0-9_"),
+            Some('W') => Some(r"\x00-/:-@\[-\^`{-\x{10FFFF}"),
+            Some('s') => Some(r"\s"),
+            Some('S') => Some(r"\S"),
+            _ => None,
+        } };
+        if ch == ']' {
+            lowered.push(ch);
+            return;
+        }
+        if ch == '-' && can_begin_range && !is_last && next.is_some_and(|next| {
+            shorthand(next, chars.clone().nth(1)).is_none()
+        }) {
+            lowered.push(ch);
+            (can_begin_range, ends_range) = (false, true);
             continue;
         }
-
-        match ch {
-            '[' if !in_class => in_class = true,
-            ']' if in_class => in_class = false,
-            _ => {}
+        if let Some(shorthand) = shorthand(ch, next) {
+            lowered.push_str(shorthand);
+            chars.next();
+            (can_begin_range, ends_range) = (false, false);
+        } else {
+            let is_operator = match ch {
+                '[' => true,
+                '&' | '~' => next == Some(ch),
+                '-' => ends_range || next == Some('-') || !is_first && !is_last,
+                _ => false,
+            };
+            if is_operator { lowered.push('\\'); }
+            lowered.push(ch);
+            if ch == '\\' { lowered.extend(chars.next()); }
+            (can_begin_range, ends_range) = (!ends_range, false);
         }
-        lowered.push(ch);
+        is_first = false;
     }
-
-    lowered
 }
 
 fn pattern_matches_any_key(pattern: &str) -> bool {
@@ -4108,6 +4127,10 @@ fn lower_decoded_class_to_json_body_regex_with_unicode_escapes(
     if !raw_ranges.is_empty() {
         alternatives.push(format!("[{}]", raw_ranges.join("")));
     }
+    // It is never written raw, and the generic string character has this escape too.
+    if decoded_class_contains(class, '\u{7f}') {
+        ascii_unicode_escape_codes.insert(0x7f);
+    }
     if let Some(escaped_ascii) = json_unicode_escape_regex_for_ascii_codes(&ascii_unicode_escape_codes) {
         alternatives.push(escaped_ascii);
     }
@@ -5135,6 +5158,19 @@ mod tests {
     fn preprocess_ascii_shorthand_rewrites_generic_word_shorthand() {
         assert_eq!(preprocess_ascii_shorthand(r"^\w+$"), r"^[A-Za-z0-9_]+$");
         assert_eq!(preprocess_ascii_shorthand(r"^[\w.-]+$"), r"^[A-Za-z0-9_.-]+$");
+        assert_eq!(preprocess_ascii_shorthand(r"[-a-z\]&-/~-]"), r"[-a-z\]&-/~-]");
+    }
+
+    #[test]
+    fn preprocess_ascii_shorthand_escapes_set_operators() {
+        for (pattern, lowered) in [
+            ("[a-c&&b-d]", r"[a-c\&&b-d]"), ("[[:alpha:]]", r"[\[:alpha:]]"), ("[a-c--0]", r"[a-c\--0]"),
+            ("[+--]", r"[+-\-]"), ("[--/]", r"[\--/]"), ("[a~~b]", r"[a\~~b]"), (r"[\w-.]", r"[A-Za-z0-9_\-.]"),
+            (r"[a-\d]", r"[a\-0-9]"), (r"\[[&&]", r"\[[\&&]"), ("[]a]", "[]a]"),
+        ] {
+            assert_eq!(preprocess_ascii_shorthand(pattern), lowered);
+            assert_eq!(preprocess_ascii_shorthand(lowered), lowered);
+        }
     }
 
     #[test]

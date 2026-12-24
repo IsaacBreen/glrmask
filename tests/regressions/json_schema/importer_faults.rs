@@ -87,3 +87,13 @@ fn a_negated_class_leaves_out_exactly_what_it_names() {
     pattern("[^0-9.]$", &[r#""a""#], &[r#""a.""#, r#""a1""#]);
     pattern(r"[\s,]$", &[r#""a,""#, r#""a ""#], &[r#""a""#]);
 }
+
+#[test]
+fn a_class_has_no_set_operators() {
+    pattern("^[a-c&&b-d]$", &[r#""a""#, r#""&""#, r#""d""#], &[r#""e""#]);
+    pattern("^[a&&b]$", &[r#""a""#, r#""&""#], &[r#"""""#, r#""x""#]);
+    pattern("^[[:alpha:]]$", &[r#""a]""#, r#""[]""#], &[r#""x""#, r#""a""#]);
+    pattern("^[a-c--0]$", &[r#""a""#, r#"".""#, r#""0""#], &[r#""1""#]);
+    pattern(r"^[\w-.]$", &[r#""a""#, r#""-""#, r#"".""#], &[r#"",""#]);
+    pattern(r"^[a\x7f]$", &[r#""a""#, r#""\u007f""#], &[r#""b""#]);
+}
