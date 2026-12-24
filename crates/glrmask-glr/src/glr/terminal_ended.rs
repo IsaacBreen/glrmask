@@ -653,27 +653,93 @@ fn preprocess(
     })
 }
 
-fn compute_nullable(rules: &[Rule], num_nts: usize) -> Vec<bool> {
-    let mut nullable = vec![false; num_nts];
-    loop {
-        let mut changed = false;
-        for rule in rules {
-            if nullable[rule.lhs as usize] {
-                continue;
-            }
-            let all_nullable = rule.rhs.iter().all(|symbol| match symbol {
-                Symbol::Terminal(_) => false,
-                Symbol::Nonterminal(nonterminal) => nullable[*nonterminal as usize],
-            });
-            if all_nullable {
-                nullable[rule.lhs as usize] = true;
-                changed = true;
+/// The rules in which each nonterminal occurs, by `occurrences`.
+struct RulesByNonterminal {
+    /// Where the rules of each nonterminal start in `rules`.
+    starts: Vec<u32>,
+    rules: Vec<u32>,
+}
+
+impl RulesByNonterminal {
+    fn new<'a, I: Iterator<Item = NtIx>>(
+        rules: &'a [Rule],
+        num_nts: usize,
+        occurrences: impl Fn(&'a Rule) -> I,
+    ) -> Self {
+        let mut starts = vec![0u32; num_nts + 1];
+        for nonterminal in rules.iter().flat_map(&occurrences) {
+            starts[nonterminal as usize + 1] += 1;
+        }
+        for index in 0..num_nts {
+            starts[index + 1] += starts[index];
+        }
+        let mut next = starts.clone();
+        let mut by_nonterminal = vec![0u32; starts[num_nts] as usize];
+        for (index, rule) in rules.iter().enumerate() {
+            for nonterminal in occurrences(rule) {
+                let place = &mut next[nonterminal as usize];
+                by_nonterminal[*place as usize] = index as u32;
+                *place += 1;
             }
         }
-        if !changed {
-            return nullable;
+        Self { starts, rules: by_nonterminal }
+    }
+
+    fn of(&self, nonterminal: NtIx) -> &[u32] {
+        let nonterminal = nonterminal as usize;
+        &self.rules[self.starts[nonterminal] as usize..self.starts[nonterminal + 1] as usize]
+    }
+}
+
+fn rhs_nonterminals(rule: &Rule) -> impl Iterator<Item = NtIx> + '_ {
+    rule.rhs.iter().filter_map(|symbol| match symbol {
+        Symbol::Nonterminal(nonterminal) => Some(*nonterminal),
+        Symbol::Terminal(_) => None,
+    })
+}
+
+/// The nonterminals with a rule that is `complete` once all nonterminals in it
+/// are in the set themselves. Follows every occurrence once.
+fn completed_nonterminals(
+    rules: &[Rule],
+    num_nts: usize,
+    complete: impl Fn(&Rule) -> bool,
+) -> Vec<bool> {
+    let users = RulesByNonterminal::new(rules, num_nts, rhs_nonterminals);
+    let mut missing = rules
+        .iter()
+        .map(|rule| if complete(rule) { rhs_nonterminals(rule).count() } else { usize::MAX })
+        .collect::<Vec<_>>();
+    let mut completed = vec![false; num_nts];
+    let mut open = Vec::new();
+    let mut add = |nonterminal: NtIx, open: &mut Vec<NtIx>| {
+        if !std::mem::replace(&mut completed[nonterminal as usize], true) {
+            open.push(nonterminal);
+        }
+    };
+    for (rule, &missing) in rules.iter().zip(&missing) {
+        if missing == 0 {
+            add(rule.lhs, &mut open);
         }
     }
+    while let Some(nonterminal) = open.pop() {
+        for &index in users.of(nonterminal) {
+            let missing = &mut missing[index as usize];
+            if *missing != usize::MAX {
+                *missing -= 1;
+                if *missing == 0 {
+                    add(rules[index as usize].lhs, &mut open);
+                }
+            }
+        }
+    }
+    completed
+}
+
+fn compute_nullable(rules: &[Rule], num_nts: usize) -> Vec<bool> {
+    completed_nonterminals(rules, num_nts, |rule| {
+        rule.rhs.iter().all(|symbol| matches!(symbol, Symbol::Nonterminal(_)))
+    })
 }
 
 fn is_reflexive_unit(rule: &Rule) -> bool {
@@ -692,60 +758,22 @@ fn dedup_rules(rules: Vec<Rule>) -> Vec<Rule> {
 }
 
 fn prune_productive(rules: &mut Vec<Rule>, num_nts: usize) {
-    loop {
-        let mut productive = vec![false; num_nts];
-        loop {
-            let mut changed = false;
-            for rule in rules.iter() {
-                if productive[rule.lhs as usize] {
-                    continue;
-                }
-                let all = rule.rhs.iter().all(|symbol| match symbol {
-                    Symbol::Terminal(_) => true,
-                    Symbol::Nonterminal(nonterminal) => productive[*nonterminal as usize],
-                });
-                if all {
-                    productive[rule.lhs as usize] = true;
-                    changed = true;
-                }
-            }
-            if !changed {
-                break;
-            }
-        }
-        let before = rules.len();
-        rules.retain(|rule| {
-            rule.rhs.iter().all(|symbol| match symbol {
-                Symbol::Terminal(_) => true,
-                Symbol::Nonterminal(nonterminal) => productive[*nonterminal as usize],
-            })
-        });
-        if rules.len() == before {
-            return;
-        }
-    }
+    let productive = completed_nonterminals(rules, num_nts, |_| true);
+    rules.retain(|rule| rhs_nonterminals(rule).all(|nonterminal| productive[nonterminal as usize]));
 }
 
 fn prune_unreachable(rules: &mut Vec<Rule>, start: NtIx, num_nts: usize) {
+    let own_rules = RulesByNonterminal::new(rules, num_nts, |rule| std::iter::once(rule.lhs));
     let mut reachable = vec![false; num_nts];
     reachable[start as usize] = true;
-    loop {
-        let mut changed = false;
-        for rule in rules.iter() {
-            if !reachable[rule.lhs as usize] {
-                continue;
-            }
-            for symbol in &rule.rhs {
-                if let Symbol::Nonterminal(nonterminal) = symbol
-                    && !reachable[*nonterminal as usize]
-                {
-                    reachable[*nonterminal as usize] = true;
-                    changed = true;
+    let mut open = vec![start];
+    while let Some(nonterminal) = open.pop() {
+        for &index in own_rules.of(nonterminal) {
+            for next in rhs_nonterminals(&rules[index as usize]) {
+                if !std::mem::replace(&mut reachable[next as usize], true) {
+                    open.push(next);
                 }
             }
-        }
-        if !changed {
-            break;
         }
     }
     rules.retain(|rule| reachable[rule.lhs as usize]);
