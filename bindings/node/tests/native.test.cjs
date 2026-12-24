@@ -210,6 +210,7 @@ test('isTerminated tracks commit admission',async()=>{
 
 test('ESM and CommonJS share constructor identities',async()=>{
   const esm=await import('../index.mjs');assert.equal(esm.Vocab,Vocab);assert.equal(esm.Grammar,Grammar);assert.equal(esm.version,version);
+  for(const name of Object.keys(esm))assert.notEqual(esm[name],undefined,name);
 });
 
 test('named Lark special tokens use explicit mappings, not byte aliases',async()=>{
