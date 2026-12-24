@@ -154,6 +154,15 @@ impl WeightOpBatch {
             })
     }
 
+    /// How many different pairs were asked for so far.
+    pub fn len(&self) -> usize {
+        self.operands.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.operands.is_empty()
+    }
+
     /// Does everything that was asked for since the last time.
     pub fn run(&mut self) {
         const PARALLEL_OPERATIONS: usize = 64;
