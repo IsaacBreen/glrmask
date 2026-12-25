@@ -39,8 +39,8 @@ use crate::compiler::glr::stacks::{NOTHING, Set, Stacks, has};
 use crate::compiler::glr::table::GLRTable;
 use crate::ds::stamped::{Table, list_key, pair};
 use crate::runtime::compact_walk::{
-    self, ASCII_GROUPS, BIG, CompactPart, CompactWalk, HEADER, LEAF, MULTIBYTE, NEEDS, PHASE,
-    TOKEN, needs_depth,
+    self, ASCII_GROUPS, BIG, CompactPart, CompactWalk, HEADER, LEAF, MULTIBYTE, MULTIBYTES, NEEDS,
+    PHASE, TOKEN, needs_depth,
 };
 pub(crate) use scanner::Plan;
 use scanner::{
@@ -519,7 +519,7 @@ impl Walk<'_> {
             // The parser takes something ahead of every branch in a frontier.
             let (plain, phase) = self.scanner.plain(lexer);
             if guard == PASSED && plain > proof.plain_depth {
-                proof.plain = PLAIN_GROUPS | 1 << MULTIBYTE | 1 << (PHASE + u32::from(phase));
+                proof.plain = PLAIN_GROUPS | MULTIBYTES | 1 << (PHASE + u32::from(phase));
                 proof.plain_depth = plain;
             }
         }
@@ -758,7 +758,7 @@ impl Walk<'_> {
                 for at in start..end {
                     if let Some((_, lexer)) = self.lone(self.memory.lists[at as usize]) {
                         proof.possible |= self.scanner.level(lexer).groups
-                            | 1 << MULTIBYTE
+                            | MULTIBYTES
                             | (NEEDS & u64::MAX << PHASE);
                     }
                 }
@@ -780,21 +780,20 @@ impl Walk<'_> {
                 far = u8::MAX;
                 continue;
             };
-            let mut survives = GROUPS | 1 << (PHASE + u32::from(phase));
-            if needs >> MULTIBYTE & 1 != 0 {
-                survives |= 1 << MULTIBYTE;
-            }
+            let mut survives = GROUPS | 1 << (PHASE + u32::from(phase)) | needs & MULTIBYTES;
             let mut depth = 0u8;
             let survived = loop {
                 let level = self.scanner.level(lexer);
                 survives &= level.groups | !GROUPS;
                 if needs & GROUPS & !survives != 0 {
-                    survives |= 1 << MULTIBYTE;
+                    survives |= MULTIBYTES;
                     break false;
                 }
-                if needs >> MULTIBYTE & 1 != 0 && !self.scanner.level_takes_multibyte(lexer) {
-                    survives &= !(1 << MULTIBYTE);
-                    break false;
+                if needs >> MULTIBYTE & 1 != 0 {
+                    survives &= self.scanner.level_takes_multibyte(lexer) | !MULTIBYTES;
+                    if needs & MULTIBYTES & !survives != 0 {
+                        break false;
+                    }
                 }
                 if level.next == lexer {
                     depth = u8::MAX;

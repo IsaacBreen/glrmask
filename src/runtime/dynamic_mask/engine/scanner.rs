@@ -20,7 +20,9 @@ use crate::compiler::glr::stacks::has;
 use crate::compiler::glr::table::GLRTable;
 use crate::ds::stamped::{Table, list_key, pair};
 use crate::runtime::artifact::{Constraint, DynamicMaskVocab};
-use crate::runtime::compact_walk::{ASCII_GROUP, ASCII_GROUPS, lead_phase, phase_rest};
+use crate::runtime::compact_walk::{
+    ASCII_GROUP, ASCII_GROUPS, MULTIBYTE, MULTIBYTES, ends_space, lead_phase, phase_rest,
+};
 
 pub(super) const NONE: u32 = u32::MAX;
 /// The number of the state that starts a new terminal.
@@ -1213,7 +1215,8 @@ impl<'a> Scanner<'a> {
     /// The state after any one character of plain text, if there is only one.
     pub(super) fn next_character(&mut self, state: u32) -> Option<u32> {
         let Level { groups, next } = self.level(state);
-        (PLAIN_GROUPS & !groups == 0 && self.level_takes_multibyte(state)).then_some(next)
+        let takes_all = PLAIN_GROUPS & !groups == 0 && self.level_takes_multibyte(state) == MULTIBYTES;
+        takes_all.then_some(next)
     }
 
     /// Whether no character of plain text leads anywhere.
@@ -1233,24 +1236,61 @@ impl<'a> Scanner<'a> {
         phases
     }
 
-    /// Whether every multi-byte character leads where most ASCII bytes do.
-    pub(super) fn level_takes_multibyte(&mut self, state: u32) -> bool {
+    /// The needs for multi-byte characters that a state meets: all of
+    /// [`MULTIBYTES`] when every such character leads where most ASCII bytes do,
+    /// and [`MULTIBYTE`] alone when all but white space does.
+    pub(super) fn level_takes_multibyte(&mut self, state: u32) -> u64 {
         if let Some(takes) = self.memory.multibyte.get(u64::from(state)) {
-            return takes != 0;
+            return u64::from(takes) << MULTIBYTE;
         }
         let Level { groups, next } = self.level(state);
+        let mut takes = if groups == 0 { 0 } else { MULTIBYTES };
         let mut last = None;
-        let takes = groups != 0
-            && (0xC2..=0xF4u8).all(|byte| {
-                let phase = lead_phase(byte).expect("every byte in this range leads a character");
-                let (to, _) = self.follow(state, byte);
-                if last == Some((to, phase)) {
-                    return true;
-                }
+        for byte in 0xC2..=0xF4u8 {
+            if takes == 0 {
+                break;
+            }
+            let phase = lead_phase(byte).expect("every byte in this range leads a character");
+            let (to, _) = self.follow(state, byte);
+            if last == Some((to, phase)) {
+                continue;
+            }
+            if to != NONE && self.finish_character(to, phase) == Some(next) {
                 last = Some((to, phase));
-                to != NONE && self.finish_character(to, phase) == Some(next)
-            });
-        self.memory.multibyte.insert(u64::from(state), u32::from(takes));
+            } else if to != NONE && self.others_finish(to, [0, byte], phase, next) {
+                takes = 1 << MULTIBYTE;
+            } else {
+                takes = 0;
+            }
+        }
+        self.memory.multibyte.insert(u64::from(state), (takes >> MULTIBYTE) as u32);
         takes
+    }
+
+    /// Whether every way of finishing a character from `phase` leads to `next`,
+    /// except those that make it white space. `start` ends with the bytes of the
+    /// character so far.
+    fn others_finish(&mut self, state: u32, start: [u8; 2], phase: u8, next: u32) -> bool {
+        let (_, _, rest) = phase_rest(phase);
+        let (shape, targets) = self.row(state);
+        (0..self.shape(shape).classes as usize).all(|class| {
+            let mut bytes = REST_BYTES[usize::from(phase)];
+            intersect(&mut bytes, self.bytes(self.shape(shape), class));
+            let to = self.target(targets, class);
+            if bytes == [0; 4] || to != NONE && self.finish_character(to, rest) == Some(next) {
+                return true;
+            }
+            let mut finish = true;
+            each_byte(&bytes, |byte| {
+                let byte = byte as u8;
+                finish = finish
+                    && if rest == 0 {
+                        ends_space([start[0], start[1], byte])
+                    } else {
+                        to != NONE && self.others_finish(to, [start[1], byte], rest, next)
+                    };
+            });
+            finish
+        })
     }
 }
