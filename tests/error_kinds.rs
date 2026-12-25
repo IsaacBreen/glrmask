@@ -26,6 +26,33 @@ fn nested_expression_is_a_resource_limit() {
 }
 
 #[test]
+fn a_source_that_is_nested_too_deep_is_a_resource_limit() {
+    let nested = |open: &str, inner: &str, close: &str, levels| open.repeat(levels) + inner + &close.repeat(levels);
+    let grammars = |levels| {
+        let (parens, regex) = (nested("(", "\"x\"", ")", levels), nested("(", "x", ")", levels));
+        let schema = nested(r#"{"items": "#, "{}", "}", levels);
+        [
+            Grammar::from_glrm(&format!("start s nt s = {parens}")),
+            Grammar::from_glrm(&format!("start s t s = {parens}")),
+            Grammar::from_glrm(&format!("start s t s = /{regex}/")),
+            Grammar::from_glrm(&nested("start s grammar g { ", "start s nt s = \"x\"", " } nt s = g", levels)),
+            Grammar::from_lark(&format!("start: {parens}")),
+            Grammar::from_lark(&format!("start: /{regex}/")),
+            Grammar::from_lark(&format!("start: %json {schema}")),
+            Grammar::from_json_schema(&schema),
+            Grammar::from_json_schema(&format!(r#"{{"pattern": "{regex}"}}"#)),
+        ]
+    };
+    for (i, grammar) in grammars(20).into_iter().enumerate() {
+        assert!(grammar.is_ok(), "source {i}: {}", grammar.unwrap_err());
+    }
+    for (i, grammar) in grammars(2000).into_iter().enumerate() {
+        let error = grammar.unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::ResourceLimit, "source {i}: {error}");
+    }
+}
+
+#[test]
 fn invalid_saved_bytes_are_serialization_error() {
     assert_eq!(Module::load(&[1, 2, 3]).unwrap_err().kind(), ErrorKind::Serialization);
 }
