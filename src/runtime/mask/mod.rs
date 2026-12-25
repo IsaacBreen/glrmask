@@ -2305,36 +2305,39 @@ mod tests {
         }
     }
 
-    /// Eight items with two readings each, which leave the same stack: 256 readings.
-    /// What they exclude belongs to the child, and then half of it to the host.
+    /// Items with two readings each, which leave the same stack: 4 of them have 16
+    /// readings, 8 have 256. What they exclude belongs to the child, and then half of
+    /// it to the host.
     #[test]
     fn many_readings_of_linked_grammars_share_their_masks() {
         use crate::{CompileOptions, MaskStrategy, Module};
         let letters = *b"abcxy.";
         let vocab = Vocab::from_entries_unchecked((0u32..).zip(letters.map(|letter| vec![letter])).collect());
         let host = "glrm 1; start s; extern grammar c; nt s = r \".\"; nt r = i | r i;";
-        let t = "t T = /a(x([abc][xy]){7}c)?/;";
-        let u = "t U = /a(x([abc][xy]){7}b)?/;";
-        let linked = [
-            (
-                format!("{host} nt i = c \"x\" | \"by\" | \"cy\";"),
-                format!("glrm 1; start i; nt i = T | U; {t} {u}"),
-            ),
-            (
-                format!("{host} nt i = c | U \"x\" | \"by\" | \"cy\"; {u}"),
-                format!("glrm 1; start i; nt i = T \"x\"; {t}"),
-            ),
-        ];
-        for (host, child) in &linked {
-            let mut module = Module::new(&Grammar::glrm(host));
-            module.bind("c", Grammar::glrm(child)).unwrap();
+        // The most masks that one step joins. All items stay open until the last is read.
+        let most_masks = |apart: bool, items: usize| {
+            let t = format!("t T = /a(x([abc][xy]){{{}}}c)?/;", items - 1);
+            let u = format!("t U = /a(x([abc][xy]){{{}}}b)?/;", items - 1);
+            let (host, child) = if apart {
+                (
+                    format!("{host} nt i = c | U \"x\" | \"by\" | \"cy\"; {u}"),
+                    format!("glrm 1; start i; nt i = T \"x\"; {t}"),
+                )
+            } else {
+                (
+                    format!("{host} nt i = c \"x\" | \"by\" | \"cy\";"),
+                    format!("glrm 1; start i; nt i = T | U; {t} {u}"),
+                )
+            };
+            let mut module = Module::new(&Grammar::glrm(&host));
+            module.bind("c", Grammar::glrm(&child)).unwrap();
             let options = CompileOptions::default().mask_strategy(MaskStrategy::FAST_MASKS);
             let constraint = module.compile_inner_with(&vocab, options).unwrap();
             assert!(constraint.uses_compact_segmented_parser_runtime());
             let mut state = constraint.start();
             let mut text = String::new();
             let mut most = 0;
-            for letter in ["ax".repeat(8), "cyby".repeat(4), ".".to_owned()].concat().chars() {
+            for letter in ["ax".repeat(items), "cyby".repeat(items / 2), ".".to_owned()].concat().chars() {
                 super::DOMAIN_WORD_OPS.with(|n| n.set(0));
                 let mask = state.mask();
                 most = most.max(super::DOMAIN_WORD_OPS.with(|n| n.get()));
@@ -2344,7 +2347,14 @@ mod tests {
             }
             assert!(state.is_accepting());
             // A mask is one word here.
-            assert!((1..=16).contains(&most), "{most} masks joined in one step\n{host}");
+            most
+        };
+        for apart in [false, true] {
+            let (few, many) = (most_masks(apart, 4), most_masks(apart, 8));
+            // Each open item can need masks of its own where neither grammar can check
+            // everything. So twice the items may need twice the masks, but 16 times the
+            // readings must not need 16 times as many.
+            assert!(few > 0 && many <= 3 * few, "{few} masks joined for 4 items, {many} for 8, apart: {apart}");
         }
     }
 
