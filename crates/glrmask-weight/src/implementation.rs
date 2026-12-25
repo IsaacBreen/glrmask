@@ -4120,22 +4120,19 @@ mod tests {
         }
     }
 
-    /// Every round frees its weights, so a later round can get their memory.
+    /// Every round frees its sets, so a later round can get their memory.
     #[test]
-    fn scoped_bulk_union_cache_keeps_apart_token_sets_with_the_same_address() {
-        const SETS: u32 = 5;
-        let mut cache = ScopedWeightOpCache::default();
+    fn token_union_cache_keeps_apart_sets_with_the_same_address() {
+        let mut cache = Default::default();
         let wrong = (0..2_000u32)
             .filter(|round| {
-                let first = 2 * SETS * round;
-                let weights = (0..SETS)
-                    .map(|set| Weight::from_uniform(0..=set + 1, RangeSetBlaze::from_iter([first + 2 * set])))
+                let tokens = |set: u32| 6 * round + 2 * set;
+                let mut sets = (0..3)
+                    .map(|set| shared_rangeset_artifact_local(RangeSetBlaze::from_iter([tokens(set)])))
                     .collect::<Vec<_>>();
-                let union = cache.union_all(&weights);
-                drop(weights);
-                clear_stale_weights();
-                let expected = (0..SETS).map(|set| first + 2 * set).collect::<RangeSetBlaze<u32>>();
-                union.tokens_for_tsid(0) != expected
+                sets.sort_unstable_by_key(|set| Arc::as_ptr(set) as usize);
+                let expected = (0..3).map(tokens).collect::<RangeSetBlaze<u32>>();
+                union_active_token_sets(&sets, &mut cache).is_none_or(|union| *union != expected)
             })
             .count();
         assert_eq!(wrong, 0, "wrong unions in 2000 rounds");
