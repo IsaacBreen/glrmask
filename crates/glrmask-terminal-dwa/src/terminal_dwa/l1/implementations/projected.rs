@@ -200,8 +200,10 @@ impl<'a> Projected<'a> {
     /// The configs of every raw state, or `None` once there are more than `limit`.
     ///
     /// `initial_state_map` is already an exact certified quotient for this L1 branch, so only its
-    /// representatives are projected, and the raw states share their rows. A state outside the map
-    /// gets a row of its own: even one that starts no token can be reached within a token.
+    /// representatives are projected, and the raw states share their rows. `step` takes these rows
+    /// in the middle of a token too, so the map must also hold for the rest of a token, not just
+    /// for whole ones. A state outside the map gets a row of its own: even one that starts no
+    /// token can be reached within a token.
     fn roots(&mut self, limit: usize) -> Option<SparseRoots> {
         let raw_states = self.input.tokenizer.num_states();
         let mut roots = SparseRoots::with_capacity(raw_states as usize);
