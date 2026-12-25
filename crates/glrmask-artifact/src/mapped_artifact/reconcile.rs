@@ -2025,6 +2025,59 @@ mod tests {
     }
 
     #[test]
+    fn token_sets_remapped_by_runs_match_one_insertion_per_token() {
+        let mut seed = 0x1357_2468u32;
+        let mut next = |below: u32| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) % below
+        };
+        let mut out_of_order = 0;
+        for round in 0..200u32 {
+            // Common tokens go to local ones in short runs. Some locals stay
+            // without any, and some common tokens belong to no local one.
+            let locals = 1 + next(40);
+            let mut local_to_common = vec![Vec::new(); locals as usize];
+            let mut common = 0;
+            while common < 5 * locals {
+                let local = next(locals + 1);
+                let end = common + 1 + next(4);
+                if let Some(tokens) = local_to_common.get_mut(local as usize) {
+                    tokens.extend(common..end);
+                }
+                common = end;
+            }
+            if round % 5 == 0 {
+                local_to_common.sort_unstable();
+            }
+            let map = DisjointRunLocalMap::from_local_to_common(&local_to_common, common as usize)
+                .expect("every common token has at most one local one");
+            let in_order = map.contiguous_interval_lookup.is_some();
+            out_of_order += u32::from(!in_order);
+            // Out of order, the map skips tokens it doesn't know.
+            let sources = if in_order { locals } else { locals + 2 };
+            for _ in 0..8 {
+                let source =
+                    Arc::new(RangeSetBlaze::from_iter((0..sources).filter(|_| next(3) > 0)));
+                let reference = remap_token_set_with_general_map(
+                    &source,
+                    &local_to_common,
+                    &mut HashMap::new(),
+                );
+                assert_eq!(remap_token_set_with_disjoint_runs_uncached(&source, &map), reference);
+                let ranges = source
+                    .ranges()
+                    .map(|range| (*range.start(), *range.end()))
+                    .map(|(start, end)| {
+                        ((start, end), remap_local_token_range_with_disjoint_runs(start, end, &map))
+                    })
+                    .collect::<FxHashMap<_, _>>();
+                assert_eq!(remap_token_set_with_precomputed_local_ranges(&source, &ranges), reference);
+            }
+        }
+        assert!(out_of_order > 150);
+    }
+
+    #[test]
     fn injective_token_remaps_use_global_precomputation() {
         let weight = Weight::from_tsid_ranges_shared([
             (0, 1, Arc::new(RangeSetBlaze::from_iter([0..=1]))),
