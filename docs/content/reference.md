@@ -36,6 +36,8 @@ A bound token set holds token IDs only. Its IDs must mean the same tokens in eve
 
 Modules can be saved with unbound externs and loaded later. Loading a module that has compiled work takes the vocabulary it was compiled with, and reads all of that work at once. A server loads a saved module at start-up, then compiles from it. A module without compiled work loads without a vocabulary.
 
+A constraint can be bound to any grammar extern, with one exception. If it was compiled with `FAST_COMPILE` and its grammar can reduce in a circle, as in `nt s = s s "b"? | "a"`, `compile` fails with `strategy_unsupported`. Bind the grammar or a module instead.
+
 Combine parts using `Expr.choice`, `Expr.sequence` and `Expr.literal`. Use `Grammar.from_expr` for expressions made entirely of grammar and literal parts. An expression that contains modules, constraints or token sets makes a module: `Module(expr)`, in Rust `Module::from_expr(&expr)`. You can also bind it to an extern.
 
 ## Token sets
@@ -45,6 +47,8 @@ A `TokenSet` matches one of its token IDs, including special tokens with no byte
 ## Mask strategies
 
 `FAST_MASKS` (static) gives faster masks and slower compilation. `FAST_COMPILE` (dynamic) gives faster compilation and slower masks. `AUTO`, the default, currently resolves to `FAST_MASKS`.
+
+A strategy on `precompile` or `compile` covers what that call still has to compile. Finished static work is never rebuilt or replaced. `FAST_COMPILE` work is done again: `precompile` with it alone keeps nothing for later, and a bound constraint that was compiled with it is converted in every `compile`. Use `FAST_MASKS` for parts that you compile from often.
 
 ## Grammar formats
 
