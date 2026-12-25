@@ -8404,6 +8404,18 @@ fn with_empty_accumulators(stacks: &ParserStacks) -> ParserGSS {
     stacks.apply(|_| TerminalsDisallowed::new())
 }
 
+/// The stacks of each set of exclusions. Stacks that stand for several readings
+/// come once for each, since a token is allowed if one of them allows it.
+fn partition_by_reading(gss: &ParserGSS) -> Vec<(ParserStacks, TerminalsDisallowed)> {
+    let mut readings = Vec::new();
+    for (stacks, terminals_disallowed) in gss.partition_by_accumulator() {
+        for set in terminals_disallowed.alternatives() {
+            readings.push((stacks.clone(), set.clone()));
+        }
+    }
+    readings
+}
+
 impl InitialPruneGuard {
     /// Build the token-start pruning state for one correlated tokenizer/GSS
     /// branch. Every remembered `(lexer state, terminal)` pair is an independent
@@ -8898,11 +8910,13 @@ fn dynamic_mask_lookup_query_for_vocab(
         let path_start = scratch.paths.len() as u32;
         let mut path_count = 0usize;
         let mut exclusions_empty = true;
+        let mut alternatives = false;
         let completed = gss.for_each_stack_top_first_bounded(remaining, |top_first, acc| {
             path_count += 1;
             if !acc.is_empty() {
                 exclusions_empty = false;
             }
+            alternatives |= acc.has_alternatives();
             let arena_start = scratch.stack_arena.len() as u32;
             scratch.stack_arena.extend_from_slice(top_first);
             let arena_end = scratch.stack_arena.len() as u32;
@@ -8912,7 +8926,8 @@ fn dynamic_mask_lookup_query_for_vocab(
                 acc: acc.clone(),
             });
         });
-        if !completed {
+        // The key has room for one set of exclusions per path.
+        if !completed || alternatives {
             return None;
         }
         remaining = remaining.checked_sub(path_count)?;
@@ -9135,7 +9150,7 @@ fn prepare_recursive_mask_roots<T: FullWalkTransitionTable>(
 ) -> Result<DynamicBranches, String> {
     let mut roots = DynamicBranches::new();
     for (&lexer_state, gss) in state.state.iter() {
-        for (stacks, terminals_disallowed) in gss.partition_by_accumulator() {
+        for (stacks, terminals_disallowed) in partition_by_reading(gss) {
             roots.push(DynamicBranch {
                 // Scoped provider coordinates already own their parser/lexer
                 // coupling. Ordinary flattened-root optimizations must not
@@ -9750,7 +9765,7 @@ fn fill_mask_dynamic_impl(
     let partition_profile_start = profile_prewalk.then(glrmask_invariant::Instant::now);
     for (_, gss, seeds) in seed_groups {
         deadline_poll.check()?;
-        for (stacks, terminals_disallowed) in gss.partition_by_accumulator() {
+        for (stacks, terminals_disallowed) in partition_by_reading(gss) {
             for &(tokenizer_state, projected_tokenizer_state) in &seeds {
                 partitioned_seed_entries.push((
                     tokenizer_state,

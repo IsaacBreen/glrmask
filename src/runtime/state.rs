@@ -848,13 +848,15 @@ impl ConstraintState {
                 .to_stacks(4_096)
                 .expect("stack enumeration exceeded explicit limit");
             let out = grouped.entry(ts).or_default();
-            out.extend(stacks.into_iter().map(|(stack, acc)| {
-                let disallowed = acc
-                    .iter()
-                    .map(|(key, values)| (*key, values.iter().copied().collect()))
-                    .collect();
-                (stack, disallowed)
-            }));
+            for (stack, acc) in stacks {
+                out.extend(acc.alternatives().iter().map(|set| {
+                    let disallowed = set
+                        .iter()
+                        .map(|(key, values)| (*key, values.iter().copied().collect()))
+                        .collect();
+                    (stack.clone(), disallowed)
+                }));
+            }
         }
         for stacks in grouped.values_mut() {
             stacks.sort();

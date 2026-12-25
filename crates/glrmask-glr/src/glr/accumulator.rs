@@ -11,6 +11,10 @@ type InlinePairs = SmallVec<[(u32, u32); INLINE_PAIR_CAPACITY]>;
 
 /// Terminal exclusions carried by one parser path.
 ///
+/// A path can stand for several readings of the committed bytes, and then it is
+/// possible while one of them is. Each reading has a set of exclusions; readers go
+/// through [`Self::alternatives`]. Almost always there is one set.
+///
 /// Up to four `(tokenizer_state, terminal)` pairs are stored directly. These
 /// small correlated exclusion sets dominate runtime decoding. Larger values use
 /// the persistent `Arc<BTreeMap<...>>` representation.
@@ -23,7 +27,21 @@ enum Repr {
     One { state: u32, terminal: u32 },
     Few(InlinePairs),
     Many(Arc<BTreeMap<u32, BTreeSet<u32>>>),
+    Either(Arc<Alternatives>),
 }
+
+/// Two or more sets, none of which includes another, the smallest first.
+#[derive(Debug)]
+struct Alternatives {
+    sets: Vec<TerminalsDisallowed>,
+    /// The exclusions of all sets together. A reader that doesn't know about
+    /// alternatives sees these: it can refuse too much, never allow too much.
+    all: TerminalsDisallowed,
+}
+
+/// The smallest sets are kept if there are more. The path can then be refused too
+/// early, but never allowed too much.
+const MAX_ALTERNATIVES: usize = 64;
 
 #[derive(Clone, Copy)]
 pub enum TerminalSetRef<'a> {
@@ -163,7 +181,7 @@ impl TerminalsDisallowed {
                 Some(pairs)
             }
             Repr::Few(pairs) => Some(pairs.clone()),
-            Repr::Many(_) => None,
+            Repr::Many(_) | Repr::Either(_) => None,
         }
     }
 
@@ -186,7 +204,62 @@ impl TerminalsDisallowed {
     }
 
     pub fn is_inline(&self) -> bool {
-        !matches!(self.0, Repr::Many(_))
+        !matches!(self.0, Repr::Many(_) | Repr::Either(_))
+    }
+
+    /// The sets of exclusions, one for each reading. The path stays possible while
+    /// one of them allows the next bytes.
+    pub fn alternatives(&self) -> &[Self] {
+        match &self.0 {
+            Repr::Either(either) => &either.sets,
+            _ => std::slice::from_ref(self),
+        }
+    }
+
+    pub fn has_alternatives(&self) -> bool {
+        matches!(self.0, Repr::Either(_))
+    }
+
+    /// The readings with these sets; `None` if there are none.
+    pub fn any_of(sets: impl IntoIterator<Item = Self>) -> Option<Self> {
+        let mut kept = Vec::<Self>::new();
+        for value in sets {
+            for set in value.alternatives() {
+                if !kept.iter().any(|other| other.is_subset_of(set)) {
+                    kept.retain(|other| !set.is_subset_of(other));
+                    kept.push(set.clone());
+                }
+            }
+        }
+        if kept.len() < 2 {
+            return kept.pop();
+        }
+        kept.sort_by(|left, right| {
+            let by_size = left.pairs().count().cmp(&right.pairs().count());
+            by_size.then_with(|| left.pairs().cmp(right.pairs()))
+        });
+        kept.truncate(MAX_ALTERNATIVES);
+        let mut all = BTreeMap::<u32, BTreeSet<u32>>::new();
+        for (state, terminal) in kept.iter().flat_map(Self::pairs) {
+            all.entry(state).or_default().insert(terminal);
+        }
+        let all = Self::from_map(all);
+        Some(Self(Repr::Either(Arc::new(Alternatives { sets: kept, all }))))
+    }
+
+    /// Change the set of every reading; `None` from `change` ends a reading, and
+    /// `None` is the answer when no reading is left.
+    pub fn filter_map(&self, mut change: impl FnMut(&Self) -> Option<Self>) -> Option<Self> {
+        match &self.0 {
+            Repr::Either(either) => Self::any_of(either.sets.iter().filter_map(change)),
+            _ => change(self),
+        }
+    }
+
+    fn pairs(&self) -> impl Iterator<Item = (u32, u32)> + '_ {
+        self.iter().flat_map(|(&state, terminals)| {
+            terminals.into_iter().map(move |&terminal| (state, terminal))
+        })
     }
 
     pub fn try_with_insert_inline(&self, state: u32, terminal: u32) -> Option<Self> {
@@ -202,16 +275,10 @@ impl TerminalsDisallowed {
         }
     }
 
+    /// [`Merge::merge`], if the result is one inline set.
     pub fn try_merge_inline(&self, other: &Self) -> Option<Self> {
-        let mut pairs = self.inline_pairs()?;
-        for pair in other.inline_pairs()? {
-            match pairs.binary_search(&pair) {
-                Ok(_) => {}
-                Err(index) if pairs.len() < INLINE_PAIR_CAPACITY => pairs.insert(index, pair),
-                Err(_) => return None,
-            }
-        }
-        Some(Self::from_inline_pairs(pairs))
+        let kept = if self.subsumes(other) { self } else { other };
+        (kept.is_inline() && kept.subsumes(self) && kept.subsumes(other)).then(|| kept.clone())
     }
 
     pub fn try_remap_single_state_inline(
@@ -260,6 +327,7 @@ impl TerminalsDisallowed {
                 count
             }
             Repr::Many(values) => values.len(),
+            Repr::Either(either) => either.all.len(),
         }
     }
 
@@ -279,6 +347,7 @@ impl TerminalsDisallowed {
                 Some(TerminalSetRef::Few(&pairs[start..end]))
             }
             Repr::Many(values) => values.get(state).map(TerminalSetRef::Many),
+            Repr::Either(either) => either.all.get(state),
         }
     }
 
@@ -294,10 +363,12 @@ impl TerminalsDisallowed {
                 index: 0,
             },
             Repr::Many(values) => TerminalsDisallowedIter::Many(values.iter()),
+            Repr::Either(either) => either.all.iter(),
         }
     }
 
-    pub fn is_subset_of(&self, other: &Self) -> bool {
+    /// Whether `other`, one set, has all exclusions of this set.
+    fn is_subset_of(&self, other: &Self) -> bool {
         if self.is_empty() {
             return true;
         }
@@ -313,6 +384,10 @@ impl TerminalsDisallowed {
 
     /// Return a new value with an additional exclusion inserted.
     pub fn with_insert(&self, state: u32, terminal: u32) -> Self {
+        if let Repr::Either(either) = &self.0 {
+            return Self::any_of(either.sets.iter().map(|set| set.with_insert(state, terminal)))
+                .unwrap_or_default();
+        }
         if let Some(updated) = self.try_with_insert_inline(state, terminal) {
             return updated;
         }
@@ -335,6 +410,7 @@ impl TerminalsDisallowed {
                 map
             }
             Repr::Many(values) => (**values).clone(),
+            Repr::Either(either) => either.all.to_map(),
         }
     }
 }
@@ -351,7 +427,11 @@ impl PartialEq for TerminalsDisallowed {
             && Arc::ptr_eq(left, right) {
                 return true;
             }
-        self.is_subset_of(other) && other.is_subset_of(self)
+        let (ours, theirs) = (self.alternatives(), other.alternatives());
+        ours.len() == theirs.len()
+            && ours.iter().zip(theirs).all(|(left, right)| {
+                left.is_subset_of(right) && right.is_subset_of(left)
+            })
     }
 }
 
@@ -372,29 +452,102 @@ impl Hash for TerminalsDisallowed {
     }
 }
 
+/// Two readings of the committed bytes that leave the same parser stack.
+///
+/// The text stays possible while either reading does, so a reading whose
+/// exclusions include all of the other's is redundant. With `t T = /[^a]b?/`,
+/// `t W = / /`, `ignore W` and `nt s = T "b" T`, two spaces are T and a gap, or a
+/// gap and a T that a "b" would still make longer. Only the second one excludes a
+/// "b" here.
+///
+/// Where each has an exclusion of its own, both stay, side by side. So the result
+/// doesn't depend on the order in which readings are joined.
 impl Merge for TerminalsDisallowed {
     fn merge(&self, other: &Self) -> Self {
-        if self.is_subset_of(other) {
-            return other.clone();
-        }
-        if other.is_subset_of(self) {
+        if self.subsumes(other) {
             return self.clone();
         }
-        if let Some(merged) = self.try_merge_inline(other) {
-            return merged;
+        if other.subsumes(self) {
+            return other.clone();
         }
-
-        let mut merged = self.to_map();
-        for (state, terminals) in other.iter() {
-            merged
-                .entry(*state)
-                .or_default()
-                .extend(terminals.iter().copied());
-        }
-        Self::from_map(merged)
+        Self::any_of(self.alternatives().iter().chain(other.alternatives()).cloned())
+            .unwrap_or_default()
     }
 
     fn subsumes(&self, other: &Self) -> bool {
-        other.is_subset_of(self)
+        other.alternatives().iter().all(|theirs| {
+            self.alternatives().iter().any(|ours| ours.is_subset_of(theirs))
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn set(pairs: &[(u32, u32)]) -> TerminalsDisallowed {
+        pairs.iter().fold(TerminalsDisallowed::new(), |set, &(state, terminal)| {
+            set.with_insert(state, terminal)
+        })
+    }
+
+    /// Every way to join three readings gives the same value, and it stands for
+    /// each of them.
+    #[test]
+    fn joining_readings_does_not_depend_on_the_order() {
+        let sets = [
+            set(&[]),
+            set(&[(1, 1)]),
+            set(&[(2, 1)]),
+            set(&[(1, 1), (2, 1)]),
+            set(&[(1, 2), (3, 1)]),
+            set(&[(1, 1), (1, 2), (1, 3), (2, 1), (3, 1)]),
+        ];
+        for a in &sets {
+            for b in &sets {
+                assert_eq!(a.merge(b), b.merge(a));
+                for c in &sets {
+                    let joined = a.merge(b).merge(c);
+                    assert_eq!(joined, a.merge(&b.merge(c)));
+                    assert_eq!(joined, c.merge(a).merge(b));
+                    for reading in [a, b, c] {
+                        assert!(joined.subsumes(reading));
+                        assert_eq!(joined.merge(reading), joined);
+                    }
+                    assert_eq!(joined.is_empty(), [a, b, c].iter().any(|set| set.is_empty()));
+                }
+            }
+        }
+    }
+
+    /// Past the limit, a reading that comes again changes nothing, so repeated
+    /// joins come to an end.
+    #[test]
+    fn more_readings_than_the_limit_settle() {
+        let sets = (0..=MAX_ALTERNATIVES as u32)
+            .map(|state| if state % 7 == 0 { set(&[(state, 1), (state, 2)]) } else { set(&[(state, 1)]) })
+            .collect::<Vec<_>>();
+        let forward = sets.iter().fold(sets[0].clone(), |joined, set| joined.merge(set));
+        let backward = sets.iter().rev().fold(sets[64].clone(), |joined, set| joined.merge(set));
+        assert_eq!(forward.alternatives().len(), MAX_ALTERNATIVES);
+        assert_eq!(forward, backward);
+        assert_eq!(forward.merge(&forward), forward);
+        for set in &sets {
+            assert_eq!(forward.merge(set), forward);
+            assert_eq!(set.merge(&forward), forward);
+        }
+    }
+
+    #[test]
+    fn a_reading_with_fewer_exclusions_replaces_the_others() {
+        let (left, right) = (set(&[(1, 1)]), set(&[(2, 1)]));
+        let both = left.merge(&right);
+        assert_eq!(both.alternatives(), [left.clone(), right.clone()]);
+        assert_eq!(both.merge(&set(&[(1, 1), (2, 1)])), both);
+        assert_eq!(both.merge(&TerminalsDisallowed::new()), TerminalsDisallowed::new());
+        assert_ne!(both, set(&[(1, 1), (2, 1)]));
+        assert_eq!(both.with_insert(1, 1), left);
+        assert_eq!(both.filter_map(|set| (set == &right).then(|| set.clone())), Some(right));
+        assert_eq!(both.filter_map(|_| None), None);
     }
 }

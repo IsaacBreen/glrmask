@@ -945,11 +945,16 @@ impl Walk<'_> {
             let lexer = self.scanner.committed_state(raw);
             let parsers = parsers.entry(stacks.ptr_key()).or_insert_with(|| {
                 let mut path = SmallVec::<[u32; 64]>::new();
+                let mut parsers = SmallVec::new();
                 if let Some(guards) = stacks.single_path_top_first_and_acc(&mut path) {
-                    return smallvec::smallvec![(self.memory.stacks.one(&path), self.root_guard(&guards))];
+                    let parser = self.memory.stacks.one(&path);
+                    self.root_guards(parser, &guards, &mut parsers);
+                } else {
+                    for (guards, parser) in self.memory.stacks.import(stacks, &mut known) {
+                        self.root_guards(parser, &guards, &mut parsers);
+                    }
                 }
-                let parts = self.memory.stacks.import(stacks, &mut known).into_iter();
-                parts.map(|(guards, parser)| (parser, self.root_guard(&guards))).collect()
+                parsers
             });
             let state = self.scanner.state(lexer);
             for &(parser, guard) in parsers.iter() {
@@ -962,6 +967,15 @@ impl Walk<'_> {
         roots.sort_unstable();
         roots.dedup();
         self.sound().then_some(roots)
+    }
+
+    /// `parser` with the guard of each reading: a token needs only one of them.
+    fn root_guards(
+        &mut self, parser: Set, guards: &TerminalsDisallowed, parsers: &mut SmallVec<[(Set, u32); 2]>,
+    ) {
+        for guards in guards.alternatives() {
+            parsers.push((parser, self.root_guard(guards)));
+        }
     }
 
     fn root_guard(&mut self, guards: &TerminalsDisallowed) -> u32 {

@@ -78,6 +78,8 @@ pretty_assertions = "1"
 # Enable the unstable bridge only while building this package's tests,
 # examples, and benchmarks. Normal dependency builds keep the narrow API.
 glrmask_internal_dev = { package = "glrmask", path = ".", features = ["internal-api"] }
+# Counts the work of joins for `ambiguity_work`.
+glrmask-glr = { version = "=0.6.0", path = "crates/glrmask-glr", features = ["internal-api", "count-work"] }
 
 [[bench]]
 name = "cfa_sweep_schema_build_single_threaded"
@@ -223,6 +225,10 @@ required-features = ["internal-api"]
 
 # Public API suites.
 [[test]]
+name = "ambiguity_work"
+path = "tests/regressions/parser/ambiguity_work.rs"
+
+[[test]]
 name = "lark_compatibility"
 path = "tests/lark_compatibility.rs"
 required-features = ["internal-api"]
@@ -303,6 +309,10 @@ name = "direct_glrm_ordered_suffix_fixed_n5"
 path = "tests/regressions/parser/direct_glrm_ordered_suffix_fixed_n5.rs"
 
 [[test]]
+name = "terminal_runs"
+path = "tests/regressions/parser/terminal_runs.rs"
+
+[[test]]
 name = "ordered_anyof_ambiguity"
 path = "tests/regressions/parser/ordered_anyof_ambiguity.rs"
 
@@ -314,6 +324,10 @@ path = "tests/regressions/parser/o13029_unit_inlining_false_negative.rs"
 name = "o15627_schema_gss_split_mre"
 path = "tests/regressions/parser/o15627_schema_gss_split.rs"
 
+[[test]]
+name = "repeats_in_choices"
+path = "tests/regressions/parser/repeats_in_choices.rs"
+
 # JSON Schema regressions keyed by corpus/problem ID.
 [[test]]
 name = "o17408_repro"
@@ -324,8 +338,16 @@ name = "o25804_mask_commit_mismatch"
 path = "tests/regressions/json_schema/o25804_mask_commit_mismatch.rs"
 
 [[test]]
+name = "two_readings"
+path = "tests/regressions/tokenizer/two_readings.rs"
+
+[[test]]
 name = "word_limit_totality"
 path = "tests/regressions/json_schema/word_limit_totality.rs"
+
+[[test]]
+name = "counted_groups"
+path = "tests/regressions/tokenizer/counted_groups.rs"
 
 [[test]]
 name = "o4836_unicode_escape_key"

@@ -4428,6 +4428,11 @@ impl ConstraintState {
         component: &crate::runtime::SegmentedParserComponent,
         source: &TerminalsDisallowed,
     ) -> TerminalsDisallowed {
+        if source.has_alternatives() {
+            return source
+                .filter_map(|set| Some(self.segmented_local_disallowed(component_index, component, set)))
+                .unwrap_or_default();
+        }
         let terminal_start = component.terminal_offset;
         let terminal_end = terminal_start.saturating_add(component.constraint.parser_terminal_count());
         let mut result = TerminalsDisallowed::new();
@@ -6350,6 +6355,20 @@ impl ConstraintState {
         terminals_disallowed: &TerminalsDisallowed,
         blocked: &mut Vec<u64>,
     ) {
+        if let [first, others @ ..] = terminals_disallowed.alternatives()
+            && !others.is_empty()
+        {
+            // A token is blocked here if every reading blocks it.
+            self.fill_blocked_seed_dense(first, blocked);
+            let mut other_blocked = Vec::new();
+            for other in others {
+                self.fill_blocked_seed_dense(other, &mut other_blocked);
+                for (word, other) in blocked.iter_mut().zip(&other_blocked) {
+                    *word &= other;
+                }
+            }
+            return;
+        }
         blocked.clear();
         blocked.resize(self.constraint.seed_universe_dense.len(), 0);
         if terminals_disallowed.is_empty() {
