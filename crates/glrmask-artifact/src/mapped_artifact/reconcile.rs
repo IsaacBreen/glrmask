@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use glrmask_invariant::Instant;
@@ -293,6 +294,67 @@ fn many_to_one_id_map_refines(
     }
 
     true
+}
+
+/// Whether `finer` already has exactly the common classes of both maps.
+fn has_common_classes(finer: &InternalIdMap, coarser: &InternalIdMap) -> bool {
+    let no_class_is_empty =
+        |map: &ManyToOneIdMap| !map.internal_to_originals.iter().any(Vec::is_empty);
+    finer.vocab_tokens.original_to_internal.len()
+        >= coarser.vocab_tokens.original_to_internal.len()
+        && no_class_is_empty(&finer.tokenizer_states)
+        && no_class_is_empty(&finer.vocab_tokens)
+        && internal_id_map_refines(finer, coarser)
+}
+
+/// Numbers the classes of `id_map` by the classes that `order` gives them, the
+/// first map of `order` before the second. Copies `id_map` only if that changes it.
+fn number_classes_by<const N: usize>(
+    id_map: &mut Cow<'_, InternalIdMap>,
+    order: [Option<&InternalIdMap>; N],
+) {
+    fn class_of(map: &ManyToOneIdMap, original: u32) -> u32 {
+        map.original_to_internal.get(original as usize).copied().unwrap_or(u32::MAX)
+    }
+    let state_key = |original: u32| {
+        order.map(|map| map.map_or(u32::MAX, |map| class_of(&map.tokenizer_states, original)))
+    };
+    let token_key = |original: u32| {
+        order.map(|map| map.map_or(u32::MAX, |map| class_of(&map.vocab_tokens, original)))
+    };
+    let states = &id_map.tokenizer_states.representative_original_ids;
+    if !states.is_sorted_by_key(|&original| state_key(original)) {
+        id_map.to_mut().tokenizer_states.reorder_internal_by_representative_key(state_key);
+    }
+    let tokens = &id_map.vocab_tokens.representative_original_ids;
+    if !tokens.is_sorted_by_key(|&original| token_key(original)) {
+        id_map.to_mut().vocab_tokens.reorder_internal_by_representative_key(token_key);
+    }
+}
+
+pub(super) fn common_internal_id_map_of_pair(
+    first: &InternalIdMap,
+    second: &InternalIdMap,
+) -> InternalIdMap {
+    if has_common_classes(first, second) {
+        return first.clone();
+    }
+    if has_common_classes(second, first) {
+        let mut common = Cow::Borrowed(second);
+        number_classes_by(&mut common, [Some(first)]);
+        return common.into_owned();
+    }
+    build_common_internal_id_map(&[first, second])
+}
+
+pub(super) fn common_internal_id_map_in_order<const N: usize>(
+    order: [Option<&InternalIdMap>; N],
+    merged: &InternalIdMap,
+    last: &InternalIdMap,
+) -> InternalIdMap {
+    let mut merged = Cow::Borrowed(merged);
+    number_classes_by(&mut merged, order);
+    common_internal_id_map_of_pair(&merged, last)
 }
 
 pub(super) fn build_common_internal_id_map(inputs: &[&InternalIdMap]) -> InternalIdMap {
@@ -1915,6 +1977,46 @@ mod tests {
 
         *left_id_map = common_id_map.clone();
         *right_id_map = common_id_map;
+    }
+
+    #[test]
+    fn common_map_numbers_do_not_depend_on_how_it_is_made() {
+        const NONE: u32 = u32::MAX;
+        let l2p = id_map(vec![1, 1, 0, 0, 0, 2], 3, vec![1, 1, 0, NONE, 0, NONE], 2);
+        let l1 = id_map(vec![0, 1, 1, 0, 0, 1], 2, vec![0, 1, NONE, 0, NONE, NONE], 2);
+        let special = id_map(vec![0; 6], 1, vec![NONE, NONE, NONE, NONE, NONE, 0], 1);
+        let families = [Some(&l2p), Some(&l1), Some(&special)];
+        let in_order = |maps: &[&InternalIdMap]| {
+            let mut common = maps[0].clone();
+            for map in &maps[1..] {
+                common = build_common_internal_id_map(&[&common, map]);
+            }
+            common
+        };
+        let expected_family_map = in_order(&[&l2p, &l1, &special]);
+
+        let coarser = id_map(vec![0; 6], 1, vec![0; 6], 1);
+        let unmapped = id_map(vec![0; 6], 1, vec![NONE; 6], 0);
+        let finer = id_map(vec![5, 4, 3, 2, 1, 0], 6, vec![5, 4, 3, 2, 1, 0], 6);
+        let crossing = id_map(vec![1, 0, 1, 0, 1, 0], 2, vec![1, 0, 1, 0, 1, 0], 2);
+        let longer = id_map(vec![0; 6], 1, vec![1, 1, 1, 1, 1, 1, NONE, 0], 2);
+        for last in [&coarser, &unmapped, &finer, &crossing, &longer] {
+            let expected = build_common_internal_id_map(&[&expected_family_map, last]);
+            assert_eq!(
+                id_map_key(&common_internal_id_map_of_pair(&expected_family_map, last)),
+                id_map_key(&expected),
+            );
+            for merged in [
+                in_order(&[&l2p, &l1, &special]),
+                in_order(&[&l1, &l2p, &special]),
+                in_order(&[&special, &l1, &l2p]),
+            ] {
+                assert_eq!(
+                    id_map_key(&common_internal_id_map_in_order(families, &merged, last)),
+                    id_map_key(&expected),
+                );
+            }
+        }
     }
 
     #[test]
