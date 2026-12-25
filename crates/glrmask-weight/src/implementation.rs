@@ -3939,7 +3939,11 @@ mod tests {
         let right_weak = Arc::downgrade(&right.0);
         let result = left.intersection(&right);
         let result_weak = Arc::downgrade(&result.0);
-        assert!(with_public_weight_intersection_memo(|memo| !memo.results.is_empty()));
+        // A test beside this one can clear the memos of all threads at any moment.
+        assert!((0..1_000).any(|_| {
+            drop(left.intersection(&right));
+            with_public_weight_intersection_memo(|memo| !memo.results.is_empty())
+        }));
 
         drop(result);
         drop(right);
