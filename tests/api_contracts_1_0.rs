@@ -215,15 +215,15 @@ fn saved_bytes_carry_a_checked_envelope() {
     let module = Module::new(&Grammar::from_glrm("start s\nnt s = \"ab\"\n").unwrap());
     let module_bytes = module.save();
     assert!(module_bytes.starts_with(b"GLRMSK01"));
-    assert!(Module::load(&module_bytes).is_ok());
+    assert!(Module::load(&module_bytes, Some(&vocab)).is_ok());
     // A constraint is not a module, and the other way round.
-    assert_eq!(Module::load(&bytes).unwrap_err().kind(), ErrorKind::Serialization);
+    assert_eq!(Module::load(&bytes, Some(&vocab)).unwrap_err().kind(), ErrorKind::Serialization);
     assert_eq!(Constraint::load(&module_bytes, &vocab).unwrap_err().kind(), ErrorKind::Serialization);
     for index in (0..module_bytes.len()).step_by(3) {
         let mut damaged = module_bytes.clone();
         damaged[index] ^= 0x01;
         assert_eq!(
-            Module::load(&damaged).unwrap_err().kind(),
+            Module::load(&damaged, Some(&vocab)).unwrap_err().kind(),
             ErrorKind::Serialization,
             "module flip at {index}"
         );

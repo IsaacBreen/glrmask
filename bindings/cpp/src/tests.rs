@@ -110,7 +110,7 @@ fn module_ffi_snapshots_expressions_storage_and_invalid_binds() {
         // Save & Load
         let mut artifact = ptr::null_mut(); assert_eq!(glrmask_module_save(parent, &mut artifact), 0);
         let (mut data, mut len) = (ptr::null(), 0); assert_eq!(glrmask_bytes_data(artifact, &mut data, &mut len), 0);
-        let mut loaded = ptr::null_mut(); assert_eq!(glrmask_module_load(data, len, &mut loaded), 0);
+        let mut loaded = ptr::null_mut(); assert_eq!(glrmask_module_load(data, len, vocab, &mut loaded), 0);
         glrmask_bytes_free(artifact); glrmask_module_free(parent); glrmask_module_free(prepared);
         glrmask_grammar_free(grammar); glrmask_grammar_free(child);
 
@@ -161,7 +161,7 @@ fn older_shorter_compile_options_default_the_new_switches_to_zero() {
 
 #[test]
 fn status_codes_distinguish_error_kinds() {
-    assert_eq!(glrmask_abi_version(), 11);
+    assert_eq!(glrmask_abi_version(), 12);
     assert_eq!(status(core::ErrorKind::Syntax), 1);
     assert_eq!(status(core::ErrorKind::InvalidInput), 2);
     assert_eq!(status(core::ErrorKind::Compilation), 3);

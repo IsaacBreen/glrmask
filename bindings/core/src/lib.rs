@@ -197,7 +197,7 @@ mod tests {
             expr = glrmask::Expr::sequence([expr.into()]);
         }
         assert_eq!(glrmask::Grammar::from_expr(&expr).unwrap_err().kind(), glrmask::ErrorKind::ResourceLimit);
-        assert_eq!(glrmask::Module::load(b"bad").unwrap_err().kind(), glrmask::ErrorKind::Serialization);
+        assert_eq!(glrmask::Module::load(b"bad", None).unwrap_err().kind(), glrmask::ErrorKind::Serialization);
         let mut pm = glrmask::Module::new(&glrmask::Grammar::from_lark("start: \"a\"").unwrap());
         pm.precompile(&v1).unwrap();
         assert_eq!(pm.compile(&v2).unwrap_err().kind(), glrmask::ErrorKind::VocabMismatch);

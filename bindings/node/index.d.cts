@@ -107,8 +107,8 @@ export declare class Module implements Disposable {
   compile(vocab: Vocab, options?: CompileOptions): Promise<Constraint>;
   /** Serializes the module, including any precompiled work. */
   save(): Promise<Uint8Array>;
-  /** Loads a saved module. May fail if saved by a different GLRMask version. */
-  static load(data: Uint8Array): Promise<Module>;
+  /** Loads a saved module. A module with compiled work needs the `vocab` it was compiled with. May fail if saved by a different GLRMask version. */
+  static load(data: Uint8Array, vocab?: Vocab): Promise<Module>;
 
   /** Creates a snapshot with independent bindings. */
   clone(): Module;

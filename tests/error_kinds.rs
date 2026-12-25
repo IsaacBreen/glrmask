@@ -67,7 +67,7 @@ fn a_source_that_is_nested_too_deep_is_a_resource_limit() {
 
 #[test]
 fn invalid_saved_bytes_are_serialization_error() {
-    assert_eq!(Module::load(&[1, 2, 3]).unwrap_err().kind(), ErrorKind::Serialization);
+    assert_eq!(Module::load(&[1, 2, 3], None).unwrap_err().kind(), ErrorKind::Serialization);
 }
 
 #[test]

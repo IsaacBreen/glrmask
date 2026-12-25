@@ -87,7 +87,7 @@ def test_composed_grammar_with_automatic_boundaries(mode):
         module.compile(vocab, **mode)
     with pytest.raises(TypeError):
         module.compile(vocab, boundary_mask_strategy="EXACT")
-    restored = glrmask.Module.load(module.save())
+    restored = glrmask.Module.load(module.save(), vocab)
     restored.bind("child", child)
     requested = restored.compile(vocab, **mode)
     assert token_allowed(requested.start().mask(), 3)

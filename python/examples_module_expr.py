@@ -8,7 +8,7 @@ parent = Module(Grammar.from_glrm(
     'glrm 1; start start; extern grammar child; nt start = "x" child "y";'
 ))
 parent.bind('child', child)
-restored = Module.load(parent.save())
+restored = Module.load(parent.save(), vocab)
 assert restored.compile(vocab).start().mask().tolist() == [1]
 
 choice = Expr.choice(child, Grammar.from_lark('start: "b"'))

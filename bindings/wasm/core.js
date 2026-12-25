@@ -400,9 +400,11 @@ export class Module extends Owned {
     return wrap(Constraint, await invokeAsync(() => handle(this, Module).compile(handle(vocab, Vocab), s.mode)));
   }
   async save() { return invokeAsync(() => handle(this, Module).save()); }
-  static async load(data) {
+  static async load(data, vocab) {
     bytes(data);
-    return wrap(Module, await invokeAsync(() => WasmModule.load(data)));
+    return wrap(Module, await invokeAsync(() => vocab === undefined
+      ? WasmModule.load(data)
+      : WasmModule.loadFor(data, handle(vocab, Vocab))));
   }
 }
 

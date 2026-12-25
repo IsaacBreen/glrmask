@@ -2544,7 +2544,7 @@ fn module_retained_work_is_checked_against_the_compile_vocabulary() {
     let vocab = vocab(&["a", "b"]);
     let mut module = glrmask::Module::new(&glrmask::Grammar::ebnf(r#"start ::= "a" "b""#));
     module.precompile(&vocab).unwrap();
-    let loaded = glrmask::Module::load(&module.save()).unwrap();
+    let loaded = glrmask::Module::load(&module.save(), Some(&vocab)).unwrap();
     assert_eq!(
         loaded.compile(&vocab).unwrap().start().mask(),
         module.compile(&vocab).unwrap().start().mask(),

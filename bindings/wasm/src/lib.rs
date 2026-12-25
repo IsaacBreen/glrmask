@@ -531,7 +531,16 @@ impl WasmModule {
     pub fn load(bytes: &[u8]) -> Result<WasmModule, JsValue> {
         call(|| {
             Ok(Self {
-                inner: Handle::new(g::Module::load(bytes)?),
+                inner: Handle::new(g::Module::load(bytes, None)?),
+            })
+        })
+    }
+
+    #[wasm_bindgen(js_name = loadFor)]
+    pub fn load_for(bytes: &[u8], vocab: &WasmVocab) -> Result<WasmModule, JsValue> {
+        call(|| {
+            Ok(Self {
+                inner: Handle::new(g::Module::load(bytes, Some(&*vocab.inner.get()?))?),
             })
         })
     }

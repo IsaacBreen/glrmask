@@ -3,7 +3,7 @@
 
 #define GLRMASK_VERSION_STRING "1.0.0"
 
-/* GLRMask C API, ABI revision 11.
+/* GLRMask C API, ABI revision 12.
  *
  * Lengths count elements, except where a name says bytes. Text is UTF-8 and
  * length-delimited; it doesn't need a NUL terminator. Vocabulary bytes may be
@@ -131,7 +131,7 @@ enum {
 };
 
 /// The ABI version these declarations describe; compare it with `glrmask_abi_version()`.
-#define GLRMASK_ABI_VERSION 11
+#define GLRMASK_ABI_VERSION 12
 /// The library's ABI version. It changes only when an existing function or struct changes.
 GLRMASK_API uint32_t glrmask_abi_version(void);
 /// The GLRMask version, as a static string.
@@ -195,8 +195,8 @@ GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_module_externs(const glrmas
 GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_module_unbound_externs(const glrmask_module* module,glrmask_externs** out);
 /// Serializes the module, including any precompiled work.
 GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_module_save(const glrmask_module* module,glrmask_bytes** out);
-/// Loads a saved module. May fail if saved by a different GLRMask version.
-GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_module_load(const uint8_t* bytes,size_t n,glrmask_module** out);
+/// Loads a saved module. A module with compiled work needs the `vocab` it was compiled with; otherwise `vocab` may be NULL. May fail if saved by a different GLRMask version.
+GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_module_load(const uint8_t* bytes,size_t n,const glrmask_vocab* vocab,glrmask_module** out);
 
 /// Matches any one of `parts`.
 GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_expr_choice(const glrmask_expr_part* parts,size_t n,glrmask_expr** out);

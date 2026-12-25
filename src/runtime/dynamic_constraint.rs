@@ -1012,7 +1012,6 @@ impl DynamicConstraint {
             boundary_candidate_summary: std::sync::OnceLock::new(),
             late_grammar_slots: Vec::new(),
             late_bind_vocab: source_vocab.map(|v| std::sync::OnceLock::from(v.clone())).unwrap_or_default(),
-            pending_vocab_fingerprint: None,
             pending_special_token_ids: None,
             parser_dwa: DWA::new(payload.tokenizer.num_states(), max_token_id),
             packed_parser_dwa: None,

@@ -68,16 +68,16 @@ fn precompile_vocab_lock_survives_end_token_delegation_and_roundtrip() {
             assert!(state.commit_token(1));
             assert!(state.is_accepting());
         };
-        for mut open in [root.clone(), Module::load(&root.save()).unwrap()] {
+        for mut open in [root.clone(), Module::load(&root.save(), Some(&v)).unwrap()] {
             assert_wrong(&mut open);
             open.bind("BODY", Grammar::from_ebnf(r#"start ::= "a""#).unwrap()).unwrap();
             open.bind("END", TokenSet::new([1])).unwrap();
-            for mut closed in [open.clone(), Module::load(&open.save()).unwrap()] {
+            for mut closed in [open.clone(), Module::load(&open.save(), Some(&v)).unwrap()] {
                 assert_wrong(&mut closed);
                 assert_same(&closed);
                 let mut outer = Module::new(&wrapper);
                 outer.bind("INNER", &closed).unwrap();
-                for mut nested in [outer.clone(), Module::load(&outer.save()).unwrap()] {
+                for mut nested in [outer.clone(), Module::load(&outer.save(), Some(&v)).unwrap()] {
                     assert_wrong(&mut nested);
                     assert_same(&nested);
                 }
@@ -91,7 +91,7 @@ fn precompile_vocab_lock_survives_end_token_delegation_and_roundtrip() {
         fresh.bind("BODY", Grammar::from_ebnf(r#"start ::= "a""#).unwrap()).unwrap();
         fresh.bind("END", TokenSet::new([1])).unwrap();
         outer.bind("INNER", fresh).unwrap();
-        for mut nested in [outer.clone(), Module::load(&outer.save()).unwrap()] {
+        for mut nested in [outer.clone(), Module::load(&outer.save(), Some(&v)).unwrap()] {
             assert_wrong(&mut nested);
             assert_same(&nested);
         }
@@ -101,7 +101,7 @@ fn precompile_vocab_lock_survives_end_token_delegation_and_roundtrip() {
         other.precompile_with(&wrong, options.clone()).unwrap();
         let mut parent = Module::new(&wrapper);
         parent.precompile_with(&v, options.clone()).unwrap();
-        assert!(parent.bind("INNER", Module::load(&other.save()).unwrap()).is_err());
+        assert!(parent.bind("INNER", Module::load(&other.save(), Some(&wrong)).unwrap()).is_err());
     }
 }
 
@@ -141,7 +141,7 @@ fn module_reuse_load_and_closed_link() {
     let mut b = Module::new(&Grammar::from_ebnf(r#"start ::= "b""#).unwrap());
     b.precompile(&v).unwrap();
 
-    for parent in [&host, &Module::load(&host.save()).unwrap()] {
+    for parent in [&host, &Module::load(&host.save(), Some(&v)).unwrap()] {
         assert!(parent.compile(&v).is_err());
         let mut bound_a = parent.clone();
         bound_a.bind("child", &a).unwrap();
@@ -201,7 +201,7 @@ fn unbound_exact_token_survives_save_load() {
     let v = vocab();
     let mut m = Module::new(&Grammar::from_glrm(TOKEN_HOST).unwrap());
     m.precompile(&v).unwrap();
-    let mut loaded = Module::load(&m.save()).unwrap();
+    let mut loaded = Module::load(&m.save(), Some(&v)).unwrap();
     assert!(loaded.compile(&v).is_err(), "loading must not silently close unresolved token slots");
     loaded.bind("MARK", TokenSet::new([7])).unwrap();
     let c = loaded.compile(&v).unwrap();
@@ -250,13 +250,13 @@ fn artifact_kinds_and_corrupt_module_headers_are_rejected() {
     assert!(bytes.starts_with(b"GLRMSK01"));
 
     let constraint = Grammar::from_ebnf(r#"start ::= "a""#).unwrap().compile(&v).unwrap();
-    assert!(Module::load(&constraint.save()).is_err());
+    assert!(Module::load(&constraint.save(), Some(&v)).is_err());
     for length in [0, 1, 8, 15, 16, bytes.len() - 1] {
-        assert!(Module::load(&bytes[..length]).is_err(), "accepted truncation to {length}");
+        assert!(Module::load(&bytes[..length], Some(&v)).is_err(), "accepted truncation to {length}");
     }
     let mut corrupt = bytes.clone();
     corrupt[8..16].copy_from_slice(&u64::MAX.to_le_bytes());
-    assert!(Module::load(&corrupt).is_err());
+    assert!(Module::load(&corrupt, Some(&v)).is_err());
 }
 
 #[test]
@@ -340,7 +340,7 @@ fn exact_only_model_tokens_survive_open_module_and_constraint_roundtrips() {
         r#"glrm 1; start start; extern token CONTROL; nt start = "x" CONTROL "y";"#,
     ).unwrap());
     open.precompile(&vocab).unwrap();
-    let mut loaded_open = Module::load(&open.save()).unwrap();
+    let mut loaded_open = Module::load(&open.save(), Some(&vocab)).unwrap();
     loaded_open.bind("CONTROL", TokenSet::new([2])).unwrap();
     let constraint = loaded_open.compile(&vocab).unwrap();
 
@@ -361,7 +361,7 @@ fn exact_only_model_tokens_survive_open_module_and_constraint_roundtrips() {
     assert!(state.is_accepting());
 
     let missing_domain = Vocab::new(vec![(0, b"x".to_vec()), (1, b"different".to_vec())]).unwrap();
-    assert!(Module::load(&open.save()).is_ok());
+    assert!(Module::load(&open.save(), Some(&vocab)).is_ok());
     assert!(Constraint::load(&constraint.save(), &missing_domain).is_err());
 }
 

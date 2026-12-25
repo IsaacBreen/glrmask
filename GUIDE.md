@@ -380,7 +380,7 @@ A grammar extern accepts a grammar, module, constraint, expression or token set.
 
 A bound token set holds token IDs only. Its IDs must mean the same tokens in every vocabulary you compile the module for.
 
-Modules can be saved with unbound externs and loaded later. A server loads a saved module and precompiles it once at start-up, then compiles from it.
+Modules can be saved with unbound externs and loaded later. Loading a module that has compiled work takes the vocabulary it was compiled with, and reads all of that work at once. A server loads a saved module at start-up, then compiles from it. A module without compiled work loads without a vocabulary.
 
 Combine parts using `Expr.choice`, `Expr.sequence` and `Expr.literal`. Use `Grammar.from_expr` for expressions made entirely of grammar and literal parts; bind expressions containing compiled parts or token sets on a module.
 

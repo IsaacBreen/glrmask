@@ -453,11 +453,6 @@ pub struct PreparedGrammar {
     /// Authored interface, independent of optimization and runtime reachability.
     slot_kinds: Arc<BTreeMap<String, ExternKind>>,
     slot_spans: Arc<BTreeMap<String,glrmask_grammar::SourceSpan>>,
-    /// Vocabulary-free artifact bytes retained by a deferred Module load.
-    /// `compile`/`precompile` rehydrates from these with the supplied vocabulary.
-    pub(crate) retained_artifact: Option<Arc<[u8]>>,
-    /// Fingerprint recorded by `retained_artifact`.
-    pub(crate) retained_vocab_fingerprint: Option<[u8; 32]>,
 }
 
 /// Unstable spelling retained only for repository tooling. The public type is
@@ -1211,8 +1206,6 @@ impl Grammar {
             boundary_trigger: options.boundary_trigger.unwrap_or_default(),
             slot_kinds,
             slot_spans,
-            retained_artifact: None,
-            retained_vocab_fingerprint: None,
         };
         module.validate_local_slot_manifest(vocab)?;
         let module=Arc::new(module);
@@ -3263,7 +3256,7 @@ impl PreparedGrammar {
     /// definitions share its caches. Open externs and shared definitions are
     /// preserved.
     pub fn load<'b>(bytes: impl Into<std::borrow::Cow<'b, [u8]>>, vocab: &Vocab) -> Result<Self> {
-        with_deep_stack(|| prepared_artifact::load(bytes.into().as_ref(), Some(vocab)))
+        with_deep_stack(|| prepared_artifact::load(bytes.into().as_ref(), vocab))
     }
 
 }

@@ -49,12 +49,12 @@ test('Module: vocabulary lock survives end-token delegation and roundtrip',async
     const options={maskStrategy};
     const root=new Module(Grammar.fromGlrm('start s extern grammar BODY extern token END nt s = BODY END'));
     await root.precompile(v,options);
-    for (const m of [root.clone(),(await Module.load((await root.save())))]) {
+    for (const m of [root.clone(),(await Module.load((await root.save()),v))]) {
       await assert.rejects(m.precompile(wrong,options),/vocabular/);
       m.bind('BODY',source());m.bind('END',new TokenSet([1]));
       const outer=new Module(Grammar.fromGlrm('start s extern grammar INNER nt s = INNER'));
       outer.bind('INNER',m);
-      for (const nested of [m,(await Module.load((await m.save()))),outer,(await Module.load((await outer.save())))]) {
+      for (const nested of [m,(await Module.load((await m.save()),v)),outer,(await Module.load((await outer.save()),v))]) {
         await assert.rejects(nested.compile(wrong,options),/vocabular/);
         await assert.rejects(nested.precompile(wrong,options),/vocabular/);
         const state=(await nested.compile(v,options)).start();
@@ -175,7 +175,7 @@ for(const parentPrepared of [false,true])for(const childPrepared of [false,true]
     if(childPrepared)assert.equal(await child.precompile(v,{maskStrategy:MaskStrategy.FastMasks}),undefined);
     child.bind('MARK',new TokenSet([8]));
     parent.bind('child',child);const bytes=await parent.save();
-    const loaded=await Module.load(bytes);
+    const loaded=await Module.load(bytes,v);
     assert.equal(loaded.externs.unbound.size,0);
     await accept(loaded,v,[0,8,3]);
   });
@@ -187,8 +187,9 @@ test('Module: raw source attachment, failure survival and target identity',async
   const wrong=new Module(source());(await wrong.precompile(vocab(true)));
   assert.throws(()=>parent.bind('child',wrong));assert.deepEqual((await parent.save()),bytes);
   await assert.rejects(async()=>(await parent.precompile(vocab(true))));assert.deepEqual((await parent.save()),bytes);
-  (await Module.load(bytes,vocab(true)));
-  const loaded=(await Module.load(bytes));loaded.bind('child',source());await accept(loaded,v,[4]);
+  await assert.rejects(()=>Module.load(bytes),(e)=>e.kind==='invalid_input');
+  await assert.rejects(()=>Module.load(bytes,vocab(true)),(e)=>e.kind==='vocab_mismatch');
+  const loaded=(await Module.load(bytes,v));loaded.bind('child',source());await accept(loaded,v,[4]);
   const snapshot=(await loaded.save());assert.throws(()=>loaded.bind('child',source('b')));assert.deepEqual((await loaded.save()),snapshot);
   const token=new Module(mark());assert.throws(()=>token.bind('MARK',source()));assert.equal(token.externs.unbound.get('MARK').name,'MARK');
 });
@@ -320,7 +321,7 @@ test('async compile and save capture the call-time module and grammar snapshot',
   const checks=Promise.all([assert.rejects(gc,/unbound/),assert.rejects(mc,/unbound/)]);
   m.bind('child',source());
   await checks;
-  const bytes=await ms, pending=Module.load(bytes);
+  const bytes=await ms, pending=Module.load(bytes,v);
   bytes.fill(0);
   const restored=await pending;
   assert.equal(restored.externs.unbound.size,1);

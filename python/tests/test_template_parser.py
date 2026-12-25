@@ -237,8 +237,8 @@ def test_python_prepared_composition_uses_native_defaults(mode):
             assert restored.start().mask().tolist() == [1]
     prepared = body.prepare(vocab)
     parent = grammar_from_glrm('extern grammar C start root nt root = C').prepare(vocab)
-    for source in [prepared, glrmask.Module.load(prepared.save()),
-                   glrmask.Module.load(prepared.save())]:
+    for source in [prepared, glrmask.Module.load(prepared.save(), vocab),
+                   glrmask.Module.load(prepared.save(), vocab)]:
         child_bytes = source.save()
         for selection in [{}, {}]:
             linked = link_module(_bound_snapshot(parent, "C", source), vocab, **mode)
@@ -304,7 +304,7 @@ def test_python_projected_virtual_child_preserves_exact_limits_and_reload(mode):
     child = grammar_from_json_schema(json.dumps({
         "type": "string", "format": "uri", "minLength": 1, "maxLength": 5000,
     })).prepare(vocab)
-    child = glrmask.Module.load(child.save())
+    child = glrmask.Module.load(child.save(), vocab)
     parent = grammar_from_glrm(
         'glrm 1; start root; extern grammar C; nt root = "p" C "q";').prepare(vocab)
     compiled = link_module(_bound_snapshot(parent, "C", child), vocab, **mode,
@@ -340,8 +340,8 @@ def test_python_nullable_lexical_body_survives_compiled_child_binding(mode):
     parent = grammar_from_glrm(
         'glrm 1; start root; extern grammar C; nt root = "x" C "y";').prepare(vocab)
     language = [b"xy", b"xay"]
-    for child in [prepared, glrmask.Module.load(prepared.save()),
-                  glrmask.Module.load(prepared.save())]:
+    for child in [prepared, glrmask.Module.load(prepared.save(), vocab),
+                  glrmask.Module.load(prepared.save(), vocab)]:
         child_bytes = child.save()
         linked = link_module(_bound_snapshot(parent, "C", child), vocab,
             **mode, end_tokens=[8])

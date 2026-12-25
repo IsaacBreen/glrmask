@@ -19162,7 +19162,6 @@ fn build_composed_constraint_unfinalized(
         boundary_candidate_summary: std::sync::OnceLock::new(),
         late_grammar_slots: Vec::new(),
         late_bind_vocab: OnceLock::from(vocab.clone()),
-        pending_vocab_fingerprint: None,
         pending_special_token_ids: None,
         parser_dwa,
         packed_parser_dwa: None,

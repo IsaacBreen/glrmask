@@ -31,7 +31,7 @@ fn prepared_parent_accepts_late_cold_children_and_preserves_snapshots() {
     let mut prepared = Module::new(&source);
     prepared.precompile(&v).unwrap();
     let saved_open = prepared.save();
-    let mut first = Module::load(&saved_open).unwrap();
+    let mut first = Module::load(&saved_open, Some(&v)).unwrap();
     let mut second = first.clone();
     first.bind("LEFT", Grammar::from_ebnf("start ::= \"a\"").unwrap()).unwrap();
     first.bind("RIGHT", Grammar::from_ebnf("start ::= \"b\"").unwrap()).unwrap();
@@ -56,7 +56,7 @@ fn native_local_modes_survive_expression_grouping_and_persistence() {
         let expr = Expr::sequence([Expr::from(a), Expr::sequence([Expr::from(b)])]);
         let mut host = Module::new(&Grammar::from_glrm("extern grammar E start s nt s = E;").unwrap());
         host.bind("E", expr).unwrap();
-        let loaded = Module::load(&host.save()).unwrap();
+        let loaded = Module::load(&host.save(), Some(&v)).unwrap();
         let root = loaded
             .compile_with(&v, mode.compile_options())
             .unwrap();

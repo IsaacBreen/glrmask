@@ -473,12 +473,13 @@ impl PyModule {
         Ok(PyBytes::new(slf.py(), &bytes))
     }
 
-    /// Loads a saved module. May fail if saved by a different GLRMask version.
+    /// Loads a saved module. A module with compiled work needs the `vocab` it was compiled with. May fail if saved by a different GLRMask version.
     #[staticmethod]
-    #[pyo3(signature = (data, /))]
-    fn load(py: Python<'_>, data: &[u8]) -> PyResult<Self> {
+    #[pyo3(signature = (data, /, vocab = None))]
+    fn load(py: Python<'_>, data: &[u8], vocab: Option<&PyVocab>) -> PyResult<Self> {
         let data = data.to_vec();
-        super::super::catch_python_panic(|| py.detach(move || glrmask::Module::load(&data)))?
+        let vocab = vocab.map(|vocab| vocab.inner.clone());
+        super::super::catch_python_panic(|| py.detach(move || glrmask::Module::load(&data, vocab.as_ref())))?
             .map(Self::from_inner)
             .map_err(api_error)
     }
