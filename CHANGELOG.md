@@ -74,6 +74,14 @@ From 1.0, GLRMask follows semantic versioning. A 1.x release won't break the pub
 - JSON Schema: Next to an `anyOf` with one part, the declared properties come first, as they do with several parts.
 - A grammar that allows the empty text also accepts a text of ignored parts only, when such a part could begin a terminal too: `('-' 'q')?` with `t W = ' '+ | '-'` and `ignore W` accepts "-". FastMasks was right.
 - FastMasks: in linked grammars, a terminal that ended takes its longest match also when the bytes that would make it longer belong to another grammar. After the "a" of a bound `t T = /ab?/`, the mask offered the token "bc" to a host that goes on with `"bc"`, and committing it failed. `commit_token`, FastCompile and grammars that link nothing were right. Version 0.5.0 has this fault too.
+- A grammar whose rules name each other in turn, `c1 = s0`, `s1 = c1 c1`, `c2 = s1` and so on, no longer doubles in size with every level. With modules nested like that, 20 levels took over 1 GB with FastCompile.
+- `start` on modules nested in modules no longer takes twice as long with every level. 56 levels took half a minute with FastMasks.
+- FastMasks: the slowest step on very ambiguous grammars with an optional part, such as `s = s s "b"? | "a"`, falls from 146 to 22 ms after 40 letters.
+- FastCompile: `is_accepting` no longer takes longer than the commit and the mask together. After 1,000 open brackets it took 45 ms, now 1 ms.
+- Deeply nested expressions can be bound and dropped, and a terminal with thousands of optional parts in a row can be compiled. Both ended the process with a stack overflow.
+- A grammar, regular expression or JSON text that is nested too deep is a `resource_limit` error. It was `syntax`.
+- Lark: `\f` in a string is a form feed.
+- Python: using a module while another thread binds or precompiles it raises `GLRMaskError` with the kind `invalid_input`. It was a bare `RuntimeError`.
 
 ## 0.5.0
 
