@@ -14,6 +14,7 @@ void precompiled;
 const tokenTrie: MaskStrategy = MaskStrategy.FastCompile;
 module = await module.precompile(v, {maskStrategy: tokenTrie});
 const expr = Expr.choice(module, Grammar.fromLark('start: "a"'));
+const fromExpr: Module = new Module(expr); void fromExpr;
 const restored = await Module.load(await module.save(), v);
 const canonical: api.Constraint = await restored.compile(v, {maskStrategy: MaskStrategy.FastCompile});
 const err = new api.GLRMaskError('invalid_input', 'bad');

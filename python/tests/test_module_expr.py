@@ -197,6 +197,19 @@ def test_expression_union_sequence_and_module_binding():
     assert token_allowed(host.compile(v).start().mask(), 4)
 
 
+def test_module_from_an_expression():
+    v = vocab()
+    module = g.Module(g.Expr.sequence(g.TokenSet([63]), source('x'), source()))
+    assert len(module.externs) == 0
+    for m in (module, g.Module.load(module.save()), module.precompile(v)):
+        state = m.compile(v).start()
+        assert token_allowed(state.mask(), 63) and not token_allowed(state.mask(), 0)
+        assert state.commit_token(63) and state.commit_token(0) and state.commit_token(1)
+        assert state.is_accepting()
+    with pytest.raises(TypeError):
+        g.Module(g.TokenSet([63]))
+
+
 def test_expression_whole_token_crosses_boundaries():
     v = vocab()
     expr = g.Expr.sequence(source('x'), g.Expr.sequence(source(), source('y')))

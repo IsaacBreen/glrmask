@@ -39,7 +39,7 @@ as any other two ranges; built from IDs, it means reading 131,071 IDs first.
 ## Using a token set
 
 - Bind it on a Module to an `extern token`, or to an `extern grammar`, in which case it matches one token.
-- Put it in an expression: `Expr.sequence(TokenSet([begin_call]), grammar)` requires a tool-call marker before
+- Put it in an expression: `Module(Expr.sequence(TokenSet([begin_call]), grammar))` requires a tool-call marker before
   `grammar`.
 - Use a one-element TokenSet for a single token ID. Token sets cannot be bound on a Grammar or included in Grammar.from_expr, even indirectly.
 

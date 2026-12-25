@@ -237,7 +237,7 @@ auto reply = glrmask::Expr::choice(
 auto grammar = glrmask::Grammar::from_expr(glrmask::Expr::sequence({glrmask::Expr::literal("Answer: "), reply}));
 ```
 
-Grammar expressions must not contain modules, constraints or token sets, even indirectly. Bind model-specific values on a Module.
+An expression for `Grammar::from_expr` must not contain modules, constraints or token sets, even indirectly. Use `Module(expr)` for those, or bind the expression to an extern.
 
 `precompile(vocab)` returns a module that is compiled as far as its current bindings allow and tied to `vocab`, whatever the mask strategy. Binding a constraint, or a module that is already tied, gives a tied module in the same way. Every `precompile` and `compile` of a tied module must use the same vocabulary. `compile(vocab)` on a module that isn't tied leaves it untied, so one neutral module can compile for several vocabularies.
 

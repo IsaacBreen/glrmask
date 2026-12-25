@@ -94,8 +94,8 @@ export declare class TokenSet implements Disposable {
 export declare class Module implements Disposable {
   private readonly __moduleBrand: void;
 
-  /** Creates a module from a grammar, with all its externs unbound. */
-  constructor(grammar: Grammar);
+  /** Creates a module from a grammar, with all its externs unbound, or from an `Expr`. */
+  constructor(source: Grammar | Expr);
   /** All extern declarations, including bound externs. */
   readonly externs: Externs;
 

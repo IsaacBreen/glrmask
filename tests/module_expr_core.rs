@@ -133,6 +133,30 @@ fn empty_operators_have_explicit_behavior() {
 }
 
 #[test]
+fn a_module_can_start_from_an_expression() {
+    let v = vocab();
+    let expr = Expr::sequence([Expr::from(TokenSet::new([7])), Expr::from(a())]);
+    let host = Module::new(&Grammar::from_glrm("glrm 1; start start; extern grammar item; nt start = item;").unwrap());
+    let bound = host.bind("item", expr.clone()).unwrap().compile(&v).unwrap();
+    let module = Module::from_expr(&expr).unwrap();
+    let loaded = Module::load(&module.save(), None).unwrap();
+    for module in [module, loaded] {
+        assert!(module.externs().is_empty());
+        let (mut state, mut expected) = (module.compile(&v).unwrap().start(), bound.start());
+        for id in [7, 1] {
+            assert_eq!(state.mask(), expected.mask());
+            assert!(state.commit_token(id) && expected.commit_token(id));
+        }
+        assert!(state.is_accepting());
+    }
+
+    let open = Module::new(&Grammar::from_glrm(OPEN).unwrap());
+    let error = Module::from_expr(&Expr::from(&open)).unwrap_err();
+    assert_eq!(error.kind(), glrmask::ErrorKind::InvalidInput);
+    assert!(error.to_string().contains("unbound externs: \"item\""), "{error}");
+}
+
+#[test]
 fn exact_events_identity_and_kind_widening_survive_storage() {
     let v = vocab();
     let host = Grammar::from_glrm("glrm 1; start start; extern token mark; nt start = mark;").unwrap();

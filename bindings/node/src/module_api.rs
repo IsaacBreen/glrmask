@@ -62,6 +62,10 @@ impl NativeModule {
     pub fn from_grammar(value: &NativeGrammar) -> napi::Result<Self> {
         call(|| Ok(Self::new(g::Module::new(&*live(&value.inner)?))))
     }
+    #[napi(factory)]
+    pub fn from_expr(value: &NativeExpr) -> napi::Result<Self> {
+        call(|| Ok(Self::new(g::Module::from_expr(&*live(&value.inner)?)?)))
+    }
     #[napi]
     pub fn clone(&self) -> napi::Result<Self> { call(|| Ok(Self::new(self.snapshot()?))) }
     #[napi]

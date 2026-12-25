@@ -215,8 +215,8 @@ class TokenSet:
 @final
 class Module:
     """A partially compiled grammar. It never changes: `bind` and `precompile` return a new module."""
-    def __init__(self, source: Grammar, /) -> None:
-        """Creates a module from a grammar, with all its externs unbound."""
+    def __init__(self, source: Grammar | Expr, /) -> None:
+        """Creates a module from a grammar, with all its externs unbound, or from an `Expr`."""
         ...
     @property
     def externs(self) -> Externs:

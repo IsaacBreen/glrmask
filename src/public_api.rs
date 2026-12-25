@@ -257,7 +257,7 @@ impl Externs {
     pub(crate) fn snapshot(source: ExternsSource<'_>) -> Self {
         let mut entries = Vec::new();
         if let Some(declared) = source.declarations() {
-            entries.extend(declared.names.iter().filter_map(|name| {
+            entries.extend(declared.names.iter().filter(|name| !expr::is_part(name)).filter_map(|name| {
                 Some(Extern { name: name.clone(), kind: *declared.kinds.get(name)? })
             }));
         }
@@ -1481,7 +1481,7 @@ impl Grammar {
     }
 
     pub(crate) fn from_expr_ref(expr: &Expr) -> Result<Grammar> {
-        let module = Module::from_expr(expr, false)?;
+        let module = Module::from_parts(expr, false)?;
         module.to_source()
     }
 
@@ -7317,7 +7317,7 @@ mod module_build_overhead_tests {
                     .end_tokens([0u32]),
             )
             .expect("direct build");
-        let standalone = Module::from_expr(&Expr::sequence([
+        let standalone = Module::from_parts(&Expr::sequence([
             Expr::from(grammar.clone()),
             Expr::from(TokenSet::new([0u32])),
         ]), true)
@@ -7348,7 +7348,7 @@ mod module_build_overhead_tests {
                 )
                 .expect("warmup direct build");
             let grammar = Grammar::from_json_schema(&source).unwrap();
-            Module::from_expr(&Expr::sequence([
+            Module::from_parts(&Expr::sequence([
                 Expr::from(grammar.clone()),
                 Expr::from(TokenSet::new([0u32])),
             ]), true)
@@ -7374,7 +7374,7 @@ mod module_build_overhead_tests {
 
             let grammar = Grammar::from_json_schema(&source).unwrap();
             let started = Instant::now();
-            Module::from_expr(&Expr::sequence([
+            Module::from_parts(&Expr::sequence([
                 Expr::from(grammar.clone()),
                 Expr::from(TokenSet::new([0u32])),
             ]), true)

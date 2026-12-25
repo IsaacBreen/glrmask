@@ -372,10 +372,15 @@ class Module : public detail::Owned<glrmask_module, glrmask_module_free, glrmask
     static glrmask_module* create(const Grammar& grammar) {
         glrmask_module* p = nullptr; detail::check(glrmask_module_new(grammar.native_handle(), &p)); return p;
     }
+    static glrmask_module* create(const Expr& expr) {
+        glrmask_module* p = nullptr; detail::check(glrmask_module_from_expr(expr.native_handle(), &p)); return p;
+    }
 public:
 
     /// Creates a module from a grammar, with all its externs unbound.
     explicit Module(const Grammar& grammar) : Base(create(grammar)) {}
+    /// Creates a module from an `Expr`, which can contain modules, constraints and token sets.
+    explicit Module(const Expr& expr) : Base(create(expr)) {}
 
     /// All extern declarations, including bound externs.
     Externs externs() const {

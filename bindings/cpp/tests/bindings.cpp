@@ -511,6 +511,12 @@ void precompile_vocab_lock() {
 
 void direct_constraint_binding() {
     Vocab v({{0,"x"},{1,"a"},{2,"y"}});
+    {
+        Module from_expr(Expr::sequence({TokenSet({63}), Grammar::from_lark(R"(start: "a")")}));
+        CHECK(from_expr.externs().empty());
+        auto state = from_expr.compile(v).start();
+        CHECK(state.commit_token(63) && !state.is_accepting());
+    }
     Module body(Grammar::from_glrm("start s extern grammar item nt s = item"));
     body = body.bind("item", Expr::sequence({Grammar::from_lark(R"(start: "a")"), TokenSet({63})}));
     for(auto child_mode : {MaskStrategy::Auto, MaskStrategy::FastCompile, MaskStrategy::FastMasks}) {

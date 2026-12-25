@@ -33,7 +33,7 @@
     "TokenSet": "A set of token IDs.",
     "TokenSet.__init__": "Accepts individual IDs and ranges. Raises `GLRMaskError` (`invalid_input`) for an ID of 2^24 or more.",
     "Module": "A partially compiled grammar. It never changes: `bind` and `precompile` return a new module.",
-    "Module.__init__": "Creates a module from a grammar, with all its externs unbound.",
+    "Module.__init__": "Creates a module from a grammar, with all its externs unbound, or from an `Expr`.",
     "Module.externs": "All extern declarations, including bound externs.",
     "Module.bind": "Returns a new module with an extern bound by name.",
     "Module.precompile": "Returns a new module, compiled as far as possible and tied to `vocab`. Its `precompile` and `compile` calls must use the same `vocab`.",
@@ -271,8 +271,8 @@
     }
   },
   "native_guides": {
-    "bindings/cpp/README.md": "e207d170a57db4b0773e1866926f1c7e7645d8b05afde8251ea4b7ccf2c8d8a8",
-    "bindings/node/README.md": "63c68411daad3c10845a3dc6fde5d7665f6654f9394700801287f3bc499b890d",
+    "bindings/cpp/README.md": "7c44864f4341e730e7d55d7f8ea9f45a24a2d82e7e447e1cf9a0b05eb68d12bb",
+    "bindings/node/README.md": "774d2affd5567d9418789996fc4262d616c68ff0047dfd4103ffd519480308f6",
     "docs/content/releases/0.3/cpp.md": "be210c50b92906fe2a988af24d798b46585857275b1072d9ae874a918ec8be7c",
     "docs/content/releases/0.3/javascript.md": "4a8891a7013c9e1461b7818759705f1ca8d2a594838701f160aa556663c4cace"
   },
@@ -280,5 +280,5 @@
     "python": "https://glrmask.com/api/python/",
     "rust": "https://docs.rs/glrmask/latest/glrmask/"
   },
-  "content_sha256": "0eccdf0c6ecef00ebbc575978d2effcb54795e99425721b365115f19bb2a11d3"
+  "content_sha256": "3ac866180ef19163e4da80c3483c3a6cb876b794a3f995f9e0886531345492ab"
 }

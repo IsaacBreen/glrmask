@@ -173,6 +173,8 @@ GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_grammar_compile(const glrma
 
 /// Creates a module from a grammar, with all its externs unbound.
 GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_module_new(const glrmask_grammar* grammar,glrmask_module** out);
+/// Creates a module from an `Expr`, which can contain modules, constraints and token sets.
+GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_module_from_expr(const glrmask_expr* expr,glrmask_module** out);
 GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_module_clone(const glrmask_module* module,glrmask_module** out);
 GLRMASK_API void glrmask_module_free(glrmask_module* module);
 /// Returns a new module with an extern bound by name.

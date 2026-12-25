@@ -358,13 +358,18 @@ pub(super) fn compile_options(mask_strategy: super::PyMaskStrategy) -> glrmask::
 
 #[pymethods]
 impl PyModule {
-    /// Creates a module from a grammar, with all its externs unbound.
+    /// Creates a module from a grammar, with all its externs unbound, or from an `Expr`.
     #[new]
     #[pyo3(signature = (source, /))]
     fn new(source: &Bound<'_, PyAny>) -> PyResult<Self> {
+        if let Ok(expr) = source.extract::<PyRef<'_, PyExpr>>() {
+            return super::super::catch_python_panic(|| glrmask::Module::from_expr(&expr.inner))?
+                .map(Self::from_inner)
+                .map_err(api_error);
+        }
         let grammar = source
             .extract::<PyRef<'_, PyGrammar>>()
-            .map_err(|_| PyTypeError::new_err("Module expects Grammar"))?;
+            .map_err(|_| PyTypeError::new_err("Module expects a Grammar or an Expr"))?;
         Ok(Self::from_inner(glrmask::Module::new(&grammar.inner)))
     }
 

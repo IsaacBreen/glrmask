@@ -2,7 +2,7 @@
 #[cfg(test)]
 use crate::test_modes::MaskMode;
 use super::*;
-use super::expr::{check_expr_unbound, ExprNode, ExprLeaf};
+use super::expr::{self, check_expr_unbound, ExprNode, ExprLeaf};
 use std::collections::{HashMap, BTreeMap, BTreeSet};
 mod artifact;
 #[cfg(test)]
@@ -401,6 +401,10 @@ impl Grammar {
     pub(crate) fn module(&self) -> Module { Module::new(self) }
 }
 
+fn quoted(names: &[String]) -> String {
+    names.iter().map(|name| format!("\"{name}\"")).collect::<Vec<_>>().join(", ")
+}
+
 impl Module {
 
     /// Creates a module from a grammar, with all its externs unbound.
@@ -477,7 +481,7 @@ impl Module {
         let unbound = child.externs().unbound();
         if !unbound.is_empty() {
             let names: Vec<String> = unbound.iter().map(|e| e.name().to_string()).collect();
-            return Err(invalid(format!("cannot bind {name:?} to a value with unbound externs: {}", names.iter().map(|n| format!("\"{n}\"")).collect::<Vec<_>>().join(", "))));
+            return Err(invalid(format!("cannot bind {name:?} to a value with unbound externs: {}", quoted(&names))));
         }
         Ok(BoundValue::Module(child))
     }
@@ -507,9 +511,9 @@ impl Module {
                     .map_err(|e| e.with_source_span(declared.spans.get(name).copied()))?;
                 let unbound = check_expr_unbound(&expr);
                 if !unbound.is_empty() {
-                    return Err(invalid(format!("cannot bind {name:?} to a value with unbound externs: {}", unbound.iter().map(|n| format!("\"{n}\"")).collect::<Vec<_>>().join(", "))));
+                    return Err(invalid(format!("cannot bind {name:?} to a value with unbound externs: {}", quoted(&unbound))));
                 }
-                let child = Module::from_expr(&expr, true)?;
+                let child = Module::from_parts(&expr, true)?;
                 BoundValue::Module(child)
             }
             Binding::TokenSet(tokens) => {
@@ -523,7 +527,9 @@ impl Module {
         let previous = self.certificate()?;
         let mut certificate = previous.as_ref().clone();
         certificate.value(&value).map_err(|error| {
-            if error.kind() == crate::ErrorKind::VocabMismatch {
+            if error.kind() == crate::ErrorKind::VocabMismatch && expr::is_part(name) {
+                Error::VocabMismatch("the parts of the expression belong to different vocabularies".into())
+            } else if error.kind() == crate::ErrorKind::VocabMismatch {
                 Error::VocabMismatch(format!("the value bound to extern {name:?} belongs to a different vocabulary than the module"))
             } else {
                 error
@@ -550,8 +556,17 @@ impl Module {
         Ok(next)
     }
 
-    pub(crate) fn from_expr(expr: &Expr, allow_modules: bool) -> Result<Self> {
+    /// Creates a module from an `Expr`, which can contain modules, constraints and token sets.
+    pub fn from_expr(expr: &Expr) -> Result<Self> {
+        Self::from_parts(expr, true)
+    }
+
+    pub(crate) fn from_parts(expr: &Expr, allow_modules: bool) -> Result<Self> {
         let (grammar, leaves) = expr.skeleton(allow_modules)?;
+        let unbound = check_expr_unbound(expr);
+        if !unbound.is_empty() {
+            return Err(invalid(format!("an expression cannot contain a value with unbound externs: {}", quoted(&unbound))));
+        }
         let mut module = Module::new(&grammar);
         for (name, leaf) in leaves {
             module = module.bound(&name, leaf)?;

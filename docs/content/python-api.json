@@ -14,7 +14,7 @@
   "TokenSet": "A set of token IDs.",
   "TokenSet.__init__": "Accepts individual IDs and ranges. Raises `GLRMaskError` (`invalid_input`) for an ID of 2^24 or more.",
   "Module": "A partially compiled grammar. It never changes: `bind` and `precompile` return a new module.",
-  "Module.__init__": "Creates a module from a grammar, with all its externs unbound.",
+  "Module.__init__": "Creates a module from a grammar, with all its externs unbound, or from an `Expr`.",
   "Module.externs": "All extern declarations, including bound externs.",
   "Module.bind": "Returns a new module with an extern bound by name.",
   "Module.precompile": "Returns a new module, compiled as far as possible and tied to `vocab`. Its `precompile` and `compile` calls must use the same `vocab`.",

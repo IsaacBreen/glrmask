@@ -43,6 +43,7 @@ function smoke(w){
  const a=w.Expr.literal('a'),z=w.Expr.literal('b'),e=w.Expr.choice(a,z),cg=w.Grammar.fromExpr(e),cc=await cg.compile(v),cs=cc.start();check(cs.commitToken(97),'choice');
  let mg=w.Grammar.fromGlrm('extern token T start s nt s = T'),m=new w.Module(mg),t=new w.TokenSet([97]);m=m.bind('T',t);
  const mc=await m.compile(v),ms=mc.start();check(ms.commitToken(97),'module');
+ const em=new w.Module(w.Expr.sequence(t,z)),es=(await em.compile(v)).start();check(es.commitToken(97)&&es.commitToken(98)&&es.isAccepting(),'module from expression');
  for(const x of [ms,mc,t,m,mg,cs,cc,cg,e,a,z,s,c,g,v])x.dispose();
  return w.version;
  })();

@@ -272,7 +272,8 @@ int main(void) {
                 case 4: REPLACE(a,glrmask_module_bind_expr(a,"T",1,literal,&next));break;
             }
             CHECK(glrmask_expr_choice(&values[i],1,&e)==GLRMASK_OK);
-            REPLACE(b,glrmask_module_bind_expr(b,"T",1,e,&next));
+            if(i%2) REPLACE(b,glrmask_module_from_expr(e,&next));
+            else REPLACE(b,glrmask_module_bind_expr(b,"T",1,e,&next));
             CHECK(glrmask_module_compile(a,vocab,NULL,&ca)==GLRMASK_OK);
             CHECK(glrmask_module_compile(b,vocab,NULL,&cb)==GLRMASK_OK);
             CHECK(glrmask_constraint_start(ca,&sa)==GLRMASK_OK && glrmask_constraint_start(cb,&sb)==GLRMASK_OK);

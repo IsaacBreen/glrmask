@@ -437,6 +437,15 @@ impl WasmModule {
         })
     }
 
+    #[wasm_bindgen(js_name = fromExpr)]
+    pub fn from_expr(value: &WasmExpr) -> Result<WasmModule, JsValue> {
+        call(|| {
+            Ok(Self {
+                inner: Handle::new(g::Module::from_expr(&*value.inner.get()?)?),
+            })
+        })
+    }
+
     #[wasm_bindgen(js_name = clone)]
     pub fn clone_handle(&self) -> Result<WasmModule, JsValue> {
         call(|| {
