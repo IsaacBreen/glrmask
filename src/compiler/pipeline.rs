@@ -4423,6 +4423,30 @@ fn terminal_family_joint_interned_range_count<T: WeightRefs>(
     count_interned_ranges_for_weights(weights).total_ranges()
 }
 
+/// States of the parser NWA from which on a single thread builds the parser DWA after the
+/// possible matches. Smaller ones are rewritten so fast that waiting costs more than it saves.
+const WAIT_FOR_ID_MAP_FROM_STATES: usize = 1 << 17;
+
+/// An upper bound for the states of the parser NWA of the l2p family: one template per edge.
+fn parser_nwa_states(families: &TerminalDwaFamilies, templates: &Templates) -> usize {
+    let states = |terminal: TerminalID| {
+        templates.by_terminal_nwa.get(&terminal).map_or(0, |template| template.states().len())
+    };
+    match families.l2p.as_ref().map(MappedArtifact::artifact) {
+        None => 0,
+        Some(TerminalAutomaton::Dwa(dwa)) => dwa.states().iter()
+            .flat_map(|state| state.transitions.iter())
+            .map(|(&label, _)| states(label as TerminalID))
+            .sum(),
+        Some(TerminalAutomaton::TokenDeterministicNwa(nwa) | TerminalAutomaton::EpsilonNwa(nwa)) => {
+            nwa.states().iter()
+                .flat_map(|state| state.transitions.iter())
+                .map(|(&label, branches)| states(label as TerminalID) * branches.len())
+                .sum()
+        }
+    }
+}
+
 fn launch_parser_dag_if_ready<'scope>(
     scope: &rayon::Scope<'scope>,
     parser_state: &'scope Mutex<ParserDagJoinState>,
@@ -4436,7 +4460,16 @@ fn launch_parser_dag_if_ready<'scope>(
         // One thread would otherwise build the parser DWA first and learn the common map too late.
         let waits_for_id_map = state.possible_matches_id_map.is_none()
             && rayon::current_num_threads() == 1
-            && env_flag_enabled_by_default("GLRMASK_EARLY_TOKEN_CACHE_PREBUILD");
+            && env_flag_enabled_by_default("GLRMASK_EARLY_TOKEN_CACHE_PREBUILD")
+            && state.terminal.as_ref().zip(state.templates.as_ref()).is_some_and(
+                |(terminal, templates)| {
+                    let states = parser_nwa_states(&terminal.terminal_dwas, &templates.templates);
+                    if compile_profile_enabled() {
+                        eprintln!("[glrmask/profile][parser_waits_for_id_map] states={states}");
+                    }
+                    states >= WAIT_FOR_ID_MAP_FROM_STATES
+                },
+            );
         if state.launched
             || state.terminal.is_none()
             || state.templates.is_none()
