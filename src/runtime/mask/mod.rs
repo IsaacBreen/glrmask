@@ -4546,14 +4546,13 @@ impl ConstraintState {
         source: &TerminalsDisallowed,
         states: &mut SegmentedComponentStates,
     ) {
-        for (local, foreign) in self.segmented_split_disallowed(component_index, component, source) {
-            for &local_state in local_tokenizer_states {
-                let mut blocked = local.clone();
-                if let Some(terminal) = component.root_disallowed_terminal {
-                    blocked = blocked.with_insert(local_state, terminal);
-                }
-                states.merge_insert(&foreign, local_state, ParserGSS::from_single_stack(Vec::new(), blocked));
+        let (local, foreign) = self.segmented_split_disallowed(component_index, component, source);
+        for &local_state in local_tokenizer_states {
+            let mut blocked = local.clone();
+            if let Some(terminal) = component.root_disallowed_terminal {
+                blocked = blocked.with_insert(local_state, terminal);
             }
+            states.merge_insert(&foreign, local_state, ParserGSS::from_single_stack(Vec::new(), blocked));
         }
     }
 
@@ -4569,36 +4568,24 @@ impl ConstraintState {
         let stacks = stacks.map_nonempty_top_prefixes(|&global|
             self.segmented_local_parser_state(component_index, component, global));
         let mut seen = SmallVec::<[TerminalsDisallowed; 1]>::new();
-        let mut found = FxHashSet::<TerminalsDisallowed>::default();
-        // The parts of stacks with several readings, by what can't be checked. There
-        // can be a round for each reading, so they are only worked out once.
-        let mut splits = Vec::<(TerminalsDisallowed, FxHashMap<TerminalsDisallowed, TerminalsDisallowed>)>::new();
         let mut next = 0;
         // The first round is for the stacks without such exclusions, mostly all.
         let mut wanted = TerminalsDisallowed::new();
         loop {
             let own = stacks.apply_and_prune(|acc| {
-                if acc.has_alternatives()
-                    && let Some((_, split)) = splits.iter().find(|(known, _)| known == acc)
-                {
-                    return split.get(&wanted).cloned();
+                if next > 0 && acc.has_alternatives() {
+                    // Those were split in the first round, and stayed whole if they
+                    // have a round of their own.
+                    return (*acc == wanted).then(TerminalsDisallowed::new);
                 }
-                let mut own = None;
-                let mut split = FxHashMap::default();
-                for (local, foreign) in self.segmented_split_disallowed(component_index, component, acc) {
-                    if acc.has_alternatives() {
-                        split.insert(foreign.clone(), local.clone());
-                    }
-                    if foreign == wanted {
-                        own = Some(local);
-                    } else if next == 0 && found.insert(foreign.clone()) {
-                        seen.push(foreign);
-                    }
+                let (local, foreign) = self.segmented_split_disallowed(component_index, component, acc);
+                if foreign == wanted {
+                    return Some(local);
                 }
-                if acc.has_alternatives() {
-                    splits.push((acc.clone(), split));
+                if next == 0 && !seen.contains(&foreign) {
+                    seen.push(foreign);
                 }
-                own
+                None
             });
             if !own.is_empty() {
                 add(&wanted, own);
@@ -4610,38 +4597,31 @@ impl ConstraintState {
     }
 
     /// The exclusions of one stack as `component` sees them: in its own numbers,
-    /// and beside them those that it can't check. There is more than one entry only
-    /// if the readings differ in the second part.
+    /// and beside them those that it can't check.
+    ///
+    /// Several readings stay together. If the component can't check every one, it
+    /// checks none, and all take one mask instead of one for each: the table of this
+    /// grammar has the terminals of all components. Without a complete table, the
+    /// walk reads them.
     fn segmented_split_disallowed(
         &self,
         component_index: usize,
         component: &crate::runtime::SegmentedParserComponent,
         source: &TerminalsDisallowed,
-    ) -> SmallVec<[(TerminalsDisallowed, TerminalsDisallowed); 1]> {
-        let mut split = SmallVec::<[(TerminalsDisallowed, TerminalsDisallowed); 1]>::new();
+    ) -> (TerminalsDisallowed, TerminalsDisallowed) {
+        let mut foreign = TerminalsDisallowed::new();
         if !source.has_alternatives() {
-            let mut foreign = TerminalsDisallowed::new();
             let local = self.segmented_local_disallowed(component_index, component, source, &mut foreign);
-            split.push((local, foreign));
-            return split;
+            return (local, foreign);
         }
-        let mut places = FxHashMap::<TerminalsDisallowed, usize>::default();
-        let mut locals = Vec::<Vec<TerminalsDisallowed>>::new();
-        for set in source.alternatives() {
-            let mut foreign = TerminalsDisallowed::new();
+        let local = source.change_each(|set| {
             let local = self.segmented_local_disallowed(component_index, component, set, &mut foreign);
-            let place = *places.entry(foreign).or_insert(locals.len());
-            if place == locals.len() {
-                locals.push(Vec::new());
-            }
-            locals[place].push(local);
+            foreign.is_empty().then_some(local)
+        });
+        match local {
+            Some(local) if foreign.is_empty() => (local, foreign),
+            _ => (TerminalsDisallowed::new(), source.clone()),
         }
-        let mut places = places.into_iter().collect::<Vec<_>>();
-        places.sort_unstable_by_key(|&(_, place)| place);
-        for ((foreign, _), locals) in places.into_iter().zip(locals) {
-            split.push((TerminalsDisallowed::any_of(locals).unwrap_or_default(), foreign));
-        }
-        split
     }
 
     /// One set of exclusions in the numbers of `component`. Those that it can't
@@ -4848,19 +4828,17 @@ impl ConstraintState {
                 }
                 local_top_first.reverse();
                 let local_stack = local_top_first.into_vec();
-                for (local_disallowed, foreign) in
-                    self.segmented_split_disallowed(component_index, component, acc)
-                {
-                    for &local_tokenizer_state in &local_tokenizer_states {
-                        projected_states[component_index].merge_insert(
-                            &foreign,
-                            local_tokenizer_state,
-                            ParserGSS::from_single_stack(
-                                local_stack.clone(),
-                                local_disallowed.clone(),
-                            ),
-                        );
-                    }
+                let (local_disallowed, foreign) =
+                    self.segmented_split_disallowed(component_index, component, acc);
+                for &local_tokenizer_state in &local_tokenizer_states {
+                    projected_states[component_index].merge_insert(
+                        &foreign,
+                        local_tokenizer_state,
+                        ParserGSS::from_single_stack(
+                            local_stack.clone(),
+                            local_disallowed.clone(),
+                        ),
+                    );
                 }
             });
             if !complete {
