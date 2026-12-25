@@ -165,10 +165,16 @@ fn compare(
 }
 
 /// Link the grammars, the outermost with `outer` and the others with `inner`.
-fn link(case: &Case, vocab: &Vocab, outer: &MaskStrategy, inner: Option<&MaskStrategy>) -> Constraint {
+fn link(
+    grammars: &[(&str, impl AsRef<str>)],
+    vocab: &Vocab,
+    outer: &MaskStrategy,
+    inner: Option<&MaskStrategy>,
+) -> Constraint {
     let options = |strategy: &MaskStrategy| CompileOptions::default().mask_strategy(strategy.clone());
     let mut modules = Vec::<(&str, Module)>::new();
-    for (name, source) in case.linked.iter().rev() {
+    for (name, source) in grammars.iter().rev() {
+        let source: &str = source.as_ref();
         let mut module = Module::new(&Grammar::from_glrm(source).unwrap());
         for (child, linked) in modules.extract_if(.., |(child, _)| source.contains(&format!("extern grammar {child}\n"))) {
             match inner {
@@ -197,7 +203,7 @@ fn a_terminal_of_another_grammar_takes_its_longest_match() {
         }
         for outer in [MaskStrategy::FAST_MASKS, MaskStrategy::FAST_COMPILE] {
             for inner in [None, Some(MaskStrategy::FAST_MASKS), Some(MaskStrategy::FAST_COMPILE)] {
-                let linked = link(case, &vocab, &outer, inner.as_ref());
+                let linked = link(case.linked, &vocab, &outer, inner.as_ref());
                 let loaded = Constraint::load(&linked.save(), &vocab).unwrap();
                 for (what, constraint) in [("linked", &linked), ("loaded", &loaded)] {
                     let mut wrong = Vec::new();
@@ -216,4 +222,84 @@ fn a_terminal_of_another_grammar_takes_its_longest_match() {
         }
     }
     assert!(all.is_empty(), "It should be so, and is not:\n{all}");
+}
+
+/// The terminals of the items "a " and "ab". Eight items later, the "c" of a "ca" or the
+/// "b" of a "ba" makes them longer, and then the "a" can't follow.
+const T: &str = "t T = /a( ([abc][ ab]){7}c)?/\n";
+const U: &str = "t U = /a( ([abc][ ab]){7}b)?/\n";
+const V: &str = "t V = /a(b([abc][ ab]){7}c)?/\n";
+
+/// Every "a " can be T or U, and both leave the same stack. Eight of them have 256
+/// readings, each with exclusions of its own.
+#[test]
+fn many_readings_are_the_same_in_linked_grammars() {
+    let items = "nt r = i | r i\nnt i";
+    let one = format!("start r\n{items} = T \" \" | U \" \" | V \"b\" | \"ba\" | \"ca\"\n{T}{U}{V}");
+    let linked = [
+        // All three terminals in the child.
+        vec![
+            ("", format!("start r\nextern grammar c\n{items} = c | \"ba\" | \"ca\"\n")),
+            ("c", format!("start i\nnt i = T \" \" | U \" \" | V \"b\"\n{T}{U}{V}")),
+        ],
+        // One in the host, so that no reading belongs to one of them alone.
+        vec![
+            ("", format!("start r\nextern grammar c\n{items} = c | U \" \" | \"ba\" | \"ca\"\n{U}")),
+            ("c", format!("start i\nnt i = T \" \" | V \"b\"\n{T}{V}")),
+        ],
+        // Three children, the first with nothing but T.
+        vec![
+            (
+                "",
+                format!(
+                    "start r\nextern grammar c\nextern grammar d\nextern grammar e\n{items} = c \" \" | d | e\n"
+                ),
+            ),
+            ("c", format!("start i\nnt i = T\n{T}")),
+            ("d", format!("start i\nnt i = U \" \" | V \"b\"\n{U}{V}")),
+            ("e", "start i\nnt i = \"b\" \"a\" | \"c\" \"a\"\n".to_owned()),
+        ],
+        // Two links apart.
+        vec![
+            ("", "start r\nextern grammar m\nnt r = m | r m\n".to_owned()),
+            (
+                "m",
+                format!(
+                    "start i\nextern grammar c\nnt i = c \" \" | U \" \" | V \"b\" | \"ba\" | \"ca\"\n{U}{V}"
+                ),
+            ),
+            ("c", format!("start i\nnt i = T\n{T}")),
+        ],
+    ];
+    let tokens = tokens();
+    let vocab = Vocab::new((0u32..).zip(tokens.iter().cloned())).unwrap();
+    let one = Grammar::from_glrm(&one).unwrap().compile(&vocab).unwrap();
+    let texts = [
+        ("a a a a a a a a cabacacababacaba", true),
+        // V takes the last "c", so only a "b" can follow it.
+        ("a a a aba a a a cabacacb", true),
+        ("a a a aba a a a cabacaca", false),
+    ];
+    for (text, right) in texts {
+        assert_eq!(one.start().commit_bytes(text.as_bytes()), right, "{text:?}");
+    }
+    for grammars in &linked {
+        for outer in [MaskStrategy::FAST_MASKS, MaskStrategy::FAST_COMPILE] {
+            for inner in [None, Some(MaskStrategy::FAST_MASKS), Some(MaskStrategy::FAST_COMPILE)] {
+                let constraint = link(grammars, &vocab, &outer, inner.as_ref());
+                for (text, right) in texts {
+                    let (mut state, mut state_of_one) = (constraint.start(), one.start());
+                    for at in 0..text.len() {
+                        let place = || format!("{outer:?}, parts {inner:?}, {grammars:?}, after {:?}", &text[..at]);
+                        assert_eq!(state.mask(), state_of_one.mask(), "{}", place());
+                        let letter = &text.as_bytes()[at..=at];
+                        let taken = right || at + 1 < text.len();
+                        assert_eq!(state.commit_bytes(letter), taken, "{}", place());
+                        assert_eq!(state_of_one.commit_bytes(letter), taken, "{}", place());
+                    }
+                    assert_eq!(state.is_accepting(), right, "{outer:?}, parts {inner:?}, {grammars:?}, {text:?}");
+                }
+            }
+        }
+    }
 }
