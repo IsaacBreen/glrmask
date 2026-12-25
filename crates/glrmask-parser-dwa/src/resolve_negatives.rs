@@ -10,7 +10,7 @@ use smallvec::SmallVec;
 
 use crate::automata::weighted::nwa::{NWA, NWAState};
 use crate::compiler::glr::labels::{DEFAULT_LABEL, is_negative_label, negative_to_positive_label};
-use crate::ds::weight::{ScopedWeightOpCache, Weight};
+use crate::ds::weight::{ScopedWeightOpCache, Weight, WeightAddressPin};
 
 type QueryKey = (u32, i32);
 type CancellationTask = (u32, u32, i32);

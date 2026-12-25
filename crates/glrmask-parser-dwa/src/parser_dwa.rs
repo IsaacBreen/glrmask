@@ -28,7 +28,7 @@ use crate::compiler::stages::resolve_negatives::{
 };
 use crate::compiler::stages::templates::Templates;
 use crate::ds::bitset::BitSet;
-use crate::ds::weight::{ScopedWeightOpCache, Weight};
+use crate::ds::weight::{ScopedWeightOpCache, Weight, WeightAddressPins};
 
 fn compile_profile_enabled() -> bool {
     glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
