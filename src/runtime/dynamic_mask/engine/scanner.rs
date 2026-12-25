@@ -257,6 +257,16 @@ pub(crate) struct Plan {
     counters: Counters,
 }
 
+/// With more lexers that count, the number of a lexer would not fit into the key
+/// of its states.
+const MAX_COUNTED: usize = 1 << (u64::BITS - CountedState::KEY_BITS);
+
+/// Different for different states of all lexers that count.
+#[inline]
+fn counted_key(lexer: u32, state: CountedState) -> u64 {
+    u64::from(lexer) << CountedState::KEY_BITS | state.key()
+}
+
 /// The parts of the lexer that count characters, state by state as they go.
 #[derive(Debug, Default)]
 struct Counters {
@@ -623,6 +633,9 @@ impl Plan {
             lexers: tokenizer.counted_lexers().ok_or("virtual lexer states")?,
             first: Vec::new(),
         };
+        if counters.lexers.len() > MAX_COUNTED {
+            return Err("too many lexers that count");
+        }
         let mut roots = if tokenizer.has_epsilon_transitions() {
             tokenizer.deterministic_dispatch_roots().ok_or("lexer without dispatch roots")?.to_vec()
         } else {
@@ -970,7 +983,7 @@ impl<'a> Scanner<'a> {
     fn counted(&mut self, lexer: u32, state: CountedState) -> u32 {
         let Plan { counters, states, reach, ignored, .. } = self.plan;
         let state = counters.settled(lexer, state, *reach);
-        let key = u64::from(lexer) << 56 | state.key();
+        let key = counted_key(lexer, state);
         if let Some(number) = self.memory.counted_ids.get(key) {
             return number;
         }
