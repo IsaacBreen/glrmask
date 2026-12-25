@@ -68,7 +68,8 @@ enum {
     GLRMASK_ERROR_SERIALIZATION=6, ///< Saved bytes are damaged or from another GLRMask version.
     GLRMASK_ERROR_VOCAB_MISMATCH=7, ///< A compiled artifact or module belongs to another vocabulary.
     GLRMASK_ERROR_BUFFER_TOO_SMALL=8, ///< The supplied output buffer is too small.
-    GLRMASK_ERROR_INTERNAL=9 ///< A bug in GLRMask.
+    GLRMASK_ERROR_INTERNAL=9, ///< A bug in GLRMask.
+    GLRMASK_ERROR_UNBOUND_EXTERN=10 ///< An extern is still unbound.
 };
 /// How masks are computed.
 enum {

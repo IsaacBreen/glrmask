@@ -11,6 +11,7 @@ use wasm_bindgen::prelude::*;
 fn error(e: core::Error) -> JsValue {
     let kind = match e.kind {
         core::ErrorKind::InvalidInput => "invalid_input",
+        core::ErrorKind::UnboundExtern => "unbound_extern",
         core::ErrorKind::Compilation => "compilation",
         core::ErrorKind::BufferTooSmall => "buffer_too_small",
         core::ErrorKind::Syntax => "syntax",

@@ -195,6 +195,8 @@ export type ErrorKind =
   | 'syntax'
   /** An invalid argument, binding or token ID. */
   | 'invalid_input'
+  /** An extern is still unbound. */
+  | 'unbound_extern'
   /** A valid grammar that GLRMask can't compile, including unsupported JSON Schema features and rules that can never finish. */
   | 'compilation'
   /** A resource limit, such as a size, memory or work budget, was exceeded. */

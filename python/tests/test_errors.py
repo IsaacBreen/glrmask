@@ -12,9 +12,9 @@ def test_invalid_input():
     with pytest.raises(glrmask.GLRMaskError) as exc:
         glrmask.Module(g).bind("missing", glrmask.TokenSet([0]))
     assert exc.value.kind == "invalid_input"
-    with pytest.raises(glrmask.GLRMaskError) as exc:
+    with pytest.raises(glrmask.GLRMaskError, match='extern "E" is unbound') as exc:
         g.compile(glrmask.Vocab({0: b"a"}))
-    assert exc.value.kind == "invalid_input"
+    assert exc.value.kind == "unbound_extern"
     g = glrmask.Module(g)
     g = g.bind("E", glrmask.TokenSet([0]))
     with pytest.raises(glrmask.GLRMaskError) as exc:

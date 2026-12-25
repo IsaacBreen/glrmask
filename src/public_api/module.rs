@@ -401,6 +401,11 @@ impl Grammar {
     pub(crate) fn module(&self) -> Module { Module::new(self) }
 }
 
+/// Like `ErrorExt::in_extern`, without the names that stand for the parts of an expression.
+fn in_part(name: &str, error: Error) -> Error {
+    if expr::is_part(name) { error } else { error.in_extern(name) }
+}
+
 fn quoted(names: &[String]) -> String {
     names.iter().map(|name| format!("\"{name}\"")).collect::<Vec<_>>().join(", ")
 }
@@ -649,9 +654,29 @@ impl Module {
     /// Applies `Grammar::check_finishable` to every grammar in the composition.
     fn check_finishable(&self, vocab: &Vocab) -> Result<()> {
         for module in self.index()? {
-            module.node.source.check_finishable(vocab)?;
+            module.node.source.check_finishable(vocab).map_err(|error| self.locate(&module, error))?;
         }
         Ok(())
+    }
+
+    /// Adds the externs around `part`, a module of this composition, to its error.
+    fn locate(&self, part: &Module, error: Error) -> Error {
+        fn path(module: &Module, part: &Module, seen: &mut BTreeSet<usize>, names: &mut Vec<String>) -> bool {
+            if Arc::ptr_eq(&module.node, &part.node) { return true; }
+            if !seen.insert(Arc::as_ptr(&module.node) as usize) { return false; }
+            for (name, value) in &module.node.bindings {
+                if let BoundValue::Module(child) = value
+                    && path(child, part, seen, names)
+                {
+                    names.push(name.clone());
+                    return true;
+                }
+            }
+            false
+        }
+        let mut names = Vec::new();
+        path(self, part, &mut BTreeSet::new(), &mut names);
+        names.iter().fold(error, |error, name| in_part(name, error))
     }
 
     pub(crate) fn validate_targets(&self, supplied: Option<&Vocab>) -> Result<()> {
@@ -755,15 +780,15 @@ impl Module {
             }
         }
 
+        let root = &*self;
         let results = jobs.par_iter().map(|&(m, plan)| {
             #[cfg(test)]
             let _probe = preparation_probe::enter(m);
             let source = local_preparation_key(m);
-            let (engine, prepared) = match m.prepare_local_for(vocab, plan.engine, target_b, build_boundary, backend_of(plan)) {
-                Ok(p) => (plan.engine, retain_local(p)),
-                Err(error) => return Err(error),
-            };
-            Ok((source, engine, prepared))
+            let prepared = crate::error::catch_template_attempt(|| {
+                m.prepare_local_for(vocab, plan.engine, target_b, build_boundary, backend_of(plan))
+            }).map_err(|error| root.locate(m, error))?;
+            Ok((source, plan.engine, retain_local(prepared)))
         }).collect::<Result<Vec<_>>>()?;
 
         for (source, engine, prepared) in results {
@@ -1033,17 +1058,18 @@ impl Module {
         self.validate_targets(Some(vocab))?;
         self.validate_retained_vocab(vocab)?;
         if let Some(slot) = self.externs().unbound().iter().next() {
-            return Err(invalid(format!("extern {:?} is unbound; bind it before compiling, or precompile to leave it open", slot.name())));
+            return Err(crate::error::unbound_extern(slot.name()));
         }
         if end_tokens.is_empty()
             && let Some((body, ids)) = self.end_token_root()?
         {
-            return body.compile_with_on_stack(vocab, options, &ids);
+            return body.compile_with_on_stack(vocab, options, &ids).map_err(|error| self.locate(&body, error));
         }
         let modules = self.index()?;
         for module in &modules {
-            module.node.source.validate_ebnf(vocab)?;
-            module.node.source.validate_exact_target(vocab)?;
+            module.node.source.validate_ebnf(vocab)
+                .and_then(|()| module.node.source.validate_exact_target(vocab))
+                .map_err(|error| self.locate(module, error))?;
         }
         let mut expanded = HashMap::<usize, usize>::new();
         for module in &modules {
@@ -1236,10 +1262,10 @@ impl Module {
         let active = parent.late_grammar_slots.iter().map(|s| s.name.as_str()).collect::<BTreeSet<_>>();
         let bound = self.node.bindings.iter().filter(|(name, _)| active.contains(name.as_str())).map(|(name, value)| {
             let child = match value {
-                BoundValue::Module(child) => child.materialize(vocab, cache, boundary_strategy)?,
-                BoundValue::Compiled(c) => c.materialize(vocab, boundary_strategy)?,
-                BoundValue::TokenSet(t) => self.event_adapter(t.range_pairs(), vocab, parent.has_template_parser(), engine)?,
-            };
+                BoundValue::Module(child) => child.materialize(vocab, cache, boundary_strategy),
+                BoundValue::Compiled(c) => c.materialize(vocab, boundary_strategy),
+                BoundValue::TokenSet(t) => self.event_adapter(t.range_pairs(), vocab, parent.has_template_parser(), engine),
+            }.map_err(|error| in_part(name, error))?;
             Ok((name.clone(), Arc::new(child)))
         });
         let children = own_children.iter().cloned().map(Ok).chain(bound).collect::<Result<Vec<_>>>()?;

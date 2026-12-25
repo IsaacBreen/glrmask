@@ -31,7 +31,7 @@
 
 ### Errors
 
-- `ErrorKind` has no payloads. New kinds `Syntax`, `InvalidInput` and `Internal` replace `GrammarParse` and `InternalInvariant` and move caller mistakes from `Compilation` to `InvalidInput`. `kind()` returns it by value. Public `From` implementations for internal error types are removed.
+- `ErrorKind` has no payloads. New kinds `Syntax`, `InvalidInput`, `UnboundExtern` and `Internal` replace `GrammarParse` and `InternalInvariant` and move caller mistakes from `Compilation` to `InvalidInput`. `kind()` returns it by value. If a part bound to an extern can't be compiled, the message names the extern. Public `From` implementations for internal error types are removed.
 - Python raises `glrmask.GLRMaskError` (a `ValueError`) with `.kind`. Node's `GLRMaskError` has `.code` and a plain message. Caught Rust panics are reported as Internal in C and Node.
 
 ### Grammar languages
@@ -44,7 +44,7 @@
 
 - C ABI revision 12. `glrmask_module_load` takes the vocabulary, or NULL. The `glrmask_module_bind_*` functions and `glrmask_module_precompile` have an `out` argument for the new module. Batch token commitment is removed, the old hard-selector codes are rejected and the former tuning fields are reserved. C and C++ no longer expose direct Grammar token-set binding.
 - C single-token and byte commits return `bool`, batch commits return a count, and `GLRMASK_REJECTED` is removed.
-- C status codes are 0 (OK), 1 (Syntax), 2 (InvalidInput), 3 (Compilation), 4 (ResourceLimit), 5 (StrategyUnsupported), 6 (Serialization), 7 (VocabMismatch), 8 (BufferTooSmall) and 9 (Internal).
+- C status codes are 0 (OK), 1 (Syntax), 2 (InvalidInput), 3 (Compilation), 4 (ResourceLimit), 5 (StrategyUnsupported), 6 (Serialization), 7 (VocabMismatch), 8 (BufferTooSmall), 9 (Internal) and 10 (UnboundExtern).
 
 ### Stability policy
 

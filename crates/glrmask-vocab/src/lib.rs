@@ -407,7 +407,7 @@ pub mod __private {
     pub const MAX_TOKEN_ID: u32 = super::MAX_TOKEN_ID;
     pub use super::derived_artifact::VocabDerivedArtifact;
     pub use super::error::SourceSpan;
-    pub use super::error::internal::{error_message, error_source_span, new_error, new_source_span, source_span_line_column, with_source_span};
+    pub use super::error::internal::{error_message, error_source_span, in_extern, new_error, new_source_span, source_span_line_column, with_message, with_source_span};
     pub use super::Vocab;
     pub use super::workspace_api::{TokenSetExt, VocabExt};
 

@@ -116,6 +116,7 @@ Arguments of the wrong type throw `TypeError`. Native GLRMask errors throw a
 | --- | --- |
 | `'syntax'` | The grammar source (GLRM or Lark) or JSON Schema is malformed. |
 | `'invalid_input'` | An invalid argument, binding or token ID. |
+| `'unbound_extern'` | An extern is still unbound. |
 | `'compilation'` | A valid grammar that GLRMask can't compile, including unsupported JSON Schema features and rules that can never finish. |
 | `'resource_limit'` | A resource limit, such as a size, memory or work budget, was exceeded. |
 | `'strategy_unsupported'` | The chosen strategy can't handle this grammar; another strategy may work. |

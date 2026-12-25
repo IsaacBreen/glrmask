@@ -312,6 +312,7 @@ Operations that can fail throw `glrmask::Error`, a `std::runtime_error`. `what()
 | --- | --- | --- |
 | `ErrorKind::Syntax` | `GLRMASK_ERROR_SYNTAX` | The grammar source (GLRM or Lark) or JSON Schema is malformed. |
 | `ErrorKind::InvalidInput` | `GLRMASK_ERROR_INVALID_INPUT` | An invalid argument, binding or token ID. |
+| `ErrorKind::UnboundExtern` | `GLRMASK_ERROR_UNBOUND_EXTERN` | An extern is still unbound. |
 | `ErrorKind::Compilation` | `GLRMASK_ERROR_COMPILATION` | A valid grammar that GLRMask can't compile, including unsupported JSON Schema features and rules that can never finish. |
 | `ErrorKind::ResourceLimit` | `GLRMASK_ERROR_RESOURCE_LIMIT` | A resource limit, such as a size, memory or work budget, was exceeded. |
 | `ErrorKind::StrategyUnsupported` | `GLRMASK_ERROR_STRATEGY_UNSUPPORTED` | The chosen strategy can't handle this grammar; another strategy may work. |
