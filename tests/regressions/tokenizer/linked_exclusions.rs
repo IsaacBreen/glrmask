@@ -271,23 +271,72 @@ fn many_readings_are_the_same_in_linked_grammars() {
             ("c", format!("start i\nnt i = T\n{T}")),
         ],
     ];
-    let tokens = tokens();
-    let vocab = Vocab::new((0u32..).zip(tokens.iter().cloned())).unwrap();
-    let one = Grammar::from_glrm(&one).unwrap().compile(&vocab).unwrap();
     let texts = [
         ("a a a a a a a a cabacacababacaba", true),
         // V takes the last "c", so only a "b" can follow it.
         ("a a a aba a a a cabacacb", true),
         ("a a a aba a a a cabacaca", false),
     ];
-    for (text, right) in texts {
+    compare_along_texts(&one, &linked, &texts);
+}
+
+/// Open over the eleven items that follow it. A "b" after them makes it longer, and then
+/// only a space can follow.
+const W: &str = "t W = /c( ([abc][ ab]){11}b)?/\n";
+
+/// Every reading has the exclusion of the host's W, and beside it those of the child,
+/// which are different for each.
+#[test]
+fn readings_that_share_an_exclusion_of_the_host_are_the_same() {
+    let items = "T \" \" | U \" \" | V \"b\" | \"ba\" | \"ca\"";
+    let one = format!("start s\nnt s = W \" \" r\nnt r = i | r i\nnt i = {items}\n{T}{U}{V}{W}");
+    let linked = [
+        vec![
+            (
+                "",
+                format!(
+                    "start s\nextern grammar c\nnt s = W \" \" r\nnt r = i | r i\nnt i = c | \"ba\" | \"ca\"\n{W}"
+                ),
+            ),
+            ("c", format!("start i\nnt i = T \" \" | U \" \" | V \"b\"\n{T}{U}{V}")),
+        ],
+        // The first items stay on the stack as p or q. So there are many stacks, most of
+        // them with several readings.
+        vec![
+            ("", format!("start s\nextern grammar c\nnt s = W \" \" c\n{W}")),
+            (
+                "c",
+                format!(
+                    "start r\nnt r = m | p r | q r\nnt p = T \" \"\nnt q = U \" \"\nnt m = i | m i\nnt i = {items}\n{T}{U}{V}"
+                ),
+            ),
+        ],
+    ];
+    let texts = [
+        ("c a a a a a a a a cacaa ca", true),
+        ("c a a a a a a a a cacaa ba", false),
+        ("c a a a aba a a a cacacaa a ", true),
+        ("c a a a aba a a a cacacaba", false),
+        // V takes the last "c", as above.
+        ("c a a a aba a a a cacacacba ", true),
+        ("c a a a aba a a a cacacaca", false),
+    ];
+    compare_along_texts(&one, &linked, &texts);
+}
+
+/// Compare the masks of linked grammars with those of `one` along each text. If it is
+/// wrong, its last letter is refused.
+fn compare_along_texts(one: &str, linked: &[Vec<(&str, String)>], texts: &[(&str, bool)]) {
+    let vocab = Vocab::new((0u32..).zip(tokens())).unwrap();
+    let one = Grammar::from_glrm(one).unwrap().compile(&vocab).unwrap();
+    for &(text, right) in texts {
         assert_eq!(one.start().commit_bytes(text.as_bytes()), right, "{text:?}");
     }
-    for grammars in &linked {
+    for grammars in linked {
         for outer in [MaskStrategy::FAST_MASKS, MaskStrategy::FAST_COMPILE] {
             for inner in [None, Some(MaskStrategy::FAST_MASKS), Some(MaskStrategy::FAST_COMPILE)] {
                 let constraint = link(grammars, &vocab, &outer, inner.as_ref());
-                for (text, right) in texts {
+                for &(text, right) in texts {
                     let (mut state, mut state_of_one) = (constraint.start(), one.start());
                     for at in 0..text.len() {
                         let place = || format!("{outer:?}, parts {inner:?}, {grammars:?}, after {:?}", &text[..at]);
