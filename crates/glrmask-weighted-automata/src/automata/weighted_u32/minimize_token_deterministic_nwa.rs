@@ -13,7 +13,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
 use super::nwa::{Label, NWA};
-use crate::ds::weight::Weight;
+use crate::ds::weight::{Weight, WeightAddressPin};
 use crate::GlrMaskError;
 
 const UNMAPPED: u32 = u32::MAX;
@@ -100,8 +100,11 @@ fn weight_id(weight: &Weight) -> usize {
     weight.ptr_key()
 }
 
+/// Intersections by the addresses of their operands, which each entry pins.
+type IntersectionCache = FxHashMap<(usize, usize), (Weight, [WeightAddressPin; 2])>;
+
 fn cached_intersection(
-    cache: &mut FxHashMap<(usize, usize), Weight>,
+    cache: &mut IntersectionCache,
     left: &Weight,
     right: &Weight,
     profile: &mut PushProfile,
@@ -128,13 +131,13 @@ fn cached_intersection(
     let left_id = weight_id(left);
     let right_id = weight_id(right);
     let key = if left_id <= right_id { (left_id, right_id) } else { (right_id, left_id) };
-    if let Some(existing) = cache.get(&key) {
+    if let Some((existing, _)) = cache.get(&key) {
         profile.intersection_cache_hits += 1;
         return existing.clone();
     }
     profile.intersection_cache_misses += 1;
     let result = left.intersection(right);
-    cache.insert(key, result.clone());
+    cache.insert(key, (result.clone(), [left.pin_address(), right.pin_address()]));
     result
 }
 
@@ -159,7 +162,7 @@ fn union_unique_weights(parts: impl IntoIterator<Item = Weight>, profile: &mut P
 
 fn push_weights(nwa: &mut NWA, topo: &[usize]) -> (Vec<Weight>, PushProfile) {
     let mut reachable = vec![Weight::empty(); nwa.states().len()];
-    let mut intersection_cache = FxHashMap::<(usize, usize), Weight>::default();
+    let mut intersection_cache = IntersectionCache::default();
     let mut profile = PushProfile::default();
     for &state_id in topo.iter().rev() {
         let state = &mut nwa.states_mut()[state_id];
