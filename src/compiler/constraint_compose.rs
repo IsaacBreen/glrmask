@@ -19151,6 +19151,7 @@ fn build_composed_constraint_unfinalized(
     let token_bytes_ms = phase_started_at.elapsed().as_secs_f64() * 1000.0;
     let constraint = Constraint::from_data(crate::runtime::ConstraintData {
         cached_mask_bit_len: std::sync::OnceLock::new(),
+        first_mask: std::sync::OnceLock::new(),
             token_mask_domain: Default::default(),
             end_tokens: std::sync::Arc::from([]),
             end_token_words: std::sync::Arc::from([]),

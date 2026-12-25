@@ -12687,6 +12687,41 @@ impl Constraint {
         state
     }
 
+    /// The linked parts whose first masks this constraint's masks reuse.
+    pub(crate) fn parts_with_first_masks(&self) -> &[super::SegmentedParserComponent] {
+        let Some(overlay) = self.static_dynamic_overlay.as_ref() else { return &[] };
+        let parts = &overlay.segmented_parser_components;
+        let all_dynamic = overlay.segmented_mask_authoritative
+            && parts.iter().all(|part| {
+                part.boundary.as_ref().is_some_and(|shard| {
+                    matches!(shard.backend, super::SegmentedBoundaryShardBackend::DynamicDirect)
+                })
+            });
+        if all_dynamic { &[] } else { parts }
+    }
+
+    /// The mask at the start. It is kept, because it needs the first masks of
+    /// the linked parts: made afresh, each level of nested modules would double
+    /// the work. The deepest parts come first, so that a deep nest needs no
+    /// deep stack.
+    pub(crate) fn first_mask(&self) -> Arc<[u32]> {
+        let mut open = vec![(self, 0)];
+        while let Some((constraint, asked)) = open.last_mut() {
+            let constraint = *constraint;
+            if constraint.first_mask.get().is_some() {
+                open.pop();
+            } else if let Some(part) = constraint.parts_with_first_masks().get(*asked) {
+                *asked += 1;
+                open.push((&part.constraint, 0));
+            } else {
+                // Not inside `get_or_init`: a mask may wait for other threads.
+                let mask = constraint.start_unwarmed().mask();
+                let _ = constraint.first_mask.set(mask.into());
+            }
+        }
+        Arc::clone(self.first_mask.get().expect("the loop ends with it"))
+    }
+
     pub(crate) fn start_dynamic(&self) -> ConstraintState {
         let state = self.start_dynamic_unwarmed();
         super::state::warm_scratch(self);
@@ -12741,6 +12776,7 @@ impl Constraint {
         data.end_tokens = Arc::from([]);
         data.end_token_words = Arc::from([]);
         data.cached_mask_bit_len.take();
+        data.first_mask.take();
     }
 
     /// Root controls are not part of the body vocabulary. Compile their
