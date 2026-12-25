@@ -24,7 +24,7 @@ use crate::automata::weighted::nwa::NWA;
 use crate::compiler::glr::labels::DEFAULT_LABEL;
 use crate::compiler::stages::equiv_types::{InternalIdMap, ManyToOneIdMap};
 use crate::compiler::stages::mapped_artifact::MappedArtifact;
-use crate::ds::weight::{ScopedWeightOpCache, Weight};
+use crate::ds::weight::{ScopedWeightOpCache, Weight, shared_rangeset};
 
 use super::types::{LocalIdMapTerminalDwa, TerminalDwaPhaseProfile, compile_profile_enabled};
 
@@ -234,7 +234,9 @@ impl TokenRemap<'_> {
                 result
             }
         };
-        let mapped = Arc::new(mapped);
+        // From the shared table: a later union can compute the same set again, and
+        // with two objects for it the order of addresses decides which one stays.
+        let mapped = shared_rangeset(mapped);
         token_cache.insert(token_key, Arc::clone(&mapped));
         mapped
     }
@@ -466,7 +468,7 @@ fn remap_weight_with_contiguous_tsid_blocks(
     }
     let mut map = RangeMapBlaze::<u32, Arc<RangeSetBlaze<u32>>>::new();
     if weight.is_full() {
-        let tokens = Arc::new(token_remap.all_global_tokens());
+        let tokens = shared_rangeset(token_remap.all_global_tokens());
         if tokens.is_empty() {
             return Weight::empty();
         }
@@ -3555,7 +3557,7 @@ fn remap_weight_with_token_remap(
     let Some(entries) = weight.compact_entries() else {
         return weight.clone();
     };
-    use crate::ds::weight::{finalize_weight_map, shared_rangeset};
+    use crate::ds::weight::finalize_weight_map;
 
     let mut tokens_by_global_tsid = Vec::<(u32, Arc<RangeSetBlaze<u32>>)>::new();
     for (start, end, tokens) in entries {
@@ -4161,6 +4163,41 @@ mod tests {
             &mut offset_tokens,
         );
         assert_eq!(explicit_result, offset_result);
+    }
+
+    /// A remapped weight is the very object that any other way to the same
+    /// weight gives, so the order of addresses can't choose between two.
+    #[test]
+    fn remapped_weights_are_shared_with_equal_ones() {
+        let weight = Weight::from_per_tsid_token_sets([
+            (0, RangeSetBlaze::from_iter([0..=2, 5..=5])),
+        ]);
+        let expected = Weight::from_per_tsid_token_sets([
+            (0, RangeSetBlaze::from_iter([7..=9, 12..=12])),
+        ]);
+        let explicit = (7..=12).map(|token| vec![token]).collect::<Vec<_>>();
+        let offset = TokenRemap::Offset { offset: 7, local_token_count: 6 };
+        for token_remap in [&TokenRemap::Explicit(&explicit), &offset] {
+            let remapped = remap_weight_with_token_remap(
+                &weight,
+                &[vec![0]],
+                token_remap,
+                1,
+                &mut RemapCache::default(),
+            );
+            assert_eq!(remapped.ptr_key(), expected.ptr_key());
+        }
+
+        let expected = Weight::from_per_tsid_token_sets([
+            (0, RangeSetBlaze::from_iter(std::iter::once(7..=12))),
+        ]);
+        let full = remap_weight_with_contiguous_tsid_blocks(
+            &Weight::all(),
+            &[(0, 0)],
+            &offset,
+            &mut RemapCache::default(),
+        );
+        assert_eq!(full.ptr_key(), expected.ptr_key());
     }
 
     #[test]
