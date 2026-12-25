@@ -31,10 +31,18 @@ pub(super) fn direct_vocab_id_map(
 
     if let Some(preordered) = preordered_originals {
         debug_assert_eq!(preordered.len(), aliases.iter().map(Vec::len).sum::<usize>());
+        // The classes are counted first, so that no list is copied while it grows.
+        let mut sizes = vec![0usize; token_classes as usize];
         for &(original, unique) in preordered {
-            let class = token_class[unique as usize] as usize;
-            debug_assert!(class < internal_to_originals.len());
-            original_to_internal[original as usize] = class as u32;
+            let class = token_class[unique as usize];
+            original_to_internal[original as usize] = class;
+            sizes[class as usize] += 1;
+        }
+        for (originals, &size) in internal_to_originals.iter_mut().zip(&sizes) {
+            originals.reserve_exact(size);
+        }
+        for &(original, _) in preordered {
+            let class = original_to_internal[original as usize] as usize;
             if representative_original_ids[class] == u32::MAX {
                 representative_original_ids[class] = original;
             }
@@ -114,8 +122,9 @@ pub(super) fn grouped_vocab_id_map(
 }
 
 /// Whether to gather the tokens of each class from the part's own tokens. The other way goes over
-/// every token id, which takes as long for twenty tokens as for all, but it needs no sorting.
-fn direct_vocab_map_enabled(input: &BuildInput<'_>) -> bool {
+/// every token id, which takes as long for twenty tokens as for all, but it needs no sorting. With
+/// the tokens already in order there is nothing to sort either.
+fn direct_vocab_map_enabled(input: &BuildInput<'_>, in_order: bool) -> bool {
     let few = input.vocab.len().saturating_mul(16) <= input.vocab.max_token_id() as usize;
     glrmask_invariant::env::var("GLRMASK_L1_DIRECT_VOCAB_MAP")
         .map(|value| {
@@ -123,7 +132,8 @@ fn direct_vocab_map_enabled(input: &BuildInput<'_>) -> bool {
             value.is_empty() || (value != "0" && !value.eq_ignore_ascii_case("false"))
         })
         .unwrap_or(
-            few || matches!(input.partition_label, "p1" | "p2") && input.subset_parent_order.is_none(),
+            few || in_order
+                || (matches!(input.partition_label, "p1" | "p2") && input.subset_parent_order.is_none()),
         )
 }
 
@@ -276,7 +286,7 @@ pub(super) fn finish_compacted(
             token_classes,
             preordered_originals,
         )
-    } else if direct_vocab_map_enabled(&input) {
+    } else if direct_vocab_map_enabled(&input, preordered_originals.is_some()) {
         direct_vocab_id_map(
             input.vocab.max_token_id(),
             aliases,
@@ -435,7 +445,7 @@ pub(super) fn finish_sparse_terminal_rows(
 
     let vocab_map_started = Instant::now();
     let token_classes = token_class.iter().copied().max().map_or(0, |class| class + 1);
-    let vocab_tokens = if direct_vocab_map_enabled(&input) {
+    let vocab_tokens = if direct_vocab_map_enabled(&input, preordered_originals.is_some()) {
         direct_vocab_id_map(
             input.vocab.max_token_id(),
             aliases,
