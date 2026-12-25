@@ -25,8 +25,8 @@ use crate::grammar::flat::TerminalID;
 
 use super::artifact::{
     Constraint, DynamicDenseSubset16, DynamicLazyUnionCache, DynamicLazyUnionMetadata, DynamicMaskLexerStateKey,
-    DynamicMaskStateKey, DynamicMaskTrie, DynamicMaskTrieFullWalkOp, DynamicMaskVocab,
-    FastTokenizerTransitions, dynamic_mask_llg_master_is_whitespace,
+    DynamicMaskPaths, DynamicMaskStateKey, DynamicMaskTrie, DynamicMaskTrieFullWalkOp,
+    DynamicMaskVocab, FastTokenizerTransitions, dynamic_mask_llg_master_is_whitespace,
     dynamic_mask_llg_master_safe_chars,
 };
 use super::state::ConstraintState;
@@ -8691,18 +8691,38 @@ struct TransientPath {
     acc: TerminalsDisallowed,
 }
 
+/// One graph of stacks, read once for all lexer states that share it.
+struct TransientGraph {
+    address: usize,
+    path_start: u32,
+    path_end: u32,
+    hash: u64,
+    exclusions_empty: bool,
+    /// The only terminal its stacks admit, once somebody has asked.
+    only_terminal: Option<Option<TerminalID>>,
+}
+
+impl TransientGraph {
+    fn paths<'a>(&self, paths: &'a [TransientPath]) -> &'a [TransientPath] {
+        &paths[self.path_start as usize..self.path_end as usize]
+    }
+}
+
 #[derive(Clone)]
 struct TransientEntry {
     lexer_key: DynamicMaskLexerStateKey,
-    path_start: u32,
-    path_end: u32,
+    graph: u32,
 }
 
 struct DynamicMaskLookupScratch {
     stack_arena: SmallVec<[u32; 128]>,
     paths: SmallVec<[TransientPath; 8]>,
+    graphs: SmallVec<[TransientGraph; 4]>,
     entries: SmallVec<[TransientEntry; 4]>,
 }
+
+/// How far back a lexer state looks for its graph among those already read.
+const DYNAMIC_MASK_KEY_RECENT_GRAPHS: usize = 32;
 
 fn cmp_terminals_disallowed(
     left: &TerminalsDisallowed,
@@ -8744,17 +8764,17 @@ fn cmp_terminals_disallowed(
 fn cmp_transient_entries(
     a: &TransientEntry,
     b: &TransientEntry,
+    graphs: &[TransientGraph],
     paths: &[TransientPath],
     arena: &[u32],
 ) -> std::cmp::Ordering {
     match a.lexer_key.cmp(&b.lexer_key) {
+        std::cmp::Ordering::Equal if a.graph == b.graph => return std::cmp::Ordering::Equal,
         std::cmp::Ordering::Equal => {}
         non_eq => return non_eq,
     }
-    let paths_a = &paths[a.path_start as usize..a.path_end as usize];
-    let paths_b = &paths[b.path_start as usize..b.path_end as usize];
-    let mut it_a = paths_a.iter();
-    let mut it_b = paths_b.iter();
+    let mut it_a = graphs[a.graph as usize].paths(paths).iter();
+    let mut it_b = graphs[b.graph as usize].paths(paths).iter();
     loop {
         match (it_a.next(), it_b.next()) {
             (None, None) => return std::cmp::Ordering::Equal,
@@ -8777,32 +8797,52 @@ fn cmp_transient_entries(
 }
 
 impl DynamicMaskLookupScratch {
+    /// Close the graph whose paths start at `path_start`: sort and hash them.
+    fn finish_graph(&mut self, address: usize, path_start: u32, exclusions_empty: bool) {
+        let path_end = self.paths.len() as u32;
+        let arena = &self.stack_arena;
+        let paths = &mut self.paths[path_start as usize..];
+        if paths.len() > 1 {
+            paths.sort_unstable_by(|a, b| {
+                let slice_a = &arena[a.arena_start as usize..a.arena_end as usize];
+                let slice_b = &arena[b.arena_start as usize..b.arena_end as usize];
+                slice_a.cmp(slice_b)
+                    .then_with(|| cmp_terminals_disallowed(&a.acc, &b.acc))
+            });
+        }
+        let mut hasher = FxHasher::default();
+        paths.len().hash(&mut hasher);
+        for path in paths.iter() {
+            let slice = &arena[path.arena_start as usize..path.arena_end as usize];
+            // Traversal already supplies top-first values. Cache keys are
+            // in-memory only: preserve this exact order in owned keys too,
+            // avoiding a temporary reversed allocation for every deep path.
+            slice.hash(&mut hasher);
+            path.acc.len().hash(&mut hasher);
+            for (state, terminals) in path.acc.iter() {
+                state.hash(&mut hasher);
+                if terminals.len() <= 16 {
+                    let mut t_slice = SmallVec::<[TerminalID; 16]>::new();
+                    t_slice.extend(terminals.iter().copied());
+                    t_slice.as_slice().hash(&mut hasher);
+                } else {
+                    let t_vec = terminals.iter().copied().collect::<Vec<_>>();
+                    t_vec.as_slice().hash(&mut hasher);
+                }
+            }
+        }
+        self.graphs.push(TransientGraph {
+            address, path_start, path_end, hash: hasher.finish(), exclusions_empty,
+            only_terminal: None,
+        });
+    }
+
     fn compute_hash(&self) -> u64 {
         let mut hasher = FxHasher::default();
         self.entries.len().hash(&mut hasher);
         for entry in &self.entries {
             entry.lexer_key.hash(&mut hasher);
-            let paths = &self.paths[entry.path_start as usize..entry.path_end as usize];
-            paths.len().hash(&mut hasher);
-            for path in paths {
-                let slice = &self.stack_arena[path.arena_start as usize..path.arena_end as usize];
-                // Traversal already supplies top-first values. Cache keys are
-                // in-memory only: preserve this exact order in owned keys too,
-                // avoiding a temporary reversed allocation for every deep path.
-                slice.hash(&mut hasher);
-                path.acc.len().hash(&mut hasher);
-                for (state, terminals) in path.acc.iter() {
-                    state.hash(&mut hasher);
-                    if terminals.len() <= 16 {
-                        let mut t_slice = SmallVec::<[TerminalID; 16]>::new();
-                        t_slice.extend(terminals.iter().copied());
-                        t_slice.as_slice().hash(&mut hasher);
-                    } else {
-                        let t_vec = terminals.iter().copied().collect::<Vec<_>>();
-                        t_vec.as_slice().hash(&mut hasher);
-                    }
-                }
-            }
+            self.graphs[entry.graph as usize].hash.hash(&mut hasher);
         }
         hasher.finish()
     }
@@ -8811,11 +8851,19 @@ impl DynamicMaskLookupScratch {
         if self.entries.len() != stored.len() {
             return false;
         }
+        let mut same: Option<(u32, &Arc<DynamicMaskPaths>)> = None;
         for (entry, stored_entry) in self.entries.iter().zip(stored.iter()) {
             if entry.lexer_key != stored_entry.0 {
                 return false;
             }
-            let paths = &self.paths[entry.path_start as usize..entry.path_end as usize];
+            // The entry before compared the same two lists of paths.
+            if same.is_some_and(|(graph, paths)| {
+                graph == entry.graph && Arc::ptr_eq(paths, &stored_entry.1)
+            }) {
+                continue;
+            }
+            same = Some((entry.graph, &stored_entry.1));
+            let paths = self.graphs[entry.graph as usize].paths(&self.paths);
             if paths.len() != stored_entry.1.len() {
                 return false;
             }
@@ -8854,9 +8902,9 @@ impl DynamicMaskLookupScratch {
     }
 
     fn to_owned_state_key(&self) -> DynamicMaskStateKey {
-        let mut key = Vec::with_capacity(self.entries.len());
-        for entry in &self.entries {
-            let paths = &self.paths[entry.path_start as usize..entry.path_end as usize];
+        let mut graphs = SmallVec::<[Arc<DynamicMaskPaths>; 4]>::new();
+        for graph in &self.graphs {
+            let paths = graph.paths(&self.paths);
             let mut owned_paths = Vec::with_capacity(paths.len());
             for path in paths {
                 let slice = &self.stack_arena[path.arena_start as usize..path.arena_end as usize];
@@ -8868,9 +8916,12 @@ impl DynamicMaskLookupScratch {
                 }
                 owned_paths.push((stack, exclusion_entries));
             }
-            key.push((entry.lexer_key, owned_paths));
+            graphs.push(Arc::new(owned_paths));
         }
-        key
+        self.entries
+            .iter()
+            .map(|entry| (entry.lexer_key, Arc::clone(&graphs[entry.graph as usize])))
+            .collect()
     }
 }
 
@@ -8884,9 +8935,13 @@ fn dynamic_mask_lookup_query_for_vocab(
     state: &ConstraintState,
     vocab: &DynamicMaskVocab,
 ) -> Option<(u64, DynamicMaskLookupScratch)> {
+    if state.state.len() > DYNAMIC_MASK_CACHE_MAX_STATES {
+        return None;
+    }
     let mut scratch = DynamicMaskLookupScratch {
         stack_arena: SmallVec::new(),
         paths: SmallVec::new(),
+        graphs: SmallVec::new(),
         entries: SmallVec::new(),
     };
     let recursive = state.constraint.uses_compact_segmented_parser_runtime();
@@ -8904,41 +8959,46 @@ fn dynamic_mask_lookup_query_for_vocab(
             // the ordinary singleton parser-admission proof below.
             && state.constraint.static_dynamic_overlay.is_none();
     for (&tokenizer_state, gss) in &state.state {
-        if gss.max_depth() > DYNAMIC_MASK_CACHE_MAX_DEPTH {
-            return None;
-        }
-        let path_start = scratch.paths.len() as u32;
-        let mut exclusions_empty = true;
-        let mut alternatives = false;
-        let room = DYNAMIC_MASK_CACHE_MAX_STATES.saturating_sub(scratch.stack_arena.len());
-        let limit = room / (gss.max_depth() as usize).max(1);
-        let completed = gss.for_each_stack_top_first_bounded(limit, |top_first, acc| {
-            if !acc.is_empty() {
-                exclusions_empty = false;
+        // An object with many keys left has a lexer state or two for each, all
+        // with one graph of about as many stacks. So read each graph only once.
+        let address = gss.ptr_key();
+        let first_recent = scratch.graphs.len().saturating_sub(DYNAMIC_MASK_KEY_RECENT_GRAPHS);
+        let known = scratch.graphs[first_recent..]
+            .iter()
+            .rposition(|graph| graph.address == address)
+            .map(|index| first_recent + index);
+        let graph = if let Some(graph) = known {
+            graph
+        } else {
+            if gss.max_depth() > DYNAMIC_MASK_CACHE_MAX_DEPTH {
+                return None;
             }
-            alternatives |= acc.has_alternatives();
-            let arena_start = scratch.stack_arena.len() as u32;
-            scratch.stack_arena.extend_from_slice(top_first);
-            let arena_end = scratch.stack_arena.len() as u32;
-            scratch.paths.push(TransientPath {
-                arena_start,
-                arena_end,
-                acc: acc.clone(),
+            let path_start = scratch.paths.len() as u32;
+            let mut exclusions_empty = true;
+            let mut alternatives = false;
+            let room = DYNAMIC_MASK_CACHE_MAX_STATES.saturating_sub(scratch.stack_arena.len());
+            let limit = room / (gss.max_depth() as usize).max(1);
+            let completed = gss.for_each_stack_top_first_bounded(limit, |top_first, acc| {
+                if !acc.is_empty() {
+                    exclusions_empty = false;
+                }
+                alternatives |= acc.has_alternatives();
+                let arena_start = scratch.stack_arena.len() as u32;
+                scratch.stack_arena.extend_from_slice(top_first);
+                let arena_end = scratch.stack_arena.len() as u32;
+                scratch.paths.push(TransientPath {
+                    arena_start,
+                    arena_end,
+                    acc: acc.clone(),
+                });
             });
-        });
-        // The key has room for one set of exclusions per path.
-        if !completed || alternatives {
-            return None;
-        }
-        let path_end = scratch.paths.len() as u32;
-        if path_end - path_start > 1 {
-            scratch.paths[path_start as usize..path_end as usize].sort_unstable_by(|a, b| {
-                let slice_a = &scratch.stack_arena[a.arena_start as usize..a.arena_end as usize];
-                let slice_b = &scratch.stack_arena[b.arena_start as usize..b.arena_end as usize];
-                slice_a.cmp(slice_b)
-                    .then_with(|| cmp_terminals_disallowed(&a.acc, &b.acc))
-            });
-        }
+            // The key has room for one set of exclusions per path.
+            if !completed || alternatives {
+                return None;
+            }
+            scratch.finish_graph(address, path_start, exclusions_empty);
+            scratch.graphs.len() - 1
+        };
 
         // Exact parser-relative lexer quotient. When this parser frontier admits
         // exactly one terminal, every lexer event before the first successful
@@ -8970,7 +9030,7 @@ fn dynamic_mask_lookup_query_for_vocab(
                 initial: tokenizer_state == state.constraint.tokenizer.initial_state(),
             }
         } else if observation_cache_enabled
-            && exclusions_empty
+            && scratch.graphs[graph].exclusions_empty
             && state.constraint.ignore_terminal.is_none_or(|ignore| {
                 let ignore = ignore as usize;
                 !state
@@ -8985,19 +9045,22 @@ fn dynamic_mask_lookup_query_for_vocab(
                         .contains(ignore)
             })
         {
-            let admitted = state
-                .constraint
-                .direct_regular_admissible_terminals(gss)
-                .unwrap_or_else(|| {
-                    let candidates = BitSet::all(state.constraint.parser_terminal_count() as usize);
-                    super::commit::exact_admitted_terminals_for_candidates(&state.constraint, gss, &candidates)
-                });
-            let mut terminals = admitted.iter_ones();
-            terminals
-                .next()
-                .filter(|_| terminals.next().is_none())
+            let only_terminal = *scratch.graphs[graph].only_terminal.get_or_insert_with(|| {
+                let admitted = state
+                    .constraint
+                    .direct_regular_admissible_terminals(gss)
+                    .unwrap_or_else(|| {
+                        let candidates = BitSet::all(state.constraint.parser_terminal_count() as usize);
+                        super::commit::exact_admitted_terminals_for_candidates(&state.constraint, gss, &candidates)
+                    });
+                let mut terminals = admitted.iter_ones();
+                terminals
+                    .next()
+                    .filter(|_| terminals.next().is_none())
+                    .map(|terminal| terminal as TerminalID)
+            });
+            only_terminal
                 .and_then(|terminal| {
-                    let terminal = terminal as TerminalID;
                     vocab
                         .terminal_observation_class(terminal, tokenizer_state)
                         .map(|class| DynamicMaskLexerStateKey::TerminalObservation {
@@ -9024,21 +9087,17 @@ fn dynamic_mask_lookup_query_for_vocab(
         } else {
             DynamicMaskLexerStateKey::Exact(tokenizer_state)
         };
-        scratch.entries.push(TransientEntry {
-            lexer_key,
-            path_start,
-            path_end,
-        });
+        scratch.entries.push(TransientEntry { lexer_key, graph: graph as u32 });
     }
     // Raw parser-state entries are sorted by tokenizer id. Observation classes
     // deliberately identify different raw ids, so canonicalize ordering after
     // replacing that coordinate and collapse redundant equivalent branches.
     if scratch.entries.len() > 1 {
         scratch.entries.sort_unstable_by(|a, b| {
-            cmp_transient_entries(a, b, &scratch.paths, &scratch.stack_arena)
+            cmp_transient_entries(a, b, &scratch.graphs, &scratch.paths, &scratch.stack_arena)
         });
         scratch.entries.dedup_by(|b, a| {
-            cmp_transient_entries(a, b, &scratch.paths, &scratch.stack_arena)
+            cmp_transient_entries(a, b, &scratch.graphs, &scratch.paths, &scratch.stack_arena)
                 == std::cmp::Ordering::Equal
         });
     }
@@ -11190,6 +11249,15 @@ mod tests {
             many.state.insert(lexer, ParserGSS::from_stacks(&stacks(count)));
             assert_eq!(dynamic_mask_lookup_query(&many).is_some(), keyed, "{count} deep stacks");
         }
+        // Lexer states with one graph need room for it only once.
+        let graph = ParserGSS::from_stacks(&stacks(most));
+        for (other, keyed) in [(graph.clone(), true), (ParserGSS::from_stacks(&stacks(most)), false)] {
+            let mut two = state.clone();
+            two.state.clear();
+            two.state.insert(lexer, graph.clone());
+            two.state.insert(lexer ^ 1, other);
+            assert_eq!(dynamic_mask_lookup_query(&two).is_some(), keyed);
+        }
 
         assert!(state.commit_bytes(b"b"));
         let (next_hash, next_query) =
@@ -11344,12 +11412,13 @@ mod tests {
                 paths.push((stack, exclusions));
             }
             paths.sort();
-            reference.push((lexer, paths));
+            reference.push((lexer, Arc::new(paths)));
         }
         reference.sort();
 
         let mut scratch = DynamicMaskLookupScratch {
-            stack_arena: SmallVec::new(), paths: SmallVec::new(), entries: SmallVec::new(),
+            stack_arena: SmallVec::new(), paths: SmallVec::new(), graphs: SmallVec::new(),
+            entries: SmallVec::new(),
         };
         // Reverse entry/path insertion order, and add a duplicate lexer group.
         for (lexer, paths) in reference.iter().rev().chain(reference.first()) {
@@ -11365,23 +11434,20 @@ mod tests {
                     arena_start, arena_end: scratch.stack_arena.len() as u32, acc,
                 });
             }
-            let path_end = scratch.paths.len() as u32;
-            scratch.paths[path_start as usize..path_end as usize].sort_unstable_by(|a, b| {
-                scratch.stack_arena[a.arena_start as usize..a.arena_end as usize]
-                    .cmp(&scratch.stack_arena[b.arena_start as usize..b.arena_end as usize])
-                    .then_with(|| cmp_terminals_disallowed(&a.acc, &b.acc))
-            });
-            scratch.entries.push(TransientEntry { lexer_key: *lexer, path_start, path_end });
+            let graph = scratch.graphs.len();
+            scratch.finish_graph(graph, path_start, false);
+            scratch.entries.push(TransientEntry { lexer_key: *lexer, graph: graph as u32 });
         }
         scratch.entries.sort_unstable_by(|a, b|
-            cmp_transient_entries(a, b, &scratch.paths, &scratch.stack_arena));
+            cmp_transient_entries(a, b, &scratch.graphs, &scratch.paths, &scratch.stack_arena));
         scratch.entries.dedup_by(|a, b|
-            cmp_transient_entries(a, b, &scratch.paths, &scratch.stack_arena).is_eq());
+            cmp_transient_entries(a, b, &scratch.graphs, &scratch.paths, &scratch.stack_arena).is_eq());
         let owned = scratch.to_owned_state_key();
         assert!(scratch.matches_state(&owned));
         assert_eq!(scratch.compute_hash(), crate::runtime::artifact::dynamic_mask_state_key_hash(&owned));
         let mut old_orientation = owned.clone();
         for (_, paths) in &mut old_orientation {
+            let paths = Arc::make_mut(paths);
             for (stack, _) in paths.iter_mut() { stack.reverse(); }
             paths.sort();
         }
@@ -11389,11 +11455,11 @@ mod tests {
         assert_eq!(old_orientation, reference, "orientation cannot change exact key equivalence");
 
         let mut changed = owned.clone();
-        let deep = changed[0].1.iter_mut().find(|p| p.0.len() == 256).unwrap();
+        let deep = Arc::make_mut(&mut changed[0].1).iter_mut().find(|p| p.0.len() == 256).unwrap();
         deep.0[128] ^= 1;
         assert!(!scratch.matches_state(&changed), "all stack values participate in equality");
         changed = owned.clone();
-        let excluded = changed[0].1.iter_mut().find(|p| !p.1.is_empty()).unwrap();
+        let excluded = Arc::make_mut(&mut changed[0].1).iter_mut().find(|p| !p.1.is_empty()).unwrap();
         excluded.1[0].1.push(8192);
         assert!(!scratch.matches_state(&changed), "all exclusions participate in equality");
         assert!(!scratch.matches_state(&reference), "opposite orientations must not alias");
@@ -11476,10 +11542,56 @@ mod tests {
         // Perturb path to verify exact matching on multi-path / complex states
         let mut perturbed = owned_key.clone();
         if let Some((_, paths)) = perturbed.first_mut()
-            && let Some(first_path) = paths.first_mut() {
+            && let Some(first_path) = Arc::make_mut(paths).first_mut() {
                 first_path.0.push(9999);
             }
         assert!(!query.matches_state(&perturbed));
+    }
+
+    #[test]
+    fn lexer_states_with_one_graph_share_its_paths_in_the_cache_key() {
+        let vocab = Vocab::from_entries_unchecked(vec![
+            (0, b"{".to_vec()),
+            (1, b"}".to_vec()),
+            (2, b"\"a\"".to_vec()),
+            (3, b"\"b\"".to_vec()),
+            (4, b":1".to_vec()),
+        ]);
+        let schema = r#"{"type":"object","properties":{"a":{"type":"integer"},"b":{"type":"integer"}}}"#;
+        let dynamic = DynamicConstraint::from_json_schema(schema, &vocab).unwrap();
+        let mut state = dynamic.inner.start();
+        assert!(state.commit_token(0));
+        let graph = state.state.values().next().expect("a live graph").clone();
+        let stacks = graph.to_stacks(4_096).expect("few stacks");
+        let lexers = (0..dynamic.inner.tokenizer.num_states()).take(40).collect::<Vec<_>>();
+        assert!(lexers.len() > 1);
+        let mut shared = state.clone();
+        let mut apart = state.clone();
+        shared.state.clear();
+        apart.state.clear();
+        for &lexer in &lexers {
+            shared.state.insert(lexer, graph.clone());
+            apart.state.insert(lexer, ParserGSS::from_stacks(&stacks));
+        }
+
+        let (hash, query) = dynamic_mask_lookup_query(&shared).expect("query");
+        let (hash_apart, query_apart) = dynamic_mask_lookup_query(&apart).expect("query");
+        assert_eq!(query.graphs.len(), 1, "one graph is read once");
+        assert_eq!(query.paths.len(), stacks.len());
+        assert_eq!(query_apart.graphs.len(), lexers.len());
+        let key = query.to_owned_state_key();
+        let key_apart = query_apart.to_owned_state_key();
+        assert!(key.iter().all(|(_, paths)| Arc::ptr_eq(paths, &key[0].1)));
+        // Sharing changes nothing about which states count as equal.
+        assert_eq!(key, key_apart);
+        assert_eq!(hash, hash_apart);
+        assert!(query.matches_state(&key_apart) && query_apart.matches_state(&key));
+        let last = key.len() - 1;
+        for index in [0, last] {
+            let mut changed = key.clone();
+            Arc::make_mut(&mut changed[index].1)[0].0.push(9999);
+            assert!(!query.matches_state(&changed), "entry {index} takes part in equality");
+        }
     }
 
     #[test]
