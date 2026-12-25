@@ -19,6 +19,27 @@ pub fn common_internal_id_map(inputs: &[&InternalIdMap]) -> InternalIdMap {
     reconcile::build_common_internal_id_map(inputs)
 }
 
+/// Gives the same map as `common_internal_id_map(&[first, second])`, but doesn't
+/// build it if one of the two already has all its classes.
+pub fn common_internal_id_map_of_pair(
+    first: &InternalIdMap,
+    second: &InternalIdMap,
+) -> InternalIdMap {
+    reconcile::common_internal_id_map_of_pair(first, second)
+}
+
+/// Gives the common map of all maps in `order` and `last`, numbered in this
+/// order. `merged` is the map that merging the automata of `order` gave. It saves
+/// finding their common classes again; its own numbers don't matter. If it was
+/// made from more than two maps, classes may be missing: they are then built here.
+pub fn common_internal_id_map_in_order<const N: usize>(
+    order: [Option<&InternalIdMap>; N],
+    merged: &InternalIdMap,
+    last: &InternalIdMap,
+) -> InternalIdMap {
+    reconcile::common_internal_id_map_in_order(order, merged, last)
+}
+
 pub trait WeightRefs {
     fn weight_refs(&self) -> Vec<&Weight>;
     fn weight_refs_mut(&mut self) -> Vec<&mut Weight>;

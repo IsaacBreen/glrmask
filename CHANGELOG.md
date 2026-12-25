@@ -79,6 +79,7 @@ From 1.0, GLRMask follows semantic versioning. A 1.x release won't break the pub
 - A grammar whose rules name each other in turn, `c1 = s0`, `s1 = c1 c1`, `c2 = s1` and so on, no longer doubles in size with every level. With modules nested like that, 20 levels took over 1 GB with FastCompile.
 - `start` on modules nested in modules no longer takes twice as long with every level. 56 levels took half a minute with FastMasks.
 - FastMasks: the slowest step on very ambiguous grammars with an optional part, such as `s = s s "b"? | "a"`, falls from 146 to 22 ms after 40 letters.
+- FastMasks: in two places the saved file of a large grammar depended on which of two parallel steps was ready first. The masks are the same.
 - FastCompile: `is_accepting` no longer takes longer than the commit and the mask together. After 1,000 open brackets it took 45 ms, now 1 ms.
 - Deeply nested expressions can be bound and dropped, and a terminal with thousands of optional parts in a row can be compiled. Both ended the process with a stack overflow.
 - A grammar, regular expression or JSON text that is nested too deep is a `resource_limit` error. It was `syntax`.

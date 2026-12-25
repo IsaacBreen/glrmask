@@ -83,6 +83,7 @@ use crate::compiler::stages::equiv_types::{InternalIdMap, ManyToOneIdMap};
 use crate::compiler::stages::mapped_artifact::{
     MappedArtifact,
     WeightRefs,
+    common_internal_id_map_in_order,
     count_interned_ranges_for_weights,
 };
 use crate::compiler::stages::parser_dwa::{
@@ -4260,17 +4261,22 @@ struct TerminalFamilyLayout {
     has_special: bool,
 }
 
-fn common_terminal_family_id_map(terminal_dwas: &TerminalDwaFamilies) -> InternalIdMap {
-    // Ordinary parser-family merge keeps the deeper L2P family as the primary
-    // coordinate and folds the immediate L1 top-accept overlay into it. Mirror
-    // that left-to-right ordering so map-only construction gets identical class
-    // numbering, not merely the same equivalence partition.
-    let maps = [
+/// The families' id maps in the order that numbers the final classes.
+///
+/// Ordinary parser-family merge keeps the deeper L2P family as the primary
+/// coordinate and folds the immediate L1 top-accept overlay into it. Mirror
+/// that left-to-right ordering so map-only construction gets identical class
+/// numbering, not merely the same equivalence partition.
+fn terminal_family_id_maps(terminal_dwas: &TerminalDwaFamilies) -> [Option<&InternalIdMap>; 3] {
+    [
         terminal_dwas.l2p.as_ref().map(MappedArtifact::id_map),
         terminal_dwas.l1.as_ref().map(MappedArtifact::id_map),
         terminal_dwas.special.as_ref().map(MappedArtifact::id_map),
-    ];
-    let mut maps = maps.into_iter().flatten();
+    ]
+}
+
+fn common_terminal_family_id_map(terminal_dwas: &TerminalDwaFamilies) -> InternalIdMap {
+    let mut maps = terminal_family_id_maps(terminal_dwas).into_iter().flatten();
     let mut common = maps
         .next()
         .expect("terminal families are non-empty when parser construction starts")
@@ -5983,17 +5989,25 @@ fn compile_prepared_with_profile_and_table_construction(
         let precomputed_parser_pm_id_map = prebuilt_token_mask_caches
             .as_ref()
             .map(|(id_map, _)| id_map);
-        let mut parser_pm_pair = if !dwa_pm_mode.does_parser_compact()
-            && let Some(common_id_map) = precomputed_parser_pm_id_map
-        {
-            let parser_dwa = parser_dwa.remap_into_existing_common(common_id_map);
-            let possible_matches = possible_matches.remap_into_existing_common(common_id_map);
+        let mut parser_pm_pair = if dwa_pm_mode.does_parser_compact() {
+            MappedArtifact::from((parser_dwa, possible_matches))
+        } else {
+            // The map is ready if the possible matches were there when the parser
+            // started. If they came later, the classes must get the same numbers,
+            // or the saved file would depend on timing.
+            let common_id_map = precomputed_parser_pm_id_map.cloned().unwrap_or_else(|| {
+                common_internal_id_map_in_order(
+                    terminal_family_id_maps(&terminal_dwas),
+                    parser_dwa.id_map(),
+                    possible_matches.id_map(),
+                )
+            });
+            let parser_dwa = parser_dwa.remap_into_existing_common(&common_id_map);
+            let possible_matches = possible_matches.remap_into_existing_common(&common_id_map);
             MappedArtifact::new(
                 (parser_dwa.into_artifact(), possible_matches.into_artifact()),
-                common_id_map.clone(),
+                common_id_map,
             )
-        } else {
-            MappedArtifact::from((parser_dwa, possible_matches))
         };
         shared_id_reconcile_ms += elapsed_ms(shared_id_reconcile_started_at);
         if dwa_pm_mode.does_parser_compact() {
