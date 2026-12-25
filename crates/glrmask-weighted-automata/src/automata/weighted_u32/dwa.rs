@@ -6230,7 +6230,9 @@ thread_local! {
     /// section. The Constraint core therefore carries only a one-byte DWA
     /// placeholder, allowing DWA and core decoding to proceed independently.
     static EXTERNAL_DWA_SERDE: Cell<bool> = const { Cell::new(false) };
-    static PACKED_DWA_TOKEN_SET_INVENTORY: RefCell<Option<PackedDwaTokenSetInventory>> =
+    /// Boxed: Python gives the library little room for thread-locals. See
+    /// `scripts/check-python-wheel-tls.py`.
+    static PACKED_DWA_TOKEN_SET_INVENTORY: RefCell<Option<Box<PackedDwaTokenSetInventory>>> =
         const { RefCell::new(None) };
 }
 
@@ -6255,11 +6257,11 @@ fn external_serde_enabled() -> bool {
 }
 
 pub fn take_packed_decode_token_set_inventory() -> Option<PackedDwaTokenSetInventory> {
-    PACKED_DWA_TOKEN_SET_INVENTORY.with(|slot| slot.borrow_mut().take())
+    PACKED_DWA_TOKEN_SET_INVENTORY.with(|slot| slot.borrow_mut().take().map(|inventory| *inventory))
 }
 
 pub fn install_packed_decode_token_set_inventory(inventory: PackedDwaTokenSetInventory) {
-    PACKED_DWA_TOKEN_SET_INVENTORY.with(|slot| *slot.borrow_mut() = Some(inventory));
+    PACKED_DWA_TOKEN_SET_INVENTORY.with(|slot| *slot.borrow_mut() = Some(Box::new(inventory)));
 }
 
 #[inline]
@@ -8239,9 +8241,7 @@ impl DWA {
             (build_states(), build_inventory())
         };
         if let Some(inventory) = inventory {
-            PACKED_DWA_TOKEN_SET_INVENTORY.with(|slot| {
-                *slot.borrow_mut() = Some(inventory);
-            });
+            install_packed_decode_token_set_inventory(inventory);
         }
         let state_refs_ms = state_refs_started
             .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
