@@ -14,10 +14,11 @@ use glrmask_invariant::Instant;
 
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHasher};
+use smallvec::SmallVec;
 
-use super::{BuildInput, LocalIdMapTerminalDwa, common};
+use super::{BuildInput, LocalIdMapTerminalDwa, common, minimize::{minimize, split}};
 use crate::compiler::stages::equiv_types::ManyToOneIdMap;
-use crate::automata::lexer::tokenizer::{SingletonEpsilonClosures, TerminalResidualCoordinates};
+use crate::automata::lexer::tokenizer::{SingletonEpsilonClosures, TerminalResidualCoordinates, Tokenizer};
 use crate::automata::lexer::{DFA, Lexer};
 use crate::terminal_dwa::l1::implementations::support::{DEAD, Scanner};
 use crate::Vocab;
@@ -38,51 +39,73 @@ impl ConfigStates {
     }
 }
 
+/// The active terminals as a bit mask.
+struct ActiveMask(Vec<u64>);
+
+impl ActiveMask {
+    fn new(active_terminals: &[bool]) -> Self {
+        let mut words = vec![0u64; active_terminals.len().div_ceil(64)];
+        for (terminal, &active) in active_terminals.iter().enumerate() {
+            words[terminal / 64] |= u64::from(active) << (terminal % 64);
+        }
+        Self(words)
+    }
+
+    /// The active terminals that end in a state or can still end after it, 64 to a word.
+    fn live_words<'t>(&'t self, tokenizer: &'t Tokenizer, state: u32) -> impl Iterator<Item = u64> + 't {
+        let ends = tokenizer.matched_terminal_bitset(state).words();
+        let futures = tokenizer.tokens_accessible_from_state(state).words();
+        let word = |of: &[u64], at: usize| of.get(at).copied().unwrap_or(0);
+        self.0.iter().enumerate().map(move |(at, &active)| active & (word(ends, at) | word(futures, at)))
+    }
+}
+
 struct Projected<'a> {
     input: BuildInput<'a>,
-    active: Vec<Vec<u32>>,
-    active_by_group: Vec<Box<[u64]>>,
+    /// The groups that are live in each state, ascending, one state after the other.
+    live_groups: Vec<u32>,
+    live_offsets: Vec<usize>,
+    group_count: usize,
     terminals: Vec<u32>,
     terminal_groups: Vec<usize>,
-    group_for_terminal: Vec<usize>,
     configs: Vec<(u32, ConfigStates)>,
     singleton_ids: FxHashMap<u64, u32>,
     ids: FxHashMap<(u32, Arc<[u32]>), u32>,
     transitions: Vec<Vec<(u8, u32)>>,
     singleton_closures: Arc<SingletonEpsilonClosures>,
-    root_closure_states: usize,
-    root_memberships: usize,
 }
 
 impl<'a> Projected<'a> {
     fn new(input: BuildInput<'a>) -> Self {
-        let active = (0..input.tokenizer.num_states())
-            .map(|state| {
-                super::super::collect_active_terminal_signature(
-                    input.tokenizer,
-                    state,
-                    input.active_terminals,
-                )
-            })
-            .collect::<Vec<_>>();
-        let terminals = input
-            .active_terminals
-            .iter()
-            .enumerate()
-            .filter_map(|(terminal, &active)| active.then_some(terminal as u32))
-            .collect::<Vec<_>>();
-        let mut terminal_index = vec![usize::MAX; input.active_terminals.len()];
-        for (index, &terminal) in terminals.iter().enumerate() {
-            terminal_index[terminal as usize] = index;
+        let mask = ActiveMask::new(input.active_terminals);
+        let states = input.tokenizer.num_states();
+        let mut live = Vec::<u32>::new();
+        let mut offsets = Vec::with_capacity(states as usize + 1);
+        offsets.push(0);
+        for state in 0..states {
+            for (at, mut word) in mask.live_words(input.tokenizer, state).enumerate() {
+                while word != 0 {
+                    live.push(at as u32 * 64 + word.trailing_zeros());
+                    word &= word - 1;
+                }
+            }
+            offsets.push(live.len());
         }
-        let words = (input.tokenizer.num_states() as usize).div_ceil(64);
-        let mut active_by_terminal = (0..terminals.len())
-            .map(|_| vec![0u64; words].into_boxed_slice())
-            .collect::<Vec<_>>();
-        for (state, signature) in active.iter().enumerate() {
-            for &terminal in signature {
-                let index = terminal_index[terminal as usize];
-                active_by_terminal[index][state / 64] |= 1u64 << (state % 64);
+
+        // The states of each terminal.
+        let mut starts = vec![0usize; input.active_terminals.len() + 1];
+        for &terminal in &live {
+            starts[terminal as usize + 1] += 1;
+        }
+        for terminal in 0..input.active_terminals.len() {
+            starts[terminal + 1] += starts[terminal];
+        }
+        let mut next = starts.clone();
+        let mut states_of = vec![0u32; live.len()];
+        for state in 0..states {
+            for &terminal in &live[offsets[state as usize]..offsets[state as usize + 1]] {
+                states_of[next[terminal as usize]] = state;
+                next[terminal as usize] += 1;
             }
         }
 
@@ -91,43 +114,55 @@ impl<'a> Projected<'a> {
         // those predicates before residual construction prevents duplicated
         // `(terminal, configuration)` subautomata while retaining every
         // terminal in the emitted signature.
-        let mut group_ids = FxHashMap::<Vec<u64>, usize>::default();
-        let mut active_by_group = Vec::<Box<[u64]>>::new();
-        let mut group_for_terminal = vec![usize::MAX; input.active_terminals.len()];
+        let terminals = input
+            .active_terminals
+            .iter()
+            .enumerate()
+            .filter_map(|(terminal, &active)| active.then_some(terminal as u32))
+            .collect::<Vec<_>>();
+        let mut groups = FxHashMap::<&[u32], u32>::default();
+        let mut group_of_first = vec![DEAD; input.active_terminals.len()];
         let mut terminal_groups = Vec::with_capacity(terminals.len());
-        for (&terminal, active_states) in terminals.iter().zip(active_by_terminal) {
-            let group = if let Some(&group) = group_ids.get(active_states.as_ref()) {
-                group
-            } else {
-                let group = active_by_group.len();
-                group_ids.insert(active_states.to_vec(), group);
-                active_by_group.push(active_states);
-                group
-            };
-            group_for_terminal[terminal as usize] = group;
-            terminal_groups.push(group);
+        for &terminal in &terminals {
+            let new = groups.len() as u32;
+            let of_terminal = &states_of[starts[terminal as usize]..starts[terminal as usize + 1]];
+            let group = *groups.entry(of_terminal).or_insert(new);
+            if group == new {
+                group_of_first[terminal as usize] = new;
+            }
+            terminal_groups.push(group as usize);
         }
+        // Each group stays once, where its first terminal is, so the rows stay ascending.
+        let (mut start, mut kept) = (0, 0);
+        for offset in &mut offsets[1..] {
+            for at in start..*offset {
+                let group = group_of_first[live[at] as usize];
+                if group != DEAD {
+                    live[kept] = group;
+                    kept += 1;
+                }
+            }
+            start = *offset;
+            *offset = kept;
+        }
+        live.truncate(kept);
         Self {
             input,
-            active,
-            active_by_group,
+            live_groups: live,
+            live_offsets: offsets,
+            group_count: groups.len(),
             terminals,
             terminal_groups,
-            group_for_terminal,
             configs: Vec::new(),
             singleton_ids: FxHashMap::default(),
             ids: FxHashMap::default(),
             transitions: Vec::new(),
             singleton_closures: input.tokenizer.all_singleton_epsilon_closures(),
-            root_closure_states: 0,
-            root_memberships: 0,
         }
     }
 
-    fn state_active(&self, state: u32, group: u32) -> bool {
-        self.active_by_group[group as usize][state as usize / 64]
-            & (1u64 << (state as usize % 64))
-            != 0
+    fn groups(&self, state: u32) -> &[u32] {
+        &self.live_groups[self.live_offsets[state as usize]..self.live_offsets[state as usize + 1]]
     }
 
     fn intern_singleton(&mut self, group: u32, state: u32) -> u32 {
@@ -162,76 +197,110 @@ impl<'a> Projected<'a> {
         id
     }
 
-    fn intern(&mut self, group: u32, mut states: Vec<u32>) -> u32 {
-        states.retain(|&state| self.state_active(state, group));
-        self.intern_filtered(group, states)
-    }
-
-    /// Project one epsilon closure onto all active terminal-predicate groups.
-    /// Store only live memberships; dense `raw_state × group` root matrices are
-    /// overwhelmingly DEAD on the large synthesized tokenizers.
-    fn root_sparse_row(&mut self, raw: u32) -> Vec<(u32, u32)> {
-        let closure_len = self.singleton_closures[raw as usize].len();
-        self.root_closure_states += closure_len;
-        if closure_len == 1 {
-            let state = self.singleton_closures[raw as usize][0];
-            let terminals = self.active[state as usize].clone();
-            let mut row = Vec::<(u32, u32)>::with_capacity(terminals.len());
-            for terminal in terminals {
-                let group = self.group_for_terminal[terminal as usize];
-                debug_assert_ne!(group, usize::MAX);
-                row.push((group as u32, self.intern_singleton(group as u32, state)));
+    /// The configs of every raw state, or `None` once there are more than `limit`.
+    ///
+    /// `initial_state_map` is already an exact certified quotient for this L1 branch, so only its
+    /// representatives are projected, and the raw states share their rows. A state outside the map
+    /// gets a row of its own: even one that starts no token can be reached within a token.
+    fn roots(&mut self, limit: usize) -> Option<SparseRoots> {
+        let raw_states = self.input.tokenizer.num_states();
+        let mut roots = SparseRoots::with_capacity(raw_states as usize);
+        let Some(map) = self.input.initial_state_map else {
+            for raw in 0..raw_states {
+                self.push_root(raw, &mut roots);
+                if self.configs.len() > limit {
+                    return None;
+                }
             }
-            row.sort_unstable_by_key(|&(group, _)| group);
-            row.dedup_by_key(|entry| entry.0);
-            self.root_memberships += row.len();
-            return row;
+            return Some(roots);
+        };
+        debug_assert_eq!(map.original_to_internal.len(), raw_states as usize);
+        let mut of_classes = SparseRoots::with_capacity(map.representative_original_ids.len());
+        for &raw in &map.representative_original_ids {
+            assert_ne!(raw, u32::MAX, "L1 state quotient has an unmapped representative");
+            self.push_root(raw, &mut of_classes);
+            if self.configs.len() > limit {
+                return None;
+            }
         }
-
-        let closure = self.singleton_closures[raw as usize].to_vec();
-        let mut grouped = (0..self.active_by_group.len())
-            .map(|_| Vec::<u32>::new())
-            .collect::<Vec<_>>();
-        for state in closure {
-            for &terminal in &self.active[state as usize] {
-                let group = self.group_for_terminal[terminal as usize];
-                debug_assert_ne!(group, usize::MAX);
-                if grouped[group].last().copied() != Some(state) {
-                    grouped[group].push(state);
-                    self.root_memberships += 1;
+        for (raw, &class) in map.original_to_internal.iter().enumerate() {
+            if class != u32::MAX {
+                roots.push(of_classes.row(class as usize));
+            } else {
+                self.push_root(raw as u32, &mut roots);
+                if self.configs.len() > limit {
+                    return None;
                 }
             }
         }
-        let mut row = Vec::<(u32, u32)>::new();
-        for (group, states) in grouped.iter_mut().enumerate() {
-            if states.is_empty() {
-                continue;
+        Some(roots)
+    }
+
+    /// Project one epsilon closure onto all groups. Store only live memberships; dense
+    /// `raw_state × group` root matrices are overwhelmingly DEAD on the large synthesized
+    /// tokenizers.
+    fn push_root(&mut self, raw: u32, roots: &mut SparseRoots) {
+        let closures = Arc::clone(&self.singleton_closures);
+        if let &[state] = &closures[raw as usize] {
+            for at in self.live_offsets[state as usize]..self.live_offsets[state as usize + 1] {
+                let group = self.live_groups[at];
+                roots.entries.push((group, self.intern_singleton(group, state)));
             }
-            let projected = self.intern_filtered(group as u32, std::mem::take(states));
-            if projected != DEAD {
-                row.push((group as u32, projected));
+        } else {
+            let mut members = closures[raw as usize]
+                .iter()
+                .flat_map(|&state| self.groups(state).iter().map(move |&group| (group, state)))
+                .collect::<Vec<_>>();
+            members.sort_unstable();
+            members.dedup();
+            for of_group in members.chunk_by(|left, right| left.0 == right.0) {
+                let group = of_group[0].0;
+                let states = of_group.iter().map(|&(_, state)| state).collect();
+                roots.entries.push((group, self.intern_filtered(group, states)));
             }
         }
-        row
+        roots.offsets.push(roots.entries.len() as u32);
     }
 
     fn step(&mut self, state: u32, byte: u8, roots: &SparseRoots) -> u32 {
-        let group = self.configs[state as usize].0;
-        match &self.configs[state as usize].1 {
-            ConfigStates::One(source) => {
-                let target = self.input.flat_trans[*source as usize * 256 + byte as usize];
-                if target == DEAD {
-                    DEAD
-                } else {
-                    roots.get(target, group)
-                }
+        let flat_trans = self.input.flat_trans;
+        let after = |source: u32| flat_trans[source as usize * 256 + byte as usize];
+        let (group, sources) = &self.configs[state as usize];
+        let group = *group;
+        let sources = match sources {
+            &ConfigStates::One(source) => {
+                let target = after(source);
+                return if target == DEAD { DEAD } else { roots.get(target, group) };
             }
-            ConfigStates::Many(config) => {
-                let config = Arc::clone(config);
-                self.intern(
-                    group,
-                    self.input.tokenizer.step_all(config.as_ref(), byte).to_vec(),
-                )
+            ConfigStates::Many(sources) => sources,
+        };
+        // A set steps where its states step, and the roots already hold where each of those
+        // leads. That is nearly always one config.
+        let mut configs = SmallVec::<[u32; 8]>::new();
+        for &source in sources.iter() {
+            let target = after(source);
+            if target == DEAD {
+                continue;
+            }
+            let config = roots.get(target, group);
+            if config != DEAD && !configs.contains(&config) {
+                configs.push(config);
+            }
+        }
+        match configs.as_slice() {
+            [] => DEAD,
+            &[config] => config,
+            several => {
+                let mut states = Vec::new();
+                for &config in several {
+                    match &self.configs[config as usize].1 {
+                        ConfigStates::One(state) => states.push(*state),
+                        ConfigStates::Many(more) => states.extend_from_slice(more),
+                    }
+                }
+                states.sort_unstable();
+                states.dedup();
+                self.intern_filtered(group, states)
             }
         }
     }
@@ -243,7 +312,7 @@ impl<'a> Projected<'a> {
 /// root membership per raw state on average, so CSR avoids tens of megabytes of
 /// DEAD entries and substantially improves cache locality under parallel builds.
 struct SparseRoots {
-    offsets: Box<[u32]>,
+    offsets: Vec<u32>,
     entries: Vec<(u32, u32)>,
 }
 
@@ -350,17 +419,15 @@ fn build_direct_local_residual(
 }
 
 impl SparseRoots {
-    fn from_rows(rows: Vec<Vec<(u32, u32)>>) -> Self {
-        let mut offsets = Vec::with_capacity(rows.len() + 1);
-        let total = rows.iter().map(Vec::len).sum::<usize>();
-        let mut entries = Vec::with_capacity(total);
+    fn with_capacity(rows: usize) -> Self {
+        let mut offsets = Vec::with_capacity(rows + 1);
         offsets.push(0);
-        for row in rows {
-            debug_assert!(row.windows(2).all(|pair| pair[0].0 < pair[1].0));
-            entries.extend(row);
-            offsets.push(entries.len() as u32);
-        }
-        Self { offsets: offsets.into_boxed_slice(), entries }
+        Self { offsets, entries: Vec::new() }
+    }
+
+    fn push(&mut self, row: &[(u32, u32)]) {
+        self.entries.extend_from_slice(row);
+        self.offsets.push(self.entries.len() as u32);
     }
 
     #[inline]
@@ -563,16 +630,10 @@ fn build_direct_terminal_residual_machine_with_coordinates<'a>(
 
     let roots_started = profile.then(Instant::now);
     let singleton_closures = input.tokenizer.all_singleton_epsilon_closures();
-    let mut root_closure_states = 0usize;
-    let mut root_memberships = 0usize;
-    let raw_states = input.tokenizer.num_states() as usize;
-    let mut root_offsets = Vec::with_capacity(raw_states + 1);
-    let mut root_entries = Vec::<(u32, u32)>::with_capacity(raw_states);
+    let mut roots = SparseRoots::with_capacity(input.tokenizer.num_states() as usize);
     let mut row = Vec::<(u32, u32)>::new();
-    root_offsets.push(0);
     for raw in 0..input.tokenizer.num_states() {
         let closure = &singleton_closures[raw as usize];
-        root_closure_states += closure.len();
         row.clear();
         for &closure_state in closure.iter() {
             for &(terminal, residual_state) in coordinates.row(closure_state)? {
@@ -599,37 +660,26 @@ fn build_direct_terminal_residual_machine_with_coordinates<'a>(
                     continue;
                 }
                 row.push((group as u32, projected));
-                root_memberships += 1;
             }
         }
         row.sort_unstable_by_key(|&(group, _)| group);
-        root_entries.extend_from_slice(&row);
-        root_offsets.push(root_entries.len() as u32);
+        roots.push(&row);
     }
     let roots_ms = roots_started.map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
 
     let finish_started = profile.then(Instant::now);
-    let words = (input.tokenizer.num_states() as usize).div_ceil(64);
     let projected = Projected {
         input,
-        active: Vec::new(),
-        active_by_group: (0..terminals.len())
-            .map(|_| vec![0u64; words].into_boxed_slice())
-            .collect(),
+        live_groups: Vec::new(),
+        live_offsets: Vec::new(),
+        group_count: terminals.len(),
         terminals,
         terminal_groups,
-        group_for_terminal,
         configs,
         singleton_ids: FxHashMap::default(),
         ids: FxHashMap::default(),
         transitions,
         singleton_closures,
-        root_closure_states,
-        root_memberships,
-    };
-    let roots = SparseRoots {
-        offsets: root_offsets.into_boxed_slice(),
-        entries: root_entries,
     };
     if profile {
         eprintln!(
@@ -638,7 +688,7 @@ fn build_direct_terminal_residual_machine_with_coordinates<'a>(
             projected.terminals.len(),
             projected.configs.len(),
             projected.transitions.iter().map(Vec::len).sum::<usize>(),
-            projected.root_memberships,
+            roots.entries.len(),
             local_total_work_ms,
             local_max_ms,
             index_ms,
@@ -649,1391 +699,6 @@ fn build_direct_terminal_residual_machine_with_coordinates<'a>(
         );
     }
     Some((projected, roots))
-}
-
-struct Minimized {
-    classes: Vec<u32>,
-    /// Exact byte-equivalence columns, stored target-contiguously for reverse
-    /// preimage scans.
-    columns: Vec<Box<[u32]>>,
-    byte_class: [u8; 256],
-    state_count: usize,
-    rounds: usize,
-}
-
-fn minimize(transitions: &[Vec<(u8, u32)>], alphabet: &[u8]) -> Minimized {
-    minimize_seeded(transitions, alphabet, None)
-}
-
-fn minimize_direct_residual_union(
-    transitions: &[Vec<(u8, u32)>],
-    alphabet: &[u8],
-) -> Minimized {
-    let profile = glrmask_invariant::env::var_os("GLRMASK_PROFILE_L1_IMPLEMENTATIONS").is_some();
-    let seed_started = profile.then(Instant::now);
-    const ROUNDS: usize = 2;
-    // Safe finite-depth fingerprints. Start with one hash for every live state
-    // (depth zero), then hash each sparse transition row using only the symbol
-    // and the previous-round target hash. Language-equivalent states receive
-    // identical hashes at every round. Hash collisions merely leave unrelated
-    // states in the same seed block; the exact Hopcroft pass below splits them.
-    let mut hashes = vec![0x9e37_79b9_7f4a_7c15u64; transitions.len()];
-    let mut class_counts = Vec::with_capacity(ROUNDS);
-    // Rayon setup dominates these two fingerprint rounds for tiny direct
-    // residual unions. Keep genuinely small machines on the calling worker;
-    // larger unions retain parallel hashing. The work metric counts exactly
-    // the states and live edges visited by each round.
-    const SEQUENTIAL_SEED_WORK_LIMIT: usize = 64;
-    let transition_work = transitions.len()
-        + transitions.iter().map(Vec::len).sum::<usize>();
-    for _ in 0..ROUNDS {
-        let hash_row = |row: &Vec<(u8, u32)>| {
-            let mut hash = 0x243f_6a88_85a3_08d3u64 ^ row.len() as u64;
-            for &(symbol, target) in row {
-                let value = hashes[target as usize]
-                    ^ (u64::from(symbol) + 1).wrapping_mul(0x9e37_79b1_85eb_ca87);
-                hash ^= value.wrapping_mul(0xc2b2_ae3d_27d4_eb4f);
-                hash = hash
-                    .rotate_left(27)
-                    .wrapping_mul(0x1656_67b1_9e37_79f9)
-                    .wrapping_add(0x85eb_ca77_c2b2_ae63);
-            }
-            hash
-        };
-        hashes = if transition_work <= SEQUENTIAL_SEED_WORK_LIMIT {
-            transitions.iter().map(hash_row).collect()
-        } else {
-            transitions.par_iter().map(hash_row).collect()
-        };
-        if profile {
-            let mut unique = FxHashMap::<u64, ()>::default();
-            for &hash in &hashes {
-                unique.insert(hash, ());
-            }
-            class_counts.push(unique.len());
-        }
-    }
-    let mut ids = FxHashMap::<u64, u32>::default();
-    let mut next = 0u32;
-    let classes = hashes
-        .into_iter()
-        .map(|hash| {
-            *ids.entry(hash).or_insert_with(|| {
-                let id = next;
-                next += 1;
-                id
-            })
-        })
-        .collect::<Vec<_>>();
-    let seed_ms = seed_started.map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
-    let exact_started = profile.then(Instant::now);
-    let minimized = minimize_seeded_symbol_target_csr(transitions, alphabet, &classes);
-    if profile {
-        eprintln!(
-            "[glrmask/profile][l1_direct_symbol_seed] states={} edges={} requested_rounds={} class_counts={:?} seed_ms={:.3} exact_ms={:.3} final_states={}",
-            transitions.len(),
-            transitions.iter().map(Vec::len).sum::<usize>(),
-            ROUNDS,
-            class_counts,
-            seed_ms,
-            exact_started.map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0),
-            minimized.state_count,
-        );
-    }
-    minimized
-}
-
-fn minimize_seeded(
-    transitions: &[Vec<(u8, u32)>],
-    alphabet: &[u8],
-    initial_classes: Option<&[u32]>,
-) -> Minimized {
-    let profile = glrmask_invariant::env::var_os("GLRMASK_PROFILE_L1_IMPLEMENTATIONS").is_some();
-    let total_started = profile.then(Instant::now);
-    // The input alphabet is already quotiented by exact raw tokenizer columns.
-    // That equality is preserved by epsilon closure and terminal projection,
-    // so no second projected-column quotient is necessary.
-    let mut byte_class = [0u8; 256];
-    for (symbol, &byte) in alphabet.iter().enumerate() {
-        byte_class[byte as usize] = symbol as u8;
-    }
-
-    // Every represented state is accepting; DEAD is the one implicit rejecting
-    // sink. Keep the large projected automaton sparse. Its literal-heavy rows
-    // contain very few live edges, and materializing `states × alphabet` here
-    // would dominate both time and memory before minimization collapses it.
-    let live = transitions.len();
-    let blocks_started = profile.then(Instant::now);
-    let mut class = initial_classes.map_or_else(|| vec![0u32; live], <[u32]>::to_vec);
-    debug_assert_eq!(class.len(), live);
-    let block_count = class.iter().copied().max().map_or(0usize, |value| value as usize + 1);
-    let mut blocks = vec![Vec::<u32>::new(); block_count.max(usize::from(live != 0))];
-    if initial_classes.is_none() && live != 0 {
-        blocks[0].reserve(live);
-    }
-    for (state, &block) in class.iter().enumerate() {
-        blocks[block as usize].push(state as u32);
-    }
-    debug_assert!(blocks.iter().all(|block| !block.is_empty()));
-    let blocks_ms = blocks_started.map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
-
-    let reverse_started = profile.then(Instant::now);
-    let mut incoming_counts = vec![0u32; live];
-    let mut block_incoming = vec![vec![0u32; alphabet.len()].into_boxed_slice(); blocks.len()];
-    for row in transitions {
-        for &(symbol, target) in row {
-            incoming_counts[target as usize] += 1;
-            block_incoming[class[target as usize] as usize][symbol as usize] += 1;
-        }
-    }
-    let mut incoming_offsets = vec![0u32; live + 1];
-    for target in 0..live {
-        incoming_offsets[target + 1] = incoming_offsets[target] + incoming_counts[target];
-    }
-    let mut next = incoming_offsets[..live].to_vec();
-    let mut incoming = vec![(0u8, 0u32); incoming_offsets[live] as usize];
-    for (source, row) in transitions.iter().enumerate() {
-        for &(symbol, target) in row {
-            let slot = &mut next[target as usize];
-            incoming[*slot as usize] = (symbol, source as u32);
-            *slot += 1;
-        }
-    }
-    for target in 0..live {
-        let start = incoming_offsets[target] as usize;
-        let end = incoming_offsets[target + 1] as usize;
-        incoming[start..end].sort_unstable();
-    }
-    let reverse_ms = reverse_started.map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
-
-    // Hopcroft over all residual roots. With no seed, one live block is
-    // sufficient because the implicit rejecting sink's predecessor set is the
-    // complement of the represented live predecessors. With a seed, refinement
-    // computes the coarsest right congruence that respects those initial blocks.
-    let queue_started = profile.then(Instant::now);
-    let mut queue = VecDeque::<(u32, usize)>::new();
-    let mut queued = vec![vec![0u8; alphabet.len()].into_boxed_slice(); blocks.len()];
-    for block in 0..blocks.len() {
-        for symbol in 0..alphabet.len() {
-            if block_incoming[block][symbol] != 0 {
-                queue.push_back((block as u32, symbol));
-                queued[block][symbol] = 1;
-            }
-        }
-    }
-    let mut marked = vec![false; live];
-    let mut affected_members = vec![Vec::<u32>::new(); blocks.len()];
-    let mut affected_blocks = Vec::<u32>::new();
-    let mut pops = 0usize;
-    let queue_ms = queue_started.map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
-
-    let refine_started = profile.then(Instant::now);
-    while let Some((splitter, symbol)) = queue.pop_front() {
-        queued[splitter as usize][symbol] = 0;
-        pops += 1;
-        let symbol = symbol as u8;
-        for &target in &blocks[splitter as usize] {
-            let start = incoming_offsets[target as usize] as usize;
-            let end = incoming_offsets[target as usize + 1] as usize;
-            let edges = &incoming[start..end];
-            let first = edges.partition_point(|&(edge_symbol, _)| edge_symbol < symbol);
-            let last = edges.partition_point(|&(edge_symbol, _)| edge_symbol <= symbol);
-            for &(_, source) in &edges[first..last] {
-                let block = class[source as usize];
-                let members = &mut affected_members[block as usize];
-                if members.is_empty() {
-                    affected_blocks.push(block);
-                }
-                members.push(source);
-            }
-        }
-        for block_id in affected_blocks.drain(..) {
-            let block_id = block_id as usize;
-            let mut sources = std::mem::take(&mut affected_members[block_id]);
-            if sources.len() == blocks[block_id].len() {
-                sources.clear();
-                affected_members[block_id] = sources;
-                continue;
-            }
-            for &source in &sources {
-                marked[source as usize] = true;
-            }
-            let old = std::mem::take(&mut blocks[block_id]);
-            let mut inside = Vec::with_capacity(sources.len());
-            let mut outside = Vec::with_capacity(old.len() - sources.len());
-            for state in old {
-                if marked[state as usize] {
-                    inside.push(state);
-                } else {
-                    outside.push(state);
-                }
-            }
-            for &source in &sources {
-                marked[source as usize] = false;
-            }
-            blocks[block_id] = outside;
-            let new_id = blocks.len();
-            for &state in &inside {
-                class[state as usize] = new_id as u32;
-            }
-            blocks.push(inside);
-
-            let mut inside_incoming = vec![0u32; alphabet.len()];
-            for &state in &blocks[new_id] {
-                let start = incoming_offsets[state as usize] as usize;
-                let end = incoming_offsets[state as usize + 1] as usize;
-                for &(incoming_symbol, _) in &incoming[start..end] {
-                    inside_incoming[incoming_symbol as usize] += 1;
-                }
-            }
-            let mut outside_incoming = std::mem::take(&mut block_incoming[block_id]).into_vec();
-            for symbol in 0..alphabet.len() {
-                outside_incoming[symbol] -= inside_incoming[symbol];
-            }
-            block_incoming[block_id] = outside_incoming.into_boxed_slice();
-            block_incoming.push(inside_incoming.into_boxed_slice());
-            sources.clear();
-            affected_members[block_id] = sources;
-            queued.push(vec![0u8; alphabet.len()].into_boxed_slice());
-            affected_members.push(Vec::new());
-
-            for other_symbol in 0..alphabet.len() {
-                if queued[block_id][other_symbol] != 0 {
-                    if block_incoming[new_id][other_symbol] != 0 {
-                        queue.push_back((new_id as u32, other_symbol));
-                        queued[new_id][other_symbol] = 1;
-                    }
-                } else {
-                    let smaller = if blocks[block_id].len() <= blocks[new_id].len() {
-                        block_id
-                    } else {
-                        new_id
-                    };
-                    if block_incoming[smaller][other_symbol] != 0
-                        && queued[smaller][other_symbol] == 0
-                    {
-                        queue.push_back((smaller as u32, other_symbol));
-                        queued[smaller][other_symbol] = 1;
-                    }
-                }
-            }
-        }
-    }
-    let refine_ms = refine_started.map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
-
-    let output_started = profile.then(Instant::now);
-    let representatives = blocks
-        .iter()
-        .map(|members| *members.iter().min().expect("non-empty DFA block") as usize)
-        .collect::<Vec<_>>();
-    let classes = class;
-    let mut columns = vec![vec![DEAD; representatives.len()]; alphabet.len()];
-    for (new_state, &representative) in representatives.iter().enumerate() {
-        for &(symbol, target) in &transitions[representative] {
-            columns[symbol as usize][new_state] = classes[target as usize];
-        }
-    }
-    let output_ms = output_started.map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
-    if profile && live >= 1000 {
-        eprintln!(
-            "[glrmask/profile][l1_minimize_seeded] states={} edges={} alphabet={} initial_blocks={} final_blocks={} pops={} blocks_ms={:.3} reverse_ms={:.3} queue_ms={:.3} refine_ms={:.3} output_ms={:.3} total_ms={:.3}",
-            live,
-            transitions.iter().map(Vec::len).sum::<usize>(),
-            alphabet.len(),
-            block_count.max(usize::from(live != 0)),
-            representatives.len(),
-            pops,
-            blocks_ms,
-            reverse_ms,
-            queue_ms,
-            refine_ms,
-            output_ms,
-            total_started.map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0),
-        );
-    }
-    Minimized {
-        classes,
-        columns: columns.into_iter().map(Vec::into_boxed_slice).collect(),
-        byte_class,
-        state_count: representatives.len(),
-        rounds: pops,
-    }
-}
-
-fn minimize_seeded_symbol_target_csr(
-    transitions: &[Vec<(u8, u32)>],
-    alphabet: &[u8],
-    initial_classes: &[u32],
-) -> Minimized {
-    let profile = glrmask_invariant::env::var_os("GLRMASK_PROFILE_L1_IMPLEMENTATIONS").is_some();
-    let total_started = profile.then(Instant::now);
-    let live = transitions.len();
-    debug_assert_eq!(initial_classes.len(), live);
-
-    let mut byte_class = [0u8; 256];
-    for (symbol, &byte) in alphabet.iter().enumerate() {
-        byte_class[byte as usize] = symbol as u8;
-    }
-
-    let mut class = initial_classes.to_vec();
-    let block_count = class
-        .iter()
-        .copied()
-        .max()
-        .map_or(0usize, |value| value as usize + 1);
-    let mut blocks = vec![Vec::<u32>::new(); block_count.max(usize::from(live != 0))];
-    let mut position_in_block = vec![0u32; live];
-    for (state, &block) in class.iter().enumerate() {
-        position_in_block[state] = blocks[block as usize].len() as u32;
-        blocks[block as usize].push(state as u32);
-    }
-
-    let reverse_started = profile.then(Instant::now);
-    let symbols = alphabet.len();
-    debug_assert!(symbols <= 256);
-    let cells = symbols.saturating_mul(live);
-    let target_symbol_words = symbols.div_ceil(64);
-    let mut target_symbol_bits = vec![0u64; live.saturating_mul(target_symbol_words)];
-    for row in transitions {
-        for &(symbol, target) in row {
-            if target_symbol_words != 0 {
-                let word = symbol as usize / 64;
-                let bit = symbol as usize % 64;
-                target_symbol_bits[target as usize * target_symbol_words + word] |= 1u64 << bit;
-            }
-        }
-    }
-    // Keep one compact rank byte per `(symbol, target)` cell, but store counts
-    // and predecessor offsets only for non-empty cells. This preserves O(1)
-    // splitter lookup while avoiding several dense u32 arrays of
-    // `alphabet.len() * live` entries.
-    let mut target_symbol_counts = vec![0u32; live];
-    for target in 0..live {
-        let start = target * target_symbol_words;
-        let end = start + target_symbol_words;
-        target_symbol_counts[target] = target_symbol_bits[start..end]
-            .iter()
-            .map(|word| word.count_ones())
-            .sum();
-    }
-    let mut target_symbol_offsets = vec![0u32; live + 1];
-    for target in 0..live {
-        target_symbol_offsets[target + 1] =
-            target_symbol_offsets[target] + target_symbol_counts[target];
-    }
-    let mut target_symbols = vec![(0u8, 0u32); target_symbol_offsets[live] as usize];
-    // Rank among the non-empty symbols for this target. With fewer than 256
-    // symbols, rank 255 is free as an absent sentinel, so the refinement hot
-    // loop can avoid a separate presence-bit lookup. A full 256-symbol
-    // alphabet can legitimately use rank 255 and therefore retains the exact
-    // `target_symbol_bits` presence check.
-    let mut pair_rank = vec![u8::MAX; cells];
-    for target in 0..live {
-        let bits_start = target * target_symbol_words;
-        let mut rank = 0usize;
-        for word_index in 0..target_symbol_words {
-            let mut bits = target_symbol_bits[bits_start + word_index];
-            while bits != 0 {
-                let bit = bits.trailing_zeros() as usize;
-                let symbol = word_index * 64 + bit;
-                debug_assert!(symbol < symbols);
-                debug_assert!(rank <= u8::MAX as usize);
-                let pair = target_symbol_offsets[target] as usize + rank;
-                target_symbols[pair].0 = symbol as u8;
-                pair_rank[symbol * live + target] = rank as u8;
-                rank += 1;
-                bits &= bits - 1;
-            }
-        }
-        debug_assert_eq!(rank, target_symbol_counts[target] as usize);
-    }
-    for row in transitions {
-        for &(symbol, target) in row {
-            let rank = pair_rank[symbol as usize * live + target as usize];
-            let pair = target_symbol_offsets[target as usize] as usize + rank as usize;
-            target_symbols[pair].1 += 1;
-        }
-    }
-    let pair_count = target_symbols.len();
-    let mut predecessor_offsets = vec![0u32; pair_count + 1];
-    for (pair, &(_, count)) in target_symbols.iter().enumerate() {
-        predecessor_offsets[pair + 1] = predecessor_offsets[pair] + count;
-    }
-    let mut next = predecessor_offsets[..pair_count].to_vec();
-    let mut predecessors = vec![0u32; predecessor_offsets[pair_count] as usize];
-    for (source, row) in transitions.iter().enumerate() {
-        for &(symbol, target) in row {
-            let rank = pair_rank[symbol as usize * live + target as usize];
-            let pair = target_symbol_offsets[target as usize] as usize + rank as usize;
-            let slot = &mut next[pair];
-            predecessors[*slot as usize] = source as u32;
-            *slot += 1;
-        }
-    }
-    drop(next);
-    drop(target_symbol_counts);
-    let target_symbol_bits = (symbols == 256).then_some(target_symbol_bits);
-    let reverse_ms = reverse_started.map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
-
-    // There can be at most `live` blocks. Keep their per-symbol incoming counts
-    // contiguous so splits append one zeroed row instead of allocating and
-    // boxing a fresh row ~once per final equivalence class.
-    let mut block_incoming = Vec::<u32>::with_capacity(live.saturating_mul(symbols));
-    block_incoming.resize(blocks.len().saturating_mul(symbols), 0);
-    for row in transitions {
-        for &(symbol, target) in row {
-            let block = class[target as usize] as usize;
-            block_incoming[block * symbols + symbol as usize] += 1;
-        }
-    }
-    // A `(u32, usize)` queue entry occupies 16 bytes on 64-bit targets. The
-    // symbol fits in one byte, so pack it into the low byte of a u64 and keep
-    // the block ID in the upper bits. FIFO order and refinement semantics are
-    // unchanged while large worklists move half as many bytes.
-    let mut queue = VecDeque::<u64>::new();
-    // Input symbols are u8-valued, so four words cover every possible symbol.
-    // Inline masks avoid one allocation per block and make queue membership a
-    // compact bit test instead of a pointer-chasing byte lookup.
-    let mut queued = vec![[0u64; 4]; blocks.len()];
-    for block in 0..blocks.len() {
-        for symbol in 0..symbols {
-            if block_incoming[block * symbols + symbol] != 0 {
-                queue.push_back(((block as u64) << 8) | symbol as u64);
-                queued[block][symbol / 64] |= 1u64 << (symbol % 64);
-            }
-        }
-    }
-    let mut affected_members = vec![Vec::<u32>::new(); blocks.len()];
-    let mut affected_blocks = Vec::<u32>::new();
-    let mut affected_mark = vec![false; live];
-    let mut pops = 0usize;
-
-    let refine_started = profile.then(Instant::now);
-    while let Some(work) = queue.pop_front() {
-        let splitter = (work >> 8) as u32;
-        let symbol = (work & 0xff) as usize;
-        queued[splitter as usize][symbol / 64] &= !(1u64 << (symbol % 64));
-        pops += 1;
-        for &target in &blocks[splitter as usize] {
-            let cell = symbol * live + target as usize;
-            let rank = if symbols < 256 {
-                let rank = pair_rank[cell];
-                if rank == u8::MAX {
-                    continue;
-                }
-                rank
-            } else {
-                let word = symbol / 64;
-                let bit = 1u64 << (symbol % 64);
-                if target_symbol_bits.as_ref().expect("full alphabet presence bits")
-                    [target as usize * target_symbol_words + word]
-                    & bit
-                    == 0
-                {
-                    continue;
-                }
-                pair_rank[cell]
-            };
-            let pair = target_symbol_offsets[target as usize] as usize + rank as usize;
-            let start = predecessor_offsets[pair] as usize;
-            let end = predecessor_offsets[pair + 1] as usize;
-            for &source in &predecessors[start..end] {
-                let block = class[source as usize];
-                let members = &mut affected_members[block as usize];
-                if members.is_empty() {
-                    affected_blocks.push(block);
-                }
-                members.push(source);
-            }
-        }
-        for block_id in affected_blocks.drain(..) {
-            let block_id = block_id as usize;
-            let mut sources = std::mem::take(&mut affected_members[block_id]);
-            if sources.len() == blocks[block_id].len() {
-                sources.clear();
-                affected_members[block_id] = sources;
-                continue;
-            }
-            let new_id = blocks.len();
-            // For one fixed input symbol a deterministic DFA has at most one
-            // outgoing edge per source, so `sources` contains no duplicates.
-            if sources.len() <= blocks[block_id].len() - sources.len() {
-                // The affected side is the smaller half. Remove just those
-                // states from the old block; this is cheaper than rescanning
-                // the whole block to materialize its complement.
-                let mut inside = Vec::with_capacity(sources.len());
-                for &source in &sources {
-                    let source = source as usize;
-                    let position = position_in_block[source] as usize;
-                    debug_assert_eq!(blocks[block_id][position] as usize, source);
-                    let removed = blocks[block_id].swap_remove(position);
-                    debug_assert_eq!(removed as usize, source);
-                    if position < blocks[block_id].len() {
-                        let moved = blocks[block_id][position] as usize;
-                        position_in_block[moved] = position as u32;
-                    }
-                    position_in_block[source] = inside.len() as u32;
-                    class[source] = new_id as u32;
-                    inside.push(source as u32);
-                }
-                blocks.push(inside);
-                sources.clear();
-                affected_members[block_id] = sources;
-            } else {
-                // The affected side is the larger half. Keep it under the old
-                // block id and move the smaller complement instead. `sources`
-                // already materializes the whole affected side, so replace the
-                // old block with it directly and recycle the old block buffer
-                // as this block's predecessor scratch.
-                for &source in &sources {
-                    affected_mark[source as usize] = true;
-                }
-                let mut old_block = std::mem::take(&mut blocks[block_id]);
-                let mut complement = Vec::with_capacity(old_block.len() - sources.len());
-                for &state in &old_block {
-                    if !affected_mark[state as usize] {
-                        complement.push(state);
-                    }
-                }
-                debug_assert_eq!(complement.len() + sources.len(), old_block.len());
-                for (position, &source) in sources.iter().enumerate() {
-                    let source = source as usize;
-                    debug_assert_eq!(class[source] as usize, block_id);
-                    affected_mark[source] = false;
-                    position_in_block[source] = position as u32;
-                }
-                for (position, &state) in complement.iter().enumerate() {
-                    let state = state as usize;
-                    class[state] = new_id as u32;
-                    position_in_block[state] = position as u32;
-                }
-                blocks[block_id] = sources;
-                blocks.push(complement);
-                old_block.clear();
-                affected_members[block_id] = old_block;
-            }
-
-            block_incoming.resize((new_id + 1).saturating_mul(symbols), 0);
-            let new_base = new_id * symbols;
-            let old_base = block_id * symbols;
-            let mut touched = [0u64; 4];
-            for &state in &blocks[new_id] {
-                let start = target_symbol_offsets[state as usize] as usize;
-                let end = target_symbol_offsets[state as usize + 1] as usize;
-                for &(symbol, count) in &target_symbols[start..end] {
-                    let symbol = symbol as usize;
-                    block_incoming[new_base + symbol] += count;
-                    touched[symbol / 64] |= 1u64 << (symbol % 64);
-                }
-            }
-            for (word_index, &word) in touched.iter().enumerate() {
-                let mut bits = word;
-                while bits != 0 {
-                    let bit = bits.trailing_zeros() as usize;
-                    let symbol = word_index * 64 + bit;
-                    block_incoming[old_base + symbol] -= block_incoming[new_base + symbol];
-                    bits &= bits - 1;
-                }
-            }
-            queued.push([0u64; 4]);
-            affected_members.push(Vec::new());
-
-            for other_symbol in 0..symbols {
-                let word = other_symbol / 64;
-                let bit = 1u64 << (other_symbol % 64);
-                if queued[block_id][word] & bit != 0 {
-                    if block_incoming[new_base + other_symbol] != 0 {
-                        queue.push_back(((new_id as u64) << 8) | other_symbol as u64);
-                        queued[new_id][word] |= bit;
-                    }
-                } else {
-                    let smaller = if blocks[block_id].len() <= blocks[new_id].len() {
-                        block_id
-                    } else {
-                        new_id
-                    };
-                    if block_incoming[smaller * symbols + other_symbol] != 0
-                        && queued[smaller][word] & bit == 0
-                    {
-                        queue.push_back(((smaller as u64) << 8) | other_symbol as u64);
-                        queued[smaller][word] |= bit;
-                    }
-                }
-            }
-        }
-    }
-    let refine_ms = refine_started.map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
-
-    let representatives = blocks
-        .iter()
-        .map(|members| *members.iter().min().expect("non-empty DFA block") as usize)
-        .collect::<Vec<_>>();
-    let mut columns = vec![vec![DEAD; representatives.len()]; alphabet.len()];
-    for (new_state, &representative) in representatives.iter().enumerate() {
-        for &(symbol, target) in &transitions[representative] {
-            columns[symbol as usize][new_state] = class[target as usize];
-        }
-    }
-    if profile {
-        eprintln!(
-            "[glrmask/profile][l1_minimize_symbol_target_csr] states={} edges={} alphabet={} initial_blocks={} final_blocks={} pops={} reverse_ms={:.3} refine_ms={:.3} total_ms={:.3}",
-            live,
-            transitions.iter().map(Vec::len).sum::<usize>(),
-            alphabet.len(),
-            block_count,
-            representatives.len(),
-            pops,
-            reverse_ms,
-            refine_ms,
-            total_started.map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0),
-        );
-    }
-    Minimized {
-        classes: class,
-        columns: columns.into_iter().map(Vec::into_boxed_slice).collect(),
-        byte_class,
-        state_count: representatives.len(),
-        rounds: pops,
-    }
-}
-
-#[derive(Default)]
-struct GroupedMinimizeStats {
-    local_states: usize,
-    local_rounds: usize,
-    local_ms: f64,
-    local_max_group_ms: f64,
-    global_ms: f64,
-    dag_groups: usize,
-    dag_states: usize,
-    hopcroft_groups: usize,
-    hopcroft_states: usize,
-}
-
-/// Exact two-level minimization for the projected residual automaton.
-/// Transitions never change terminal group, so language equivalence can first
-/// be computed independently inside each disconnected group. Quotienting those
-/// components cannot remove any cross-group equivalence; a second minimization
-/// of their much smaller disjoint union performs exactly those remaining
-/// cross-group merges.
-/// Exact congruence for a deterministic component whose only cycles are
-/// literal self-loops.  Removing self-loops yields a DAG, so child behavior is
-/// already known in reverse topological order.  Equal structural signatures
-/// are safe to merge.  This may intentionally over-distinguish states (for
-/// example, a self-loop versus an edge to a language-equivalent descendant);
-/// the final global minimizer recovers any such missed equivalences.
-fn minimize_dag_with_self_loops(
-    transitions: &[Vec<(u8, u32)>],
-    states: &[u32],
-    local_of_global: &[u32],
-) -> Option<(Vec<u32>, Vec<u32>)> {
-    let n = states.len();
-    let mut indegree = vec![0u32; n];
-    let mut outgoing = vec![Vec::<u32>::new(); n];
-    for (local, &global) in states.iter().enumerate() {
-        for &(_, target) in &transitions[global as usize] {
-            if target == global {
-                continue;
-            }
-            let target_local = local_of_global[target as usize];
-            debug_assert_ne!(target_local, u32::MAX);
-            outgoing[local].push(target_local);
-            indegree[target_local as usize] += 1;
-        }
-    }
-    let mut queue = VecDeque::<u32>::new();
-    for (state, &degree) in indegree.iter().enumerate() {
-        if degree == 0 {
-            queue.push_back(state as u32);
-        }
-    }
-    let mut topo = Vec::<u32>::with_capacity(n);
-    while let Some(state) = queue.pop_front() {
-        topo.push(state);
-        for &target in &outgoing[state as usize] {
-            indegree[target as usize] -= 1;
-            if indegree[target as usize] == 0 {
-                queue.push_back(target);
-            }
-        }
-    }
-    if topo.len() != n {
-        return None;
-    }
-
-    // Non-self targets are later in topological order, hence already assigned
-    // when processing the order backwards.  u32::MAX denotes SELF and cannot
-    // collide with an ordinary local class ID.
-    let mut class = vec![u32::MAX; n];
-    let mut class_ids = FxHashMap::<Vec<(u8, u32)>, u32>::default();
-    let mut representatives = Vec::<u32>::new();
-    for &local in topo.iter().rev() {
-        let global = states[local as usize];
-        let mut signature = Vec::with_capacity(transitions[global as usize].len());
-        for &(symbol, target) in &transitions[global as usize] {
-            let target_class = if target == global {
-                u32::MAX
-            } else {
-                let target_local = local_of_global[target as usize];
-                let target_class = class[target_local as usize];
-                debug_assert_ne!(target_class, u32::MAX);
-                target_class
-            };
-            signature.push((symbol, target_class));
-        }
-        let next = representatives.len() as u32;
-        let state_class = *class_ids.entry(signature).or_insert_with(|| {
-            representatives.push(global);
-            next
-        });
-        class[local as usize] = state_class;
-    }
-    Some((class, representatives))
-}
-
-
-/// Exact congruence reduction for a deterministic component by its SCC DAG.
-/// Most projected terminal residuals are a large DAG feeding a tiny cyclic core.
-/// Singleton SCCs are structurally hashed bottom-up. Nontrivial SCCs are refined
-/// only against themselves, treating already-reduced successor SCC classes as
-/// fixed observations. The result may over-distinguish across SCC boundaries;
-/// the final cross-group minimizer recovers any missed language equivalences.
-struct FlatLocalTransitions {
-    offsets: Vec<u32>,
-    edges: Vec<(u8, u32)>,
-}
-
-impl FlatLocalTransitions {
-    #[inline]
-    fn len(&self) -> usize {
-        self.offsets.len().saturating_sub(1)
-    }
-
-    #[inline]
-    fn row(&self, state: usize) -> &[(u8, u32)] {
-        let start = self.offsets[state] as usize;
-        let end = self.offsets[state + 1] as usize;
-        &self.edges[start..end]
-    }
-
-    #[inline]
-    fn edge_count(&self) -> usize {
-        self.edges.len()
-    }
-}
-
-#[inline]
-fn transition_symbol_mask(row: &[(u8, u32)]) -> [u64; 4] {
-    let mut mask = [0u64; 4];
-    for &(symbol, _) in row {
-        mask[symbol as usize >> 6] |= 1u64 << (symbol & 63);
-    }
-    mask
-}
-
-fn minimize_scc_dag(transitions: &FlatLocalTransitions) -> (Vec<u32>, Vec<u32>, usize, usize) {
-    let n = transitions.len();
-    if n == 0 {
-        return (Vec::new(), Vec::new(), 0, 0);
-    }
-    let profiling = glrmask_invariant::env::var_os("GLRMASK_PROFILE_L1_IMPLEMENTATIONS").is_some();
-    let phase_started = profiling.then(Instant::now);
-
-    // Kosaraju, ignoring literal self-loops (they do not affect SCC membership).
-    let mut reverse = vec![Vec::<u32>::new(); n];
-    for source in 0..n {
-        for &(_, target) in transitions.row(source) {
-            if target as usize != source {
-                reverse[target as usize].push(source as u32);
-            }
-        }
-    }
-    let mut seen = vec![false; n];
-    let mut order = Vec::<u32>::with_capacity(n);
-    for root in 0..n {
-        if seen[root] {
-            continue;
-        }
-        seen[root] = true;
-        let mut stack = vec![(root as u32, 0usize)];
-        while let Some((state, edge_index)) = stack.pop() {
-            let row = transitions.row(state as usize);
-            let mut next_index = edge_index;
-            let mut descended = false;
-            while next_index < row.len() {
-                let target = row[next_index].1;
-                next_index += 1;
-                if target == state || seen[target as usize] {
-                    continue;
-                }
-                stack.push((state, next_index));
-                seen[target as usize] = true;
-                stack.push((target, 0));
-                descended = true;
-                break;
-            }
-            if !descended {
-                order.push(state);
-            }
-        }
-    }
-
-    seen.fill(false);
-    let mut component_of = vec![u32::MAX; n];
-    let mut components = Vec::<Vec<u32>>::new();
-    for &root in order.iter().rev() {
-        if seen[root as usize] {
-            continue;
-        }
-        let component = components.len() as u32;
-        seen[root as usize] = true;
-        let mut members = Vec::<u32>::new();
-        let mut stack = vec![root];
-        while let Some(state) = stack.pop() {
-            component_of[state as usize] = component;
-            members.push(state);
-            for &source in &reverse[state as usize] {
-                if !seen[source as usize] {
-                    seen[source as usize] = true;
-                    stack.push(source);
-                }
-            }
-        }
-        components.push(members);
-    }
-
-    let decompose_ms = phase_started.map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
-    let condensation_started = profiling.then(Instant::now);
-
-    // Process sink SCCs first so every edge leaving the current SCC already has
-    // a final reduced class.
-    let mut successors = vec![Vec::<u32>::new(); components.len()];
-    let mut predecessors = vec![Vec::<u32>::new(); components.len()];
-    for source in 0..n {
-        let source_component = component_of[source];
-        for &(_, target) in transitions.row(source) {
-            let target_component = component_of[target as usize];
-            if target_component != source_component {
-                successors[source_component as usize].push(target_component);
-            }
-        }
-    }
-    for edges in &mut successors {
-        edges.sort_unstable();
-        edges.dedup();
-    }
-    for (source, edges) in successors.iter().enumerate() {
-        for &target in edges {
-            predecessors[target as usize].push(source as u32);
-        }
-    }
-    let mut remaining_successors = successors.iter().map(Vec::len).collect::<Vec<_>>();
-    let mut ready = VecDeque::<u32>::new();
-    for (component, &remaining) in remaining_successors.iter().enumerate() {
-        if remaining == 0 {
-            ready.push_back(component as u32);
-        }
-    }
-
-    let condensation_ms = condensation_started.map_or(0.0, |started| {
-        started.elapsed().as_secs_f64() * 1000.0
-    });
-    let solve_started = profiling.then(Instant::now);
-    let mut candidate_tests = 0usize;
-    let mut candidate_states = 0usize;
-    let mut candidate_matches = 0usize;
-    let mut max_candidate_bucket = 0usize;
-
-    let mut class = vec![u32::MAX; n];
-    let mut representatives = Vec::<u32>::new();
-    // Canonical quotient transition row for every solved language class.
-    // Exact row lookup handles acyclic states without physical self-loops.
-    // For a state with a physical self-loop on symbol b, any equivalent class C
-    // must itself transition on b to C; index those candidates by b so the
-    // fixed-point test only scans a tiny exact candidate set.
-    let mut class_rows = Vec::<Vec<(u8, u32)>>::new();
-    let mut row_ids = FxHashMap::<Vec<(u8, u32)>, u32>::default();
-    let mut self_classes_by_shape =
-        FxHashMap::<(u8, [u64; 4]), Vec<u32>>::default();
-    let mut cyclic_components = 0usize;
-    let mut cyclic_states = 0usize;
-    let mut processed_components = 0usize;
-
-    while let Some(component) = ready.pop_front() {
-        processed_components += 1;
-        let members = &components[component as usize];
-        if members.len() == 1 {
-            let state = members[0];
-            let source_row = transitions.row(state as usize);
-
-            // A singleton SCC may be language-equivalent to an already-solved
-            // descendant. Without a physical self-loop its quotient row is fully
-            // known, so exact row interning suffices. With a self-loop, candidate
-            // C must semantically self-loop on that same symbol; test only those
-            // indexed candidates and interpret physical SELF as C.
-            let symbol_mask = transition_symbol_mask(source_row);
-            let best_self_symbol = source_row
-                .iter()
-                .filter_map(|&(symbol, target)| (target == state).then_some(symbol))
-                .min_by_key(|&symbol| {
-                    self_classes_by_shape
-                        .get(&(symbol, symbol_mask))
-                        .map_or(0, Vec::len)
-                });
-            let state_class = if let Some(self_symbol) = best_self_symbol {
-                let mut matched = None;
-                let candidates = self_classes_by_shape
-                    .get(&(self_symbol, symbol_mask))
-                    .map(Vec::as_slice)
-                    .unwrap_or(&[]);
-                candidate_states += 1;
-                candidate_tests += candidates.len();
-                max_candidate_bucket = max_candidate_bucket.max(candidates.len());
-                'candidate: for &candidate in candidates {
-                    let candidate_row = &class_rows[candidate as usize];
-                    if candidate_row.len() != source_row.len() {
-                        continue;
-                    }
-                    for (&(source_symbol, source_target), &(candidate_symbol, candidate_target)) in
-                        source_row.iter().zip(candidate_row)
-                    {
-                        if source_symbol != candidate_symbol {
-                            continue 'candidate;
-                        }
-                        let source_target_class = if source_target == state {
-                            candidate
-                        } else {
-                            let target_class = class[source_target as usize];
-                            debug_assert_ne!(target_class, u32::MAX);
-                            target_class
-                        };
-                        if source_target_class != candidate_target {
-                            continue 'candidate;
-                        }
-                    }
-                    matched = Some(candidate);
-                    break;
-                }
-                if let Some(candidate) = matched {
-                    candidate_matches += 1;
-                    candidate
-                } else {
-                    let new_class = class_rows.len() as u32;
-                    let row = source_row
-                        .iter()
-                        .map(|&(symbol, target)| {
-                            let target_class = if target == state {
-                                new_class
-                            } else {
-                                let target_class = class[target as usize];
-                                debug_assert_ne!(target_class, u32::MAX);
-                                target_class
-                            };
-                            (symbol, target_class)
-                        })
-                        .collect::<Vec<_>>();
-                    let row_mask = transition_symbol_mask(&row);
-                    for &(symbol, target_class) in &row {
-                        if target_class == new_class {
-                            self_classes_by_shape
-                                .entry((symbol, row_mask))
-                                .or_default()
-                                .push(new_class);
-                        }
-                    }
-                    row_ids.entry(row.clone()).or_insert(new_class);
-                    class_rows.push(row);
-                    representatives.push(state);
-                    new_class
-                }
-            } else {
-                let row = source_row
-                    .iter()
-                    .map(|&(symbol, target)| {
-                        let target_class = class[target as usize];
-                        debug_assert_ne!(target_class, u32::MAX);
-                        (symbol, target_class)
-                    })
-                    .collect::<Vec<_>>();
-                if let Some(&existing) = row_ids.get(&row) {
-                    existing
-                } else {
-                    let new_class = class_rows.len() as u32;
-                    row_ids.insert(row.clone(), new_class);
-                    class_rows.push(row);
-                    representatives.push(state);
-                    new_class
-                }
-            };
-            class[state as usize] = state_class;
-        } else {
-            cyclic_components += 1;
-            cyclic_states += members.len();
-            let mut member_index = vec![u32::MAX; n];
-            for (index, &state) in members.iter().enumerate() {
-                member_index[state as usize] = index as u32;
-            }
-
-            // Standard deterministic partition refinement only inside this tiny
-            // SCC. External successor classes are fixed observations.
-            let mut local_classes = vec![0u32; members.len()];
-            loop {
-                let mut ids = FxHashMap::<Vec<(u8, u64)>, u32>::default();
-                let mut next_classes = vec![0u32; members.len()];
-                for (local, &state) in members.iter().enumerate() {
-                    let mut signature =
-                        Vec::<(u8, u64)>::with_capacity(transitions.row(state as usize).len());
-                    for &(symbol, target) in transitions.row(state as usize) {
-                        let target_local = member_index[target as usize];
-                        let behavior = if target_local != u32::MAX {
-                            (1u64 << 63) | u64::from(local_classes[target_local as usize])
-                        } else {
-                            let target_class = class[target as usize];
-                            debug_assert_ne!(target_class, u32::MAX);
-                            u64::from(target_class)
-                        };
-                        signature.push((symbol, behavior));
-                    }
-                    let next = ids.len() as u32;
-                    next_classes[local] = *ids.entry(signature).or_insert(next);
-                }
-                if next_classes == local_classes {
-                    break;
-                }
-                local_classes = next_classes;
-            }
-            let local_count = local_classes
-                .iter()
-                .copied()
-                .max()
-                .map_or(0usize, |value| value as usize + 1);
-            let base = class_rows.len() as u32;
-            let mut local_representatives = vec![u32::MAX; local_count];
-            for (local, &state) in members.iter().enumerate() {
-                let local_class = local_classes[local] as usize;
-                class[state as usize] = base + local_class as u32;
-                if local_representatives[local_class] == u32::MAX {
-                    local_representatives[local_class] = state;
-                }
-            }
-            for (local_class, &representative) in local_representatives.iter().enumerate() {
-                let global_class = base + local_class as u32;
-                let row = transitions
-                    .row(representative as usize)
-                    .iter()
-                    .map(|&(symbol, target)| {
-                        let target_class = class[target as usize];
-                        debug_assert_ne!(target_class, u32::MAX);
-                        (symbol, target_class)
-                    })
-                    .collect::<Vec<_>>();
-                let row_mask = transition_symbol_mask(&row);
-                for &(symbol, target_class) in &row {
-                    if target_class == global_class {
-                        self_classes_by_shape
-                            .entry((symbol, row_mask))
-                            .or_default()
-                            .push(global_class);
-                    }
-                }
-                row_ids.entry(row.clone()).or_insert(global_class);
-                class_rows.push(row);
-                representatives.push(representative);
-            }
-        }
-
-        for &predecessor in &predecessors[component as usize] {
-            let remaining = &mut remaining_successors[predecessor as usize];
-            *remaining -= 1;
-            if *remaining == 0 {
-                ready.push_back(predecessor);
-            }
-        }
-    }
-    debug_assert_eq!(processed_components, components.len());
-    debug_assert!(class.iter().all(|&value| value != u32::MAX));
-    debug_assert_eq!(class_rows.len(), representatives.len());
-    if profiling {
-        let solve_ms = solve_started.map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
-        eprintln!(
-            "[glrmask/profile][l1_projected_scc_reduce] states={} edges={} classes={} sccs={} cyclic_sccs={} cyclic_states={} decompose_ms={:.3} condensation_ms={:.3} solve_ms={:.3} candidate_states={} candidate_tests={} candidate_matches={} max_candidate_bucket={}",
-            n,
-            transitions.edge_count(),
-            representatives.len(),
-            components.len(),
-            cyclic_components,
-            cyclic_states,
-            decompose_ms,
-            condensation_ms,
-            solve_ms,
-            candidate_states,
-            candidate_tests,
-            candidate_matches,
-            max_candidate_bucket,
-        );
-    }
-    (class, representatives, cyclic_components, cyclic_states)
-}
-
-fn minimize_grouped_local(
-    transitions: &[Vec<(u8, u32)>],
-    groups: &[u32],
-    alphabet: &[u8],
-) -> (Minimized, GroupedMinimizeStats) {
-    debug_assert_eq!(transitions.len(), groups.len());
-    let group_count = groups
-        .iter()
-        .copied()
-        .max()
-        .map_or(0usize, |group| group as usize + 1);
-    let mut states_by_group = vec![Vec::<u32>::new(); group_count];
-    for (state, &group) in groups.iter().enumerate() {
-        states_by_group[group as usize].push(state as u32);
-    }
-
-    let local_started = Instant::now();
-    let mut reduced_of_state = vec![u32::MAX; transitions.len()];
-    let mut local_of_global = vec![u32::MAX; transitions.len()];
-    let mut reduced_representatives = Vec::<u32>::new();
-    let mut local_rounds = 0usize;
-    let mut dag_groups = 0usize;
-    let mut dag_states = 0usize;
-    let mut hopcroft_groups = 0usize;
-    let mut hopcroft_states = 0usize;
-    let mut local_max_group_ms = 0.0f64;
-    let dag_enabled = glrmask_invariant::env::var("GLRMASK_L1_PROJECTED_DAG_MINIMIZE")
-        .map(|value| {
-            let value = value.trim();
-            value.is_empty() || (value != "0" && !value.eq_ignore_ascii_case("false"))
-        })
-        .unwrap_or(true);
-    let projected_edge_count = transitions.iter().map(Vec::len).sum::<usize>();
-    let use_scc = glrmask_invariant::env::var("GLRMASK_L1_PROJECTED_SCC_MINIMIZE")
-        .map(|value| {
-            let value = value.trim();
-            value.is_empty() || (value != "0" && !value.eq_ignore_ascii_case("false"))
-        })
-        .unwrap_or_else(|_| {
-            // Dense projected residual graphs are the regime where the local
-            // components are large DAGs feeding tiny SCC cores.  SCC-DAG
-            // reduction avoids repeated global refinement there; on sparse
-            // residual graphs ordinary grouped minimization has lower overhead.
-            transitions.len() >= 5_000
-                && projected_edge_count >= transitions.len().saturating_mul(10)
-        });
-
-    for (group_id, states) in states_by_group
-        .iter()
-        .enumerate()
-        .filter(|(_, states)| !states.is_empty())
-    {
-        let group_started = Instant::now();
-        for (local, &global) in states.iter().enumerate() {
-            local_of_global[global as usize] = local as u32;
-        }
-        // Large projected terminal components in the p90 shapes are almost
-        // DAGs but contain one tiny SCC. Probing them with a full DAG walk and
-        // then rebuilding the same graph for SCC reduction doubles the edge
-        // traffic. Both reducers are exact, so route large components directly
-        // to SCC when that kernel is enabled; retain the cheaper DAG probe for
-        // small components.
-        let direct_scc = use_scc && states.len() >= 128;
-        let dag_result = (!direct_scc && dag_enabled)
-            .then(|| minimize_dag_with_self_loops(transitions, states, &local_of_global))
-            .flatten();
-        let (local_classes, representatives) = if let Some(result) = dag_result {
-            dag_groups += 1;
-            dag_states += states.len();
-            result
-        } else {
-            hopcroft_groups += 1;
-            hopcroft_states += states.len();
-            let local_classes = if use_scc {
-                let edge_capacity = states
-                    .iter()
-                    .map(|&global| transitions[global as usize].len())
-                    .sum::<usize>();
-                let mut offsets = Vec::with_capacity(states.len() + 1);
-                let mut edges = Vec::with_capacity(edge_capacity);
-                offsets.push(0);
-                for &global in states {
-                    for &(symbol, target) in &transitions[global as usize] {
-                        debug_assert_eq!(groups[target as usize], groups[global as usize]);
-                        let local_target = local_of_global[target as usize];
-                        debug_assert_ne!(local_target, u32::MAX);
-                        edges.push((symbol, local_target));
-                    }
-                    offsets.push(edges.len() as u32);
-                }
-                let local_transitions = FlatLocalTransitions { offsets, edges };
-                let (classes, _representatives, cyclic_components, cyclic_states) =
-                    minimize_scc_dag(&local_transitions);
-                if glrmask_invariant::env::var_os("GLRMASK_PROFILE_L1_IMPLEMENTATIONS").is_some() {
-                    eprintln!(
-                        "[glrmask/profile][l1_projected_group_scc] group={} states={} edges={} cyclic_sccs={} cyclic_states={} mode=scc_dag",
-                        group_id,
-                        states.len(),
-                        local_transitions.edge_count(),
-                        cyclic_components,
-                        cyclic_states,
-                    );
-                }
-                classes
-            } else {
-                let mut local_transitions = Vec::with_capacity(states.len());
-                for &global in states {
-                    let mut row = Vec::with_capacity(transitions[global as usize].len());
-                    for &(symbol, target) in &transitions[global as usize] {
-                        debug_assert_eq!(groups[target as usize], groups[global as usize]);
-                        let local_target = local_of_global[target as usize];
-                        debug_assert_ne!(local_target, u32::MAX);
-                        row.push((symbol, local_target));
-                    }
-                    local_transitions.push(row);
-                }
-                let local_minimized = minimize(&local_transitions, alphabet);
-                local_rounds += local_minimized.rounds;
-                local_minimized.classes
-            };
-            let state_count = local_classes
-                .iter()
-                .copied()
-                .max()
-                .map_or(0usize, |class| class as usize + 1);
-            let mut representatives = vec![u32::MAX; state_count];
-            for (local, &global) in states.iter().enumerate() {
-                let class = local_classes[local] as usize;
-                if representatives[class] == u32::MAX {
-                    representatives[class] = global;
-                }
-            }
-            (local_classes, representatives)
-        };
-
-        let base = reduced_representatives.len() as u32;
-        for (local, &global) in states.iter().enumerate() {
-            reduced_of_state[global as usize] = base + local_classes[local];
-        }
-        reduced_representatives.extend(representatives);
-        for &global in states {
-            local_of_global[global as usize] = u32::MAX;
-        }
-        local_max_group_ms =
-            local_max_group_ms.max(group_started.elapsed().as_secs_f64() * 1000.0);
-    }
-    let local_ms = local_started.elapsed().as_secs_f64() * 1000.0;
-
-    let global_started = Instant::now();
-    let mut reduced_transitions = Vec::with_capacity(reduced_representatives.len());
-    for &representative in &reduced_representatives {
-        reduced_transitions.push(
-            transitions[representative as usize]
-                .iter()
-                .map(|&(symbol, target)| (symbol, reduced_of_state[target as usize]))
-                .collect::<Vec<_>>(),
-        );
-    }
-    let reduced = minimize(&reduced_transitions, alphabet);
-    let global_ms = global_started.elapsed().as_secs_f64() * 1000.0;
-    let classes = reduced_of_state
-        .into_iter()
-        .map(|local_class| reduced.classes[local_class as usize])
-        .collect::<Vec<_>>();
-    (
-        Minimized {
-            classes,
-            columns: reduced.columns,
-            byte_class: reduced.byte_class,
-            state_count: reduced.state_count,
-            rounds: local_rounds + reduced.rounds,
-        },
-        GroupedMinimizeStats {
-            local_states: reduced_representatives.len(),
-            local_rounds,
-            local_ms,
-            local_max_group_ms,
-            global_ms,
-            dag_groups,
-            dag_states,
-            hopcroft_groups,
-            hopcroft_states,
-        },
-    )
-}
-
-fn minimize_grouped(
-    transitions: &[Vec<(u8, u32)>],
-    groups: &[u32],
-    alphabet: &[u8],
-) -> (Minimized, GroupedMinimizeStats) {
-    let seeded = glrmask_invariant::env::var("GLRMASK_L1_PROJECTED_GROUPED_SEEDED")
-        .ok()
-        .is_some_and(|value| {
-            let value = value.trim();
-            value.is_empty() || (value != "0" && !value.eq_ignore_ascii_case("false"))
-        });
-    if seeded {
-        minimize_grouped_seeded(transitions, groups, alphabet)
-    } else {
-        minimize_grouped_local(transitions, groups, alphabet)
-    }
-}
-
-fn minimize_grouped_seeded(
-    transitions: &[Vec<(u8, u32)>],
-    groups: &[u32],
-    alphabet: &[u8],
-) -> (Minimized, GroupedMinimizeStats) {
-    debug_assert_eq!(transitions.len(), groups.len());
-    let local_started = Instant::now();
-    let local = minimize_seeded(transitions, alphabet, Some(groups));
-    let local_ms = local_started.elapsed().as_secs_f64() * 1000.0;
-
-    let mut representatives = vec![u32::MAX; local.state_count];
-    for (state, &class) in local.classes.iter().enumerate() {
-        if representatives[class as usize] == u32::MAX {
-            representatives[class as usize] = state as u32;
-        }
-    }
-    debug_assert!(representatives.iter().all(|&state| state != u32::MAX));
-
-    let global_started = Instant::now();
-    let mut reduced_transitions = Vec::with_capacity(representatives.len());
-    for &representative in &representatives {
-        reduced_transitions.push(
-            transitions[representative as usize]
-                .iter()
-                .map(|&(symbol, target)| (symbol, local.classes[target as usize]))
-                .collect::<Vec<_>>(),
-        );
-    }
-    let reduced = minimize(&reduced_transitions, alphabet);
-    let global_ms = global_started.elapsed().as_secs_f64() * 1000.0;
-    let classes = local
-        .classes
-        .iter()
-        .map(|&local_class| reduced.classes[local_class as usize])
-        .collect::<Vec<_>>();
-    (
-        Minimized {
-            classes,
-            columns: reduced.columns,
-            byte_class: reduced.byte_class,
-            state_count: reduced.state_count,
-            rounds: local.rounds + reduced.rounds,
-        },
-        GroupedMinimizeStats {
-            local_states: representatives.len(),
-            local_rounds: local.rounds,
-            local_ms,
-            local_max_group_ms: local_ms,
-            global_ms,
-            dag_groups: 0,
-            dag_states: 0,
-            hopcroft_groups: 0,
-            hopcroft_states: 0,
-        },
-    )
 }
 
 fn unique_vocab(input: BuildInput<'_>) -> (Vec<Vec<u32>>, Vec<Arc<[u8]>>) {
@@ -2678,11 +1343,11 @@ fn profile_vector_projection_shape(input: BuildInput<'_>) {
         .map(|state| scanner.signature(state as u32))
         .collect::<Vec<_>>();
     let minimize_started = Instant::now();
-    let minimized = minimize_seeded(&transitions, &bytes, Some(&outputs));
+    let classes = split(&transitions, bytes.len(), &outputs);
     let minimize_ms = minimize_started.elapsed().as_secs_f64() * 1000.0;
     let mut root_classes = raw_roots
         .iter()
-        .map(|&root| minimized.classes[root as usize])
+        .map(|&root| classes[root as usize])
         .collect::<Vec<_>>();
     root_classes.sort_unstable();
     root_classes.dedup();
@@ -2692,7 +1357,7 @@ fn profile_vector_projection_shape(input: BuildInput<'_>) {
         transitions.len(),
         transitions.iter().map(Vec::len).sum::<usize>(),
         scanner.signatures.len(),
-        minimized.state_count,
+        classes.iter().collect::<std::collections::BTreeSet<_>>().len(),
         root_classes.len(),
         build_ms,
         minimize_ms,
@@ -4213,14 +2878,13 @@ fn projected_limit_exceeded(input: BuildInput<'_>, states: usize, limit: usize) 
 }
 
 fn projected_root_membership_precheck(input: BuildInput<'_>, threshold: usize) -> (usize, bool) {
+    let mask = ActiveMask::new(input.active_terminals);
     let mut memberships = 0usize;
     let mut visit = |state: u32| {
-        memberships += super::super::collect_active_terminal_signature(
-            input.tokenizer,
-            state,
-            input.active_terminals,
-        )
-        .len();
+        memberships += mask
+            .live_words(input.tokenizer, state)
+            .map(|word| word.count_ones() as usize)
+            .sum::<usize>();
         memberships > threshold
     };
     if let Some(state_map) = input.initial_state_map {
@@ -4569,59 +3233,16 @@ fn build_binary_impl(input: BuildInput<'_>, allow_finite_switch: bool) -> Option
     let mut roots = if let Some(roots) = direct_roots {
         roots
     } else {
-        // `initial_state_map` is already an exact certified quotient for this
-        // L1 branch. Construct projected rows only for quotient representatives,
-        // then fan their sparse memberships back to the raw coordinate.
         // Each root row interns its configs, so the handoff can stop a
         // pathological root set part-way instead of after it is complete.
-        let root_rows = if let Some(state_map) = input.initial_state_map {
-            debug_assert_eq!(
-                state_map.original_to_internal.len(),
-                input.tokenizer.num_states() as usize
-            );
-            let mut representative_rows =
-                Vec::with_capacity(state_map.representative_original_ids.len());
-            for &raw in &state_map.representative_original_ids {
-                assert_ne!(raw, u32::MAX, "L1 state quotient has an unmapped representative");
-                representative_rows.push(projected.root_sparse_row(raw));
-                if projected.configs.len() > in_build_switch_states {
-                    return residual_finite_switch(input, "roots", projected.configs.len(), in_build_switch_states);
-                }
-            }
-            let mut rows = Vec::with_capacity(state_map.original_to_internal.len());
-            for (raw, &class) in state_map.original_to_internal.iter().enumerate() {
-                if class == u32::MAX {
-                    if input.initial_state_domain_is_exact {
-                        rows.push(Vec::new());
-                    } else {
-                        rows.push(projected.root_sparse_row(raw as u32));
-                        if projected.configs.len() > in_build_switch_states {
-                            return residual_finite_switch(input, "roots", projected.configs.len(), in_build_switch_states);
-                        }
-                    }
-                } else {
-                    rows.push(representative_rows[class as usize].clone());
-                }
-            }
-            rows
-        } else {
-            let mut rows = Vec::with_capacity(input.tokenizer.num_states() as usize);
-            for raw in 0..input.tokenizer.num_states() {
-                rows.push(projected.root_sparse_row(raw));
-                if projected.configs.len() > in_build_switch_states {
-                    return residual_finite_switch(input, "roots", projected.configs.len(), in_build_switch_states);
-                }
-            }
-            rows
-        };
-        SparseRoots::from_rows(root_rows)
+        match projected.roots(in_build_switch_states) {
+            Some(roots) => roots,
+            None => return residual_finite_switch(input, "roots", projected.configs.len(), in_build_switch_states),
+        }
     };
     let projected_roots_ms = projected_roots_started.elapsed().as_secs_f64() * 1000.0;
     let root_configs = projected.configs.len();
     let projected_expand_started = Instant::now();
-    if !direct_selected && projected.configs.len() > in_build_switch_states {
-        return residual_finite_switch(input, "roots", projected.configs.len(), in_build_switch_states);
-    }
     let limit = glrmask_invariant::env::var("GLRMASK_L1_SINGLE_MAX_STATES")
         .ok()
         .and_then(|value| value.parse().ok())
@@ -4688,25 +3309,7 @@ fn build_binary_impl(input: BuildInput<'_>, allow_finite_switch: bool) -> Option
     }
 
     let minimize_started = Instant::now();
-    let groups = projected
-        .configs
-        .iter()
-        .map(|(group, _)| *group)
-        .collect::<Vec<_>>();
-    let use_grouped_minimize = glrmask_invariant::env::var("GLRMASK_L1_PROJECTED_GROUPED_MINIMIZE")
-        .map(|value| {
-            let value = value.trim();
-            value.is_empty() || (value != "0" && !value.eq_ignore_ascii_case("false"))
-        })
-        .unwrap_or(true);
-    let (mut minimized, grouped_minimize) = if direct_selected {
-        (minimize_direct_residual_union(&projected.transitions, &bytes), None)
-    } else if use_grouped_minimize {
-        let (minimized, stats) = minimize_grouped(&projected.transitions, &groups, &bytes);
-        (minimized, Some(stats))
-    } else {
-        (minimize(&projected.transitions, &bytes), None)
-    };
+    let mut minimized = minimize(&projected.transitions, &bytes);
     for &byte in &vocab_bytes {
         minimized.byte_class[byte as usize] =
             minimized.byte_class[input_byte_representative[byte as usize] as usize];
@@ -4739,8 +3342,10 @@ fn build_binary_impl(input: BuildInput<'_>, allow_finite_switch: bool) -> Option
     used_classes.sort_unstable();
     used_classes.dedup();
     let mut used_index = vec![usize::MAX; minimized.state_count];
+    let mut used_mask = vec![0u64; minimized.state_count.div_ceil(64)];
     for (index, &state) in used_classes.iter().enumerate() {
         used_index[state as usize] = index;
+        used_mask[state as usize / 64] |= 1 << (state % 64);
     }
     let root_vectors_ms = root_vectors_started.elapsed().as_secs_f64() * 1000.0;
 
@@ -4863,10 +3468,12 @@ fn build_binary_impl(input: BuildInput<'_>, allow_finite_switch: bool) -> Option
     let incidence_started = Instant::now();
     let mut live_token_classes = vec![Vec::<u32>::new(); used_classes.len()];
     for (token_class, &subset) in class_subsets.iter().enumerate() {
-        let set = &reverse.sets[subset as usize];
-        for (used, &state) in used_classes.iter().enumerate() {
-            if ReverseSubsets::contains(set, state) {
-                live_token_classes[used].push(token_class as u32);
+        for (at, (&word, &used)) in reverse.sets[subset as usize].iter().zip(&used_mask).enumerate() {
+            let mut live = word & used;
+            while live != 0 {
+                let state = at * 64 + live.trailing_zeros() as usize;
+                live_token_classes[used_index[state]].push(token_class as u32);
+                live &= live - 1;
             }
         }
     }
@@ -4898,7 +3505,6 @@ fn build_binary_impl(input: BuildInput<'_>, allow_finite_switch: bool) -> Option
         profile_for_used_state[used] = profile;
     }
 
-    let group_count = projected.active_by_group.len();
     let mut state_class_ids = FxHashMap::<Box<[(u32, u32)]>, u32>::default();
     let mut state_class_representative_root = Vec::<u32>::new();
     let mut root_to_state_class = vec![0u32; root_vector_reps.len()];
@@ -4922,28 +3528,26 @@ fn build_binary_impl(input: BuildInput<'_>, allow_finite_switch: bool) -> Option
         root_to_state_class[root_class] = class;
     }
 
+    let mut terminals_of_group = vec![Vec::<u32>::new(); projected.group_count];
+    for (&terminal, &group) in projected.terminals.iter().zip(&projected.terminal_groups) {
+        terminals_of_group[group].push(terminal);
+    }
     let mut sparse_rows = Vec::<Vec<(u32, u32)>>::with_capacity(state_class_representative_root.len());
     let mut sparse_pair_visits = 0usize;
-    let mut group_state = vec![DEAD; group_count];
+    let mut live_terminals = Vec::<(u32, usize)>::new();
     for &root_class in &state_class_representative_root {
-        let raw_rep = root_vector_reps[root_class as usize];
-        let root_row = roots.row(raw_rep as usize);
-        for &(group, state) in root_row {
-            group_state[group as usize] = state;
-        }
-        let mut sparse = Vec::<(u32, u32)>::new();
-        for (terminal_index, &group) in projected.terminal_groups.iter().enumerate() {
-            let state = group_state[group];
-            if state == DEAD {
-                continue;
-            }
-            for &token in &live_token_classes[used_index[state as usize]] {
-                sparse.push((projected.terminals[terminal_index], token));
+        live_terminals.clear();
+        for &(group, state) in roots.row(root_vector_reps[root_class as usize] as usize) {
+            let used = used_index[state as usize];
+            if profile_for_used_state[used] != 0 {
+                live_terminals.extend(terminals_of_group[group as usize].iter().map(|&terminal| (terminal, used)));
             }
         }
-        for &(group, _) in root_row {
-            group_state[group as usize] = DEAD;
-        }
+        live_terminals.sort_unstable();
+        let sparse = live_terminals
+            .iter()
+            .flat_map(|&(terminal, used)| live_token_classes[used].iter().map(move |&token| (terminal, token)))
+            .collect::<Vec<_>>();
         sparse_pair_visits += sparse.len();
         sparse_rows.push(sparse);
     }
@@ -4999,24 +3603,14 @@ fn build_binary_impl(input: BuildInput<'_>, allow_finite_switch: bool) -> Option
             .max()
             .unwrap_or(0);
         eprintln!(
-            "[glrmask/profile][l1_single] partition={} raw_states={} terminals={} terminal_groups={} vocab_bytes={} input_byte_classes={} minimized_bytes={} minimize_rounds={} grouped_local_states={} grouped_local_rounds={} grouped_local_ms={:.3} grouped_local_max_group_ms={:.3} grouped_global_ms={:.3} dag_groups={} dag_states={} hopcroft_groups={} hopcroft_states={} projected_states={} live_edges={} max_live_edges={} singleton_configs={} total_config_states={} max_config_states={} expanded={} minimized_states={} root_closure_states={} root_memberships={} root_classes={} root_vectors={} residual_token_classes={} sparse_rows={} sparse_pairs={} signature_updates={} reverse_states={} reverse_transitions={} reverse_target_visits={} reverse_predecessor_visits={} token_bytes={} signatures={} state_classes={} token_classes={} vocab_projection_ms={:.3} byte_setup_ms={:.3} setup_ms={:.3} project_ms={:.3} minimize_ms={:.3} root_vectors_ms={:.3} reverse_ms={:.3} reverse_complete_ms={:.3} reverse_classify_ms={:.3} incidence_ms={:.3} signature_ms={:.3} traverse_ms={:.3} finish_ms={:.3} compact_ms={:.3} build_ms={:.3} total_ms={:.3}",
+            "[glrmask/profile][l1_single] partition={} raw_states={} terminals={} terminal_groups={} vocab_bytes={} input_byte_classes={} minimized_bytes={} projected_states={} live_edges={} max_live_edges={} singleton_configs={} total_config_states={} max_config_states={} expanded={} minimized_states={} root_memberships={} root_classes={} root_vectors={} residual_token_classes={} sparse_rows={} sparse_pairs={} signature_updates={} reverse_states={} reverse_transitions={} reverse_target_visits={} reverse_predecessor_visits={} token_bytes={} signatures={} state_classes={} token_classes={} vocab_projection_ms={:.3} byte_setup_ms={:.3} setup_ms={:.3} project_ms={:.3} minimize_ms={:.3} root_vectors_ms={:.3} reverse_ms={:.3} reverse_complete_ms={:.3} reverse_classify_ms={:.3} incidence_ms={:.3} signature_ms={:.3} traverse_ms={:.3} finish_ms={:.3} compact_ms={:.3} build_ms={:.3} total_ms={:.3}",
             input.partition_label,
             input.tokenizer.num_states(),
             projected.terminals.len(),
-            projected.active_by_group.len(),
+            projected.group_count,
             vocab_bytes.len(),
             bytes.len(),
             minimized.columns.len(),
-            minimized.rounds,
-            grouped_minimize.as_ref().map_or(0, |stats| stats.local_states),
-            grouped_minimize.as_ref().map_or(0, |stats| stats.local_rounds),
-            grouped_minimize.as_ref().map_or(0.0, |stats| stats.local_ms),
-            grouped_minimize.as_ref().map_or(0.0, |stats| stats.local_max_group_ms),
-            grouped_minimize.as_ref().map_or(0.0, |stats| stats.global_ms),
-            grouped_minimize.as_ref().map_or(0, |stats| stats.dag_groups),
-            grouped_minimize.as_ref().map_or(0, |stats| stats.dag_states),
-            grouped_minimize.as_ref().map_or(0, |stats| stats.hopcroft_groups),
-            grouped_minimize.as_ref().map_or(0, |stats| stats.hopcroft_states),
             projected.configs.len(),
             live_edges,
             max_live_edges,
@@ -5025,8 +3619,7 @@ fn build_binary_impl(input: BuildInput<'_>, allow_finite_switch: bool) -> Option
             max_config_states,
             expanded,
             minimized.state_count,
-            projected.root_closure_states,
-            projected.root_memberships,
+            roots.entries.len(),
             used_classes.len(),
             root_vector_reps.len(),
             class_subsets.len(),
@@ -5544,33 +4137,10 @@ fn build_binary_vocab_only_with_switch(
     let mut roots = if let Some(roots) = direct_roots {
         roots
     } else {
-        let root_rows = if let Some(state_map) = input.initial_state_map {
-            let representative_rows = state_map
-                .representative_original_ids
-                .iter()
-                .map(|&raw| {
-                    assert_ne!(raw, u32::MAX, "L1 state quotient has an unmapped representative");
-                    projected.root_sparse_row(raw)
-                })
-                .collect::<Vec<_>>();
-            state_map
-                .original_to_internal
-                .iter()
-                .enumerate()
-                .map(|(raw, &class)| {
-                    if class == u32::MAX {
-                        projected.root_sparse_row(raw as u32)
-                    } else {
-                        representative_rows[class as usize].clone()
-                    }
-                })
-                .collect::<Vec<_>>()
-        } else {
-            (0..input.tokenizer.num_states())
-                .map(|raw| projected.root_sparse_row(raw))
-                .collect::<Vec<_>>()
-        };
-        SparseRoots::from_rows(root_rows)
+        match projected.roots(finite_switch_states) {
+            Some(roots) => roots,
+            None => return build_finite_projected_vocab_only(input, true),
+        }
     };
     // Direct terminal residual construction changes how we obtain the exact
     // residual machine, not the residual-vs-finite cost crossover. Preserve
@@ -5612,26 +4182,8 @@ fn build_binary_vocab_only_with_switch(
         }
     }
     let expand_ms = expand_started.map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
-    let groups = projected
-        .configs
-        .iter()
-        .map(|(group, _)| *group)
-        .collect::<Vec<_>>();
-    let use_grouped_minimize = glrmask_invariant::env::var("GLRMASK_L1_PROJECTED_GROUPED_MINIMIZE")
-        .map(|value| {
-            let value = value.trim();
-            value.is_empty() || (value != "0" && !value.eq_ignore_ascii_case("false"))
-        })
-        .unwrap_or(true);
     let minimize_started = profile.then(Instant::now);
-    let (mut minimized, _) = if direct_selected {
-        (minimize_direct_residual_union(&projected.transitions, &bytes), None)
-    } else if use_grouped_minimize {
-        let (minimized, stats) = minimize_grouped(&projected.transitions, &groups, &bytes);
-        (minimized, Some(stats))
-    } else {
-        (minimize(&projected.transitions, &bytes), None)
-    };
+    let mut minimized = minimize(&projected.transitions, &bytes);
     let minimize_ms = minimize_started.map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
     let reverse_setup_started = profile.then(Instant::now);
     for &byte in vocab_bytes {
@@ -5810,62 +4362,6 @@ mod finite_run_sweep_tests {
         assert_eq!(reverse.sets[left as usize].as_ref(), &[0b01]);
         assert_eq!(reverse.sets[right as usize].as_ref(), &[0b10]);
     }
-
-    #[test]
-    fn sparse_symbol_target_minimizer_handles_all_256_symbol_ranks() {
-        let alphabet = (0u16..=255).map(|byte| byte as u8).collect::<Vec<_>>();
-        let mut transitions = vec![Vec::<(u8, u32)>::new(); 4];
-        // State 0 sends every byte to state 2, so `(255, 2)` occupies rank 255
-        // in the target-major sparse predecessor index. State 1 differs only on
-        // that final byte and must therefore split from state 0.
-        transitions[0] = alphabet.iter().copied().map(|byte| (byte, 2)).collect();
-        transitions[1] = alphabet
-            .iter()
-            .copied()
-            .map(|byte| (byte, if byte == 255 { 3 } else { 2 }))
-            .collect();
-        let initial = [0, 0, 1, 2];
-
-        let generic = minimize_seeded(&transitions, &alphabet, Some(&initial));
-        let sparse = minimize_seeded_symbol_target_csr(&transitions, &alphabet, &initial);
-        assert_eq!(generic.state_count, sparse.state_count);
-        for left in 0..transitions.len() {
-            for right in 0..transitions.len() {
-                assert_eq!(
-                    generic.classes[left] == generic.classes[right],
-                    sparse.classes[left] == sparse.classes[right],
-                    "equivalence mismatch for states {left} and {right}",
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn sparse_symbol_target_minimizer_moves_smaller_complement_exactly() {
-        let alphabet = vec![0u8];
-        let mut transitions = vec![Vec::<(u8, u32)>::new(); 5];
-        // States 0..=3 begin in one block. On symbol 0, three of them point
-        // into splitter state 4 while state 3 does not. The affected side is
-        // therefore 3/4 of the block, exercising the complement-moving path.
-        transitions[0].push((0, 4));
-        transitions[1].push((0, 4));
-        transitions[2].push((0, 4));
-        let initial = [0, 0, 0, 0, 1];
-
-        let generic = minimize_seeded(&transitions, &alphabet, Some(&initial));
-        let sparse = minimize_seeded_symbol_target_csr(&transitions, &alphabet, &initial);
-        assert_eq!(generic.state_count, sparse.state_count);
-        for left in 0..transitions.len() {
-            for right in 0..transitions.len() {
-                assert_eq!(
-                    generic.classes[left] == generic.classes[right],
-                    sparse.classes[left] == sparse.classes[right],
-                    "equivalence mismatch for states {left} and {right}",
-                );
-            }
-        }
-    }
-
 
     #[test]
     fn run_sweep_matches_dense_token_vector_equivalence() {
