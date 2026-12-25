@@ -600,6 +600,7 @@ dependencies = [
  "glrmask-weight",
  "glrmask-weighted-automata",
  "range-set-blaze",
+ "rayon",
  "rustc-hash 1.1.0",
  "smallvec",
 ]

@@ -1,6 +1,7 @@
 //! Masks against the commit itself, on grammars small enough to try everything.
 
 use super::*;
+use crate::automata::lexer::tokenizer::CountedLexer;
 use crate::compiler::glr::parser::advance_stacks;
 use crate::{CompileOptions, Grammar, MaskStrategy, Vocab};
 
@@ -153,6 +154,25 @@ fn masks_allow_exactly_what_commits() {
     }
 }
 
+/// What a class does to a state is known from the state's model.
+fn states_step_like_their_models(lexer: &CountedLexer) {
+    let mut met = rustc_hash::FxHashSet::default();
+    let mut open = vec![lexer.start()];
+    while let Some(state) = open.pop() {
+        if !met.insert(state.key()) {
+            continue;
+        }
+        for state in [state, state.without_count()] {
+            let model = lexer.model(state);
+            for class in 0..lexer.classes().len() {
+                let like = lexer.step(model, class).map(|reached| lexer.step_like(state, reached));
+                assert_eq!(like, lexer.step(state, class), "class {class} from {state:?}");
+            }
+        }
+        open.extend((0..lexer.classes().len()).filter_map(|class| lexer.step(state, class)));
+    }
+}
+
 /// Strings with a pattern whose least length is more than one token can hold.
 /// Their lexer counts characters instead of having a state for each number of
 /// them.
@@ -180,12 +200,192 @@ fn counted_strings_end_at_their_limits() {
         assert_eq!(constraint.dynamic_engine_plan().err(), None, "{pattern}");
         let vocab = constraint.dynamic_mask_vocab_for_runtime();
         let lexer = vocab.mask_runtime_tokenizer().unwrap_or(&constraint.tokenizer);
-        assert!(lexer.counted_lexers().is_some_and(|lexers| !lexers.is_empty()), "{pattern}");
+        let counted = lexer.counted_lexers().unwrap();
+        assert!(!counted.is_empty(), "{pattern}");
+        for lexer in counted {
+            states_step_like_their_models(&lexer);
+        }
         for characters in [0, 2, min - 16, min - 2, min, max - 30, max - 16, max - 10, max - 4, max - 2, max] {
             let mut state = constraint.start_dynamic();
             assert!(state.commit_bytes(format!("{{\"s\": \"{}", block.repeat(characters / 2)).as_bytes()));
             walk_states_from(&state, 4, |state| allowed_tokens(&constraint, state, &tokens, pattern));
         }
+    }
+}
+
+/// `\S` takes every multi-byte character but white space, so subtrees without
+/// any are allowed whole.
+#[test]
+fn words_go_on_through_all_but_white_space() {
+    const LETTERS: [&str; 9] = ["é", "ã", "ж", "ก", "\u{1681}", "ぁ", "ア", "日", "本"];
+    const OTHERS: [&str; 5] = ["\u{2010}", "\u{2060}", "\u{3002}", "\u{fffd}", "\u{1f600}"];
+    const SPACES: [&str; 9] = [
+        "\u{85}", "\u{a0}", "\u{1680}", "\u{2003}", "\u{2028}", "\u{2029}", "\u{202f}", "\u{205f}",
+        "\u{3000}",
+    ];
+    let mut tokens = (0..=255u8).map(|byte| vec![byte]).collect::<Vec<_>>();
+    for first in LETTERS {
+        for second in LETTERS {
+            tokens.extend(LETTERS.map(|third| [first, second, third].concat().into_bytes()));
+        }
+        tokens.extend(SPACES.map(|space| [first, space, first].concat().into_bytes()));
+        tokens.extend(SPACES.map(|space| ["a", first, space].concat().into_bytes()));
+    }
+    for other in OTHERS {
+        tokens.extend(SPACES.map(|space| [other, space, "b"].concat().into_bytes()));
+        tokens.extend(SPACES.map(|space| [space, other].concat().into_bytes()));
+        tokens.extend(LETTERS.map(|letter| ["a", other, letter].concat().into_bytes()));
+    }
+    // Below each two of these are enough tokens to be allowed as one, without any
+    // white space among them.
+    for second in LETTERS {
+        for third in LETTERS {
+            tokens.extend(LETTERS.map(|fourth| ["日", second, third, fourth].concat().into_bytes()));
+        }
+    }
+    // Characters cut off in the middle.
+    let cut = tokens.iter().filter(|token| token.len() > 2).map(|token| token[..token.len() - 1].to_vec());
+    tokens.extend(cut.collect::<Vec<_>>());
+    tokens.sort();
+    tokens.dedup();
+
+    let spaces = SPACES.concat();
+    let words = |end: &str| {
+        let source = format!(
+            "glrm 1; start root; t WORD = /[^ \\n{end}]+/; t GAP = /[ {spaces}]/; nt root = WORD (GAP WORD)*;"
+        );
+        Grammar::from_glrm(&source).unwrap()
+    };
+    let schema = serde_json::json!({"type": "string", "pattern": r"^(?:\S+\s+){0,3}\S+$", "maxLength": 40});
+    // The spans show what was allowed whole, and a walk over the shapes keeps none.
+    BY_SHAPE.set(false);
+    for (about, grammar, whole) in [
+        ("no white space in words", words(&spaces), true),
+        ("some white space in words", words("\u{85}\u{2028}"), true),
+        ("one letter not in words", words(&format!("ж{spaces}")), false),
+        ("a pattern", Grammar::from_json_schema(&schema.to_string()).unwrap(), true),
+    ] {
+        let constraint = compile_grammar(grammar, tokens.clone());
+        assert_eq!(constraint.dynamic_engine_plan().err(), None, "{about}");
+        let mut skipped = 0;
+        walk_states(&constraint, 5, |state| {
+            let allowed = allowed_tokens(&constraint, state, &tokens, about);
+            let memory = MEMORY.take().unwrap();
+            skipped += memory.spans.iter().filter(|span| span.allowed).count();
+            MEMORY.set(Some(memory));
+            allowed
+        });
+        assert_eq!(skipped > 0, whole, "{about}");
+    }
+    BY_SHAPE.set(true);
+}
+
+/// Where letters or digits are all alike, the walk goes over the shapes of the
+/// tokens. It must see every letter that is not.
+#[test]
+fn shapes_stand_for_tokens_only_where_bytes_are_alike() {
+    const PIECES: [&str; 16] =
+        ["a", "f", "i", "x", "B", "Z", "0", "7", " ", "-", ".", ":", "\"", "é", "日", "\u{3000}"];
+    let mut tokens = (0..=255u8).map(|byte| vec![byte]).collect::<Vec<_>>();
+    for first in PIECES {
+        for second in PIECES {
+            tokens.extend(PIECES.map(|third| [first, second, third].concat().into_bytes()));
+            tokens.push([first, second].concat().into_bytes());
+        }
+    }
+    tokens.sort();
+    tokens.dedup();
+    for (terminals, by_shape, odd) in [
+        ("t A = /[a-z]+(-[a-z0-9]+)*[.:]/; nt root = A+;", true, false),
+        ("t A = /([A-Z][a-z]* )+[0-9]{2}:/; nt root = A+;", true, false),
+        ("t A = /[^ -~]+[a-z]?:/; t B = /[a-zA-Z]+-/; nt root = (A | B)+;", true, false),
+        // One letter begins something else too.
+        ("t A = /[a-z]+-/; t B = /i[0-9. ]+[a-z0-9]*:/; nt root = A | B;", true, true),
+        // Eight letters do, and with nine the shapes only help later on.
+        ("t A = /[a-z]+-/; t B = /[a-h][0-9. ]+[a-z0-9]*:/; nt root = A | B;", true, true),
+        ("t A = /[a-z]+-/; t B = /[a-i][0-9. ]+[a-z0-9]*:/; nt root = A | B;", true, false),
+        // Another letter is not taken, wherever it stands.
+        ("t A = /([a-z]-?[a-hj-z]-?)+:/; nt root = A+;", false, false),
+        ("t A = /([0-9a-f]{2}-?)+:/; nt root = A+;", false, false),
+    ] {
+        let source = format!("glrm 1; start root; {terminals}");
+        let constraint = compile_for(&source, tokens.clone());
+        assert_eq!(constraint.dynamic_engine_plan().err(), None, "{source}");
+        let (mut any_by_shape, mut any_odd) = (false, false);
+        walk_states(&constraint, 8, |state| {
+            let allowed = allowed_tokens(&constraint, state, &tokens, &source);
+            let memory = MEMORY.take().unwrap();
+            any_by_shape |= memory.by_shape;
+            any_odd |= memory.by_shape && !memory.odd.is_empty();
+            MEMORY.set(Some(memory));
+            allowed
+        });
+        assert_eq!((any_by_shape, any_odd), (by_shape, odd), "{source}");
+    }
+}
+
+/// A string with a fixed end goes on by several ways: the letters of the end lead
+/// elsewhere than the others, and back again.
+#[test]
+fn strings_go_on_by_several_ways() {
+    const LETTERS: [&str; 8] = ["a", "f", "j", "v", "x", "0", "7", "."];
+    const OTHERS: [&str; 6] = ["é", "日", "\u{3000}", " ", ":", "\""];
+    let mut tokens = (0..=255u8).map(|byte| vec![byte]).collect::<Vec<_>>();
+    // Below `z` and inside its characters are other needs than below the letters.
+    for start in ["", "z", "é", "ぁ"] {
+        for first in LETTERS {
+            for second in LETTERS {
+                tokens.extend(LETTERS.map(|third| [start, first, second, third].concat().into_bytes()));
+                if !start.is_empty() {
+                    tokens.extend(OTHERS.map(|third| [start, first, second, third].concat().into_bytes()));
+                }
+            }
+        }
+    }
+    for end in ["java", ".java", "java:", ".java:", "a.java:", "jx", "!", "?", "ja", "va", "va:"] {
+        tokens.push(end.as_bytes().to_vec());
+    }
+    for last in 0x80..=0xBFu8 {
+        tokens.extend([vec![0xe3, 0x81, last], vec![0xc3, last], vec![0xe3, 0x81, last, b'j', b'a']]);
+    }
+    tokens.sort();
+    tokens.dedup();
+    // Each of the letters in turn leads to the next state, and the others stay. No two
+    // states of a round are alike, so none are taken for one.
+    let round = LETTERS.map(|letter| {
+        format!("[{}]*[{letter}]", "abcdefghijklmnopqrstuvwxyz0123456789.".replace(letter, ""))
+    });
+    let round = round.concat();
+    let eight_ways = format!("t A = /[a-z0-9.]({round})*:/; nt root = A+;");
+    let too_many_ways = format!("t A = /[a-z0-9.]({})*:/; nt root = A+;", round.repeat(3));
+    for (terminals, closed) in [
+        (r"t A = /[a-z0-9.]*\.java:/; nt root = A+;", true),
+        (r"t A = /[^:]*\.java:/; nt root = A+;", true),
+        // Characters of other scripts lead elsewhere than letters.
+        (r"t A = /[^:]*é[a-z.]*j:/; nt root = A+;", true),
+        // Every pattern has lexer states of its own. After `?` only the word's are left,
+        // where all letters lead to one, and after `!` most letters lead nowhere.
+        (r#"t KEY = /[af]*java/; t WORD = /[a-z0-9.]+/; nt root = ("!" KEY | "?" WORD)+;"#, false),
+        // `j` cannot be followed by just any letter.
+        (r"t A = /([a-ik-z0-9.]|ja)*:/; nt root = A+;", false),
+        // No token is long enough to tell the counts far from the end apart. They are one
+        // state, which `j` and the other letters lead to in two ways.
+        (r"t A = /([a-ik-z0-9.]*j){60}:/; nt root = A+;", true),
+        (eight_ways.as_str(), true),
+        (too_many_ways.as_str(), false),
+    ] {
+        let source = format!("glrm 1; start root; {terminals}");
+        let constraint = compile_for(&source, tokens.clone());
+        assert_eq!(constraint.dynamic_engine_plan().err(), None, "{source}");
+        let mut any = false;
+        walk_states(&constraint, 8, |state| {
+            let allowed = allowed_tokens(&constraint, state, &tokens, &source);
+            let memory = MEMORY.take().unwrap();
+            any |= memory.proofs.iter().any(|proof| proof.closed != 0);
+            MEMORY.set(Some(memory));
+            allowed
+        });
+        assert_eq!(any, closed, "{source}");
     }
 }
 
@@ -242,7 +442,7 @@ fn sets_of_stacks_advance_like_the_parser() {
         let mut stacks = Stacks::new();
         let mut compared = 0;
         walk_states(&constraint, 12, |state| {
-            stacks.clear(table);
+            stacks.clear(table, usize::MAX);
             let set = |stacks: &mut Stacks, gss: &ParserGSS| {
                 let parts = stacks.import(gss, &mut FxHashMap::default());
                 assert!(parts.len() <= 1, "these states have one set of guards each");

@@ -33,7 +33,7 @@ use crate::grammar::flat::{DirectRegularAutomaton, TerminalID};
 use crate::ds::bitset::BitSet;
 use crate::ds::u8set::U8Set;
 
-use super::compact_walk::CompactWalk;
+use super::compact_walk::{CompactWalk, Shapes};
 use super::mask_mapping::FinalMaskMapping;
 use super::mask_cache_payload::DynamicMaskCachePayload;
 
@@ -1786,6 +1786,12 @@ pub(crate) struct DynamicMaskTrie {
     /// vocabulary is built or loaded (`prime_compact_walk`), never at mask time.
     #[serde(default, skip)]
     compact_walk: OnceLock<Option<Arc<CompactWalk>>>,
+    /// The same by the shapes of the tokens. Filled with a model's vocabulary
+    /// (`prime_shapes`), never in a grammar's build or at mask time. A loaded
+    /// constraint has them too, since it takes the trie of its vocabulary. A trie
+    /// made for one grammar has none.
+    #[serde(default, skip)]
+    shapes: OnceLock<Option<Arc<Shapes>>>,
 }
 
 mod optional_u32_256_serde {
@@ -1876,6 +1882,7 @@ impl DynamicMaskTrie {
             root_layout_classes: Vec::new(),
             root_layout_all_valid_utf8: Vec::new(),
             compact_walk: OnceLock::new(),
+            shapes: OnceLock::new(),
         }
     }
 
@@ -1943,6 +1950,17 @@ impl DynamicMaskTrie {
     #[inline]
     pub(crate) fn compact_walk(&self) -> Option<&CompactWalk> {
         self.compact_walk.get()?.as_deref()
+    }
+
+    /// Lays the shapes of the tokens out too. That pays for a vocabulary that
+    /// serves many masks.
+    pub(crate) fn prime_shapes(&self) {
+        self.shapes.get_or_init(|| Shapes::build(self).map(Arc::new));
+    }
+
+    #[inline]
+    pub(crate) fn shapes(&self) -> Option<&Shapes> {
+        self.shapes.get()?.as_deref()
     }
 
     /// Exact strict-walk operation count after skipping structural root classes
@@ -2310,6 +2328,7 @@ impl DynamicMaskTrie {
             root_layout_classes: Vec::new(),
             root_layout_all_valid_utf8: Vec::new(),
             compact_walk: OnceLock::new(),
+            shapes: OnceLock::new(),
         };
         let root = Self::flatten_vocab_node(node, &mut output);
         debug_assert_eq!(root, 0);
@@ -2358,6 +2377,7 @@ impl DynamicMaskTrie {
             root_layout_classes: Vec::new(),
             root_layout_all_valid_utf8: Vec::new(),
             compact_walk: OnceLock::new(),
+            shapes: OnceLock::new(),
         };
         output.nodes.push(DynamicMaskTrieNode {
             token_id: root.has_token().then_some(root.token_id() as u32),
@@ -2643,11 +2663,31 @@ impl DynamicMaskCache {
     }
 }
 
-#[inline]
+/// The hash a lookup works out for this key, from the key itself.
 pub(crate) fn dynamic_mask_state_key_hash(state: &DynamicMaskStateKey) -> u64 {
     let mut hasher = FxHasher::default();
-    state.hash(&mut hasher);
+    state.len().hash(&mut hasher);
+    for (lexer, paths) in state {
+        lexer.hash(&mut hasher);
+        let mut of_paths = FxHasher::default();
+        paths.hash(&mut of_paths);
+        of_paths.finish().hash(&mut hasher);
+    }
     hasher.finish()
+}
+
+/// `left == right`, comparing paths that many lexer states share only once.
+fn same_dynamic_mask_state(left: &DynamicMaskStateKey, right: &DynamicMaskStateKey) -> bool {
+    let mut same: Option<(&Arc<DynamicMaskPaths>, &Arc<DynamicMaskPaths>)> = None;
+    left.len() == right.len()
+        && left.iter().zip(right).all(|((left_lexer, left), (right_lexer, right))| {
+            let known = same.is_some_and(|(known_left, known_right)| {
+                Arc::ptr_eq(known_left, left) && Arc::ptr_eq(known_right, right)
+            });
+            let equal = left_lexer == right_lexer && (known || left == right);
+            same = Some((left, right));
+            equal
+        })
 }
 
 
@@ -3107,10 +3147,10 @@ pub(crate) enum DynamicMaskLexerStateKey {
 /// Paths are top-first and sorted lexicographically with their correlated
 /// exclusions. The orientation is private to this in-memory cache; reversing
 /// every path is a bijection, so it changes neither key equivalence nor masks.
-pub(crate) type DynamicMaskStateKey = Vec<(
-    DynamicMaskLexerStateKey,
-    Vec<(Vec<u32>, Vec<(u32, Vec<TerminalID>)>)>,
-)>;
+pub(crate) type DynamicMaskPaths = Vec<(Vec<u32>, Vec<(u32, Vec<TerminalID>)>)>;
+
+/// Lexer states with the same graph of stacks share its paths.
+pub(crate) type DynamicMaskStateKey = Vec<(DynamicMaskLexerStateKey, Arc<DynamicMaskPaths>)>;
 
 #[derive(Debug, Clone)]
 pub(crate) struct DynamicConfigSubtreeCertificate {
@@ -8403,7 +8443,7 @@ impl DynamicMaskVocab {
                     .entries
                     .get(slot)
                     .and_then(Option::as_ref)
-                    .is_some_and(|entry| entry.state == state);
+                    .is_some_and(|entry| same_dynamic_mask_state(&entry.state, &state));
                 if !matches {
                     continue;
                 }

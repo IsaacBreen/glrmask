@@ -14,34 +14,42 @@ use smallvec::SmallVec;
 use plain::PLAIN_BYTES;
 pub(super) use plain::PLAIN_GROUPS;
 
-use super::table::{Table, list_key, pair};
 use crate::automata::lexer::Lexer;
 use crate::automata::lexer::tokenizer::{CountedLexer, CountedState, Tokenizer};
+use crate::compiler::glr::stacks::has;
 use crate::compiler::glr::table::GLRTable;
+use crate::ds::stamped::{Table, list_key, pair};
 use crate::runtime::artifact::{Constraint, DynamicMaskVocab};
-use crate::runtime::compact_walk::{ASCII_GROUP, ASCII_GROUPS, lead_phase, phase_rest};
+use crate::runtime::compact_walk::{
+    ASCII_GROUP, ASCII_GROUPS, MULTIBYTE, MULTIBYTES, ends_space, lead_phase, phase_rest,
+};
 
 pub(super) const NONE: u32 = u32::MAX;
 /// The number of the state that starts a new terminal.
 pub(super) const RESET: u32 = 0;
 /// The number of the empty set of pending guards.
 pub(super) const PASSED: u32 = 0;
+/// Not worked out yet: a target of a state of a counted lexer, or what is ahead
+/// of it. Most are never asked for.
+const LATER: u32 = u32::MAX - 1;
 /// The slack of a state that no number of characters matters to.
 pub(super) const NO_LIMIT: u8 = u8::MAX;
 /// In a [`Stored`] set of terminals: a place in [`Plan::several`].
 const SEVERAL: u32 = 1 << 31;
+/// The most states that a search for [closed states](`Scanner::close`) goes through.
+const MAX_CLOSED: usize = 16;
 
 /// A set of bytes.
 pub(super) type Bytes = [u64; 4];
 
 #[inline(always)]
-pub(super) fn has(words: &[u64], bit: u32) -> bool {
-    words.get(bit as usize / 64).is_some_and(|word| word >> (bit % 64) & 1 != 0)
+fn within(part: &Bytes, whole: &Bytes) -> bool {
+    part.iter().zip(whole).all(|(part, whole)| part & !whole == 0)
 }
 
 #[inline(always)]
-fn within(part: &Bytes, whole: &Bytes) -> bool {
-    part.iter().zip(whole).all(|(part, whole)| part & !whole == 0)
+fn meet(one: &Bytes, other: &Bytes) -> bool {
+    one.iter().zip(other).any(|(one, other)| one & other != 0)
 }
 
 const fn byte_range(low: u8, high: u8) -> Bytes {
@@ -127,6 +135,8 @@ pub(super) struct Shape {
     most: u8,
     /// The groups with all their bytes in that class.
     groups: u64,
+    /// The groups without a byte that leads nowhere.
+    alive: u64,
 }
 
 #[derive(Debug, Default)]
@@ -149,6 +159,7 @@ impl Shapes {
             classes: classes.len() as u32 + 1,
             most: 0,
             groups: 0,
+            alive: 0,
         };
         let dead = self.bytes.len();
         self.bytes.push([u64::MAX; 4]);
@@ -167,8 +178,10 @@ impl Shapes {
         }
         if most != 0 {
             let most = self.bytes[dead + usize::from(shape.most)];
+            let dead = self.bytes[dead];
             for (group, bytes) in GROUP_BYTES.iter().enumerate() {
                 shape.groups |= u64::from(within(bytes, &most)) << group;
+                shape.alive |= u64::from(!meet(bytes, &dead)) << group;
             }
         }
         self.shapes.push(shape);
@@ -800,11 +813,44 @@ struct Guard {
 /// state, the branch dies.
 pub(super) type Pending = SmallVec<[(u32, u32); 8]>;
 
+/// A state of a counted lexer.
+#[derive(Clone, Copy)]
+struct Counted {
+    lexer: u32,
+    state: CountedState,
+    /// Once something was read from it: its place in [`Memory::splits`].
+    split: u32,
+}
+
+/// How the states with one [model](`CountedLexer::model`) split the bytes. Close
+/// to a limit every number of characters is a state, and only the first pays.
+#[derive(Clone, Copy)]
+struct Split {
+    shape: u32,
+    /// Where each class from class 1 on leads from the model: a part of
+    /// [`Memory::split_targets`].
+    start: u32,
+    end: u32,
+}
+
+/// States that no text with some needs leads out of, however long it is.
+#[derive(Clone, Copy)]
+struct Closed {
+    needs: u64,
+    /// A part of [`Memory::closed_states`].
+    start: u32,
+    end: u32,
+}
+
 /// The scanner's arenas, kept between walks for their memory alone.
 pub(super) struct Memory {
-    /// States of counted lexers: which lexer, and the state there.
-    counted: Vec<(u32, CountedState)>,
+    /// States of counted lexers.
+    counted: Vec<Counted>,
     counted_ids: Table,
+    /// By lexer and model.
+    split_ids: Table,
+    splits: Vec<Split>,
+    split_targets: Vec<CountedState>,
     // The same as in the plan, numbered after it, for these states.
     states: Vec<Stored>,
     targets: Vec<u32>,
@@ -814,6 +860,10 @@ pub(super) struct Memory {
     guard_ids: Table,
     /// Whether states take [multi-byte characters](`Scanner::level_takes_multibyte`).
     multibyte: Table,
+    /// The closed states found so far, by the state that they were found from.
+    closed_ids: Table,
+    closed: Vec<Closed>,
+    closed_states: Vec<u32>,
 }
 
 impl Memory {
@@ -821,6 +871,9 @@ impl Memory {
         Self {
             counted: Vec::new(),
             counted_ids: Table::new(),
+            split_ids: Table::new(),
+            splits: Vec::new(),
+            split_targets: Vec::new(),
             states: Vec::new(),
             targets: Vec::new(),
             shapes: Shapes::default(),
@@ -828,12 +881,18 @@ impl Memory {
             pending: Vec::new(),
             guard_ids: Table::new(),
             multibyte: Table::new(),
+            closed_ids: Table::new(),
+            closed: Vec::new(),
+            closed_states: Vec::new(),
         }
     }
 
     fn clear(&mut self) {
         self.counted.clear();
         self.counted_ids.clear();
+        self.split_ids.clear();
+        self.splits.clear();
+        self.split_targets.clear();
         self.states.clear();
         self.targets.clear();
         self.shapes.shapes.clear();
@@ -842,6 +901,9 @@ impl Memory {
         self.pending.clear();
         self.guard_ids.clear();
         self.multibyte.clear();
+        self.closed_ids.clear();
+        self.closed.clear();
+        self.closed_states.clear();
         self.guards.push(Guard { start: 0, end: 0, slack: NO_LIMIT });
     }
 }
@@ -901,9 +963,13 @@ impl<'a> Scanner<'a> {
     }
 
     #[inline(always)]
-    pub(super) fn state(&self, state: u32) -> State<'a> {
+    pub(super) fn state(&mut self, state: u32) -> State<'a> {
         let plan = self.plan;
-        let Stored { ended, ahead, ends_ignored, ignored_ahead, .. } = self.stored(state);
+        let mut stored = self.stored(state);
+        if stored.ahead == LATER {
+            stored = self.look_ahead(state);
+        }
+        let Stored { ended, ahead, ends_ignored, ignored_ahead, .. } = stored;
         State {
             ended: plan.terminals(ended),
             ahead: plan.terminals(ahead),
@@ -912,7 +978,21 @@ impl<'a> Scanner<'a> {
         }
     }
 
-    /// The state with its shape and targets known.
+    /// A state of a counted lexer with what is ahead of it known. That takes a
+    /// search in the middle of a character, and most of those are only passed.
+    #[inline(never)]
+    fn look_ahead(&mut self, state: u32) -> Stored {
+        let place = state as usize - self.plan.states.len();
+        let Counted { lexer, state, .. } = self.memory.counted[place];
+        let lexer = &self.plan.counters.lexers[lexer as usize];
+        let (open, ignores) = (lexer.is_open(state), lexer.terminal() == self.plan.ignored);
+        let stored = &mut self.memory.states[place];
+        stored.ahead = if open && !ignores { lexer.terminal() } else { NONE };
+        stored.ignored_ahead = open && ignores;
+        *stored
+    }
+
+    /// The state with its shape and the place of its targets known.
     #[inline(always)]
     fn opened(&mut self, state: u32) -> Stored {
         let stored = self.stored(state);
@@ -935,15 +1015,31 @@ impl<'a> Scanner<'a> {
         (shape, targets)
     }
 
-    /// Where a class leads, given where the targets of its state start.
+    /// Where a class leads from `state`, given where its targets start.
     #[inline(always)]
-    pub(super) fn target(&self, targets: u32, class: usize) -> u32 {
+    pub(super) fn target(&mut self, state: u32, targets: u32, class: usize) -> u32 {
         let place = targets as usize + class;
-        let targets = &self.plan.targets;
-        match targets.get(place) {
-            Some(target) => *target,
-            None => self.memory.targets[place - targets.len()],
+        let known = &self.plan.targets;
+        if let Some(target) = known.get(place) {
+            return *target;
         }
+        let place = place - known.len();
+        match self.memory.targets[place] {
+            LATER => self.counted_target(state, place, class),
+            target => target,
+        }
+    }
+
+    #[inline(never)]
+    fn counted_target(&mut self, state: u32, place: usize, class: usize) -> u32 {
+        let Counted { lexer, state, split } =
+            self.memory.counted[state as usize - self.plan.states.len()];
+        let Split { start, .. } = self.memory.splits[split as usize];
+        let reached = self.memory.split_targets[start as usize + class - 1];
+        let next = self.plan.counters.lexers[lexer as usize].step_like(state, reached);
+        let target = self.counted(lexer, next);
+        self.memory.targets[place] = target;
+        target
     }
 
     /// The bytes of a class.
@@ -961,9 +1057,9 @@ impl<'a> Scanner<'a> {
     #[inline(always)]
     fn follow(&mut self, state: u32, byte: u8) -> (u32, &Bytes) {
         let (shape, targets) = self.row(state);
-        let shape = self.shape(shape);
-        let class = usize::from(shape.class[usize::from(byte)]);
-        (self.target(targets, class), self.bytes(shape, class))
+        let class = usize::from(self.shape(shape).class[usize::from(byte)]);
+        let target = self.target(state, targets, class);
+        (target, self.bytes(self.shape(shape), class))
     }
 
     /// The number of a state of a counted lexer.
@@ -975,23 +1071,21 @@ impl<'a> Scanner<'a> {
             return number;
         }
         let number = (states.len() + self.memory.states.len()) as u32;
-        self.memory.counted.push((lexer, state));
+        self.memory.counted.push(Counted { lexer, state, split: NONE });
         self.memory.counted_ids.insert(key, number);
         let lexer = &counters.lexers[lexer as usize];
-        let (ends, open) = (lexer.ends(state), lexer.is_open(state));
-        let ignores = lexer.terminal() == *ignored;
-        let only = |is: bool| if is && !ignores { lexer.terminal() } else { NONE };
+        let (ends, ignores) = (lexer.ends(state), lexer.terminal() == *ignored);
         self.memory.states.push(Stored {
             shape: NONE,
             targets: NONE,
-            ended: only(ends),
-            ahead: only(open),
+            ended: if ends && !ignores { lexer.terminal() } else { NONE },
+            ahead: LATER,
             settled: NONE,
             slack: lexer.slack(state).map_or(NO_LIMIT, |slack| slack.min(254) as u8),
             plain: 0,
             phase: 0,
             ends_ignored: ends && ignores,
-            ignored_ahead: open && ignores,
+            ignored_ahead: false,
         });
         number
     }
@@ -1000,17 +1094,43 @@ impl<'a> Scanner<'a> {
     fn open_counted(&mut self, state: u32) -> Stored {
         let plan = self.plan;
         let place = state as usize - plan.states.len();
-        let (number, from) = self.memory.counted[place];
-        let lexer = &plan.counters.lexers[number as usize];
+        let Counted { lexer, state, .. } = self.memory.counted[place];
+        let model = plan.counters.lexers[lexer as usize].model(state);
+        let key = u64::from(lexer) << 56 | model.key();
+        let split = match self.memory.split_ids.get(key) {
+            Some(split) => split,
+            None => {
+                let split = self.split(lexer, model);
+                self.memory.split_ids.insert(key, split);
+                split
+            }
+        };
+        self.memory.counted[place].split = split;
+        let Split { shape, start, end } = self.memory.splits[split as usize];
+        let first = self.memory.targets.len();
+        self.memory.targets.push(NONE);
+        self.memory.targets.resize(first + 1 + (end - start) as usize, LATER);
+        let stored = &mut self.memory.states[place];
+        stored.shape = shape;
+        stored.targets = (plan.targets.len() + first) as u32;
+        *stored
+    }
+
+    /// The number of the split of a model.
+    #[inline(never)]
+    fn split(&mut self, lexer: u32, model: CountedState) -> u32 {
+        let plan = self.plan;
+        let lexer = &plan.counters.lexers[lexer as usize];
+        let start = self.memory.split_targets.len();
         let mut classes = SmallVec::<[Bytes; 16]>::new();
-        let mut reached = SmallVec::<[u32; 16]>::new();
         for (class, bytes) in lexer.classes().enumerate() {
-            let Some(next) = lexer.step(from, class) else { continue };
-            let to = self.counted(number, next);
-            let place = reached.iter().position(|&known| known == to).unwrap_or_else(|| {
-                reached.push(to);
+            let Some(next) = lexer.step(model, class) else { continue };
+            let reached = &mut self.memory.split_targets;
+            let place = reached[start..].iter().position(|&known| known == next);
+            let place = place.unwrap_or_else(|| {
+                reached.push(next);
                 classes.push([0; 4]);
-                reached.len() - 1
+                classes.len() - 1
             });
             for (all, bytes) in classes[place].iter_mut().zip(bytes) {
                 *all |= bytes;
@@ -1019,16 +1139,15 @@ impl<'a> Scanner<'a> {
         if classes.len() > MAX_CLASSES {
             self.stuck = true;
             classes.clear();
-            reached.clear();
+            self.memory.split_targets.truncate(start);
         }
         let shape = self.memory.shapes.add(&classes, plan.shapes.bytes.len() as u32);
-        let targets = (plan.targets.len() + self.memory.targets.len()) as u32;
-        self.memory.targets.push(NONE);
-        self.memory.targets.extend_from_slice(&reached);
-        let stored = &mut self.memory.states[place];
-        stored.shape = plan.shapes.shapes.len() as u32 + shape;
-        stored.targets = targets;
-        *stored
+        self.memory.splits.push(Split {
+            shape: plan.shapes.shapes.len() as u32 + shape,
+            start: start as u32,
+            end: self.memory.split_targets.len() as u32,
+        });
+        self.memory.splits.len() as u32 - 1
     }
 
     /// How many bytes can be read from `state` with `guard` pending before a
@@ -1055,8 +1174,9 @@ impl<'a> Scanner<'a> {
         if settled != NONE {
             return settled;
         }
-        let (lexer, counted) = self.memory.counted[state as usize - self.plan.states.len()];
-        self.counted(lexer, counted.without_count())
+        let Counted { lexer, state, .. } =
+            self.memory.counted[state as usize - self.plan.states.len()];
+        self.counted(lexer, state.without_count())
     }
 
     /// The state that takes this one's place for a whole mask, if no token is long
@@ -1191,7 +1311,7 @@ impl<'a> Scanner<'a> {
             if bytes.iter().zip(wanted).all(|(bytes, wanted)| bytes & wanted == 0) {
                 continue;
             }
-            let to = self.target(targets, class);
+            let to = self.target(state, targets, class);
             if to == NONE {
                 return None;
             }
@@ -1208,16 +1328,96 @@ impl<'a> Scanner<'a> {
     pub(super) fn level(&mut self, state: u32) -> Level {
         let (shape, targets) = self.row(state);
         let &Shape { most, groups, .. } = self.shape(shape);
-        match self.target(targets, usize::from(most)) {
+        match self.target(state, targets, usize::from(most)) {
             NONE | RESET => Level { groups: 0, next: state },
             next => Level { groups, next },
         }
     }
 
+    /// The groups of plain characters that all lead somewhere from a state other
+    /// than the reset state.
+    pub(super) fn alive(&mut self, state: u32) -> u64 {
+        let (shape, _) = self.row(state);
+        self.shape(shape).alive & PLAIN_GROUPS
+    }
+
+    /// The needs of the text that is known to lead from `state` only to a few
+    /// states, and those states.
+    pub(super) fn closed(&self, state: u32) -> (u64, &[u32]) {
+        let Some(place) = self.memory.closed_ids.get(u64::from(state)) else {
+            return (0, &[]);
+        };
+        let Closed { needs, start, end } = self.memory.closed[place as usize];
+        (needs, &self.memory.closed_states[start as usize..end as usize])
+    }
+
+    /// Look for the few states that text with these needs leads to from `state`,
+    /// whatever its order and length, together with the text that is known to.
+    /// `false` when some of it leads nowhere, or the states are too many.
+    pub(super) fn close(&mut self, state: u32, needs: u64) -> bool {
+        let needs = needs | self.closed(state).0;
+        let mut ascii = [0; 4];
+        for (group, bytes) in GROUP_BYTES.iter().enumerate() {
+            if needs >> group & 1 != 0 {
+                ascii[0] |= bytes[0];
+                ascii[1] |= bytes[1];
+            }
+        }
+        let mut states = SmallVec::<[u32; MAX_CLOSED + 1]>::new();
+        states.push(state);
+        let mut at = 0;
+        while let Some(&from) = states.get(at) {
+            at += 1;
+            let (shape, targets) = self.row(from);
+            if meet(&ascii, self.bytes(self.shape(shape), 0)) {
+                return false;
+            }
+            for class in 1..self.shape(shape).classes as usize {
+                if !meet(&ascii, self.bytes(self.shape(shape), class)) {
+                    continue;
+                }
+                let to = self.target(from, targets, class);
+                if to == NONE || to == RESET {
+                    return false;
+                }
+                if !states.contains(&to) {
+                    states.push(to);
+                }
+                if states.len() > MAX_CLOSED {
+                    return false;
+                }
+            }
+            if needs & MULTIBYTES != 0 {
+                if needs & MULTIBYTES & !self.level_takes_multibyte(from) != 0 {
+                    return false;
+                }
+                let Level { next, .. } = self.level(from);
+                if !states.contains(&next) {
+                    states.push(next);
+                }
+                if states.len() > MAX_CLOSED {
+                    return false;
+                }
+            }
+        }
+        let start = self.memory.closed_states.len() as u32;
+        self.memory.closed_states.extend_from_slice(&states);
+        let closed = Closed { needs, start, end: start + states.len() as u32 };
+        match self.memory.closed_ids.get(u64::from(state)) {
+            Some(place) => self.memory.closed[place as usize] = closed,
+            None => {
+                self.memory.closed_ids.insert(u64::from(state), self.memory.closed.len() as u32);
+                self.memory.closed.push(closed);
+            }
+        }
+        true
+    }
+
     /// The state after any one character of plain text, if there is only one.
     pub(super) fn next_character(&mut self, state: u32) -> Option<u32> {
         let Level { groups, next } = self.level(state);
-        (PLAIN_GROUPS & !groups == 0 && self.level_takes_multibyte(state)).then_some(next)
+        let takes_all = PLAIN_GROUPS & !groups == 0 && self.level_takes_multibyte(state) == MULTIBYTES;
+        takes_all.then_some(next)
     }
 
     /// Whether no character of plain text leads anywhere.
@@ -1237,24 +1437,64 @@ impl<'a> Scanner<'a> {
         phases
     }
 
-    /// Whether every multi-byte character leads where most ASCII bytes do.
-    pub(super) fn level_takes_multibyte(&mut self, state: u32) -> bool {
+    /// The needs for multi-byte characters that a state meets: all of
+    /// [`MULTIBYTES`] when every such character leads where most ASCII bytes do,
+    /// and [`MULTIBYTE`] alone when all but white space does.
+    pub(super) fn level_takes_multibyte(&mut self, state: u32) -> u64 {
         if let Some(takes) = self.memory.multibyte.get(u64::from(state)) {
-            return takes != 0;
+            return u64::from(takes) << MULTIBYTE;
         }
         let Level { groups, next } = self.level(state);
+        let mut takes = if groups == 0 { 0 } else { MULTIBYTES };
         let mut last = None;
-        let takes = groups != 0
-            && (0xC2..=0xF4u8).all(|byte| {
-                let phase = lead_phase(byte).expect("every byte in this range leads a character");
-                let (to, _) = self.follow(state, byte);
-                if last == Some((to, phase)) {
-                    return true;
-                }
+        for byte in 0xC2..=0xF4u8 {
+            if takes == 0 {
+                break;
+            }
+            let phase = lead_phase(byte).expect("every byte in this range leads a character");
+            let (to, _) = self.follow(state, byte);
+            if last == Some((to, phase)) {
+                continue;
+            }
+            if to != NONE && self.finish_character(to, phase) == Some(next) {
                 last = Some((to, phase));
-                to != NONE && self.finish_character(to, phase) == Some(next)
-            });
-        self.memory.multibyte.insert(u64::from(state), u32::from(takes));
+            } else if to != NONE && self.others_finish(to, [0, byte], phase, next) {
+                takes = 1 << MULTIBYTE;
+            } else {
+                takes = 0;
+            }
+        }
+        self.memory.multibyte.insert(u64::from(state), (takes >> MULTIBYTE) as u32);
         takes
+    }
+
+    /// Whether every way of finishing a character from `phase` leads to `next`,
+    /// except those that make it white space. `start` ends with the bytes of the
+    /// character so far.
+    fn others_finish(&mut self, state: u32, start: [u8; 2], phase: u8, next: u32) -> bool {
+        let (_, _, rest) = phase_rest(phase);
+        let (shape, targets) = self.row(state);
+        (0..self.shape(shape).classes as usize).all(|class| {
+            let mut bytes = REST_BYTES[usize::from(phase)];
+            intersect(&mut bytes, self.bytes(self.shape(shape), class));
+            if bytes == [0; 4] {
+                return true;
+            }
+            let to = self.target(state, targets, class);
+            if to != NONE && self.finish_character(to, rest) == Some(next) {
+                return true;
+            }
+            let mut finish = true;
+            each_byte(&bytes, |byte| {
+                let byte = byte as u8;
+                finish = finish
+                    && if rest == 0 {
+                        ends_space([start[0], start[1], byte])
+                    } else {
+                        to != NONE && self.others_finish(to, [start[1], byte], rest, next)
+                    };
+            });
+            finish
+        })
     }
 }

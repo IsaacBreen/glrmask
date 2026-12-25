@@ -20,15 +20,16 @@
 //!   never makes a frontier.
 //! - A subtree is skipped whole when nothing survives above it, when a branch is
 //!   in a state that all its plain text survives in, or when one branch provably
-//!   survives every byte in it ([`Walk::prove`]).
+//!   survives every byte in it, by one way ([`Walk::prove`]) or by several
+//!   ([`Walk::prove_closed`]).
 //! - Where it is known how many characters of plain text survive, the tokens of
 //!   plain text are taken from ready made sets ([`text::Sorted`]).
 //! - A lexer state that counts characters goes without its count in every
 //!   subtree too short to reach a limit ([`Walk::settle`]).
+//! - A walk that gets long goes over the [shapes](`Shapes`) of the tokens
+//!   instead ([`Walk::run_by_shape`]).
 
 mod scanner;
-mod stacks;
-mod table;
 mod text;
 #[cfg(test)]
 mod tests;
@@ -37,17 +38,17 @@ use std::cell::Cell;
 use std::mem::MaybeUninit;
 
 use super::*;
+use crate::compiler::glr::stacks::{NOTHING, Set, Stacks, has};
 use crate::compiler::glr::table::GLRTable;
+use crate::ds::stamped::{Table, list_key, pair};
 use crate::runtime::compact_walk::{
-    self, ASCII_GROUPS, BIG, CompactPart, CompactWalk, HEADER, LEAF, MULTIBYTE, NEEDS, PHASE,
-    TOKEN, needs_depth,
+    self, ASCII_GROUPS, BIG, CLASS, CLASS_BYTES, CLASSES, CompactPart, CompactWalk, HEADER, LEAF,
+    MULTIBYTE, MULTIBYTES, NEEDS, PHASE, Shapes, TOKEN, needs_depth,
 };
 pub(crate) use scanner::Plan;
 use scanner::{
-    Bytes, NO_LIMIT, NONE, PASSED, PLAIN_GROUPS, RESET, Scanner, State, Terminals, has, intersect,
+    Bytes, NO_LIMIT, NONE, PASSED, PLAIN_GROUPS, RESET, Scanner, State, Terminals, intersect,
 };
-use stacks::{NOTHING, Set, Stacks};
-use table::{Table, list_key, pair};
 
 /// The frontier without branches. Its row is all zero.
 const DEAD: u16 = 0;
@@ -56,6 +57,8 @@ const ALIVE: u16 = u16::MAX - 1;
 const UNKNOWN: u16 = u16::MAX;
 /// With more frontiers than this the general walk takes over.
 const MAX_FRONTIERS: usize = 16_384;
+/// With more sets of stacks than this the general walk takes over.
+const MAX_SETS: usize = 1 << 20;
 /// Skipped runs of at least this many tokens are kept as spans instead of
 /// being written out token by token.
 const MIN_SPAN_TOKENS: usize = 64;
@@ -65,6 +68,26 @@ const MIN_SPAN_TOKENS: usize = 64;
 const CROWD: usize = 16;
 /// A frontier is worth a proof once this many edges were met below it.
 const PROOF_EDGES: u32 = 48;
+/// After so many more, it is worth a search for a [closed
+/// proof](`Walk::prove_closed`).
+const CLOSED_EDGES: u32 = if cfg!(test) { 64 } else { 512 };
+/// A mask gives such searches up after this many in vain. That bounds what they
+/// cost where they are no use.
+const MAX_VAIN: usize = 8;
+/// After this many edges, a walk tries the shapes. Strings of any text and words with
+/// a limit take up to 13,000. There are about 18,500 edges of shapes, so a try in
+/// vain costs at most that many, and usually far fewer: bytes that differ after many
+/// tokens show early.
+const LONG_WALK: usize = if cfg!(test) { 64 } else { 14_000 };
+/// The shapes are no use when more first bytes than this lead elsewhere than the
+/// rest of their class.
+const MAX_ODD: u32 = 8;
+
+#[cfg(test)]
+std::thread_local! {
+    /// Whether the walks of this thread may go over the shapes.
+    static BY_SHAPE: Cell<bool> = const { Cell::new(true) };
+}
 
 type Row = [u16; 256];
 
@@ -103,6 +126,10 @@ struct Proof {
     plain: u64,
     /// Any string of up to `depth` bytes made of these groups.
     survives: u64,
+    /// Any string with these needs, however long.
+    closed: u64,
+    /// What a search for `closed` may add: where nothing is lost at once.
+    alive: u64,
     /// One byte of these groups, by at least one branch.
     possible: u64,
     /// Strings of `far` bytes or more, by at least one branch, when they begin
@@ -118,6 +145,8 @@ impl Proof {
     const NEW: Self = Self {
         plain: 0,
         survives: 0,
+        closed: 0,
+        alive: 0,
         possible: u64::MAX,
         possible_far: u64::MAX,
         seen: 0,
@@ -130,6 +159,13 @@ impl Proof {
     fn covers(&self, needs: u64) -> bool {
         (needs & NEEDS & !self.plain == 0) & (needs_depth(needs) <= self.plain_depth)
             | (needs & NEEDS & !self.survives == 0) & (needs_depth(needs) <= self.depth)
+            | (needs & NEEDS & !self.closed == 0)
+    }
+
+    /// Whether it is worth looking for a proof by several ways.
+    #[inline(always)]
+    fn may_close(&self, needs: u64) -> bool {
+        needs & NEEDS & !self.alive == 0
     }
 
     /// Whether it is worth looking for a proof.
@@ -175,6 +211,15 @@ struct Memory {
     /// One per token end, in walk order.
     verdicts: Vec<u8>,
     spans: Vec<Span>,
+    /// Where each class of bytes leads from each frontier, then whether anything
+    /// survives it at an edge without edges below. Rows are added as needed.
+    class_cells: Vec<[u16; 2 * CLASSES]>,
+    /// One per shape.
+    shape_verdicts: Vec<u8>,
+    /// Whether the verdicts of the shapes are complete, and the mask is made of them.
+    by_shape: bool,
+    /// The runs of tokens that have verdicts of their own beside the shapes.
+    odd: Vec<(u32, u32)>,
     reached: Vec<u32>,
     merged: Vec<u32>,
 }
@@ -200,6 +245,10 @@ impl Memory {
             cells,
             verdicts: Vec::new(),
             spans: Vec::new(),
+            class_cells: Vec::new(),
+            shape_verdicts: Vec::new(),
+            by_shape: false,
+            odd: Vec::new(),
             reached: Vec::new(),
             merged: Vec::new(),
         })
@@ -218,6 +267,9 @@ impl Memory {
         self.settled.clear();
         self.proofs.clear();
         self.spans.clear();
+        self.class_cells.clear();
+        self.by_shape = false;
+        self.odd.clear();
         self.found.push(List { start: 0, end: 0, frontier: DEAD });
         self.frontiers.push((0, 0));
         self.settled.push((0, UNKNOWN));
@@ -235,6 +287,9 @@ struct Counts {
     leaf_misses: usize,
     steps: usize,
     proofs: usize,
+    /// Searches for closed proofs, and those in vain.
+    closed: usize,
+    vain: usize,
 }
 
 struct Walk<'a> {
@@ -245,6 +300,12 @@ struct Walk<'a> {
     memory: &'a mut Memory,
     deadline: Option<Instant>,
     late: bool,
+    /// The shapes, until they are tried.
+    shapes: Option<&'a Shapes>,
+    /// First bytes that lead elsewhere than the rest of their class.
+    odd: Bytes,
+    /// Whether the shapes were given up for a class that leads to several places.
+    mixed: bool,
     counts: Counts,
 }
 
@@ -419,7 +480,7 @@ impl Walk<'_> {
     ) -> bool {
         let Branch { parser, lexer, .. } = self.memory.branches[plain as usize];
         let (_, targets) = self.scanner.row(lexer);
-        let to = self.scanner.target(targets, class);
+        let to = self.scanner.target(lexer, targets, class);
         if to == NONE {
             return false;
         }
@@ -519,7 +580,7 @@ impl Walk<'_> {
             // The parser takes something ahead of every branch in a frontier.
             let (plain, phase) = self.scanner.plain(lexer);
             if guard == PASSED && plain > proof.plain_depth {
-                proof.plain = PLAIN_GROUPS | 1 << MULTIBYTE | 1 << (PHASE + u32::from(phase));
+                proof.plain = PLAIN_GROUPS | MULTIBYTES | 1 << (PHASE + u32::from(phase));
                 proof.plain_depth = plain;
             }
         }
@@ -737,6 +798,76 @@ impl Walk<'_> {
         DEAD
     }
 
+    /// The frontier after every byte of a class, for an edge of the shapes. When the
+    /// edge has no edges below it, only [`DEAD`] or [`ALIVE`]. `UNKNOWN` when the
+    /// shapes or the whole walk have to be given up.
+    #[inline]
+    fn class_cell(&mut self, from: u16, word: u32) -> u16 {
+        if from == DEAD {
+            return DEAD;
+        }
+        let at = usize::from(word as u8) + if word & LEAF == 0 { 0 } else { CLASSES };
+        match self.memory.class_cells.get(usize::from(from)) {
+            Some(row) if row[at] != UNKNOWN => row[at],
+            _ => self.class_miss(from, word, at),
+        }
+    }
+
+    /// Ask every byte of the class. They must agree, but a few first bytes may
+    /// [differ](`Self::odd`). After a first byte, one that differs ends it at once:
+    /// where keywords begin, nearly every letter does.
+    #[cold]
+    #[inline(never)]
+    fn class_miss(&mut self, from: u16, word: u32, at: usize) -> u16 {
+        let leaf = word & LEAF != 0;
+        let first = compact_walk::depth(word) == 0;
+        // Where the bytes lead, and which of them lead there.
+        let mut places = SmallVec::<[(u16, Bytes); 4]>::new();
+        for (index, &bytes) in CLASS_BYTES[usize::from(word as u8)].iter().enumerate() {
+            let mut rest = bytes;
+            while rest != 0 {
+                let byte = (index as u32 * 64 + rest.trailing_zeros()) as u8;
+                rest &= rest - 1;
+                let mut cell = self.row(from)[usize::from(byte)];
+                if cell == UNKNOWN || cell == ALIVE && !leaf {
+                    cell = if leaf { self.leaf_miss(from, byte) } else { self.miss(from, byte) };
+                    if cell == UNKNOWN {
+                        return UNKNOWN;
+                    }
+                }
+                if leaf && cell != DEAD {
+                    cell = ALIVE;
+                }
+                let place = places.iter().position(|place| place.0 == cell).unwrap_or_else(|| {
+                    places.push((cell, [0; 4]));
+                    places.len() - 1
+                });
+                places[place].1[index] |= 1 << (byte % 64);
+                if places.len() > 1 && !first {
+                    self.mixed = true;
+                    return UNKNOWN;
+                }
+            }
+        }
+        let count = |bytes: &Bytes| bytes.iter().map(|word| word.count_ones()).sum::<u32>();
+        if places.len() > 1 {
+            places.sort_by_key(|(_, bytes)| std::cmp::Reverse(count(bytes)));
+            for (_, bytes) in &places[1..] {
+                for (odd, word) in self.odd.iter_mut().zip(bytes) {
+                    *odd |= word;
+                }
+            }
+            self.mixed = count(&self.odd) > MAX_ODD;
+            return if self.mixed { UNKNOWN } else { places[0].0 };
+        }
+        let rows = &mut self.memory.class_cells;
+        if rows.len() <= usize::from(from) {
+            rows.resize(usize::from(from) + 1, [UNKNOWN; 2 * CLASSES]);
+        }
+        rows[usize::from(from)][at] = places[0].0;
+        places[0].0
+    }
+
     /// Whether one branch survives every byte of a subtree with these needs,
     /// whatever happens to the others.
     ///
@@ -751,6 +882,7 @@ impl Walk<'_> {
         const GROUPS: u64 = (1 << ASCII_GROUPS) - 1;
         let (start, end) = self.memory.frontiers[usize::from(frontier)];
         let mut proof = self.memory.proofs[usize::from(frontier)];
+        let phase = ((needs & NEEDS) >> PHASE).trailing_zeros() as u8;
         if proof.seen < PROOF_EDGES {
             proof.seen = proof.seen.saturating_add(edges as u32);
             if proof.seen >= PROOF_EDGES {
@@ -758,10 +890,18 @@ impl Walk<'_> {
                 for at in start..end {
                     if let Some((_, lexer)) = self.lone(self.memory.lists[at as usize]) {
                         proof.possible |= self.scanner.level(lexer).groups
-                            | 1 << MULTIBYTE
+                            | MULTIBYTES
                             | (NEEDS & u64::MAX << PHASE);
+                        if self.counts.vain < MAX_VAIN
+                            && let Some(lexer) = self.scanner.finish_character(lexer, phase)
+                        {
+                            proof.alive |= self.scanner.alive(lexer);
+                        }
                     }
                 }
+            }
+            if proof.alive != 0 {
+                proof.alive |= MULTIBYTES | 1 << (PHASE + u32::from(phase));
             }
             self.memory.proofs[usize::from(frontier)] = proof;
             if proof.seen < PROOF_EDGES || !proof.may_cover(needs) {
@@ -769,7 +909,6 @@ impl Walk<'_> {
             }
         }
         self.counts.proofs += 1;
-        let phase = ((needs & NEEDS) >> PHASE).trailing_zeros() as u8;
         // Where every branch fails, and what might still survive there.
         let (mut far, mut possible_far) = (0, NEEDS & u64::MAX << PHASE);
         for at in start..end {
@@ -780,21 +919,20 @@ impl Walk<'_> {
                 far = u8::MAX;
                 continue;
             };
-            let mut survives = GROUPS | 1 << (PHASE + u32::from(phase));
-            if needs >> MULTIBYTE & 1 != 0 {
-                survives |= 1 << MULTIBYTE;
-            }
+            let mut survives = GROUPS | 1 << (PHASE + u32::from(phase)) | needs & MULTIBYTES;
             let mut depth = 0u8;
             let survived = loop {
                 let level = self.scanner.level(lexer);
                 survives &= level.groups | !GROUPS;
                 if needs & GROUPS & !survives != 0 {
-                    survives |= 1 << MULTIBYTE;
+                    survives |= MULTIBYTES;
                     break false;
                 }
-                if needs >> MULTIBYTE & 1 != 0 && !self.scanner.level_takes_multibyte(lexer) {
-                    survives &= !(1 << MULTIBYTE);
-                    break false;
+                if needs >> MULTIBYTE & 1 != 0 {
+                    survives &= self.scanner.level_takes_multibyte(lexer) | !MULTIBYTES;
+                    if needs & MULTIBYTES & !survives != 0 {
+                        break false;
+                    }
                 }
                 if level.next == lexer {
                     depth = u8::MAX;
@@ -832,6 +970,65 @@ impl Walk<'_> {
         false
     }
 
+    /// Whether one branch survives every byte of a subtree with these needs, by
+    /// more ways than one.
+    ///
+    /// [`Self::prove`] follows most bytes only. But in a string that must end in
+    /// `.java`, a dot and each letter of `java` may lead elsewhere than the rest.
+    /// Here the branch may be in any of a few lexer states, as long as no byte in
+    /// question leads out of them, and the parser takes a terminal still ahead of
+    /// each. Then the order and the number of the bytes do not matter.
+    #[inline(never)]
+    fn prove_closed(&mut self, frontier: u16, needs: u64, edges: usize) -> bool {
+        let (start, end) = self.memory.frontiers[usize::from(frontier)];
+        let phase = ((needs & NEEDS) >> PHASE).trailing_zeros() as u8;
+        let phase_bit = 1 << (PHASE + u32::from(phase));
+        let text = needs & NEEDS & !phase_bit;
+        let proof = &mut self.memory.proofs[usize::from(frontier)];
+        proof.seen = proof.seen.saturating_add(edges as u32);
+        let search = proof.seen >= PROOF_EDGES + CLOSED_EDGES;
+        if search {
+            proof.seen = PROOF_EDGES;
+        }
+        for at in start..end {
+            let Some((parser, lexer)) = self.lone(self.memory.lists[at as usize]) else {
+                continue;
+            };
+            let Some(lexer) = self.scanner.finish_character(lexer, phase) else {
+                continue;
+            };
+            // Only the end of a character may need no text at all.
+            let (known, states) = self.scanner.closed(lexer);
+            if states.is_empty() || text & !known != 0 {
+                if !search || self.counts.vain >= MAX_VAIN {
+                    continue;
+                }
+                self.counts.closed += 1;
+                if !self.scanner.close(lexer, text) {
+                    self.counts.vain += 1;
+                    continue;
+                }
+            }
+            let (known, states) = self.scanner.closed(lexer);
+            let states = SmallVec::<[u32; 16]>::from_slice(states);
+            let wanted = states.into_iter().all(|lexer| {
+                let state = self.scanner.state(lexer);
+                self.wants(parser, &state)
+            });
+            let proof = &mut self.memory.proofs[usize::from(frontier)];
+            if wanted {
+                proof.closed = known | phase_bit;
+                return true;
+            }
+            // The parser would refuse the same states every time.
+            proof.alive = 0;
+        }
+        if self.counts.vain >= MAX_VAIN {
+            self.memory.proofs[usize::from(frontier)].alive = 0;
+        }
+        false
+    }
+
     /// The parser and lexer state of a branch in the middle of a terminal with
     /// no guard pending.
     #[inline]
@@ -841,8 +1038,10 @@ impl Walk<'_> {
     }
 
     /// Walk the edges of one part from the frontier `root`. `false` when the
-    /// walk has to be given up.
-    fn run(&mut self, walk: &CompactWalk, part: &CompactPart, root: u16) -> bool {
+    /// walk has to be given up. In the walk over the shapes, a token end is a shape.
+    fn run<const SHAPES: bool>(
+        &mut self, walk: &CompactWalk, part: &CompactPart, root: u16,
+    ) -> bool {
         let words = &walk.words[..part.end as usize];
         assert!(self.memory.verdicts.len() > part.end_token as usize);
         let verdicts = self.memory.verdicts.as_mut_ptr();
@@ -853,6 +1052,8 @@ impl Walk<'_> {
         above[0] = root;
         let mut at = part.start as usize;
         let mut token = part.first_token as usize;
+        // Large subtrees that were opened, and the words of those that were not.
+        let (mut opened, mut skipped) = (0, 0);
         // SAFETY: `CompactWalk::build` keeps depths below `longest`, whole headers
         // after BIG edges, and `token` at or below the part's `end_token`, which
         // was checked above. Only the numbers of frontiers whose rows were
@@ -864,7 +1065,15 @@ impl Walk<'_> {
                 at += 1;
                 let depth = compact_walk::depth(word);
                 let from = *above.get_unchecked(depth);
-                let mut cell = *cells.add(usize::from(from) << 8 | (word & 0xff) as usize);
+                let class = SHAPES && word & CLASS != 0;
+                let mut cell = if class {
+                    self.class_cell(from, word)
+                } else {
+                    *cells.add(usize::from(from) << 8 | (word & 0xff) as usize)
+                };
+                if class && cell == UNKNOWN {
+                    return false;
+                }
                 if cell >= ALIVE {
                     if word & LEAF == 0 {
                         cell = self.miss(from, word as u8);
@@ -897,9 +1106,22 @@ impl Walk<'_> {
                         *above.get_unchecked_mut(depth + 1) = cell;
                     }
                     let proof = *self.memory.proofs.get_unchecked(usize::from(cell));
-                    let survives =
-                        proof.covers(needs) || proof.may_cover(needs) && self.prove(cell, needs, len);
+                    let survives = proof.covers(needs)
+                        || proof.may_cover(needs) && self.prove(cell, needs, len)
+                        || proof.may_close(needs) && self.prove_closed(cell, needs, len);
                     if !survives {
+                        opened += 1;
+                        let walked = at - part.start as usize - skipped - opened * HEADER;
+                        if !SHAPES
+                            && walked >= LONG_WALK
+                            && let Some(shapes) = self.shapes.take()
+                        {
+                            match self.run_by_shape(shapes, walk, part, root) {
+                                None => return false,
+                                Some(true) => return true,
+                                Some(false) => {}
+                            }
+                        }
                         continue;
                     }
                 }
@@ -909,6 +1131,7 @@ impl Walk<'_> {
                     verdicts.add(token).write_bytes(u8::from(cell != DEAD), below);
                 }
                 at += len;
+                skipped += HEADER + len;
                 token += below;
             }
         }
@@ -926,6 +1149,57 @@ impl Walk<'_> {
             return;
         }
         self.memory.spans.push(Span { start, end, allowed });
+    }
+
+    /// Give each token of the spans a verdict.
+    fn spread_spans(&mut self) {
+        let Memory { spans, verdicts, .. } = &mut *self.memory;
+        for Span { start, end, allowed } in spans.drain(..) {
+            verdicts[start as usize..end as usize].fill(u8::from(allowed));
+        }
+    }
+
+    /// Walk the shapes in place of the only part of `walk`, and then the tokens with
+    /// an [odd](`Self::odd`) first byte one by one. `false` when shapes are no use
+    /// here: then the walk over the tokens can go on, with all it had found so far.
+    /// `None` when the whole walk has to be given up.
+    #[cold]
+    #[inline(never)]
+    fn run_by_shape(
+        &mut self, shapes: &Shapes, walk: &CompactWalk, part: &CompactPart, root: u16,
+    ) -> Option<bool> {
+        // Where keys or fixed strings begin, too many first letters differ. Better
+        // to know that before the walk. It costs nothing: the walk over the tokens
+        // has to ask the same bytes.
+        for &class in &shapes.first_classes {
+            if self.class_cell(root, class) == UNKNOWN {
+                return self.mixed.then_some(false);
+            }
+        }
+        // The verdicts and spans of the tokens are put aside, not moved in memory.
+        let spans = std::mem::take(&mut self.memory.spans);
+        std::mem::swap(&mut self.memory.verdicts, &mut self.memory.shape_verdicts);
+        if self.memory.verdicts.len() <= shapes.walk.tokens {
+            self.memory.verdicts.resize(shapes.walk.tokens + 1, 0);
+        }
+        let complete = shapes.walk.parts.iter().all(|part| self.run::<true>(&shapes.walk, part, root));
+        self.spread_spans();
+        std::mem::swap(&mut self.memory.verdicts, &mut self.memory.shape_verdicts);
+        if !complete {
+            self.memory.spans = spans;
+            return self.mixed.then_some(false);
+        }
+        for (byte, tokens) in walk.by_first_byte(*part) {
+            if self.odd[usize::from(byte / 64)] >> (byte % 64) & 1 != 0 {
+                if !self.run::<false>(walk, &tokens, root) {
+                    return None;
+                }
+                self.spread_spans();
+                self.memory.odd.push((tokens.first_token, tokens.end_token));
+            }
+        }
+        self.memory.by_shape = true;
+        Some(true)
     }
 
     /// The branches the state starts from, in order. `None` when they cannot be
@@ -1032,7 +1306,7 @@ pub(super) fn try_fill(
     };
     let mut memory = MEMORY.take().unwrap_or_else(Memory::new);
     memory.clear();
-    memory.stacks.clear(table);
+    memory.stacks.clear(table, MAX_SETS);
     let scanner_memory = std::mem::replace(&mut memory.scanner, scanner::Memory::new());
     let mut walker = Walk {
         table,
@@ -1041,6 +1315,9 @@ pub(super) fn try_fill(
         memory: &mut memory,
         deadline,
         late: false,
+        shapes: None,
+        odd: [0; 4],
+        mixed: false,
         counts: Counts::default(),
     };
     // The token ends walked, as runs with a gap before each.
@@ -1049,6 +1326,11 @@ pub(super) fn try_fill(
     let prepared = started.map(|started| started.elapsed());
     let sorted = roots.as_ref().and_then(|roots| walker.sorted(vocab, roots));
     let (trie, walk) = sorted.map_or((trie, walk), |sorted| (sorted.trie, sorted.walk));
+    walker.shapes = if sorted.is_none() { trie.shapes() } else { None };
+    #[cfg(test)]
+    if !BY_SHAPE.get() {
+        walker.shapes = None;
+    }
     if walker.memory.verdicts.len() <= walk.tokens {
         walker.memory.verdicts.resize(walk.tokens + 1, 0);
     }
@@ -1060,7 +1342,7 @@ pub(super) fn try_fill(
                 Some((_, end)) if *end == part.first_token => *end = part.end_token,
                 _ => walked.push((part.first_token, part.end_token)),
             }
-            walker.run(walk, part, root)
+            walker.run::<false>(walk, part, root)
         };
         match sorted {
             _ if root == DEAD => true,
@@ -1068,17 +1350,20 @@ pub(super) fn try_fill(
             Some(sorted) => sorted.other_parts().all(&mut run),
         }
     });
-    let Walk { scanner, late, counts, .. } = walker;
+    let Walk { scanner, late, counts, mixed, .. } = walker;
     memory.scanner = scanner.into_memory();
     let walked_at = started.map(|started| started.elapsed());
     if complete {
         let allowed = sorted.map(|sorted| sorted.allowed);
-        write_mask(vocab, trie, walk, &memory, &walked, allowed, buf);
+        match trie.shapes().filter(|_| memory.by_shape) {
+            Some(shapes) => write_mask_by_shape(vocab, trie, shapes, &memory, buf),
+            None => write_mask(vocab, trie, walk, &memory, &walked, allowed, buf),
+        }
     }
     if let (Some(started), Some(prepared), Some(walked_at)) = (started, prepared, walked_at) {
         let us = |time: Duration| time.as_secs_f64() * 1e6;
         eprintln!(
-            "[glrmask/profile][dynamic_engine] generation={} us={:.1} roots_us={:.1} walk_us={:.1} complete={complete} roots={} tokens={} text={} frontiers={} misses={} leaf_misses={} steps={} branches={} proofs={} parsers={} spans={}",
+            "[glrmask/profile][dynamic_engine] generation={} us={:.1} roots_us={:.1} walk_us={:.1} complete={complete} roots={} tokens={} text={} shapes={} mixed={mixed} frontiers={} misses={} leaf_misses={} steps={} branches={} proofs={} closed={} vain={} parsers={} spans={}",
             state.generation(),
             us(started.elapsed()),
             us(prepared),
@@ -1086,12 +1371,15 @@ pub(super) fn try_fill(
             roots.map_or(0, |roots| roots.len()),
             walked.iter().map(|(first, end)| end - first).sum::<u32>(),
             sorted.is_some(),
+            memory.by_shape,
             memory.frontiers.len() - 1,
             counts.misses,
             counts.leaf_misses,
             counts.steps,
             memory.branches.len(),
             counts.proofs,
+            counts.closed,
+            counts.vain,
             memory.stacks.len(),
             memory.spans.len(),
         );
@@ -1120,6 +1408,40 @@ fn each_verdict(verdicts: &[u8], wanted: bool, mut f: impl FnMut(usize)) {
         if (verdict != 0) == wanted {
             f(chunks.len() * 8 + index);
         }
+    }
+}
+
+/// Begin a mask with these words.
+fn begin_mask(words: &[u32], buf: &mut [u32]) {
+    let len = buf.len().min(words.len());
+    buf[..len].copy_from_slice(&words[..len]);
+    buf[len..].fill(0);
+}
+
+/// Turn the verdicts of the shapes into mask bits, and those of the tokens beside
+/// them.
+fn write_mask_by_shape(
+    vocab: &DynamicMaskVocab, trie: &DynamicMaskTrie, shapes: &Shapes, memory: &Memory,
+    buf: &mut [u32],
+) {
+    let markers = vocab.full_walk_token_markers_for(trie);
+    let verdicts = &memory.shape_verdicts[..shapes.walk.tokens];
+    let mut allowed = 0;
+    each_verdict(verdicts, true, |shape| allowed += shapes.tokens(shape).len());
+    let additions = allowed * 2 <= markers.len();
+    begin_mask(if additions { &[] } else { vocab.all_original_token_words() }, buf);
+    let mut write = |token: u32, allowed: bool| {
+        if allowed {
+            mark_dynamic_token_marker(vocab, markers[token as usize], buf);
+        } else {
+            clear_dynamic_token_marker(vocab, markers[token as usize], buf);
+        }
+    };
+    each_verdict(verdicts, additions, |shape| {
+        shapes.tokens(shape).iter().for_each(|&token| write(token, additions));
+    });
+    for &(first, end) in &memory.odd {
+        (first..end).for_each(|token| write(token, memory.verdicts[token as usize] != 0));
     }
 }
 
@@ -1152,10 +1474,7 @@ fn write_mask(
 
     let additions = known.is_some() || allowed * 2 <= walk.tokens;
     let words = if additions { known } else { Some(vocab.all_original_token_words()) };
-    let words = words.unwrap_or_default();
-    let len = buf.len().min(words.len());
-    buf[..len].copy_from_slice(&words[..len]);
-    buf[len..].fill(0);
+    begin_mask(words.unwrap_or_default(), buf);
     let mut write = |token: usize| {
         if additions {
             mark_dynamic_token_marker(vocab, markers[token], buf);
