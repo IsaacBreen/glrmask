@@ -9883,6 +9883,29 @@ mod tests {
     }
 
     #[test]
+    fn built_and_loaded_tables_know_their_sole_reductions() {
+        let vocab = Vocab::from_entries_unchecked(["a", "(", ")", "[", "]"]
+            .into_iter().enumerate().map(|(i, token)| (i as u32, token.as_bytes().to_vec())).collect());
+        let mut known = 0;
+        for source in [
+            // A sum that can be read in many ways, inside brackets.
+            r#"start s; nt s = "(" s ")" | e; nt e = e e | "a""#,
+            // A closing bracket ends any number of lists.
+            r#"start s; nt s = "[" l "]"; nt l = "(" l ")" l | "a""#,
+        ] {
+            let built = DynamicConstraint::compile(Grammar::glrm(source), &vocab).unwrap();
+            let loaded = DynamicConstraint::load(&built.save(), &vocab).unwrap();
+            let sole = |constraint: &DynamicConstraint| {
+                let table = &constraint.inner.table;
+                (0..table.num_states).map(|state| table.sole_reduction(state)).collect::<Vec<_>>()
+            };
+            assert_eq!(sole(&built), sole(&loaded), "{source}");
+            known += sole(&built).iter().flatten().count();
+        }
+        assert!(known > 0);
+    }
+
+    #[test]
     fn unchanged_dynamic_mask_projection_preserves_fill_mask_cache() {
         let vocab = Vocab::from_entries_unchecked(vec![
             (0, b"\"".to_vec()),

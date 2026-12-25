@@ -1593,8 +1593,11 @@ impl GLRTable {
         use rayon::prelude::*;
 
         let terminal_count = self.num_terminals as usize;
-        let build_row = |row: &ActionRow| {
+        let advance = self.has_advance_rows().then_some(&self.advance);
+        let build_row = |(state, row): (usize, &ActionRow)| {
             let mut admitted = BitSet::new(terminal_count);
+            // The terminals with other actions, and what these are.
+            let mut deeper = BitSet::new(terminal_count);
             let mut others = OtherActions::None;
             match row {
                 ActionRow::Sparse(row) => {
@@ -1603,6 +1606,7 @@ impl GLRTable {
                             if is_unconditional(action) {
                                 admitted.set(terminal as usize);
                             } else {
+                                deeper.set(terminal as usize);
                                 others.add(action);
                             }
                         }
@@ -1614,6 +1618,7 @@ impl GLRTable {
                     if is_unconditional(default) {
                         admitted = BitSet::all(terminal_count);
                     } else {
+                        deeper = BitSet::all(terminal_count);
                         others.add(default);
                     }
                     for (&terminal, action) in exceptions.iter() {
@@ -1621,9 +1626,14 @@ impl GLRTable {
                             Some(action) if is_unconditional(action) => {
                                 admitted.set(terminal as usize);
                             }
-                            action => {
+                            Some(action) => {
                                 admitted.clear(terminal as usize);
-                                action.iter().for_each(|action| others.add(action));
+                                deeper.set(terminal as usize);
+                                others.add(action);
+                            }
+                            None => {
+                                admitted.clear(terminal as usize);
+                                deeper.clear(terminal as usize);
                             }
                         }
                     }
@@ -1639,27 +1649,43 @@ impl GLRTable {
                             if is_unconditional(action) {
                                 admitted.set(terminal as usize);
                             } else {
+                                deeper.set(terminal as usize);
                                 others.add(action);
                             }
                         }
                     }
                 }
             }
-            (admitted, others.sole_reduction())
+            // The reduction is done wherever the row in `advance` allows a terminal,
+            // so that must not allow one without an action.
+            let has_actions = |allowed: &BitSet| {
+                let word = |set: &BitSet, index: usize| set.words().get(index).copied().unwrap_or(0);
+                allowed.words().iter().enumerate().all(|(index, &allowed)| {
+                    // The end of the text has a bit after the terminals.
+                    let end = if index == terminal_count / 64 { 1 << (terminal_count % 64) } else { 0 };
+                    allowed & !(word(&admitted, index) | word(&deeper, index) | end) == 0
+                })
+            };
+            let sole = others.sole_reduction();
+            let holds = sole.0 != NO_RULE && advance.is_some_and(|rows| has_actions(&rows[state]));
+            (admitted, if holds { sole } else { (NO_RULE, 0) })
         };
         (self.unconditional_advance, self.sole_reduction) =
             if rayon::current_num_threads() == 1 || self.action.len() < 128 {
-                self.action.iter().map(build_row).unzip()
+                self.action.iter().enumerate().map(build_row).unzip()
             } else {
-                self.action.par_iter().map(build_row).unzip()
+                self.action.par_iter().enumerate().map(build_row).unzip()
             };
     }
 
     /// The reduction (its rule and length) that `state` does on every terminal
-    /// that it has an action for, except those that it surely advances on. `None`
-    /// if there are several, or other actions, or the rows were not built.
+    /// that its row in `advance` allows, except those that it surely advances on.
+    /// `None` if there are several, or other actions, or the rows were not built.
     #[inline(always)]
     pub fn sole_reduction(&self, state: u32) -> Option<(u32, u32)> {
+        if self.sole_reduction.len() != self.num_states as usize {
+            return None;
+        }
         self.sole_reduction.get(state as usize).copied().filter(|&(rule, _)| rule != NO_RULE)
     }
 
