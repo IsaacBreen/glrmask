@@ -158,6 +158,8 @@ pub(crate) struct Shapes {
     /// The walk over the shapes: its edges can have classes for bytes, and each of
     /// its token ends is one shape.
     pub(crate) walk: CompactWalk,
+    /// The words of `walk` for the classes that shapes begin with.
+    pub(crate) first_classes: Box<[u32]>,
     /// Where the tokens of each shape begin in `tokens`, and the end of the last.
     starts: Box<[u32]>,
     /// All tokens, by their number in the walk over the tokens themselves.
@@ -233,8 +235,17 @@ impl Shapes {
             tokens[*place as usize] = token;
             *place += 1;
         }
+        let walk = CompactWalk::lay_out(Edges { edges, starts: vec![(None, 0)], longest });
+        let (mut first_classes, mut at) = (Vec::new(), 0);
+        while let Some(&word) = walk.words.get(at) {
+            at += if word & BIG != 0 { 1 + HEADER } else { 1 };
+            if depth(word) == 0 && word & CLASS != 0 {
+                first_classes.push(word);
+            }
+        }
         Some(Self {
-            walk: CompactWalk::lay_out(Edges { edges, starts: vec![(None, 0)], longest }),
+            walk,
+            first_classes: first_classes.into_boxed_slice(),
             starts: starts.into_boxed_slice(),
             tokens: tokens.into_boxed_slice(),
         })
@@ -300,6 +311,9 @@ mod tests {
             shape += 1;
         }
         assert_eq!(shape, shapes.walk.tokens);
+        let first_classes = shapes.first_classes.iter().map(|&word| (depth(word), word as u8));
+        assert_eq!(first_classes.collect::<Vec<_>>(),
+            [DIGIT, UPPER, LOWER, LEAD_2, LEAD_3, LEAD_4].map(|class| (0, class)));
         assert!(seen.iter().all(|&seen| seen));
     }
 }

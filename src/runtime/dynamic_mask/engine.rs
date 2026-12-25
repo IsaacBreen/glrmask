@@ -1168,6 +1168,14 @@ impl Walk<'_> {
     fn run_by_shape(
         &mut self, shapes: &Shapes, walk: &CompactWalk, part: &CompactPart, root: u16,
     ) -> Option<bool> {
+        // Where keys or fixed strings begin, too many first letters differ. Better
+        // to know that before the walk. It costs nothing: the walk over the tokens
+        // has to ask the same bytes.
+        for &class in &shapes.first_classes {
+            if self.class_cell(root, class) == UNKNOWN {
+                return self.mixed.then_some(false);
+            }
+        }
         // The verdicts and spans of the tokens are put aside, not moved in memory.
         let spans = std::mem::take(&mut self.memory.spans);
         std::mem::swap(&mut self.memory.verdicts, &mut self.memory.shape_verdicts);
