@@ -76,6 +76,12 @@ const LONG_WALK: usize = if cfg!(test) { 64 } else { 14_000 };
 /// rest of their class.
 const MAX_ODD: u32 = 8;
 
+#[cfg(test)]
+std::thread_local! {
+    /// Whether the walks of this thread may go over the shapes.
+    static BY_SHAPE: Cell<bool> = const { Cell::new(true) };
+}
+
 type Row = [u16; 256];
 
 /// The step of a branch nothing survives.
@@ -1222,6 +1228,10 @@ pub(super) fn try_fill(
     let sorted = roots.as_ref().and_then(|roots| walker.sorted(vocab, roots));
     let (trie, walk) = sorted.map_or((trie, walk), |sorted| (sorted.trie, sorted.walk));
     walker.shapes = if sorted.is_none() { trie.shapes() } else { None };
+    #[cfg(test)]
+    if !BY_SHAPE.get() {
+        walker.shapes = None;
+    }
     if walker.memory.verdicts.len() <= walk.tokens {
         walker.memory.verdicts.resize(walk.tokens + 1, 0);
     }

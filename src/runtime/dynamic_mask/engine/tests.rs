@@ -226,6 +226,8 @@ fn words_go_on_through_all_but_white_space() {
         Grammar::from_glrm(&source).unwrap()
     };
     let schema = serde_json::json!({"type": "string", "pattern": r"^(?:\S+\s+){0,3}\S+$", "maxLength": 40});
+    // The spans show what was allowed whole, and a walk over the shapes keeps none.
+    BY_SHAPE.set(false);
     for (about, grammar, whole) in [
         ("no white space in words", words(&spaces), true),
         ("some white space in words", words("\u{85}\u{2028}"), true),
@@ -244,6 +246,7 @@ fn words_go_on_through_all_but_white_space() {
         });
         assert_eq!(skipped > 0, whole, "{about}");
     }
+    BY_SHAPE.set(true);
 }
 
 /// Where letters or digits are all alike, the walk goes over the shapes of the
