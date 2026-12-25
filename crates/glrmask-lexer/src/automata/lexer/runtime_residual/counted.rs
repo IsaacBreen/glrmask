@@ -175,6 +175,38 @@ impl CountedLexer {
         Some(CountedState { pattern, place, count })
     }
 
+    /// The state that stands for all states that differ from `state` only in their
+    /// number of characters and still split the bytes alike: a class leads all of
+    /// them to one place, or none. See [`Self::step_like`].
+    #[inline]
+    pub fn model(&self, state: CountedState) -> CountedState {
+        let DirectCoordinateStepper { min, max, .. } = self.stepper;
+        let count = match state.place {
+            Place::Character(_) if state.count != NO_COUNT && usize::from(state.count) >= max => max,
+            // The string may end from `min` on, but only between two characters.
+            Place::Character(0) if usize::from(state.count) >= min => min,
+            Place::Character(_) => 0,
+            _ => return state,
+        };
+        CountedState { count: count as u16, ..state }
+    }
+
+    /// Where a class leads from `state` that leads from its [model](`Self::model`)
+    /// to `reached`.
+    #[inline]
+    pub fn step_like(&self, state: CountedState, reached: CountedState) -> CountedState {
+        match (state.place, reached.place) {
+            (Place::Character(_), Place::Character(_)) if state.count == NO_COUNT => {
+                reached.without_count()
+            }
+            (Place::Character(_), Place::Character(_)) => {
+                let read = reached.count - self.model(state).count;
+                CountedState { count: state.count + read, ..reached }
+            }
+            _ => reached,
+        }
+    }
+
     /// Whether the terminal ends in `state`.
     #[inline]
     pub fn ends(&self, state: CountedState) -> bool {
