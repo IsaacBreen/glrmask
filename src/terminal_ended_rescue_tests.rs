@@ -695,8 +695,14 @@ fn phase1_witness_2633_rescue_returns_typed_budget_decline() {
             "[terminal-ended-rescue] witness_2633 strategy={strategy:?} decline_ms={:.1} error={error}",
             started.elapsed().as_secs_f64() * 1000.0,
         );
-        assert_eq!(error.kind(), crate::ErrorKind::ResourceLimit);
-        assert!(error.message().ends_with(" build budget exhausted"));
+        // The parser DWA doesn't get as far as its budget: it refuses the left
+        // recursion that normalization leaves where removing it takes too many rules.
+        let (kind, message) = match strategy {
+            MaskMode::C => (crate::ErrorKind::ResourceLimit, " build budget exhausted"),
+            _ => (crate::ErrorKind::StrategyUnsupported, "indirect left-recursive cycle detected"),
+        };
+        assert_eq!(error.kind(), kind);
+        assert!(error.message().contains(message), "{error}");
     }
 }
 

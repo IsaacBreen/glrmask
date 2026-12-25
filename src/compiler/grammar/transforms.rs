@@ -2,13 +2,15 @@
 use crate::test_modes::MaskMode;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use glrmask_invariant::Instant;
+use glrmask_invariant::__private::{leave_template_build_budget, template_build_budget_present};
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::automata::regex::Expr;
 use crate::compiler::glr::analysis::{
-    eliminate_right_recursion, has_indirect_left_recursion, merge_identical_nonterminals,
-    inline_null_productions, normalize_dynamic_glr_grammar, normalize_grammar,
+    eliminate_right_recursion, has_indirect_left_recursion, has_indirect_recursion,
+    merge_identical_nonterminals, inline_null_productions, normalize_dynamic_glr_grammar,
+    normalize_grammar, with_right_recursion_in_order,
 };
 use crate::grammar::flat::{GrammarDef, NonterminalID, Terminal};
 use crate::grammar::flat::{Rule, Symbol, TerminalID};
@@ -1594,8 +1596,68 @@ fn prune_unreachable_rules(rules: &[Rule], start: NonterminalID) -> Vec<Rule> {
         .collect()
 }
 
+/// The work budget of a build that is only possible with right recursion
+/// eliminated in order. Of 61 random grammars like that, 59 need less.
+const IN_ORDER_WORK: u64 = 20_000_000;
+const IN_ORDER_WORK_PER_SYMBOL: u64 = 20_000;
+/// With more symbols left than this, shortening the rules takes long. In 300
+/// random grammars it then never removed a recursion that was still there.
+const MAX_SYMBOLS_TO_RETRY: u64 = 10_000;
+
 /// The shared grammar transform steps (without tokenizer build).
 fn prepare_grammar_transforms_impl(
+    normalized: &mut GrammarDef,
+    nullable_terminals: &BTreeSet<TerminalID>,
+    profiling: bool,
+) {
+    let original = template_build_budget_present()
+        .then(|| (normalized.rules.clone(), normalized.num_nonterminals()));
+    let in_order = with_right_recursion_in_order(true, || {
+        normalize_rules(normalized, nullable_terminals, profiling);
+        shorten_rules(normalized, profiling);
+    });
+    if in_order && let Some((rules, nonterminals)) = original {
+        // The rules are fine now, but the automata made from them can still
+        // explode. Where the table build would have refused the grammar at once,
+        // that must not take minutes until the ordinary limit stops it.
+        let symbols = |rules: &[Rule]| rules.iter().map(|rule| rule.rhs.len() as u64).sum::<u64>();
+        let work = IN_ORDER_WORK + IN_ORDER_WORK_PER_SYMBOL * symbols(&rules);
+        let names = normalized.nonterminal_names.range(..nonterminals);
+        let mut without = GrammarDef {
+            rules,
+            start: normalized.start,
+            nonterminal_names: names.map(|(&id, name)| (id, name.clone())).collect(),
+            ..GrammarDef::default()
+        };
+        let refused = |grammar: &GrammarDef| {
+            has_indirect_recursion(&prune_unreachable_rules(&grammar.rules, grammar.start))
+        };
+        with_right_recursion_in_order(false, || {
+            normalize_rules(&mut without, nullable_terminals, profiling);
+            if refused(&without) && symbols(&without.rules) <= MAX_SYMBOLS_TO_RETRY {
+                shorten_rules(&mut without, profiling);
+            }
+        });
+        if refused(&without) {
+            leave_template_build_budget(work);
+        }
+    }
+
+    let compact_rules_before = normalized.rules.len();
+    let compact_started_at = profiling.then(Instant::now);
+    compact_unused_terminals(normalized);
+    if let Some(started_at) = compact_started_at {
+        emit_grammar_transform_profile(
+            "compact_unused_terminals",
+            elapsed_ms(started_at),
+            compact_rules_before,
+            normalized.rules.len(),
+            "",
+        );
+    }
+}
+
+fn normalize_rules(
     normalized: &mut GrammarDef,
     nullable_terminals: &BTreeSet<TerminalID>,
     profiling: bool,
@@ -1625,7 +1687,10 @@ fn prepare_grammar_transforms_impl(
             "",
         );
     }
+}
 
+/// Inlines, merges and splits rules, and removes the right recursion that this makes.
+fn shorten_rules(normalized: &mut GrammarDef, profiling: bool) {
     let protected_rules_before = normalized.rules.len();
     let protected_started_at = profiling.then(Instant::now);
     let protected_nonterminals = collect_protected_nonterminals(normalized);
@@ -1770,19 +1835,6 @@ fn prepare_grammar_transforms_impl(
             " pass=post_merge",
         );
     }
-
-    let compact_rules_before = normalized.rules.len();
-    let compact_started_at = profiling.then(Instant::now);
-    compact_unused_terminals(normalized);
-    if let Some(started_at) = compact_started_at {
-        emit_grammar_transform_profile(
-            "compact_unused_terminals",
-            elapsed_ms(started_at),
-            compact_rules_before,
-            normalized.rules.len(),
-            "",
-        );
-    }
 }
 
 #[cfg(test)]
@@ -1821,6 +1873,44 @@ mod tests {
         let expected = rules.clone();
         discard_reflexive_unit_rules(&mut rules);
         assert_eq!(rules, expected);
+    }
+
+    /// The automata of such a grammar can explode where it was refused at once
+    /// before, so its build may not work as long as others.
+    #[test]
+    fn only_what_was_refused_before_gets_less_work() {
+        use glrmask_invariant::{TemplateBuildBudget, __private as budget};
+        let limit_after = |rules: &[(u32, &[Symbol])]| {
+            let terminals = (0..5u8).map(|id| Terminal::Literal { id: id.into(), bytes: vec![b'a' + id] });
+            let grammar = GrammarDef {
+                rules: rules.iter().map(|&(lhs, rhs)| Rule { lhs, rhs: rhs.to_vec() }).collect(),
+                start: 0,
+                terminals: terminals.collect(),
+                ..GrammarDef::default()
+            };
+            let handle = TemplateBuildBudget::new(1_000_000_000);
+            budget::set_template_build_budget_handle(std::sync::Arc::clone(&handle));
+            prepare_grammar_transforms_only(grammar);
+            budget::clear_template_build_budget_handle();
+            handle.limit()
+        };
+        let list: &[(u32, &[Symbol])] = &[(0, &[t(0)]), (0, &[t(0), t(1), nt(0)])];
+        assert_eq!(limit_after(list), 1_000_000_000);
+        let refused: &[(u32, &[Symbol])] = &[
+            (0, &[t(0)]), (0, &[t(0), t(0), nt(1)]),
+            (1, &[t(0)]), (1, &[t(0), nt(1)]), (1, &[nt(0)]), (1, &[nt(1), nt(0), t(0), nt(1)]),
+        ];
+        let limit = limit_after(refused);
+        assert!((20_000_000..30_000_000).contains(&limit), "{limit}");
+        // Too much for the first round before as well, but not for the later ones.
+        let later: &[(u32, &[Symbol])] = &[
+            (0, &[t(1)]), (0, &[nt(2), nt(3)]),
+            (1, &[t(0)]), (1, &[nt(4)]), (1, &[t(1), t(0), nt(3)]), (1, &[t(0), nt(2)]), (1, &[t(1), t(1), t(1), nt(0)]),
+            (2, &[t(1)]), (2, &[nt(2), nt(0), nt(2)]), (2, &[nt(2), t(1), nt(2)]), (2, &[t(0), nt(1), nt(0)]),
+            (3, &[t(0)]), (3, &[nt(4), nt(0)]), (3, &[]),
+            (4, &[t(0)]), (4, &[t(0), t(0)]), (4, &[nt(0)]), (4, &[]),
+        ];
+        assert_eq!(limit_after(later), 1_000_000_000);
     }
 
     #[test]

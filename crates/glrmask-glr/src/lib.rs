@@ -43,7 +43,8 @@ pub mod __private {
             // Explicit imports take precedence over the reference module's
             // glob imports. All other analysis APIs remain unchanged.
             pub use crate::glr::normalization::{
-                eliminate_right_recursion, has_indirect_left_recursion, normalize_grammar,
+                eliminate_right_recursion, has_indirect_left_recursion, has_indirect_recursion,
+                normalize_grammar, with_right_recursion_in_order,
             };
         }
         pub mod labels {

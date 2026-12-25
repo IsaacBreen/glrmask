@@ -655,3 +655,23 @@ fn left_recursion_leaves_an_order_that_grows_without_end() {
     words.remove(&Vec::new());
     assert_eq!(bounded_language(&rules, 0, 5), words);
 }
+
+/// Without the new order the recursion stays, as before, for the table build to report.
+#[test]
+fn the_new_order_can_be_left_out() {
+    let run = |allowed| {
+        let mut rules = vec![
+            rule(0, vec![t(0)]),
+            rule(0, vec![t(0), t(0), nt(1)]),
+            rule(1, vec![t(0)]),
+            rule(1, vec![t(0), nt(1)]),
+            rule(1, vec![nt(0)]),
+            rule(1, vec![nt(1), nt(0), t(0), nt(1)]),
+        ];
+        let used = with_right_recursion_in_order(allowed, || normalize_impl(&mut rules, 0));
+        (used, has_indirect_recursion(&rules))
+    };
+    assert_eq!(run(true), (true, false));
+    assert_eq!(run(false), (false, true));
+    assert_eq!(run(true), (true, false));
+}
