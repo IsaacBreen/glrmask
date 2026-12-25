@@ -350,6 +350,10 @@ name = "two_readings"
 path = "tests/regressions/tokenizer/two_readings.rs"
 
 [[test]]
+name = "many_readings"
+path = "tests/regressions/tokenizer/many_readings.rs"
+
+[[test]]
 name = "word_limit_totality"
 path = "tests/regressions/json_schema/word_limit_totality.rs"
 

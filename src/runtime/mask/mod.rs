@@ -2305,6 +2305,106 @@ mod tests {
         }
     }
 
+    /// Items with two readings each, which leave the same stack: 4 of them have 16
+    /// readings, 8 have 256. What they exclude belongs to the child, and then half of
+    /// it to the host.
+    #[test]
+    fn many_readings_of_linked_grammars_share_their_masks() {
+        use crate::{CompileOptions, MaskStrategy, Module};
+        let letters = *b"abcxy.";
+        let vocab = Vocab::from_entries_unchecked((0u32..).zip(letters.map(|letter| vec![letter])).collect());
+        let host = "glrm 1; start s; extern grammar c; nt s = r \".\"; nt r = i | r i;";
+        // The most masks that one step joins. All items stay open until the last is read.
+        let most_masks = |apart: bool, items: usize| {
+            let t = format!("t T = /a(x([abc][xy]){{{}}}c)?/;", items - 1);
+            let u = format!("t U = /a(x([abc][xy]){{{}}}b)?/;", items - 1);
+            let (host, child) = if apart {
+                (
+                    format!("{host} nt i = c | U \"x\" | \"by\" | \"cy\"; {u}"),
+                    format!("glrm 1; start i; nt i = T \"x\"; {t}"),
+                )
+            } else {
+                (
+                    format!("{host} nt i = c \"x\" | \"by\" | \"cy\";"),
+                    format!("glrm 1; start i; nt i = T | U; {t} {u}"),
+                )
+            };
+            let mut module = Module::new(&Grammar::glrm(&host));
+            module.bind("c", Grammar::glrm(&child)).unwrap();
+            let options = CompileOptions::default().mask_strategy(MaskStrategy::FAST_MASKS);
+            let constraint = module.compile_inner_with(&vocab, options).unwrap();
+            assert!(constraint.uses_compact_segmented_parser_runtime());
+            let mut state = constraint.start();
+            let mut text = String::new();
+            let mut most = 0;
+            for letter in ["ax".repeat(items), "cyby".repeat(items / 2), ".".to_owned()].concat().chars() {
+                super::DOMAIN_WORD_OPS.with(|n| n.set(0));
+                let mask = state.mask();
+                most = most.max(super::DOMAIN_WORD_OPS.with(|n| n.get()));
+                let id = letters.iter().position(|&other| char::from(other) == letter).unwrap() as u32;
+                assert!(mask_contains(&mask, id) && state.commit_token(id), "{letter:?} after {text:?}\n{host}");
+                text.push(letter);
+            }
+            assert!(state.is_accepting());
+            // A mask is one word here.
+            most
+        };
+        for apart in [false, true] {
+            let (few, many) = (most_masks(apart, 4), most_masks(apart, 8));
+            // Each open item can need masks of its own where neither grammar can check
+            // everything. So twice the items may need twice the masks, but 16 times the
+            // readings must not need 16 times as many.
+            assert!(few > 0 && many <= 3 * few, "{few} masks joined for 4 items, {many} for 8, apart: {apart}");
+        }
+    }
+
+    /// The host's W stays open over the whole text, so every reading excludes it. The
+    /// child can still check the rest, and all stacks need only one mask of the child.
+    #[test]
+    fn a_foreign_exclusion_of_all_readings_stands_beside_the_others() {
+        use crate::{CompileOptions, MaskStrategy, Module};
+        let letters = *b"abcxy.";
+        let vocab = Vocab::from_entries_unchecked((0u32..).zip(letters.map(|letter| vec![letter])).collect());
+        let host = "glrm 1; start s; extern grammar c; nt s = W r \".\"; nt r = i | r i;
+            nt i = c \"x\" | \"by\" | \"cy\"; t W = /c([abcxy]*cab)?/;";
+        let child = "glrm 1; start i; nt i = T | U;
+            t T = /a(x([abc][xy]){7}c)?/; t U = /a(x([abc][xy]){7}b)?/;";
+        let mut module = Module::new(&Grammar::glrm(host));
+        module.bind("c", Grammar::glrm(child)).unwrap();
+        let options = CompileOptions::default().mask_strategy(MaskStrategy::FAST_MASKS);
+        let constraint = module.compile_inner_with(&vocab, options).unwrap();
+        assert!(constraint.uses_compact_segmented_parser_runtime());
+        let components = &constraint.static_dynamic_overlay.as_ref().unwrap().segmented_parser_components;
+        let mut state = constraint.start();
+        let (mut beside, mut whole) = (0, 0);
+        for letter in ["c", &"ax".repeat(8), &"cyby".repeat(4)].concat().bytes() {
+            let id = letters.iter().position(|&other| other == letter).unwrap() as u32;
+            assert!(state.commit_token(id));
+            for (_, gss) in state.state.iter() {
+                gss.for_each_acc(|acc| {
+                    if !acc.has_alternatives() {
+                        return;
+                    }
+                    for (index, component) in components.iter().enumerate() {
+                        let split = |set: &TerminalsDisallowed| state.segmented_split_disallowed(index, component, set);
+                        let (local, foreign) = split(acc);
+                        let each = acc.alternatives().iter().map(split).collect::<Vec<_>>();
+                        if each.iter().all(|(_, other)| *other == each[0].1) {
+                            assert_eq!(foreign, each[0].1);
+                            beside += usize::from(!foreign.is_empty());
+                            assert_eq!(Some(local), TerminalsDisallowed::any_of(each.into_iter().map(|(local, _)| local)));
+                        } else {
+                            assert!(local.is_empty());
+                            assert_eq!(foreign, *acc);
+                            whole += 1;
+                        }
+                    }
+                });
+            }
+        }
+        assert!(beside > 0 && whole > 0, "{beside} beside the others, {whole} whole");
+    }
+
     #[test]
     fn segmented_static_result_cache_tracks_exact_scoped_state() {
         let vocab = Vocab::from_entries_unchecked(vec![
@@ -4503,14 +4603,13 @@ impl ConstraintState {
         source: &TerminalsDisallowed,
         states: &mut SegmentedComponentStates,
     ) {
-        for (local, foreign) in self.segmented_split_disallowed(component_index, component, source) {
-            for &local_state in local_tokenizer_states {
-                let mut blocked = local.clone();
-                if let Some(terminal) = component.root_disallowed_terminal {
-                    blocked = blocked.with_insert(local_state, terminal);
-                }
-                states.merge_insert(&foreign, local_state, ParserGSS::from_single_stack(Vec::new(), blocked));
+        let (local, foreign) = self.segmented_split_disallowed(component_index, component, source);
+        for &local_state in local_tokenizer_states {
+            let mut blocked = local.clone();
+            if let Some(terminal) = component.root_disallowed_terminal {
+                blocked = blocked.with_insert(local_state, terminal);
             }
+            states.merge_insert(&foreign, local_state, ParserGSS::from_single_stack(Vec::new(), blocked));
         }
     }
 
@@ -4531,15 +4630,23 @@ impl ConstraintState {
         let mut wanted = TerminalsDisallowed::new();
         loop {
             let own = stacks.apply_and_prune(|acc| {
-                let mut own = None;
-                for (local, foreign) in self.segmented_split_disallowed(component_index, component, acc) {
-                    if foreign == wanted {
-                        own = Some(local);
-                    } else if next == 0 && !seen.contains(&foreign) {
-                        seen.push(foreign);
+                if next > 0 && acc.has_alternatives() {
+                    // Those that stayed whole in the first round have one of their own.
+                    if wanted.has_alternatives() {
+                        return (*acc == wanted).then(TerminalsDisallowed::new);
+                    }
+                    if !wanted.is_subset_of(&acc.alternatives()[0]) {
+                        return None;
                     }
                 }
-                own
+                let (local, foreign) = self.segmented_split_disallowed(component_index, component, acc);
+                if foreign == wanted {
+                    return Some(local);
+                }
+                if next == 0 && !seen.contains(&foreign) {
+                    seen.push(foreign);
+                }
+                None
             });
             if !own.is_empty() {
                 add(&wanted, own);
@@ -4551,24 +4658,44 @@ impl ConstraintState {
     }
 
     /// The exclusions of one stack as `component` sees them: in its own numbers,
-    /// and beside them those that it can't check. There is more than one entry only
-    /// if the readings differ in the second part.
+    /// and beside them those that it can't check.
+    ///
+    /// Several readings stay together. What the component can't check stands beside
+    /// the others only if every reading has it, because then it blocks the same tokens
+    /// for each. If not, the component checks no reading, and all take one mask instead
+    /// of one for each: the table of this grammar has the terminals of all components.
+    /// Without a complete table, the walk reads them.
     fn segmented_split_disallowed(
         &self,
         component_index: usize,
         component: &crate::runtime::SegmentedParserComponent,
         source: &TerminalsDisallowed,
-    ) -> SmallVec<[(TerminalsDisallowed, TerminalsDisallowed); 1]> {
-        let mut split = SmallVec::<[(TerminalsDisallowed, TerminalsDisallowed); 1]>::new();
-        for set in source.alternatives() {
+    ) -> (TerminalsDisallowed, TerminalsDisallowed) {
+        let split = |set: &TerminalsDisallowed| {
             let mut foreign = TerminalsDisallowed::new();
             let local = self.segmented_local_disallowed(component_index, component, set, &mut foreign);
-            match split.iter_mut().find(|(_, other)| *other == foreign) {
-                Some((known, _)) => *known = known.merge(&local),
-                None => split.push((local, foreign)),
+            (local, foreign)
+        };
+        if !source.has_alternatives() {
+            return split(source);
+        }
+        let readings = source.alternatives();
+        let (_, foreign) = split(&readings[0]);
+        let mut shared = readings.iter().all(|reading| foreign.is_subset_of(reading));
+        if shared {
+            let local = source.change_each(|set| {
+                if !shared {
+                    return None;
+                }
+                let (local, other) = split(set);
+                shared = other.is_subset_of(&foreign);
+                shared.then_some(local)
+            });
+            if let (true, Some(local)) = (shared, local) {
+                return (local, foreign);
             }
         }
-        split
+        (TerminalsDisallowed::new(), source.clone())
     }
 
     /// One set of exclusions in the numbers of `component`. Those that it can't
@@ -4775,19 +4902,17 @@ impl ConstraintState {
                 }
                 local_top_first.reverse();
                 let local_stack = local_top_first.into_vec();
-                for (local_disallowed, foreign) in
-                    self.segmented_split_disallowed(component_index, component, acc)
-                {
-                    for &local_tokenizer_state in &local_tokenizer_states {
-                        projected_states[component_index].merge_insert(
-                            &foreign,
-                            local_tokenizer_state,
-                            ParserGSS::from_single_stack(
-                                local_stack.clone(),
-                                local_disallowed.clone(),
-                            ),
-                        );
-                    }
+                let (local_disallowed, foreign) =
+                    self.segmented_split_disallowed(component_index, component, acc);
+                for &local_tokenizer_state in &local_tokenizer_states {
+                    projected_states[component_index].merge_insert(
+                        &foreign,
+                        local_tokenizer_state,
+                        ParserGSS::from_single_stack(
+                            local_stack.clone(),
+                            local_disallowed.clone(),
+                        ),
+                    );
                 }
             });
             if !complete {
@@ -6502,20 +6627,6 @@ impl ConstraintState {
         terminals_disallowed: &TerminalsDisallowed,
         blocked: &mut Vec<u64>,
     ) {
-        if let [first, others @ ..] = terminals_disallowed.alternatives()
-            && !others.is_empty()
-        {
-            // A token is blocked here if every reading blocks it.
-            self.fill_blocked_seed_dense(first, blocked);
-            let mut other_blocked = Vec::new();
-            for other in others {
-                self.fill_blocked_seed_dense(other, &mut other_blocked);
-                for (word, other) in blocked.iter_mut().zip(&other_blocked) {
-                    *word &= other;
-                }
-            }
-            return;
-        }
         blocked.clear();
         blocked.resize(self.constraint.seed_universe_dense.len(), 0);
         if terminals_disallowed.is_empty() {
@@ -6533,6 +6644,39 @@ impl ConstraintState {
                     }
                 }
             }
+        }
+        if terminals_disallowed.has_alternatives() {
+            self.keep_blocked_by_every_reading(terminals_disallowed, blocked);
+        }
+    }
+
+    /// `blocked` has what any of the readings blocks. A token is only blocked if
+    /// each of them does.
+    fn keep_blocked_by_every_reading(&self, readings: &TerminalsDisallowed, blocked: &mut [u64]) {
+        let tables = readings
+            .pairs()
+            .filter_map(|(state, terminal)| {
+                let exclusion_state = self.constraint.static_exclusion_state(state)?;
+                let table = self.constraint.seed_terminal_dense.get(&(exclusion_state, terminal))?;
+                Some(((state, terminal), &table[..]))
+            })
+            .collect::<Vec<_>>();
+        let mut words = (0..blocked.len()).filter(|&word| blocked[word] != 0).collect::<Vec<_>>();
+        let mut own = Vec::<&[u64]>::new();
+        for reading in readings.alternatives() {
+            if words.is_empty() {
+                return;
+            }
+            own.clear();
+            own.extend(reading.pairs().filter_map(|pair| {
+                let at = tables.binary_search_by_key(&pair, |(pair, _)| *pair).ok()?;
+                Some(tables[at].1)
+            }));
+            words.retain(|&word| {
+                let any = own.iter().fold(0, |any, table| any | table.get(word).copied().unwrap_or(0));
+                blocked[word] &= any;
+                blocked[word] != 0
+            });
         }
     }
 

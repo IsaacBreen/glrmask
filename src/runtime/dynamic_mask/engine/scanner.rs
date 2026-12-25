@@ -1117,14 +1117,11 @@ impl<'a> Scanner<'a> {
         &self.memory.pending[start as usize..end as usize]
     }
 
-    /// `guard`, and `terminal` must not end again on the way from `state`.
-    pub(super) fn guard_with(&mut self, guard: u32, state: u32, terminal: u32) -> u32 {
-        if state == RESET {
-            self.stuck = true;
-            return guard;
-        }
-        let mut pending = Pending::from_slice(self.pending(guard));
-        pending.push((state, terminal));
+    /// None of these terminals must end again on the way from the state beside it.
+    pub(super) fn guard_of(&mut self, mut pending: Pending) -> u32 {
+        let all = pending.len();
+        pending.retain(|(state, _)| *state != RESET);
+        self.stuck |= pending.len() < all;
         self.guard(&mut pending)
     }
 

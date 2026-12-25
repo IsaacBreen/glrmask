@@ -2595,7 +2595,7 @@ fn advance_uniform_disallowed_interest_only(
     }
     if terminals_disallowed.has_alternatives() {
         return terminals_disallowed
-            .filter_map(|set| advance_uniform_disallowed_interest_only(constraint, set, bytes));
+            .change_each(|set| advance_uniform_disallowed_interest_only(constraint, set, bytes));
     }
 
     let mut remapped = BTreeMap::<u32, BTreeSet<u32>>::new();
@@ -2749,7 +2749,7 @@ fn advance_terminals_disallowed_over_bytes(
         return Some(TerminalsDisallowed::new());
     }
     if terminals_disallowed.has_alternatives() {
-        return terminals_disallowed.filter_map(|set| {
+        return terminals_disallowed.change_each(|set| {
             advance_terminals_disallowed_over_bytes(constraint, set, bytes, reusable_execution)
         });
     }
@@ -2916,7 +2916,7 @@ fn prune_single_initial_state_for_terminal(
     }
 
     gss.apply_and_prune_no_promote(|terminals_disallowed: &TerminalsDisallowed| {
-        terminals_disallowed.filter_map(|set| {
+        terminals_disallowed.change_each(|set| {
             let Some(disallowed) = set.get(&tokenizer_state) else {
                 return Some(TerminalsDisallowed::new());
             };
@@ -3812,71 +3812,6 @@ fn actionable_terminals_from_language(
     }
 }
 
-fn prune_uniform_accumulator_for_parts(
-    constraint: &Constraint,
-    actionable_terminals: Option<&ActionableTerminals>,
-    accumulator: &TerminalsDisallowed,
-    tokenizer_state: u32,
-    end_states: &[u32],
-    matches: &[TokenizerMatch],
-) -> Option<TerminalsDisallowed> {
-    if accumulator.is_empty() {
-        return Some(TerminalsDisallowed::new());
-    }
-    if accumulator.has_alternatives() {
-        return accumulator.filter_map(|set| {
-            prune_uniform_accumulator_for_parts(
-                constraint,
-                actionable_terminals,
-                set,
-                tokenizer_state,
-                end_states,
-                matches,
-            )
-        });
-    }
-
-    let accepted_terminals = matches
-        .iter()
-        .filter(|matched| !is_ignored_terminal(constraint.ignore_terminal, matched.id))
-        .filter(|matched| {
-            is_actionable_terminal(actionable_terminals, constraint, matched.id)
-        })
-        .map(|matched| matched.id)
-        .collect::<SmallVec<[u32; INLINE_PARSER_STATE_CAPACITY]>>();
-
-    if let Some(disallowed) = accumulator.get(&tokenizer_state)
-        && !accepted_terminals.is_empty()
-        && accepted_terminals
-            .iter()
-            .all(|terminal| disallowed.contains(terminal))
-    {
-        return None;
-    }
-
-    if let Some(remapped) =
-        accumulator.try_remap_single_state_inline(tokenizer_state, end_states)
-    {
-        return Some(remapped);
-    }
-
-    let terminals = accumulator
-        .get(&tokenizer_state)
-        .map(|values| values.iter().copied().collect::<Vec<_>>())
-        .unwrap_or_default();
-    if terminals.is_empty() || end_states.is_empty() {
-        return Some(TerminalsDisallowed::new());
-    }
-    let mut remapped = BTreeMap::<u32, BTreeSet<u32>>::new();
-    for &end_state in end_states {
-        remapped
-            .entry(end_state)
-            .or_default()
-            .extend(terminals.iter().copied());
-    }
-    Some(TerminalsDisallowed::from_map(remapped))
-}
-
 fn apply_future_terminal_disallow_to_accumulator(
     constraint: &Constraint,
     end_states: &[u32],
@@ -4108,14 +4043,20 @@ fn simulate_language_commit_observed<O: CommitObserver>(
             let actionable_terminals =
                 actionable_terminals_from_language(template_runtime, entry.language);
             if offset == 0 && !entry.accumulator.is_empty() {
-                entry.accumulator = prune_uniform_accumulator_for_parts(
-                    constraint,
-                    actionable_terminals.as_ref(),
-                    &entry.accumulator,
+                let known = (
                     entry.tokenizer_state,
-                    &tokenizer_scratch.states,
-                    &tokenizer_scratch.matches,
-                )?;
+                    &tokenizer_scratch.states[..],
+                    &tokenizer_scratch.matches[..],
+                );
+                let Some(accumulator) = advance_terminals_disallowed_over_bytes(
+                    constraint,
+                    &entry.accumulator,
+                    bytes,
+                    Some(known),
+                ) else {
+                    continue;
+                };
+                entry.accumulator = accumulator;
             }
 
             let normalized_matches = collect_unique_actionable_matches(
