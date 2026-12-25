@@ -215,6 +215,16 @@ test('Expr: choice, sequence, literal and plain string errors',async()=>{
   await accept(mExpr,v,[4]);
 });
 
+test('Module: built from an expression',async()=>{
+  const v=vocab(), module=new Module(Expr.sequence(new TokenSet([63]),source('x'),source()));
+  assert.equal(module.externs.size,0);
+  await accept(module,v,[63,0,1]);
+  await accept(await Module.load(await module.save()),v,[63,0,1]);
+  await module.precompile(v);
+  await accept(module,v,[63,0,1]);
+  assert.throws(()=>new Module(new TokenSet([63])),TypeError);
+});
+
 test('Module: asynchronous precompile rejects a stale completion atomically',async()=>{
   const v=vocab(),parent=new Module(host());const pending=parent.precompile(v);
   parent.bind('child',source());

@@ -362,8 +362,10 @@ export class Expr extends Owned {
 export class Module extends Owned {
   constructor(value, nativeHandle) {
     if (value === key) { super(key, nativeHandle); return; }
-    if (!(value instanceof Grammar)) throw new TypeError('Module expects a Grammar');
-    super(key, invoke(() => WasmModule.fromGrammar(handle(value, Grammar))));
+    if (!(value instanceof Grammar || value instanceof Expr)) throw new TypeError('Module expects a Grammar or an Expr');
+    super(key, invoke(() => value instanceof Expr
+      ? WasmModule.fromExpr(handle(value, Expr))
+      : WasmModule.fromGrammar(handle(value, Grammar))));
   }
   clone() { return wrap(Module, invoke(() => handle(this, Module).clone())); }
   bind(name, value) {

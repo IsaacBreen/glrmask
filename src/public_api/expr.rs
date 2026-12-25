@@ -2,6 +2,10 @@
 use super::*;
 use super::module::{CompiledPart, Binding};
 
+/// Begins the names of the externs that stand for the parts of an expression. Users never see them.
+const PART: &str = "glrmask_expr_part_";
+pub(crate) fn is_part(name: &str) -> bool { name.starts_with(PART) }
+
 /// A grammar expression.
 #[derive(Debug, Clone)]
 pub struct Expr(pub(crate) Arc<ExprNode>);
@@ -98,7 +102,7 @@ impl Expr {
             }
             Ok(match expr.0.as_ref() {
                 ExprNode::Leaf(leaf) => {
-                    let name = format!("leaf{}", leaves.len());
+                    let name = format!("{PART}{}", leaves.len());
                     let (kind, binding) = match leaf {
                         ExprLeaf::Grammar(g) => (ExternKind::Grammar, Binding::Grammar(g.clone())),
                         ExprLeaf::Module(m) => {

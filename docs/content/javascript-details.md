@@ -41,7 +41,7 @@ const reply = Expr.choice(Grammar.fromLark('start: "yes"'), Grammar.fromLark('st
 const grammar = Grammar.fromExpr(Expr.sequence(Expr.literal('Answer: '), reply));
 ```
 
-Grammar expressions must not contain modules, constraints or token sets, even indirectly. Bind model-specific values on a Module.
+An expression for `Grammar.fromExpr` must not contain modules, constraints or token sets, even indirectly. Use `new Module(expr)` for those, or bind the expression to an extern.
 
 `precompile(vocab)` compiles as much of a module as possible with its current bindings and ties the module to `vocab`, whatever the mask strategy. Binding a constraint, or a module that is already tied, ties the module the same way. After that, every `precompile` and `compile` must use the same vocabulary. `compile(vocab)` on a module that isn't tied leaves it untied, so one neutral module can compile for several vocabularies. `clone()` it before you precompile it for one of them.
 
