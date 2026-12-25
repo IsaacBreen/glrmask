@@ -383,6 +383,9 @@ impl<T: WeightRefs> MappedArtifact<T> {
     where
         U: WeightRefs,
     {
+        if same_internal_id_maps(self.id_map(), other.id_map()) {
+            return self.id_map().clone();
+        }
         let (left_artifact, left_id_map) = self.parts_mut();
         let (right_artifact, right_id_map) = other.parts_mut();
         let mut left_weights = left_artifact.weight_refs_mut();
