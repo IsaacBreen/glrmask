@@ -6502,20 +6502,6 @@ impl ConstraintState {
         terminals_disallowed: &TerminalsDisallowed,
         blocked: &mut Vec<u64>,
     ) {
-        if let [first, others @ ..] = terminals_disallowed.alternatives()
-            && !others.is_empty()
-        {
-            // A token is blocked here if every reading blocks it.
-            self.fill_blocked_seed_dense(first, blocked);
-            let mut other_blocked = Vec::new();
-            for other in others {
-                self.fill_blocked_seed_dense(other, &mut other_blocked);
-                for (word, other) in blocked.iter_mut().zip(&other_blocked) {
-                    *word &= other;
-                }
-            }
-            return;
-        }
         blocked.clear();
         blocked.resize(self.constraint.seed_universe_dense.len(), 0);
         if terminals_disallowed.is_empty() {
@@ -6533,6 +6519,39 @@ impl ConstraintState {
                     }
                 }
             }
+        }
+        if terminals_disallowed.has_alternatives() {
+            self.keep_blocked_by_every_reading(terminals_disallowed, blocked);
+        }
+    }
+
+    /// `blocked` has what any of the readings blocks. A token is only blocked if
+    /// each of them does.
+    fn keep_blocked_by_every_reading(&self, readings: &TerminalsDisallowed, blocked: &mut [u64]) {
+        let tables = readings
+            .pairs()
+            .filter_map(|(state, terminal)| {
+                let exclusion_state = self.constraint.static_exclusion_state(state)?;
+                let table = self.constraint.seed_terminal_dense.get(&(exclusion_state, terminal))?;
+                Some(((state, terminal), &table[..]))
+            })
+            .collect::<Vec<_>>();
+        let mut words = (0..blocked.len()).filter(|&word| blocked[word] != 0).collect::<Vec<_>>();
+        let mut own = Vec::<&[u64]>::new();
+        for reading in readings.alternatives() {
+            if words.is_empty() {
+                return;
+            }
+            own.clear();
+            own.extend(reading.pairs().filter_map(|pair| {
+                let at = tables.binary_search_by_key(&pair, |(pair, _)| *pair).ok()?;
+                Some(tables[at].1)
+            }));
+            words.retain(|&word| {
+                let any = own.iter().fold(0, |any, table| any | table.get(word).copied().unwrap_or(0));
+                blocked[word] &= any;
+                blocked[word] != 0
+            });
         }
     }
 
