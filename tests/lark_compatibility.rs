@@ -100,6 +100,22 @@ fn lazy_regular_body_and_casefold_flags_have_exact_effects() {
     assert!(Grammar::from_lark("start: /a+?/").is_err());
 }
 
+/// The escapes of a string that Lark reads. It keeps the backslash of any other.
+#[test]
+fn string_escapes_mean_what_they_mean_in_lark() {
+    let texts = ["\n", "\t", "\r", "\u{c}", "\\", "\"", "\\f", "\\v", "\\d", "\\\\", "f", "v", "d"];
+    let cases = [(r"\n", "\n"), (r"\t", "\t"), (r"\r", "\r"), (r"\f", "\u{c}"), (r"\x0c", "\u{c}"), (r"\u000c", "\u{c}"),
+        (r"\\", "\\"), (r#"\""#, "\""), (r"\\f", "\\f"), (r"\v", "\\v"), (r"\d", "\\d")];
+    let v = words(&texts);
+    for (escape, meaning) in cases {
+        for mode in MODES {
+            let c = lark(&format!("start: \"{escape}\"")).compile_with_build_options(&v, mode.build_options()).unwrap();
+            let right: Vec<&str> = (0..).zip(texts).filter(|&(id, _)| accepts(&c, &[id])).map(|(_, text)| text).collect();
+            assert_eq!(right, [meaning], "{escape} {mode:?}");
+        }
+    }
+}
+
 #[test]
 fn ignored_terminals_remain_distinct_under_maximal_munch() {
     let v=words(&["ab","abb","b","a","<ab>","<abb>"]);
