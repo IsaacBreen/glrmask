@@ -51,6 +51,8 @@ fn with_set<R>(
             Box::new(Work { stacks: Stacks::new(), nodes: Nodes::default() })
         });
         work.stacks.clear(table, MAX_SETS);
+        // Nodes are still here if the last step panicked.
+        work.nodes.clear();
         let result = work
             .stacks
             .import_keeping(gss, &mut work.nodes)
