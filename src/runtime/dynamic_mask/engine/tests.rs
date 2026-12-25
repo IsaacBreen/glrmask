@@ -246,6 +246,47 @@ fn words_go_on_through_all_but_white_space() {
     }
 }
 
+/// Where letters or digits are all alike, the walk goes over the shapes of the
+/// tokens. It must see every letter that is not.
+#[test]
+fn shapes_stand_for_tokens_only_where_bytes_are_alike() {
+    const PIECES: [&str; 16] =
+        ["a", "f", "i", "x", "B", "Z", "0", "7", " ", "-", ".", ":", "\"", "é", "日", "\u{3000}"];
+    let mut tokens = (0..=255u8).map(|byte| vec![byte]).collect::<Vec<_>>();
+    for first in PIECES {
+        for second in PIECES {
+            tokens.extend(PIECES.map(|third| [first, second, third].concat().into_bytes()));
+            tokens.push([first, second].concat().into_bytes());
+        }
+    }
+    tokens.sort();
+    tokens.dedup();
+    for (terminals, by_shape, odd) in [
+        ("t A = /[a-z]+(-[a-z0-9]+)*[.:]/; nt root = A+;", true, false),
+        ("t A = /([A-Z][a-z]* )+[0-9]{2}:/; nt root = A+;", true, false),
+        ("t A = /[^ -~]+[a-z]?:/; t B = /[a-zA-Z]+-/; nt root = (A | B)+;", true, false),
+        // One letter begins something else too.
+        ("t A = /[a-z]+-/; t B = /i[0-9. ]+[a-z0-9]*:/; nt root = A | B;", true, true),
+        // Another letter is not taken, wherever it stands.
+        ("t A = /([a-z]-?[a-hj-z]-?)+:/; nt root = A+;", false, false),
+        ("t A = /([0-9a-f]{2}-?)+:/; nt root = A+;", false, false),
+    ] {
+        let source = format!("glrm 1; start root; {terminals}");
+        let constraint = compile_for(&source, tokens.clone());
+        assert_eq!(constraint.dynamic_engine_plan().err(), None, "{source}");
+        let (mut any_by_shape, mut any_odd) = (false, false);
+        walk_states(&constraint, 8, |state| {
+            let allowed = allowed_tokens(&constraint, state, &tokens, &source);
+            let memory = MEMORY.take().unwrap();
+            any_by_shape |= memory.by_shape;
+            any_odd |= memory.by_shape && !memory.odd.is_empty();
+            MEMORY.set(Some(memory));
+            allowed
+        });
+        assert_eq!((any_by_shape, any_odd), (by_shape, odd), "{source}");
+    }
+}
+
 /// A run of one character that can be cut into terminals in very many ways,
 /// each with a stack of its own.
 #[test]
