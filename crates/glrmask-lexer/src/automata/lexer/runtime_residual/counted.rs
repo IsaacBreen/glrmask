@@ -178,6 +178,10 @@ impl CountedLexer {
     /// The state that stands for all states that differ from `state` only in their
     /// number of characters and still split the bytes alike: a class leads all of
     /// them to one place, or none. See [`Self::step_like`].
+    ///
+    /// If `min` is `max`, no state in a character comes here without its count:
+    /// [`Self::slack`] is 0 for all of them, and only states with some slack
+    /// lose their count.
     #[inline]
     pub fn model(&self, state: CountedState) -> CountedState {
         let DirectCoordinateStepper { min, max, .. } = self.stepper;
