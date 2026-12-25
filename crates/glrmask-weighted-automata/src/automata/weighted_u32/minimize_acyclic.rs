@@ -14,7 +14,7 @@ use smallvec::SmallVec;
 
 use super::dwa::{DWA, DWAState};
 use super::equivalence::find_difference;
-use crate::ds::weight::{SharedTokenSet, Weight, WeightIntersectionIndex};
+use crate::ds::weight::{SharedTokenSet, Weight, WeightAddressPin, WeightIntersectionIndex};
 
 type Label = i32;
 
@@ -80,6 +80,9 @@ fn weight_body_id(weight: &Weight) -> usize {
     weight.ptr_key()
 }
 
+/// Intersections by the addresses of their operands, which each entry pins.
+type IntersectionMemo = FxHashMap<(usize, usize), (Weight, [WeightAddressPin; 2])>;
+
 fn intersection_memo_key(left: &Weight, right: &Weight) -> (usize, usize) {
     let left_id = weight_body_id(left);
     let right_id = weight_body_id(right);
@@ -91,7 +94,7 @@ fn intersection_memo_key(left: &Weight, right: &Weight) -> (usize, usize) {
 }
 
 fn memoized_intersection(
-    cache: &mut FxHashMap<(usize, usize), Weight>,
+    cache: &mut IntersectionMemo,
     left: &Weight,
     right: &Weight,
     index: Option<&WeightIntersectionIndex>,
@@ -107,12 +110,12 @@ fn memoized_intersection(
     }
 
     let key = intersection_memo_key(left, right);
-    if let Some(existing) = cache.get(&key) {
+    if let Some((existing, _)) = cache.get(&key) {
         return existing.clone();
     }
 
     let value = index.map_or_else(|| left.intersection(right), |index| left.intersection_with_index(index));
-    cache.insert(key, value.clone());
+    cache.insert(key, (value.clone(), [left.pin_address(), right.pin_address()]));
     value
 }
 
@@ -4491,7 +4494,7 @@ fn try_minimize_small_pairwise_direct(dwa: &DWA) -> Option<DWA> {
 
     let mut needed = vec![Weight::empty(); n];
     let mut productive_transitions = vec![Vec::<ProductiveTransition>::new(); n];
-    let mut intersection_cache = FxHashMap::<(usize, usize), Weight>::default();
+    let mut intersection_cache = IntersectionMemo::default();
     let mut intersection_indexes = FxHashMap::<usize, WeightIntersectionIndex>::default();
     for &source in topo.iter().rev() {
         let state = &dwa.states()[source];

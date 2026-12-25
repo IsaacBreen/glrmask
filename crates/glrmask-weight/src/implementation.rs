@@ -120,7 +120,7 @@ pub struct ScopedWeightOpCache {
     union_entries: FxHashMap<(usize, usize), ScopedWeightOpEntry>,
     intersection_entries: FxHashMap<(usize, usize), ScopedWeightOpEntry>,
     difference_entries: FxHashMap<(usize, usize), ScopedWeightOpEntry>,
-    bulk_token_union_entries: FxHashMap<Vec<usize>, SharedTokenSet>,
+    bulk_token_union_entries: TokenUnionEntries,
 }
 
 impl ScopedWeightOpCache {
@@ -374,6 +374,30 @@ static ALL_WEIGHT: Lazy<Weight> = Lazy::new(|| {
     )));
     finalize_weight_map(map)
 });
+
+/// While this lives, no other weight gets the address of the pinned one. It doesn't
+/// keep the weight itself.
+#[cfg(feature = "internal-api")]
+#[doc(hidden)]
+pub struct WeightAddressPin(Weak<WeightMap>);
+
+/// The pins of a cache whose keys hold [`Weight::ptr_key`].
+#[cfg(feature = "internal-api")]
+#[doc(hidden)]
+#[derive(Default)]
+pub struct WeightAddressPins(FxHashMap<usize, WeightAddressPin>);
+
+#[cfg(feature = "internal-api")]
+impl WeightAddressPins {
+    pub fn pin<'a>(&mut self, weights: impl IntoIterator<Item = &'a Weight>) {
+        for weight in weights {
+            self.0.entry(weight.ptr_key()).or_insert_with(|| weight.pin_address());
+        }
+    }
+}
+
+/// Token-set unions keyed by the addresses of their operands, which each entry keeps.
+type TokenUnionEntries = FxHashMap<Vec<usize>, (Box<[SharedTokenSet]>, SharedTokenSet)>;
 
 /// Defers expensive global interner sweeps until the last active compiler
 /// exits. Fresh interning remains exact; only the timing of weak-entry removal
@@ -1850,7 +1874,7 @@ fn union_all_multiway_impl(weights: &[&Weight], coalesce_repeated_token_ranges: 
 
 fn union_all_multiway_with_token_cache(
     weights: &[&Weight],
-    token_union_cache: &mut FxHashMap<Vec<usize>, SharedTokenSet>,
+    token_union_cache: &mut TokenUnionEntries,
 ) -> Weight {
     union_all_multiway_impl_with_token_cache(weights, false, token_union_cache)
 }
@@ -1858,7 +1882,7 @@ fn union_all_multiway_with_token_cache(
 fn union_all_multiway_impl_with_token_cache(
     weights: &[&Weight],
     coalesce_repeated_token_ranges: bool,
-    token_union_cache: &mut FxHashMap<Vec<usize>, SharedTokenSet>,
+    token_union_cache: &mut TokenUnionEntries,
 ) -> Weight {
     let total_entry_hint: usize = weights.iter().map(|w| w.0.range_values_len()).sum();
     let mut all_entries: Vec<WeightRangeEntry> = Vec::with_capacity(total_entry_hint);
@@ -1916,7 +1940,7 @@ fn union_all_multiway_rescan(all_entries: Vec<WeightRangeEntry>) -> Weight {
 
 fn union_all_multiway_rescan_with_cache(
     all_entries: Vec<WeightRangeEntry>,
-    token_union_cache: &mut FxHashMap<Vec<usize>, SharedTokenSet>,
+    token_union_cache: &mut TokenUnionEntries,
 ) -> Weight {
     let mut boundaries = Vec::with_capacity(all_entries.len() * 2);
     for entry in &all_entries {
@@ -1973,7 +1997,7 @@ fn union_all_multiway_incremental(all_entries: Vec<WeightRangeEntry>) -> Weight 
 
 fn union_all_multiway_incremental_with_cache(
     all_entries: Vec<WeightRangeEntry>,
-    token_union_cache: &mut FxHashMap<Vec<usize>, SharedTokenSet>,
+    token_union_cache: &mut TokenUnionEntries,
 ) -> Weight {
     // Entries are already sorted by start in `union_all_multiway_impl`.
     // End events are exclusive so entries ending at `boundary - 1` leave the
@@ -2061,7 +2085,7 @@ fn union_all_multiway_incremental_with_cache(
 
 fn union_active_token_sets(
     active_tokens: &[SharedTokenSet],
-    token_union_cache: &mut FxHashMap<Vec<usize>, SharedTokenSet>,
+    token_union_cache: &mut TokenUnionEntries,
 ) -> Option<SharedTokenSet> {
     match active_tokens.len() {
         0 => None,
@@ -2072,12 +2096,12 @@ fn union_active_token_sets(
                 .iter()
                 .map(|tokens| Arc::as_ptr(tokens) as usize)
                 .collect();
-            if let Some(cached) = token_union_cache.get(&key) {
+            if let Some((_, cached)) = token_union_cache.get(&key) {
                 Some(Arc::clone(cached))
             } else {
                 let tokens = shared_token_union_many(active_tokens);
                 if let Some(tokens) = &tokens {
-                    token_union_cache.insert(key, Arc::clone(tokens));
+                    token_union_cache.insert(key, (active_tokens.into(), Arc::clone(tokens)));
                 }
                 tokens
             }
@@ -2549,6 +2573,12 @@ impl Weight {
 
     pub fn ptr_key(&self) -> usize {
         Arc::as_ptr(&self.0) as usize
+    }
+
+    #[cfg(feature = "internal-api")]
+    #[doc(hidden)]
+    pub fn pin_address(&self) -> WeightAddressPin {
+        WeightAddressPin(Arc::downgrade(&self.0))
     }
 
     #[cfg(feature = "internal-api")]
@@ -4075,6 +4105,19 @@ mod tests {
         assert_eq!(second, expected);
         assert!(entries_after_first > 0);
         assert_eq!(cache.bulk_token_union_entry_count(), entries_after_first);
+    }
+
+    #[cfg(feature = "internal-api")]
+    #[test]
+    fn a_pinned_address_is_not_given_to_another_weight() {
+        let mut pins = WeightAddressPins::default();
+        for token in 0..2_000u32 {
+            let weight = weight_for_tsid(token, &[(token, token)]);
+            assert!(!pins.0.contains_key(&weight.ptr_key()));
+            pins.pin([&weight]);
+            drop(weight);
+            clear_stale_weights();
+        }
     }
 
     /// Every round frees its weights, so a later round can get their memory.
