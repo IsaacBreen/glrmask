@@ -669,9 +669,30 @@ fn the_new_order_can_be_left_out() {
             rule(1, vec![nt(1), nt(0), t(0), nt(1)]),
         ];
         let used = with_right_recursion_in_order(allowed, || normalize_impl(&mut rules, 0));
-        (used, has_indirect_recursion(&rules))
+        (used.used, has_indirect_recursion(&rules))
     };
     assert_eq!(run(true), (true, false));
     assert_eq!(run(false), (false, true));
     assert_eq!(run(true), (true, false));
+}
+
+/// `r0: "a" r1 | "b"`, `r1: "a" r2 | "b"` and so on, back to `r0`. The new order
+/// writes about `RING * RING` symbols here, more than its room. Substitution
+/// alone needs more than one pass of 200 rounds, but it ends.
+#[test]
+fn a_long_cycle_is_left_to_substitution() {
+    const RING: u32 = 1_100;
+    let ring = (0..RING)
+        .flat_map(|i| [rule(i, vec![t(0), nt((i + 1) % RING)]), rule(i, vec![t(1)])])
+        .collect::<Vec<_>>();
+
+    let mut rules = ring.clone();
+    let first = with_right_recursion_in_order(true, || normalize_impl(&mut rules, 0));
+    assert!(first.gave_up && has_indirect_recursion(&rules), "the ring is too short for this test");
+
+    let mut rules = ring.clone();
+    normalize_in_order_or_not(&mut rules, 0);
+    assert!(!has_indirect_recursion(&rules));
+    let words = (1..=5).map(|n| [vec![0; n - 1], vec![1]].concat()).collect::<BTreeSet<_>>();
+    assert_eq!(bounded_language(&rules, 0, 5), words);
 }
