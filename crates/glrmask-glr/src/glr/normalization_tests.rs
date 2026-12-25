@@ -696,3 +696,26 @@ fn a_long_cycle_is_left_to_substitution() {
     let words = (1..=5).map(|n| [vec![0; n - 1], vec![1]].concat()).collect::<BTreeSet<_>>();
     assert_eq!(bounded_language(&rules, 0, 5), words);
 }
+
+/// `r0: "x" | "-" r0 | "!" r0 | "&" r1` and so on, back to `r0`. About 15,000
+/// nonterminals leave the cycle before the limit. Going through all rules of the
+/// cycle for each of them would be 1,250 million rules.
+#[test]
+fn a_cycle_of_many_nonterminals_soon_reaches_the_limit() {
+    const RING: u32 = 20_000;
+    let mut rules = (0..RING)
+        .flat_map(|i| {
+            [
+                rule(i, vec![t(0)]),
+                rule(i, vec![t(1), nt(i)]),
+                rule(i, vec![t(2), nt(i)]),
+                rule(i, vec![t(3), nt((i + 1) % RING)]),
+            ]
+        })
+        .collect::<Vec<_>>();
+    let started = Instant::now();
+    let run = with_right_recursion_in_order(true, || normalize_impl(&mut rules, 0));
+    assert!(run.gave_up && has_indirect_recursion(&rules));
+    let seconds = started.elapsed().as_secs();
+    assert!(seconds < 60, "{seconds} s");
+}

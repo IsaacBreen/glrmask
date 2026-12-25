@@ -932,11 +932,100 @@ fn expand_unit_sccs(edit: &mut Edit) -> bool {
     true
 }
 
+/// The rules of one right-recursive cycle, by the member of the cycle they end
+/// in. Replacing a member then touches only the rules that end in it, however
+/// many others the cycle has.
+#[derive(Default)]
+struct RightCycle {
+    members: BTreeMap<NonterminalID, RightCycleMember>,
+    /// The cost of every member, the smallest first.
+    queue: BTreeSet<(usize, NonterminalID)>,
+    /// The members whose cost in `queue` may be out of date.
+    changed: BTreeSet<NonterminalID>,
+}
+
+#[derive(Default)]
+struct RightCycleMember {
+    /// The alternatives by the member they end in, or `None` for any other end.
+    rows: BTreeMap<Option<NonterminalID>, BTreeSet<Vec<Symbol>>>,
+    row_count: usize,
+    /// How many alternatives in the cycle end in this member, and whose they are.
+    uses: usize,
+    users: BTreeSet<NonterminalID>,
+    cost: usize,
+}
+
+impl RightCycle {
+    fn new(rules: Vec<Rule>) -> Self {
+        let mut cycle = Self::default();
+        for rule in &rules {
+            cycle.members.entry(rule.lhs).or_default();
+        }
+        for rule in rules {
+            cycle.insert(rule.lhs, rule.rhs);
+        }
+        cycle
+    }
+
+    fn insert(&mut self, lhs: NonterminalID, rhs: Vec<Symbol>) {
+        let end = match rhs.last() {
+            Some(Symbol::Nonterminal(end)) if self.members.contains_key(end) => Some(*end),
+            _ => None,
+        };
+        let member = self.members.get_mut(&lhs).expect("a member of the cycle");
+        if !member.rows.entry(end).or_default().insert(rhs) {
+            return;
+        }
+        member.row_count += 1;
+        self.changed.insert(lhs);
+        if let Some(end) = end {
+            let target = self.members.get_mut(&end).expect("a member of the cycle");
+            target.uses += 1;
+            target.users.insert(lhs);
+            self.changed.insert(end);
+        }
+    }
+
+    /// Takes the alternatives of `user` that end in `end`, which has left the cycle.
+    fn take_rows(&mut self, user: NonterminalID, end: NonterminalID) -> BTreeSet<Vec<Symbol>> {
+        let member = self.members.get_mut(&user).expect("a member of the cycle");
+        let rows = member.rows.remove(&Some(end)).unwrap_or_default();
+        member.row_count -= rows.len();
+        self.changed.insert(user);
+        rows
+    }
+
+    /// Takes out the member that adds the fewest rules where it's replaced.
+    fn pop(&mut self) -> Option<(NonterminalID, RightCycleMember)> {
+        for nonterminal in std::mem::take(&mut self.changed) {
+            if let Some(member) = self.members.get_mut(&nonterminal) {
+                self.queue.remove(&(member.cost, nonterminal));
+                member.cost = member.uses * member.row_count;
+                self.queue.insert((member.cost, nonterminal));
+            }
+        }
+        let (_, nonterminal) = self.queue.pop_first()?;
+        let member = self.members.remove(&nonterminal).expect("a member of the cycle");
+        for (end, rows) in &member.rows {
+            if let Some(end) = end
+                && let Some(target) = self.members.get_mut(end)
+            {
+                target.uses -= rows.len();
+                target.users.remove(&nonterminal);
+                self.changed.insert(*end);
+            }
+        }
+        Some((nonterminal, member))
+    }
+}
+
 /// Eliminates right recursion in order: a nonterminal first loses its own
 /// recursion, and then its alternatives replace it at every right end in its
 /// cycle, so that the cycle no longer goes through it. This also ends where
 /// `resolve_indirect_right_recursion` doesn't: with `u: "x" | "&" c` and
 /// `c: u | "(" "i" ")" c`, every round there only makes the rules longer.
+///
+/// The work is about as large as the rules that it writes, and `room` limits them.
 fn eliminate_right_recursion_in_order(
     edit: &mut Edit,
     fresh_nt: &mut impl FnMut() -> NonterminalID,
@@ -949,38 +1038,21 @@ fn eliminate_right_recursion_in_order(
     let membership =
         BoundaryGraph::build(edit.view(), &nullable, Boundary::Right).nontrivial_components();
     let mut rules = Vec::with_capacity(edit.len());
-    let mut cycles = BTreeMap::<usize, BTreeMap<NonterminalID, Vec<Vec<Symbol>>>>::new();
+    let mut cycles = BTreeMap::<usize, Vec<Rule>>::new();
     for rule in edit.view().iter() {
         match membership[rule.lhs as usize] {
             NO_COMPONENT => rules.push(rule.clone()),
-            cycle => {
-                let rows = cycles.entry(cycle).or_default();
-                rows.entry(rule.lhs).or_default().push(rule.rhs.clone());
-            }
+            cycle => cycles.entry(cycle).or_default().push(rule.clone()),
         }
     }
 
-    for mut cycle in cycles.into_values() {
-        while !cycle.is_empty() {
-            // The nonterminal that adds the fewest rules goes first.
-            let mut uses = BTreeMap::<NonterminalID, usize>::new();
-            for rhs in cycle.values().flatten() {
-                if let Some(Symbol::Nonterminal(end)) = rhs.last() {
-                    *uses.entry(*end).or_default() += 1;
-                }
-            }
-            let nonterminal = *cycle
-                .iter()
-                .min_by_key(|(nt, rows)| uses.get(nt).copied().unwrap_or(0) * rows.len())
-                .expect("the cycle isn't empty")
-                .0;
-            let end = Symbol::Nonterminal(nonterminal);
-            let mut alternatives = cycle.remove(&nonterminal).expect("a member of the cycle");
-            alternatives.retain(|rhs| rhs.as_slice() != std::slice::from_ref(&end));
-
+    for rules_of_cycle in cycles.into_values() {
+        let mut cycle = RightCycle::new(rules_of_cycle);
+        while let Some((nonterminal, mut member)) = cycle.pop() {
             // `x: a x | b` becomes `x: b | h b` with `h: a | h a`.
-            let (recursive, mut bases): (Vec<_>, Vec<_>) =
-                alternatives.into_iter().partition(|rhs| rhs.last() == Some(&end));
+            let mut recursive = member.rows.remove(&Some(nonterminal)).unwrap_or_default();
+            recursive.remove(std::slice::from_ref(&Symbol::Nonterminal(nonterminal)));
+            let mut bases = member.rows.into_values().flatten().collect::<Vec<_>>();
             if !recursive.is_empty() {
                 let helper = fresh_nt();
                 let repeated = |rhs: &[Symbol]| [&[Symbol::Nonterminal(helper)], rhs].concat();
@@ -994,23 +1066,15 @@ fn eliminate_right_recursion_in_order(
                 bases.extend(bases.iter().map(|rhs| repeated(rhs)).collect::<Vec<_>>());
             }
 
-            for rows in cycle.values_mut() {
-                let mut replaced = Vec::with_capacity(rows.len());
-                for rhs in std::mem::take(rows) {
-                    match rhs.split_last() {
-                        Some((last, front)) if *last == end => {
-                            for base in &bases {
-                                charge_rule(front.len() + base.len());
-                                room.take(1, front.len() + base.len())?;
-                                replaced.push([front, base.as_slice()].concat());
-                            }
-                        }
-                        _ => replaced.push(rhs),
+            for user in member.users.into_iter().filter(|&user| user != nonterminal) {
+                for rhs in cycle.take_rows(user, nonterminal) {
+                    let front = &rhs[..rhs.len() - 1];
+                    for base in &bases {
+                        charge_rule(front.len() + base.len());
+                        room.take(1, front.len() + base.len())?;
+                        cycle.insert(user, [front, base.as_slice()].concat());
                     }
                 }
-                let mut seen = FxHashSet::default();
-                replaced.retain(|rhs| seen.insert(rhs.clone()));
-                *rows = replaced;
             }
             rules.extend(bases.into_iter().map(|rhs| Rule { lhs: nonterminal, rhs }));
         }
