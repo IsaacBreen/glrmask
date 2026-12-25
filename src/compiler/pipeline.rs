@@ -3964,6 +3964,22 @@ fn reconcile_parser_top_accept_parts(
     Some(merged)
 }
 
+/// Whether the parser families should take the final numbering before they are
+/// merged, rather than a numbering of their own first and the final one after.
+/// It saves one pass over every weight. That pays for a small lexer, where the
+/// final numbering is hardly finer, and for large families, where the pass is
+/// long: 3.4 million weights in the JavaScript grammar.
+fn merges_in_final_numbering(families: &[MappedArtifact<DWA>], tokenizer: &Tokenizer) -> bool {
+    const SMALL_LEXER_STATES: u32 = 512;
+    const LARGE_FAMILIES_TRANSITIONS: usize = 100_000;
+    tokenizer.num_states() <= SMALL_LEXER_STATES
+        || families
+            .iter()
+            .map(|family| family.artifact().num_transitions())
+            .sum::<usize>()
+            >= LARGE_FAMILIES_TRANSITIONS
+}
+
 fn build_and_merge_parser_dwa_families(
     terminal_dwas: &TerminalDwaFamilies,
     table: &GLRTable,
@@ -4124,7 +4140,10 @@ fn build_and_merge_parser_dwa_families(
         .max(vocab.max_token_id());
 
     let parser_dwas = if direct_parts.is_none() {
-        if let Some(final_id_map) = final_id_map.and_then(std::sync::OnceLock::get) {
+        if let Some(final_id_map) = final_id_map
+            .and_then(std::sync::OnceLock::get)
+            .filter(|_| merges_in_final_numbering(&parser_dwas, tokenizer))
+        {
             if parser_dwas.len() == 2 {
                 let mut parser_dwas = parser_dwas.into_iter();
                 let left = parser_dwas.next().expect("two parser families have a left member");
@@ -4504,17 +4523,10 @@ fn launch_parser_dag_if_ready<'scope>(
                 let parser_dwa_started_ms = elapsed_ms(compile_started_at);
                 let early_cache_enabled = env_flag_enabled_by_default("GLRMASK_EARLY_TOKEN_CACHE_PREBUILD");
                 let parser_final_id_map = std::sync::OnceLock::new();
-                let parser_final_coordinate_merge_max_states = crate::env::var(
-                    "GLRMASK_PARSER_FINAL_COORDINATE_MERGE_MAX_TOKENIZER_STATES",
-                )
-                .ok()
-                .and_then(|value| value.trim().parse::<u32>().ok())
-                .unwrap_or(512);
                 let parser_final_coordinate_merge = env_flag_enabled_by_default("GLRMASK_PARSER_FINAL_COORDINATE_MERGE")
                     && early_cache_enabled
                     && possible_matches_id_map.is_some()
-                    && !dwa_pm_mode.does_parser_compact()
-                    && tokenizer.tokenizer.num_states() <= parser_final_coordinate_merge_max_states;
+                    && !dwa_pm_mode.does_parser_compact();
                 let parser_final_id_map_target =
                     parser_final_coordinate_merge.then_some(&parser_final_id_map);
                 let (parser_dwa, prebuilt_token_mask_caches) = macro_join(

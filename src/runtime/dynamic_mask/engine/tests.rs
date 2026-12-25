@@ -242,7 +242,7 @@ fn sets_of_stacks_advance_like_the_parser() {
         let mut stacks = Stacks::new();
         let mut compared = 0;
         walk_states(&constraint, 12, |state| {
-            stacks.clear(table);
+            stacks.clear(table, usize::MAX);
             let set = |stacks: &mut Stacks, gss: &ParserGSS| {
                 let parts = stacks.import(gss, &mut FxHashMap::default());
                 assert!(parts.len() <= 1, "these states have one set of guards each");

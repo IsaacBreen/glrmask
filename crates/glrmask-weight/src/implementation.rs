@@ -115,6 +115,127 @@ impl ScopedWeightOpEntry {
     }
 }
 
+/// Operations of one kind on pairs of weights that are asked for first and done
+/// together: each distinct one once, on every thread. An answer keeps its
+/// number, so a later question for the same pair costs one lookup.
+pub struct WeightOpBatch {
+    operation: fn(&mut ScopedWeightOpCache, &Weight, &Weight) -> Weight,
+    numbers: FxHashMap<(usize, usize), usize>,
+    /// Kept for as long as `numbers`, which knows them by their address.
+    operands: Vec<(Weight, Weight)>,
+    answers: Vec<Weight>,
+    /// For each answer the number of the first one that is equal to it.
+    first_equal: Vec<usize>,
+    by_hash: FxHashMap<u64, SmallVec<[usize; 1]>>,
+}
+
+/// Does `work` and frees `finished` at the same time. A large automaton and its
+/// caches take as long to free as a step of the build.
+pub fn free_meanwhile<T: Send, R: Send>(finished: T, work: impl FnOnce() -> R + Send) -> R {
+    rayon::join(work, || drop(finished)).0
+}
+
+impl WeightOpBatch {
+    pub fn intersections() -> Self {
+        Self::new(ScopedWeightOpCache::intersection)
+    }
+
+    pub fn unions() -> Self {
+        Self::new(ScopedWeightOpCache::union)
+    }
+
+    fn new(operation: fn(&mut ScopedWeightOpCache, &Weight, &Weight) -> Weight) -> Self {
+        Self {
+            operation,
+            numbers: FxHashMap::default(),
+            operands: Vec::new(),
+            answers: Vec::new(),
+            first_equal: Vec::new(),
+            by_hash: FxHashMap::default(),
+        }
+    }
+
+    /// The number of the answer, which is there after the next [`Self::run`].
+    pub fn ask(&mut self, left: &Weight, right: &Weight) -> usize {
+        *self
+            .numbers
+            .entry((left.ptr_key(), right.ptr_key()))
+            .or_insert_with(|| {
+                self.operands.push((left.clone(), right.clone()));
+                self.operands.len() - 1
+            })
+    }
+
+    /// How many different pairs were asked for so far.
+    pub fn len(&self) -> usize {
+        self.operands.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.operands.is_empty()
+    }
+
+    /// Does everything that was asked for since the last time.
+    pub fn run(&mut self) {
+        let operation = self.operation;
+        let new = &self.operands[self.answers.len()..];
+        if self.in_parallel(new.len()) {
+            let answers = new
+                .par_iter()
+                .map_init(ScopedWeightOpCache::default, |cache, (left, right)| {
+                    operation(cache, left, right)
+                })
+                .collect::<Vec<_>>();
+            self.answers.extend(answers);
+        } else {
+            let mut cache = ScopedWeightOpCache::default();
+            self.answers.extend(
+                new.iter()
+                    .map(|(left, right)| operation(&mut cache, left, right)),
+            );
+        }
+    }
+
+    /// Finds the equal answers, for [`Self::first_equal`].
+    pub fn compare(&mut self) {
+        let new = &self.answers[self.first_equal.len()..];
+        let hashes = if self.in_parallel(new.len()) {
+            new.par_iter().map(cached_structural_weight_hash).collect::<Vec<_>>()
+        } else {
+            new.iter().map(cached_structural_weight_hash).collect()
+        };
+        for hash in hashes {
+            let number = self.first_equal.len();
+            let same_hash = self.by_hash.entry(hash).or_default();
+            let answers = &self.answers;
+            let equal = same_hash.iter().copied().find(|other| answers[*other] == answers[number]);
+            if equal.is_none() {
+                same_hash.push(number);
+            }
+            self.first_equal.push(equal.unwrap_or(number));
+        }
+    }
+
+    /// The number of the first answer that is equal to this one, after
+    /// [`Self::compare`]. Lookups by this number don't compare whole weights.
+    pub fn first_equal(&self, number: usize) -> usize {
+        self.first_equal[number]
+    }
+
+    fn in_parallel(&self, operations: usize) -> bool {
+        const PARALLEL_OPERATIONS: usize = 64;
+        operations >= PARALLEL_OPERATIONS && rayon::current_num_threads() > 1
+    }
+}
+
+impl std::ops::Index<usize> for WeightOpBatch {
+    type Output = Weight;
+
+    fn index(&self, number: usize) -> &Weight {
+        &self.answers[number]
+    }
+}
+
 #[derive(Default)]
 pub struct ScopedWeightOpCache {
     union_entries: FxHashMap<(usize, usize), ScopedWeightOpEntry>,
@@ -500,8 +621,12 @@ fn interner_clear_all() {
 }
 
 fn interner_clear_stale() {
-    prune_dead_token_sets();
-    prune_dead_weights();
+    if rayon::current_thread_index().is_some() {
+        rayon::join(prune_dead_token_sets, prune_dead_weights);
+    } else {
+        prune_dead_token_sets();
+        prune_dead_weights();
+    }
     TOKEN_INSERTS_SINCE_CLEANUP.store(0, Ordering::Relaxed);
     WEIGHT_INSERTS_SINCE_CLEANUP.store(0, Ordering::Relaxed);
     TOKEN_CLEANUP_IN_PROGRESS.store(false, Ordering::Release);
