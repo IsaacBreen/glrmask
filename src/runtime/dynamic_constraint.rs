@@ -3797,8 +3797,8 @@ mod parser_replacement_compile_tests {
                 assert_eq!(a, b, "mask before token {token}");
                 assert_eq!(left.is_accepting(), right.is_accepting());
                 assert_ne!(a[token as usize / 32] & (1 << (token % 32)), 0);
-                assert!(left.commit_token(token));
-                assert!(right.commit_token(token));
+                assert!(left.commit_token(token).unwrap());
+                assert!(right.commit_token(token).unwrap());
             }
             assert!(left.is_accepting());
             assert!(right.is_accepting());
@@ -3812,32 +3812,33 @@ mod parser_replacement_compile_tests {
 impl DynamicConstraintState {
     fn retain_committing(
         &mut self,
-        mut commit: impl FnMut(&mut ConstraintState) -> Result<(), String>,
-    ) -> Result<(), String> {
-        self.alternatives.retain_mut(|state| commit(state).is_ok());
-        if self.alternatives.is_empty() {
-            Err("commit rejected: no valid parser states remain".to_owned())
-        } else {
-            Ok(())
+        mut commit: impl FnMut(&mut ConstraintState) -> crate::Result<bool>,
+    ) -> crate::Result<bool> {
+        let mut limit = None;
+        self.alternatives.retain_mut(|state| match commit(state) {
+            Ok(allowed) => allowed,
+            Err(error) => {
+                limit = Some(error);
+                false
+            }
+        });
+        if let Some(error) = limit {
+            self.reject_after_failed_commit();
+            return Err(error);
         }
+        Ok(!self.alternatives.is_empty())
     }
 
     /// Returns `false`, and ends the state, if the bytes aren't allowed.
-    #[must_use]
-    pub fn commit_bytes(&mut self, bytes: &[u8]) -> bool {
+    pub fn commit_bytes(&mut self, bytes: &[u8]) -> crate::Result<bool> {
         if bytes.is_empty() {
-            return !self.is_terminated() || self.is_accepting();
+            return Ok(!self.is_terminated() || self.is_accepting());
         }
-        self.commit_bytes_raw(bytes).is_ok()
-    }
-
-    fn commit_bytes_raw(&mut self, bytes: &[u8]) -> Result<(), String> {
-        self.retain_committing(|state| state.commit_bytes_raw(bytes))
+        self.retain_committing(|state| state.commit_bytes(bytes))
     }
 
     /// Returns `false`, and ends the state, if the token isn't allowed.
-    #[must_use]
-    pub fn commit_token(&mut self, token_id: u32) -> bool {
+    pub fn commit_token(&mut self, token_id: u32) -> crate::Result<bool> {
         if self
             .alternatives
             .iter()
@@ -3845,9 +3846,9 @@ impl DynamicConstraintState {
         {
             // An unknown ID is a failed commit: the state is dead.
             self.reject_after_failed_commit();
-            return false;
+            return Ok(false);
         }
-        self.commit_token_raw(token_id).is_ok()
+        self.retain_committing(|state| state.commit_token(token_id))
     }
 
     pub(crate) fn reject_after_failed_commit(&mut self) {
@@ -3858,15 +3859,11 @@ impl DynamicConstraintState {
     #[must_use]
     pub fn commit_tokens(&mut self, token_ids: &[u32]) -> usize {
         for (i, &token_id) in token_ids.iter().enumerate() {
-            if !self.commit_token(token_id) {
+            if !self.commit_token(token_id).unwrap() {
                 return i;
             }
         }
         token_ids.len()
-    }
-
-    fn commit_token_raw(&mut self, token_id: u32) -> Result<(), String> {
-        self.retain_committing(|state| state.commit_token_raw(token_id))
     }
 
     /// Diagnostic commit profile for the overwhelmingly common single-
@@ -4127,11 +4124,11 @@ mod tests {
         let mut dynamic_state = dynamic.start();
 
         assert_eq!(normal_state.mask(), dynamic_state.mask());
-        assert!(normal_state.commit_token(3));
-        assert!(dynamic_state.commit_token(3));
+        assert!(normal_state.commit_token(3).unwrap());
+        assert!(dynamic_state.commit_token(3).unwrap());
         assert_eq!(normal_state.mask(), dynamic_state.mask());
-        assert!(normal_state.commit_token(1));
-        assert!(dynamic_state.commit_token(1));
+        assert!(normal_state.commit_token(1).unwrap());
+        assert!(dynamic_state.commit_token(1).unwrap());
         assert_eq!(normal_state.is_accepting(), dynamic_state.is_accepting());
         assert_eq!(normal_state.mask(), dynamic_state.mask());
     }
@@ -4174,7 +4171,7 @@ mod tests {
 
         let accepts = |bytes: &[u8]| {
             let mut state = dynamic.start();
-            state.commit_bytes(bytes) && state.is_accepting()
+            state.commit_bytes(bytes).unwrap() && state.is_accepting()
         };
         assert!(accepts(br#"["a", "bb"]"#));
         assert!(!accepts(br#"[""]"#));
@@ -4210,9 +4207,9 @@ mod tests {
                 "fixture token {token} must be admitted at step {step}",
             );
             assert!(dynamic_state
-                .commit_token(token));
+                .commit_token(token).unwrap());
             assert!(loaded_state
-                .commit_token(token));
+                .commit_token(token).unwrap());
         }
         assert_eq!(dynamic_state.is_accepting(), loaded_state.is_accepting());
         assert_eq!(dynamic_state.mask(), loaded_state.mask());
@@ -4278,7 +4275,7 @@ mod tests {
 
         let accepts = |bytes: &[u8]| {
             let mut state = dynamic.start();
-            state.commit_bytes(bytes) && state.is_accepting()
+            state.commit_bytes(bytes).unwrap() && state.is_accepting()
         };
         assert!(accepts(br#""aa""#));
         assert!(!accepts(br#""\u0061\u0061""#));
@@ -4329,7 +4326,7 @@ mod tests {
 
         let accepts = |bytes: &[u8]| {
             let mut state = dynamic.start();
-            state.commit_bytes(bytes) && state.is_accepting()
+            state.commit_bytes(bytes).unwrap() && state.is_accepting()
         };
         assert!(!accepts(br#""a""#));
         assert!(accepts(br#""aa""#));
@@ -4398,7 +4395,7 @@ mod tests {
 
         let accepts = |bytes: &[u8]| {
             let mut state = dynamic.start();
-            state.commit_bytes(bytes) && state.is_accepting()
+            state.commit_bytes(bytes).unwrap() && state.is_accepting()
         };
         assert!(!accepts(br#""aa""#));
         assert!(accepts(br#""aaa""#));
@@ -4445,7 +4442,7 @@ mod tests {
 
         let accepts = |bytes: &[u8]| {
             let mut state = dynamic.start();
-            state.commit_bytes(bytes) && state.is_accepting()
+            state.commit_bytes(bytes).unwrap() && state.is_accepting()
         };
         assert!(!accepts(br#""a""#));
         assert!(accepts(br#""aa""#));
@@ -4585,7 +4582,7 @@ mod tests {
 
         let accepts = |bytes: &[u8]| {
             let mut state = dynamic.start();
-            state.commit_bytes(bytes) && state.is_accepting()
+            state.commit_bytes(bytes).unwrap() && state.is_accepting()
         };
         assert!(!accepts(br#""aa""#));
         assert!(accepts(br#""aaa""#));
@@ -4636,7 +4633,7 @@ mod tests {
 
         let accepts = |bytes: &[u8]| {
             let mut state = dynamic.start();
-            state.commit_bytes(bytes) && state.is_accepting()
+            state.commit_bytes(bytes).unwrap() && state.is_accepting()
         };
         assert!(!accepts("\"é\"".as_bytes()));
         assert!(accepts("\"éé\"".as_bytes()));
@@ -4751,8 +4748,8 @@ mod tests {
 
         let mut original_state = constraint.start();
         let mut loaded_state = loaded.start();
-        assert!(original_state.commit_token(4));
-        assert!(loaded_state.commit_token(4));
+        assert!(original_state.commit_token(4).unwrap());
+        assert!(loaded_state.commit_token(4).unwrap());
         assert_eq!(original_state.is_accepting(), loaded_state.is_accepting());
         assert_eq!(original_state.mask(), loaded_state.mask());
     }
@@ -4988,9 +4985,9 @@ mod tests {
             let mut original = constraint.start();
             let mut loaded_state = loaded.start();
             let mut transferred_state = transferred.start();
-            assert!(original.commit_token(token));
-            assert!(loaded_state.commit_token(token));
-            assert!(transferred_state.commit_token(token));
+            assert!(original.commit_token(token).unwrap());
+            assert!(loaded_state.commit_token(token).unwrap());
+            assert!(transferred_state.commit_token(token).unwrap());
             assert_eq!(loaded_state.is_accepting(), original.is_accepting());
             assert_eq!(transferred_state.is_accepting(), original.is_accepting());
             assert_eq!(loaded_state.mask(), original.mask());
@@ -5286,8 +5283,8 @@ mod tests {
 
         let mut state = constraint.start();
         let mut oracle_state = oracle.start();
-        assert!(state.commit_token(2)); // "abb" = "a" + "bb"
-        assert!(oracle_state.commit_token(2));
+        assert!(state.commit_token(2).unwrap()); // "abb" = "a" + "bb"
+        assert!(oracle_state.commit_token(2).unwrap());
         assert!(state.is_accepting());
         let after = state.mask();
         assert_eq!(after, oracle_state.mask());
@@ -5321,11 +5318,11 @@ mod tests {
         let mut dynamic_state = dynamic.start();
         let mut ordinary_state = ordinary.start();
         assert_eq!(dynamic_state.mask(), ordinary_state.mask());
-        assert!(dynamic_state.commit_token(2));
-        assert!(ordinary_state.commit_token(2));
+        assert!(dynamic_state.commit_token(2).unwrap());
+        assert!(ordinary_state.commit_token(2).unwrap());
         assert_eq!(dynamic_state.mask(), ordinary_state.mask());
-        assert!(dynamic_state.commit_token(1));
-        assert!(ordinary_state.commit_token(1));
+        assert!(dynamic_state.commit_token(1).unwrap());
+        assert!(ordinary_state.commit_token(1).unwrap());
         assert_eq!(dynamic_state.is_accepting(), ordinary_state.is_accepting());
         assert_eq!(dynamic_state.mask(), ordinary_state.mask());
     }
@@ -5359,8 +5356,8 @@ mod tests {
 
         let mut original_state = constraint.start();
         let mut loaded_state = loaded.start();
-        assert!(original_state.commit_token(2));
-        assert!(loaded_state.commit_token(2));
+        assert!(original_state.commit_token(2).unwrap());
+        assert!(loaded_state.commit_token(2).unwrap());
         assert_eq!(original_state.is_accepting(), loaded_state.is_accepting());
         assert_eq!(original_state.mask(), loaded_state.mask());
     }
@@ -5494,8 +5491,8 @@ mod tests {
         let mut dynamic_state = dynamic.start();
         let mut oracle_state = oracle.start();
         for token in [3, 4, 1, 2] {
-            assert!(dynamic_state.commit_token(token));
-            assert!(oracle_state.commit_token(token));
+            assert!(dynamic_state.commit_token(token).unwrap());
+            assert!(oracle_state.commit_token(token).unwrap());
             assert_eq!(dynamic_state.is_accepting(), oracle_state.is_accepting());
             assert_eq!(dynamic_state.mask(), oracle_state.mask());
         }
@@ -5507,8 +5504,8 @@ mod tests {
 
         let mut original_state = dynamic.start();
         let mut loaded_state = loaded.start();
-        assert!(original_state.commit_token(0));
-        assert!(loaded_state.commit_token(0));
+        assert!(original_state.commit_token(0).unwrap());
+        assert!(loaded_state.commit_token(0).unwrap());
         assert_eq!(loaded_state.is_accepting(), original_state.is_accepting());
         assert_eq!(loaded_state.mask(), original_state.mask());
     }
@@ -5567,8 +5564,8 @@ mod tests {
         let mut dynamic_state = dynamic.start();
         let mut oracle_state = oracle.start();
         for token in [1u32, 2, 3] {
-            assert!(dynamic_state.commit_token(token));
-            assert!(oracle_state.commit_token(token));
+            assert!(dynamic_state.commit_token(token).unwrap());
+            assert!(oracle_state.commit_token(token).unwrap());
             assert!(!dynamic_state.is_accepting());
             assert_eq!(dynamic_state.is_accepting(), oracle_state.is_accepting());
             assert_eq!(dynamic_state.mask(), oracle_state.mask());
@@ -5589,8 +5586,8 @@ mod tests {
         let mut original_state = dynamic.start();
         let mut loaded_state = loaded.start();
         for token in [1u32, 2, 3] {
-            assert!(original_state.commit_token(token));
-            assert!(loaded_state.commit_token(token));
+            assert!(original_state.commit_token(token).unwrap());
+            assert!(loaded_state.commit_token(token).unwrap());
             assert_eq!(loaded_state.is_accepting(), original_state.is_accepting());
             assert_eq!(loaded_state.mask(), original_state.mask());
         }
@@ -5657,8 +5654,8 @@ mod tests {
         let mut dynamic_state = dynamic.start();
         let mut oracle_state = oracle.start();
         for token in [1u32, 2, 3] {
-            assert!(dynamic_state.commit_token(token));
-            assert!(oracle_state.commit_token(token));
+            assert!(dynamic_state.commit_token(token).unwrap());
+            assert!(oracle_state.commit_token(token).unwrap());
             assert_eq!(dynamic_state.is_accepting(), oracle_state.is_accepting());
             assert_eq!(dynamic_state.mask(), oracle_state.mask());
         }
@@ -5670,8 +5667,8 @@ mod tests {
         let mut original_state = dynamic.start();
         let mut loaded_state = loaded.start();
         for token in [1u32, 2, 3] {
-            assert!(original_state.commit_token(token));
-            assert!(loaded_state.commit_token(token));
+            assert!(original_state.commit_token(token).unwrap());
+            assert!(loaded_state.commit_token(token).unwrap());
             assert_eq!(loaded_state.is_accepting(), original_state.is_accepting());
             assert_eq!(loaded_state.mask(), original_state.mask());
         }
@@ -5729,8 +5726,8 @@ mod tests {
         let mut dynamic_state = dynamic.start();
         let mut oracle_state = oracle.start();
         for token in [2u32, 1, 0] {
-            assert!(dynamic_state.commit_token(token));
-            assert!(oracle_state.commit_token(token));
+            assert!(dynamic_state.commit_token(token).unwrap());
+            assert!(oracle_state.commit_token(token).unwrap());
             assert_eq!(dynamic_state.is_accepting(), oracle_state.is_accepting());
             assert_eq!(dynamic_state.mask(), oracle_state.mask());
         }
@@ -5748,8 +5745,8 @@ mod tests {
         let mut original_state = dynamic.start();
         let mut loaded_state = loaded.start();
         for token in [2u32, 1, 0] {
-            assert!(original_state.commit_token(token));
-            assert!(loaded_state.commit_token(token));
+            assert!(original_state.commit_token(token).unwrap());
+            assert!(loaded_state.commit_token(token).unwrap());
             assert_eq!(loaded_state.is_accepting(), original_state.is_accepting());
             assert_eq!(loaded_state.mask(), original_state.mask());
         }
@@ -5817,8 +5814,8 @@ mod tests {
         let mut dynamic_state = dynamic.start();
         let mut oracle_state = oracle.start();
         for token in [2u32, 1, 0] {
-            assert!(dynamic_state.commit_token(token));
-            assert!(oracle_state.commit_token(token));
+            assert!(dynamic_state.commit_token(token).unwrap());
+            assert!(oracle_state.commit_token(token).unwrap());
             assert_eq!(dynamic_state.is_accepting(), oracle_state.is_accepting());
             assert_eq!(dynamic_state.mask(), oracle_state.mask());
         }
@@ -5941,8 +5938,8 @@ mod tests {
             let mut dynamic_state = dynamic.start();
             let mut oracle_state = oracle.start();
             for token in sequence {
-                assert!(dynamic_state.commit_token(token));
-                assert!(oracle_state.commit_token(token));
+                assert!(dynamic_state.commit_token(token).unwrap());
+                assert!(oracle_state.commit_token(token).unwrap());
                 assert_eq!(dynamic_state.is_accepting(), oracle_state.is_accepting());
                 assert_eq!(dynamic_state.mask(), oracle_state.mask());
             }
@@ -6004,8 +6001,8 @@ mod tests {
             let mut dynamic_state = dynamic.start();
             let mut oracle_state = oracle.start();
             for token in sequence {
-                assert!(dynamic_state.commit_token(token));
-                assert!(oracle_state.commit_token(token));
+                assert!(dynamic_state.commit_token(token).unwrap());
+                assert!(oracle_state.commit_token(token).unwrap());
                 assert_eq!(dynamic_state.is_accepting(), oracle_state.is_accepting());
                 assert_eq!(dynamic_state.mask(), oracle_state.mask());
             }
@@ -6056,8 +6053,8 @@ mod tests {
             let mut dynamic_state = dynamic.start();
             let mut oracle_state = oracle.start();
             for token in sequence {
-                assert!(dynamic_state.commit_token(token));
-                assert!(oracle_state.commit_token(token));
+                assert!(dynamic_state.commit_token(token).unwrap());
+                assert!(oracle_state.commit_token(token).unwrap());
                 assert_eq!(dynamic_state.is_accepting(), oracle_state.is_accepting());
                 assert_eq!(dynamic_state.mask(), oracle_state.mask());
             }
@@ -6130,9 +6127,9 @@ mod tests {
         assert!(!allowed(2), "entering the giant x* branches can never reach a common suffix");
 
         let mut rejected = dynamic.start();
-        assert!(!rejected.commit_token(0));
+        assert!(!rejected.commit_token(0).unwrap());
         let mut accepted = dynamic.start();
-        assert!(accepted.commit_token(1));
+        assert!(accepted.commit_token(1).unwrap());
         assert!(accepted.is_accepting());
 
         let loaded = DynamicConstraint::load(&dynamic.save(), &vocab).unwrap();
@@ -6181,8 +6178,8 @@ mod tests {
             let mut dynamic_state = dynamic.start();
             let mut oracle_state = oracle.start();
             for token in sequence {
-                assert!(dynamic_state.commit_token(token));
-                assert!(oracle_state.commit_token(token));
+                assert!(dynamic_state.commit_token(token).unwrap());
+                assert!(oracle_state.commit_token(token).unwrap());
                 assert_eq!(dynamic_state.is_accepting(), oracle_state.is_accepting());
                 assert_eq!(dynamic_state.mask(), oracle_state.mask());
             }
@@ -6262,8 +6259,8 @@ mod tests {
         let mut dynamic_state = dynamic.start();
         let mut oracle_state = oracle.start();
         for token in [0, 2, 3] {
-            assert!(dynamic_state.commit_token(token));
-            assert!(oracle_state.commit_token(token));
+            assert!(dynamic_state.commit_token(token).unwrap());
+            assert!(oracle_state.commit_token(token).unwrap());
             assert_eq!(dynamic_state.is_accepting(), oracle_state.is_accepting());
             assert_eq!(dynamic_state.mask(), oracle_state.mask());
         }
@@ -6320,8 +6317,8 @@ mod tests {
             let mut dynamic_state = dynamic.start();
             let mut oracle_state = oracle.start();
             for token in sequence {
-                assert!(dynamic_state.commit_token(token));
-                assert!(oracle_state.commit_token(token));
+                assert!(dynamic_state.commit_token(token).unwrap());
+                assert!(oracle_state.commit_token(token).unwrap());
                 assert_eq!(dynamic_state.is_accepting(), oracle_state.is_accepting());
                 assert_eq!(dynamic_state.mask(), oracle_state.mask());
             }
@@ -6446,8 +6443,8 @@ mod tests {
             let mut dynamic_state = dynamic.start();
             let mut oracle_state = oracle.start();
             for token in sequence {
-                assert!(dynamic_state.commit_token(token));
-                assert!(oracle_state.commit_token(token));
+                assert!(dynamic_state.commit_token(token).unwrap());
+                assert!(oracle_state.commit_token(token).unwrap());
                 assert_eq!(dynamic_state.is_accepting(), oracle_state.is_accepting());
                 assert_eq!(dynamic_state.mask(), oracle_state.mask());
             }
@@ -6457,7 +6454,7 @@ mod tests {
         let loaded = DynamicConstraint::load(&saved, &vocab).unwrap();
         assert_eq!(loaded.start().mask(), dynamic.start().mask());
         let mut loaded_state = loaded.start();
-        assert!(loaded_state.commit_token(0));
+        assert!(loaded_state.commit_token(0).unwrap());
         assert!(loaded_state.is_accepting());
     }
 
@@ -6507,8 +6504,8 @@ mod tests {
             let mut dynamic_state = dynamic.start();
             let mut oracle_state = oracle.start();
             for token in sequence {
-                assert!(dynamic_state.commit_token(token));
-                assert!(oracle_state.commit_token(token));
+                assert!(dynamic_state.commit_token(token).unwrap());
+                assert!(oracle_state.commit_token(token).unwrap());
                 assert_eq!(dynamic_state.is_accepting(), oracle_state.is_accepting());
                 assert_eq!(dynamic_state.mask(), oracle_state.mask());
             }
@@ -6585,8 +6582,8 @@ mod tests {
             let mut dynamic_state = dynamic.start();
             let mut oracle_state = oracle.start();
             for token in sequence {
-                assert!(dynamic_state.commit_token(token));
-                assert!(oracle_state.commit_token(token));
+                assert!(dynamic_state.commit_token(token).unwrap());
+                assert!(oracle_state.commit_token(token).unwrap());
                 assert_eq!(dynamic_state.is_accepting(), oracle_state.is_accepting());
                 assert_eq!(dynamic_state.mask(), oracle_state.mask());
             }
@@ -6595,8 +6592,8 @@ mod tests {
         let mut dynamic_boundary = dynamic.start();
         let mut oracle_boundary = oracle.start();
         for _ in 0..49 {
-            assert!(dynamic_boundary.commit_token(1));
-            assert!(oracle_boundary.commit_token(1));
+            assert!(dynamic_boundary.commit_token(1).unwrap());
+            assert!(oracle_boundary.commit_token(1).unwrap());
         }
         assert_eq!(dynamic_boundary.is_accepting(), oracle_boundary.is_accepting());
         assert_eq!(dynamic_boundary.mask(), oracle_boundary.mask());
@@ -6607,16 +6604,16 @@ mod tests {
         // the required trailing 'b' is included.
         let mut dynamic_overrun = dynamic_boundary.clone();
         let mut oracle_overrun = oracle_boundary.clone();
-        assert!(!dynamic_overrun.commit_token(1));
-        assert!(!oracle_overrun.commit_token(1));
+        assert!(!dynamic_overrun.commit_token(1).unwrap());
+        assert!(!oracle_overrun.commit_token(1).unwrap());
 
-        assert!(dynamic_boundary.commit_token(0));
-        assert!(oracle_boundary.commit_token(0));
+        assert!(dynamic_boundary.commit_token(0).unwrap());
+        assert!(oracle_boundary.commit_token(0).unwrap());
         assert_eq!(dynamic_boundary.is_accepting(), oracle_boundary.is_accepting());
         assert_eq!(dynamic_boundary.mask(), oracle_boundary.mask());
         assert!(!dynamic_boundary.is_accepting());
-        assert!(dynamic_boundary.commit_token(2));
-        assert!(oracle_boundary.commit_token(2));
+        assert!(dynamic_boundary.commit_token(2).unwrap());
+        assert!(oracle_boundary.commit_token(2).unwrap());
         assert!(dynamic_boundary.is_accepting());
         assert_eq!(dynamic_boundary.is_accepting(), oracle_boundary.is_accepting());
         assert_eq!(dynamic_boundary.mask(), oracle_boundary.mask());
@@ -6631,9 +6628,9 @@ mod tests {
         let mut loaded_state = loaded.start();
         let mut dynamic_state = dynamic.start();
         let mut oracle_state = oracle.start();
-        assert!(loaded_state.commit_token(3));
-        assert!(dynamic_state.commit_token(3));
-        assert!(oracle_state.commit_token(3));
+        assert!(loaded_state.commit_token(3).unwrap());
+        assert!(dynamic_state.commit_token(3).unwrap());
+        assert!(oracle_state.commit_token(3).unwrap());
         assert!(loaded_state.is_accepting());
         assert_eq!(loaded_state.is_accepting(), dynamic_state.is_accepting());
         assert_eq!(loaded_state.is_accepting(), oracle_state.is_accepting());
@@ -6694,8 +6691,8 @@ mod tests {
         assert_eq!(dynamic.start().mask(), oracle.start().mask());
         let mut dynamic_state = dynamic.start();
         let mut oracle_state = oracle.start();
-        assert!(dynamic_state.commit_token(2));
-        assert!(oracle_state.commit_token(2));
+        assert!(dynamic_state.commit_token(2).unwrap());
+        assert!(oracle_state.commit_token(2).unwrap());
         assert!(dynamic_state.is_accepting());
         assert_eq!(dynamic_state.is_accepting(), oracle_state.is_accepting());
         assert_eq!(dynamic_state.mask(), oracle_state.mask());
@@ -6927,8 +6924,8 @@ mod tests {
         for token in [0u32, 1, 2, 3, 4] {
             let mut dynamic_state = dynamic.start();
             let mut oracle_state = oracle.start();
-            assert!(dynamic_state.commit_token(token));
-            assert!(oracle_state.commit_token(token));
+            assert!(dynamic_state.commit_token(token).unwrap());
+            assert!(oracle_state.commit_token(token).unwrap());
             assert_eq!(dynamic_state.is_accepting(), oracle_state.is_accepting());
             assert_eq!(dynamic_state.mask(), oracle_state.mask());
         }
@@ -6939,8 +6936,8 @@ mod tests {
         for token in [0u32, 1] {
             let mut original_state = dynamic.start();
             let mut loaded_state = loaded.start();
-            assert!(original_state.commit_token(token));
-            assert!(loaded_state.commit_token(token));
+            assert!(original_state.commit_token(token).unwrap());
+            assert!(loaded_state.commit_token(token).unwrap());
             assert_eq!(original_state.is_accepting(), loaded_state.is_accepting());
             assert_eq!(original_state.mask(), loaded_state.mask());
         }
@@ -6958,8 +6955,8 @@ mod tests {
         for token in [0u32, 1] {
             let mut original_state = dynamic.start();
             let mut transferred_state = transferred.start();
-            assert!(original_state.commit_token(token));
-            assert!(transferred_state.commit_token(token));
+            assert!(original_state.commit_token(token).unwrap());
+            assert!(transferred_state.commit_token(token).unwrap());
             assert_eq!(
                 original_state.is_accepting(),
                 transferred_state.is_accepting()
@@ -7038,8 +7035,8 @@ mod tests {
             let mut dynamic_state = dynamic.start();
             let mut oracle_state = oracle.start();
             for token in sequence {
-                assert!(dynamic_state.commit_token(token));
-                assert!(oracle_state.commit_token(token));
+                assert!(dynamic_state.commit_token(token).unwrap());
+                assert!(oracle_state.commit_token(token).unwrap());
                 assert_eq!(dynamic_state.is_accepting(), oracle_state.is_accepting());
                 assert_eq!(dynamic_state.mask(), oracle_state.mask());
             }
@@ -7120,8 +7117,8 @@ mod tests {
         for token in 0u32..=4 {
             let mut dynamic_state = dynamic.start();
             let mut oracle_state = oracle.start();
-            assert!(dynamic_state.commit_token(token));
-            assert!(oracle_state.commit_token(token));
+            assert!(dynamic_state.commit_token(token).unwrap());
+            assert!(oracle_state.commit_token(token).unwrap());
             assert_eq!(dynamic_state.is_accepting(), oracle_state.is_accepting());
             assert_eq!(dynamic_state.mask(), oracle_state.mask());
         }
@@ -7130,8 +7127,8 @@ mod tests {
         assert_eq!(dynamic.start().mask(), loaded.start().mask());
         let mut original_state = dynamic.start();
         let mut loaded_state = loaded.start();
-        assert!(original_state.commit_token(3));
-        assert!(loaded_state.commit_token(3));
+        assert!(original_state.commit_token(3).unwrap());
+        assert!(loaded_state.commit_token(3).unwrap());
         assert_eq!(original_state.is_accepting(), loaded_state.is_accepting());
         assert_eq!(original_state.mask(), loaded_state.mask());
     }
@@ -7188,8 +7185,8 @@ mod tests {
             let mut dynamic_state = dynamic.start();
             let mut oracle_state = oracle.start();
             for token in sequence {
-                assert!(dynamic_state.commit_token(token));
-                assert!(oracle_state.commit_token(token));
+                assert!(dynamic_state.commit_token(token).unwrap());
+                assert!(oracle_state.commit_token(token).unwrap());
                 assert_eq!(dynamic_state.is_accepting(), oracle_state.is_accepting());
                 assert_eq!(dynamic_state.mask(), oracle_state.mask());
             }
@@ -7460,7 +7457,7 @@ mod tests {
                 }
                 let results: Vec<bool> = states
                     .iter_mut()
-                    .map(|state| state.commit_token(token))
+                    .map(|state| state.commit_token(token).unwrap())
                     .collect();
                 for (index, result) in results.iter().enumerate().skip(1) {
                     assert_eq!(
@@ -7512,7 +7509,7 @@ mod tests {
             for path in [vec![0u32, 1, 2, 3, 4, 5], vec![0, 1, 2, 3, 4, 6]] {
                 let mut state = artifact.start();
                 for &token in &path {
-                    assert!(state.commit_token(token));
+                    assert!(state.commit_token(token).unwrap());
                 }
                 assert!(state.is_accepting(), "{label} must accept {path:?}");
             }
@@ -7522,17 +7519,17 @@ mod tests {
                 "{label} must not accept the empty prefix"
             );
             assert!(
-                !state.commit_token(1),
+                !state.commit_token(1).unwrap(),
                 "{label} must reject a leading b"
             );
             let mut state = artifact.start();
-            assert!(state.commit_token(0));
+            assert!(state.commit_token(0).unwrap());
             assert!(
                 !state.is_accepting(),
                 "{label} must not accept the proper prefix [a]"
             );
             assert!(
-                !state.commit_token(0),
+                !state.commit_token(0).unwrap(),
                 "{label} must reject the aa divergence"
             );
         }
@@ -7635,9 +7632,9 @@ mod tests {
                 expected,
                 "transfer load before token {token}"
             );
-            assert!(original_state.commit_token(token));
-            assert!(loaded_state.commit_token(token));
-            assert!(transferred_state.commit_token(token));
+            assert!(original_state.commit_token(token).unwrap());
+            assert!(loaded_state.commit_token(token).unwrap());
+            assert!(transferred_state.commit_token(token).unwrap());
         }
         assert_eq!(loaded_state.mask(), original_state.mask());
         assert_eq!(transferred_state.mask(), original_state.mask());
@@ -7847,12 +7844,12 @@ nt start = A;
         assert!(!constraint.uses_dynamic_runtime());
         let mut state = constraint.start();
 
-        assert!(state.commit_token(0));
-        assert!(state.commit_token(1));
+        assert!(state.commit_token(0).unwrap());
+        assert!(state.commit_token(1).unwrap());
         assert_ne!(state.mask()[0] & (1 << 2), 0);
-        assert!(state.commit_token(2));
+        assert!(state.commit_token(2).unwrap());
         assert_ne!(state.mask()[0] & (1 << 3), 0);
-        assert!(state.commit_token(3));
+        assert!(state.commit_token(3).unwrap());
         assert!(state.is_accepting());
     }
 
@@ -7877,21 +7874,21 @@ nt start = A;
         assert_eq!(static_state.forced_canonical_reference(), dynamic_state.forced_canonical_reference());
 
         for token in [3, 3] {
-            assert!(static_state.commit_token(token));
-            assert!(dynamic_state.commit_token(token));
+            assert!(static_state.commit_token(token).unwrap());
+            assert!(dynamic_state.commit_token(token).unwrap());
             assert_eq!(static_state.mask(), dynamic_state.mask());
             assert_eq!(static_state.is_accepting(), dynamic_state.is_accepting());
         }
 
         let before_third = static_state.mask();
         let checkpoint = static_state.clone();
-        assert!(static_state.commit_token(0));
-        assert!(dynamic_state.commit_token(0));
+        assert!(static_state.commit_token(0).unwrap());
+        assert!(dynamic_state.commit_token(0).unwrap());
         let after_third = static_state.mask();
         assert_eq!(after_third, dynamic_state.mask());
         static_state = checkpoint;
         assert_eq!(static_state.mask(), before_third);
-        assert!(static_state.commit_token(0));
+        assert!(static_state.commit_token(0).unwrap());
         assert_eq!(static_state.mask(), after_third);
 
         let loaded = crate::runtime::Constraint::load(constraint.save(), &vocab).unwrap();
@@ -7900,8 +7897,8 @@ nt start = A;
         let mut original_state = constraint.start();
         assert_eq!(loaded_state.mask(), original_state.mask());
         for token in [3, 3, 0] {
-            assert!(loaded_state.commit_token(token));
-            assert!(original_state.commit_token(token));
+            assert!(loaded_state.commit_token(token).unwrap());
+            assert!(original_state.commit_token(token).unwrap());
             assert_eq!(loaded_state.mask(), original_state.mask());
             assert_eq!(loaded_state.is_accepting(), original_state.is_accepting());
         }

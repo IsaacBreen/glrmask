@@ -46,20 +46,20 @@ fn end_token_expression_fast_path_is_exact() {
 
         let mut state = c.start();
         assert!(!allowed(&state.mask(), 99));
-        assert!(state.commit_token(0)); // "{"
+        assert!(state.commit_token(0).unwrap()); // "{"
         assert!(!allowed(&state.mask(), 99));
-        assert!(state.commit_token(2)); // whitespace before the close
-        assert!(state.commit_token(1)); // "}"
+        assert!(state.commit_token(2).unwrap()); // whitespace before the close
+        assert!(state.commit_token(1).unwrap()); // "}"
         assert!(allowed(&state.mask(), 99));
 
         let mut ws = c.start();
-        assert!(ws.commit_token(0));
-        assert!(ws.commit_token(1));
-        assert!(ws.commit_token(2)); // trailing whitespace before eos
-        assert!(ws.commit_token(99));
+        assert!(ws.commit_token(0).unwrap());
+        assert!(ws.commit_token(1).unwrap());
+        assert!(ws.commit_token(2).unwrap()); // trailing whitespace before eos
+        assert!(ws.commit_token(99).unwrap());
         assert!(ws.mask().iter().all(|word| *word == 0));
-        assert!(!ws.commit_token(0));
-        assert!(!ws.commit_bytes(b" "));
+        assert!(!ws.commit_token(0).unwrap());
+        assert!(!ws.commit_bytes(b" ").unwrap());
     }
 }
 
@@ -107,10 +107,10 @@ fn bound_expression_over_precompiled_body_uses_the_fast_path() {
     let c = m.compile(&v).unwrap();
     assert!(!c.has_child_components());
     let mut state = c.start();
-    assert!(state.commit_token(0));
-    assert!(state.commit_token(1));
+    assert!(state.commit_token(0).unwrap());
+    assert!(state.commit_token(1).unwrap());
     assert!(allowed(&state.mask(), 99));
-    assert!(state.commit_token(99));
+    assert!(state.commit_token(99).unwrap());
 }
 
 #[test]

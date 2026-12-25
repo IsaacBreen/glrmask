@@ -223,7 +223,7 @@ fn check_exact_oracle(constraint: &Constraint, case: Case) {
             let mut next = prefix.clone();
             next.extend_from_slice(token_bytes);
             let mut committed = state.clone();
-            assert!(committed.commit_token(token as u32));
+            assert!(committed.commit_token(token as u32).unwrap());
             queue.push_back((committed, next));
         }
         checked += 1;

@@ -48,9 +48,9 @@ fn tokentrie_nullable_ambiguity_mask_and_byte_commit_terminate() {
     let outcome = within_deadline("TokenTrie mask/commit after one 'a'", || {
         let constraint = token_trie();
         let mut state = constraint.start();
-        assert!(state.commit_token(0), "commit first 'a'");
+        assert!(state.commit_token(0).unwrap(), "commit first 'a'");
         let mask = state.mask();
-        assert!(state.commit_bytes(b"a"), "commit second 'a'");
+        assert!(state.commit_bytes(b"a").unwrap(), "commit second 'a'");
         (mask, state.is_accepting())
     });
     assert!(
@@ -93,11 +93,11 @@ fn tokentrie_masks_match_parser_dwa_for_nullable_ambiguity() {
                     diffs.push((prefix.clone(), a, b));
                     break;
                 }
-                if !left.commit_bytes(&[byte]) {
-                    assert!(!right.commit_bytes(&[byte]), "rejection disagreement {prefix:?}");
+                if !left.commit_bytes(&[byte]).unwrap() {
+                    assert!(!right.commit_bytes(&[byte]).unwrap(), "rejection disagreement {prefix:?}");
                     break;
                 }
-                assert!(right.commit_bytes(&[byte]), "ParserDwa must accept what TokenTrie accepts");
+                assert!(right.commit_bytes(&[byte]).unwrap(), "ParserDwa must accept what TokenTrie accepts");
                 prefix.push(byte);
             }
             assert_eq!(left.is_accepting(), right.is_accepting(), "acceptance disagreement {prefix:?}");

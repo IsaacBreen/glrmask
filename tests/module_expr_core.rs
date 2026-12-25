@@ -28,7 +28,7 @@ fn b() -> Grammar {
 fn accepts(c: &glrmask::Constraint, ids: &[u32]) -> bool {
     let mut s = c.start();
     for &id in ids {
-        if !s.commit_token(id) {
+        if !s.commit_token(id).unwrap() {
             return false;
         }
     }
@@ -145,7 +145,7 @@ fn a_module_can_start_from_an_expression() {
         let (mut state, mut expected) = (module.compile(&v).unwrap().start(), bound.start());
         for id in [7, 1] {
             assert_eq!(state.mask(), expected.mask());
-            assert!(state.commit_token(id) && expected.commit_token(id));
+            assert!(state.commit_token(id).unwrap() && expected.commit_token(id).unwrap());
         }
         assert!(state.is_accepting());
     }
@@ -209,9 +209,9 @@ fn final_end_tokens_are_root_only() {
     let c = root.compile(&v).unwrap();
     let mut state = c.start();
     assert!(!allowed(&state.mask(), 99));
-    assert!(state.commit_token(1));
+    assert!(state.commit_token(1).unwrap());
     assert!(allowed(&state.mask(), 99));
-    assert!(state.commit_token(99));
+    assert!(state.commit_token(99).unwrap());
 }
 
 #[test]
@@ -400,7 +400,7 @@ fn compiled_expr_preserves_explicit_trailing_event_across_strategies() {
                 let (mut a, mut b) = (baseline.start(), compiled.start());
                 for id in [0, 1, 99, 3] {
                     assert_eq!(a.mask(), b.mask());
-                    assert_eq!(a.commit_token(id), b.commit_token(id));
+                    assert_eq!(a.commit_token(id).unwrap(), b.commit_token(id).unwrap());
                 }
                 assert_eq!(a.mask(), b.mask());
                 assert_eq!(a.is_accepting(), b.is_accepting());
@@ -423,8 +423,8 @@ fn singleton_expr_binding_matches_direct() {
             let (mut a, mut b) = (ca.start(), cb.start());
             for &id in ids {
                 assert_eq!(a.mask(), b.mask());
-                assert!(a.commit_token(id));
-                assert!(b.commit_token(id));
+                assert!(a.commit_token(id).unwrap());
+                assert!(b.commit_token(id).unwrap());
             }
             assert_eq!(a.mask(), b.mask());
             assert!(a.is_accepting() && b.is_accepting());
@@ -464,8 +464,8 @@ fn compiled_leaf_preserves_scoped_ignores_and_artifacts() {
             let result = m.compile_with(&v, options.clone()).unwrap();
             for prefix in [b"".as_slice(), b"x", b"x~", b"x_", b"x_a", b"x_a_b", b"x_a_by", b"x_a~by", b"x__a__b__y", b"~x_a_by~", b"x~a_by"] {
                 let (mut a,mut b) = (reference.start(), result.start());
-                let valid = a.commit_bytes(prefix);
-                assert_eq!(b.commit_bytes(prefix), valid, "{prefix:?}");
+                let valid = a.commit_bytes(prefix).unwrap();
+                assert_eq!(b.commit_bytes(prefix).unwrap(), valid, "{prefix:?}");
                 if valid {
                     assert_eq!(a.mask(), b.mask(), "{prefix:?}");
                     assert_eq!(a.is_accepting(), b.is_accepting(), "{prefix:?}");

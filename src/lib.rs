@@ -64,7 +64,7 @@
 //!     let mask = state.mask();
 //!     let token = sample(&logits, &mask, state.is_accepting()); // mask the logits; allow EOS only if accepting
 //!     if token == EOS { break; }
-//!     assert!(state.commit_token(token));
+//!     assert!(state.commit_token(token)?);
 //!     output.push(token);
 //! }
 //! # assert!(state.is_accepting());
@@ -108,7 +108,7 @@
 //! let call = Module::new(&parent).bind("ARGS", &weather)?;
 //! let constraint = call.compile(&vocab)?;
 //! # let mut state = constraint.start();
-//! # assert!(state.commit_bytes(b"<weather>{\"city\": \"Perth\"}</weather>"));
+//! # assert!(state.commit_bytes(b"<weather>{\"city\": \"Perth\"}</weather>")?);
 //! # assert!(state.is_accepting());
 //! # Ok(())
 //! # }

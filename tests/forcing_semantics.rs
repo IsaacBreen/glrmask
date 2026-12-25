@@ -19,7 +19,7 @@ fn replay(state: &glrmask::ConstraintState, ids: &[u32]) {
     for &id in ids {
         assert!(!next.is_accepting(), "forced beyond an accepting boundary");
         assert!(allows(&next.mask(),id), "forcing selected an unadmitted ID {id}");
-        assert!(next.commit_token(id));assert_live(&next);
+        assert!(next.commit_token(id).unwrap());assert_live(&next);
     }
     assert_eq!(state.mask(),before,"forcing/replay mutated source state");
 }
@@ -36,7 +36,7 @@ fn checked_force(constraint: &Constraint) -> Vec<u32> {
     for &id in &ids {
         assert!(!replay.is_accepting(), "forced past an accepting token boundary");
         assert!(allows(&replay.mask(), id), "forced ID {id} is excluded by the authoritative mask");
-        assert!(replay.commit_token(id));
+        assert!(replay.commit_token(id).unwrap());
         assert_live(&replay);
     }
     ids
@@ -87,7 +87,7 @@ fn singleton_mixed_id_keeps_ordinary_and_exact_successors() {
             .bind_snapshot("MARK",TokenSet::new([10])).unwrap()
             .compile_with_build_options(&vocab,mode.build_options()).unwrap();
         assert_eq!(checked_force(&c), [10], "{mode:?}");
-        let mut after=c.start();assert!(after.commit_token(10));
+        let mut after=c.start();assert!(after.commit_token(10).unwrap());
         assert!(allows(&after.mask(),11));assert!(allows(&after.mask(),12));
         assert!(after.forced_canonical_reference().is_empty());
     }
@@ -137,7 +137,7 @@ fn canonical_greedy_token_does_not_cross_an_intermediate_exact_event_boundary() 
             let mask=guarded.start().mask();
             assert!(allows(&mask,0) && allows(&mask,1));
             let mut event_path=guarded.start();
-            for id in [0,9,2] { assert!(allows(&event_path.mask(),id));assert!(event_path.commit_token(id)); }
+            for id in [0,9,2] { assert!(allows(&event_path.mask(),id));assert!(event_path.commit_token(id).unwrap()); }
             assert!(event_path.is_accepting());
         }
     }
@@ -257,7 +257,7 @@ fn strict_id_forcing_is_distinct_from_canonical_byte_fastforward() {
         assert_eq!(state.forced_canonical_reference(),[2]);
         assert!(state.forced_token_ids_reference().is_empty());
         assert_eq!(state.mask(),before);
-        let mut cursor=state.clone();assert!(cursor.commit_token(0));
+        let mut cursor=state.clone();assert!(cursor.commit_token(0).unwrap());
         assert_eq!(cursor.forced_token_ids_reference(),[1]);
         let loaded=Constraint::load(c.save(), &vocab).unwrap();
         assert!(loaded.start().forced_token_ids_reference().is_empty());
@@ -275,7 +275,7 @@ fn strict_id_forcing_keeps_exact_id_events_and_stops_at_acceptance() {
         assert_eq!(state.forced_token_ids_reference(),[9,0]);
         assert_eq!(state.mask(),mask);
         let mut replay=state.clone();
-        for id in state.forced_token_ids_reference() {assert!(allows(&replay.mask(),id));assert!(replay.commit_token(id));}
+        for id in state.forced_token_ids_reference() {assert!(allows(&replay.mask(),id));assert!(replay.commit_token(id).unwrap());}
         assert!(replay.is_accepting());assert!(replay.forced_token_ids_reference().is_empty());
     }
 }
@@ -289,15 +289,15 @@ fn utf8_partial_token_frontier_keeps_exact_event_alternative_distinct() {
         .bind_snapshot("MARK",TokenSet::new([0])).unwrap();
     for mode in MODES {
         let c=ordinary.compile_with_build_options(&v,mode.build_options()).unwrap();
-        let mut s=c.start();assert!(s.commit_token(0));
+        let mut s=c.start();assert!(s.commit_token(0).unwrap());
         assert_eq!(s.forced_canonical_reference(),[1,2]);assert_eq!(s.forced_token_ids_reference(),[1,2]);
         replay(&s,&s.forced_canonical_reference());
         let c=dual.compile_with_build_options(&v,mode.build_options()).unwrap();
-        let mut s=c.start();assert!(s.forced_canonical_reference().is_empty());assert!(s.commit_token(0));
+        let mut s=c.start();assert!(s.forced_canonical_reference().is_empty());assert!(s.commit_token(0).unwrap());
         assert!(allows(&s.mask(),1));assert!(allows(&s.mask(),3));
         assert!(s.forced_canonical_reference().is_empty());assert!(s.forced_token_ids_reference().is_empty());
         for path in [&[1,2][..],&[3][..]] {
-            let mut t=s.clone();for id in path {assert!(t.commit_token(*id));}assert!(t.is_accepting());
+            let mut t=s.clone();for id in path {assert!(t.commit_token(*id).unwrap());}assert!(t.is_accepting());
         }
     }
 }
@@ -317,11 +317,11 @@ fn child_trailing_ignore_and_parent_suffix_do_not_force_past_exact_event() {
             let mut s=c.start();
             for id in path {
                 replay(&s,&s.forced_canonical_reference());replay(&s,&s.forced_token_ids_reference());
-                assert!(allows(&s.mask(),*id),"{mode:?}, path={path:?}, id={id}");assert!(s.commit_token(*id));
+                assert!(allows(&s.mask(),*id),"{mode:?}, path={path:?}, id={id}");assert!(s.commit_token(*id).unwrap());
             }
             assert!(s.is_accepting(),"{mode:?}, path={path:?}");assert!(s.forced_canonical_reference().is_empty());
         }
-        let mut s=c.start();assert!(s.commit_token(0));assert!(s.commit_token(1));
+        let mut s=c.start();assert!(s.commit_token(0).unwrap());assert!(s.commit_token(1).unwrap());
         assert!(allows(&s.mask(),9));assert!(allows(&s.mask(),3));
         assert!(s.forced_canonical_reference().is_empty(),"byte proof must stop before optional exact event");
         assert!(!allows(&s.mask(),6),"child's space ignore must not allow arbitrary whitespace");
@@ -350,7 +350,7 @@ fn forced_bytes_read_only_and_commit_replay() {
     assert!(!bytes.is_empty());
     assert_eq!(state.mask(), before);
     assert!(!state.is_accepting());
-    assert!(state.commit_bytes(&bytes));
+    assert!(state.commit_bytes(&bytes).unwrap());
 }
 
 #[test]
@@ -365,7 +365,7 @@ fn forced_bytes_long_run_in_chunks() {
     while !state.is_accepting() {
         let bytes = state.forced_bytes();
         assert!(!bytes.is_empty() && bytes.len() <= 10_000);
-        assert!(state.commit_bytes(&bytes));
+        assert!(state.commit_bytes(&bytes).unwrap());
         collected.extend(bytes);
         chunks += 1;
     }
@@ -384,9 +384,9 @@ fn code_bound_token_set_with_unregistered_id_is_allowed_after_literal() {
     assert!(constraint.mask_bit_len().div_ceil(32) * 32 > 99);
     let mut state = constraint.start();
     assert!(!allows(&state.mask(), 99));
-    assert!(state.commit_token(0));
+    assert!(state.commit_token(0).unwrap());
     assert!(allows(&state.mask(), 99));
-    assert!(state.commit_token(99));
+    assert!(state.commit_token(99).unwrap());
     assert!(state.is_accepting());
 }
 
@@ -400,7 +400,7 @@ fn acceptance_is_a_stop_choice_but_required_end_is_an_event() {
         let plain = optional.compile_with_build_options(&vocab, options.clone()).unwrap();
         let mut s = plain.start();
         assert_eq!(s.forced_bytes(), b"a", "{mode:?}");
-        assert!(s.commit_bytes(b"a"));
+        assert!(s.commit_bytes(b"a").unwrap());
         assert!(s.is_accepting() && !s.is_terminated());
         assert_eq!(s.mask()[0], 1 << 1);
         assert!(s.forced_bytes().is_empty());
@@ -420,16 +420,16 @@ fn acceptance_is_a_stop_choice_but_required_end_is_an_event() {
                 assert!(expected.starts_with(&forced), "{mode:?}, ends={ends:?}, forced={forced:?}");
                 let mut s = c.start();
                 assert!(!s.is_accepting());
-                assert!(s.commit_token(0));
+                assert!(s.commit_token(0).unwrap());
                 assert!(!s.is_accepting() && !s.is_terminated());
                 assert!(allows(&s.mask(), 9));
                 if expected.len() == 2 {
                     assert_eq!(s.forced_token_ids_reference(), [9]);
                     assert!(s.forced_bytes().is_empty());
-                    assert!(s.commit_token(9));
+                    assert!(s.commit_token(9).unwrap());
                 } else {
                     assert!(s.forced_bytes().is_empty());
-                    assert!(s.commit_token(9));
+                    assert!(s.commit_token(9).unwrap());
                 }
                 assert!(s.is_accepting() && s.is_terminated());
                 assert!(s.mask().iter().all(|&x| x == 0));
@@ -483,7 +483,7 @@ fn caller_eos_equivalence_at_sampled_prefixes() {
                             if accepted {
                                 assert!(!x.is_terminated(),"{label} {strategy:?} END is available");
                                 for &id in ends {
-                                    let mut ended=x.clone();assert!(ended.commit_token(id));
+                                    let mut ended=x.clone();assert!(ended.commit_token(id).unwrap());
                                     assert!(ended.is_accepting() && ended.is_terminated());
                                     assert!(ended.mask().iter().all(|&w|w==0));
                                     stops+=1;
@@ -493,7 +493,7 @@ fn caller_eos_equivalence_at_sampled_prefixes() {
                             if ordinary.is_empty(){break;}
                             seed=seed.wrapping_mul(6364136223846793005).wrapping_add(1);
                             let id=ordinary[((seed>>32) as usize)%ordinary.len()];
-                            assert!(x.commit_token(id) && y.commit_token(id),"{label} {strategy:?} {id}");
+                            assert!(x.commit_token(id).unwrap() && y.commit_token(id).unwrap(),"{label} {strategy:?} {id}");
                         }
                     }
                 }

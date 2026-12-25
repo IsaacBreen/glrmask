@@ -35,13 +35,13 @@ fn main() -> glrmask::Result<()> {
     let constraint = call.bind("WEATHER_ARGS", &weather)?.bind("SEARCH_ARGS", &search)?.compile(&vocab)?;
 
     let mut state = constraint.start();
-    assert!(state.commit_bytes(br#"<weather>{"city": "Perth"}</weather>"#));
+    assert!(state.commit_bytes(br#"<weather>{"city": "Perth"}</weather>"#)?);
     assert!(state.is_accepting());
     println!("accepted a weather call");
 
     // The weather tool takes no "query".
     let mut state = constraint.start();
-    assert!(!state.commit_bytes(br#"<weather>{"query""#));
+    assert!(!state.commit_bytes(br#"<weather>{"query""#)?);
     println!("rejected a weather call with search arguments");
     Ok(())
 }

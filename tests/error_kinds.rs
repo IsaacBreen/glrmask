@@ -84,7 +84,7 @@ fn a_constraint_that_cannot_be_a_part_says_what_to_bind_instead() {
         assert!(!message.contains("; try "), "{message}");
         for value in [Expr::from(&grammar), Expr::from(&static_part)] {
             let mut state = host.bind("child", value).unwrap().compile_with(&vocab, options.clone()).unwrap().start();
-            assert!([0, 0, 1].into_iter().all(|id| state.commit_token(id)) && state.is_accepting());
+            assert!([0, 0, 1].into_iter().all(|id| state.commit_token(id).unwrap()) && state.is_accepting());
         }
     }
 }

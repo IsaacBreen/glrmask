@@ -52,14 +52,14 @@ fn an_ignored_terminal_is_no_other() {
                 let mut state = constraint.start();
                 let committed = text.bytes().all(|byte| {
                     let offered = state.mask()[usize::from(byte) / 32] >> (byte % 32) & 1 == 1;
-                    let committed = state.commit_token(u32::from(byte));
+                    let committed = state.commit_token(u32::from(byte)).unwrap();
                     assert_eq!(offered, committed, "grammar {number}, {mode:?}: {:?} in {text:?}", byte as char);
                     committed
                 });
                 assert_eq!(committed && state.is_accepting(), expected, "grammar {number}, {mode:?}: {text:?}");
                 let mut state = constraint.start();
                 let offered = state.mask()[token as usize / 32] >> (token % 32) & 1 == 1;
-                assert_eq!(offered, state.commit_token(token), "grammar {number}, {mode:?}: {text:?} as one token");
+                assert_eq!(offered, state.commit_token(token).unwrap(), "grammar {number}, {mode:?}: {text:?} as one token");
                 assert_eq!(offered && state.is_accepting(), expected, "grammar {number}, {mode:?}: {text:?} as one token");
             }
         }

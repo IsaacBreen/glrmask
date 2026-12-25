@@ -38,7 +38,7 @@ fn replay(name:&str,c:&Constraint,ids:&[u32]){
             }
             let t=Instant::now();
             let mut next=black_box(state.clone());
-            let ok=black_box(next.commit_token(black_box(id)));
+            let ok=black_box(next.commit_token(black_box(id)).unwrap());
             let commit=t.elapsed().as_nanos();
             // Deliberately uncached: mask on the source, clone has fresh cache.
             let t=Instant::now();let mask=black_box(state.mask());let mask_ns=t.elapsed().as_nanos();

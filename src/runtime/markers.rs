@@ -487,7 +487,7 @@ mod tests {
             assert_eq!(observations(&state), [0], "initial {mode:?}");
             assert_eq!(state.mask(), reference.mask(), "initial mask {mode:?}");
             for (token, marker) in [(0, 7), (1, 42)] {
-                assert!(state.commit_token(token)); assert!(reference.commit_token(token));
+                assert!(state.commit_token(token).unwrap()); assert!(reference.commit_token(token).unwrap());
                 let before = state.state.clone();
                 assert_eq!(observations(&state), [marker], "{mode:?} token {token}");
                 assert_eq!(state.state, before, "marker query mutated the parser");
@@ -532,8 +532,8 @@ mod tests {
                         rng ^= rng << 13; rng ^= rng >> 7; rng ^= rng << 17;
                         let token = allowed[rng as usize % allowed.len()];
                         let (left,right) = if seed % 2 == 0 {
-                            (observed.commit_token(token as u32),silent.commit_token(token as u32))
-                        } else { (observed.commit_bytes(pieces[token]),silent.commit_bytes(pieces[token])) };
+                            (observed.commit_token(token as u32).unwrap(),silent.commit_token(token as u32).unwrap())
+                        } else { (observed.commit_bytes(pieces[token]).unwrap(),silent.commit_bytes(pieces[token]).unwrap()) };
                         assert_eq!(left,right);
                         assert_eq!(observed.state,silent.state,"observer changed frontier: {mode:?} {source} seed {seed} step {step}");
                         assert_eq!(observed.is_accepting(),silent.is_accepting());

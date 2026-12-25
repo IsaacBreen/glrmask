@@ -31,9 +31,9 @@ fn public_regex_slash_inside_classes() {
         let grammar = Grammar::from_glrm(&source).unwrap_or_else(|e| panic!("{pattern}: {e}"));
         let c = grammar.compile(&vocab).unwrap_or_else(|e| panic!("{pattern}: {e}"));
         let mut state = c.start();
-        assert!(state.commit_bytes(yes) && state.is_accepting(), "{pattern}: {yes:?}");
+        assert!(state.commit_bytes(yes).unwrap() && state.is_accepting(), "{pattern}: {yes:?}");
         let mut state = c.start();
-        assert!(!state.commit_bytes(no) || !state.is_accepting(), "{pattern}: {no:?}");
+        assert!(!state.commit_bytes(no).unwrap() || !state.is_accepting(), "{pattern}: {no:?}");
     }
     assert!(Grammar::from_glrm("start root; nt root = /[a/;").is_err());
     assert!(Grammar::from_glrm("start root; pragma unknown { /[/}]/ } nt root = 'a'").is_ok());
@@ -88,7 +88,7 @@ fn bundled_javascript_accepts_all_curated_examples() {
             let id = byte as u32;
             assert_ne!(mask[(id / 32) as usize] & (1 << (id % 32)), 0,
                 "{name}, byte {offset} ({byte:#x}): masked out");
-            assert!(state.commit_token(id), "{name}, byte {offset}: commit rejected");
+            assert!(state.commit_token(id).unwrap(), "{name}, byte {offset}: commit rejected");
         }
         assert!(state.is_accepting(), "{name}: final state not accepting");
     }
@@ -136,14 +136,14 @@ fn documented_glrm_format_blocks_compile() {
     ] {
         let c = Grammar::from_glrm(snippet).unwrap().compile(&vocab).unwrap();
         let mut state = c.start();
-        assert!(state.commit_bytes(yes.as_bytes()) && state.is_accepting(), "{snippet}: {yes:?}");
+        assert!(state.commit_bytes(yes.as_bytes()).unwrap() && state.is_accepting(), "{snippet}: {yes:?}");
         let mut state = c.start();
-        assert!(!state.commit_bytes(no.as_bytes()) || !state.is_accepting(), "{snippet}: {no:?}");
+        assert!(!state.commit_bytes(no.as_bytes()).unwrap() || !state.is_accepting(), "{snippet}: {no:?}");
     }
     let line = br#""""She said""" + """ "hi" and left.""""#;
     let accepts = |c: &glrmask::Constraint, bytes: &[u8]| {
         let mut state = c.start();
-        state.commit_bytes(bytes) && state.is_accepting()
+        state.commit_bytes(bytes).unwrap() && state.is_accepting()
     };
     let mut singles = Vec::new();
     for (i, source) in sources[1..].iter().enumerate() {

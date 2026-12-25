@@ -107,7 +107,7 @@ fn an_extern_slot_bound_to_an_empty_choice_is_a_dead_branch() {
         assert!(allowed(&mask, u32::from(b'x')), "{strategy:?}");
         assert_eq!(mask.iter().map(|word| word.count_ones()).sum::<u32>(), 1, "{strategy:?}: only `x` allowed");
         assert!(!state.is_accepting(), "{strategy:?}");
-        assert!(state.commit_token(u32::from(b'x')), "{strategy:?}");
+        assert!(state.commit_token(u32::from(b'x')).unwrap(), "{strategy:?}");
         assert!(state.is_accepting(), "{strategy:?}");
         assert!(state.mask().iter().all(|&word| word == 0), "{strategy:?}: nothing after `x`");
     }
@@ -144,7 +144,7 @@ fn json_schema_branch_with_no_finite_instance_is_pruned_with_the_same_masks() {
             assert_eq!(state.mask(), first, "{strategy:?} differs before {:?}", *byte as char);
         }
         for state in &mut states {
-            assert!(state.commit_token(*byte as u32));
+            assert!(state.commit_token(*byte as u32).unwrap());
         }
     }
     assert!(states.iter().all(|state| state.is_accepting()));

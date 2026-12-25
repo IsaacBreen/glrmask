@@ -63,9 +63,9 @@ fn precompile_vocab_lock_survives_end_token_delegation_and_roundtrip() {
             let mut state = constraint.start();
             assert!(allowed(&state.mask(), 0));
             assert!(!allowed(&state.mask(), 2));
-            assert!(state.commit_token(0));
+            assert!(state.commit_token(0).unwrap());
             assert!(allowed(&state.mask(), 1));
-            assert!(state.commit_token(1));
+            assert!(state.commit_token(1).unwrap());
             assert!(state.is_accepting());
         };
         for mut open in [root.clone(), Module::load(&root.save(), Some(&v)).unwrap()] {
@@ -125,7 +125,7 @@ fn immutable_source_and_compiled_bindings_cross_token_boundaries() {
     for c in [c1, c2] {
         let mut s = c.start();
         assert!(allowed(&s.mask(), 4));
-        assert!(s.commit_token(4));
+        assert!(s.commit_token(4).unwrap());
         assert!(s.is_accepting());
     }
     assert!(Module::new(&parent).compile(&v).is_err());
@@ -164,11 +164,11 @@ fn source_exact_token_identity_is_not_bytes() {
     let c = m.compile(&v).unwrap();
     let mut s = c.start();
     assert!(!allowed(&s.mask(), 4));
-    assert!(s.commit_token(0));
+    assert!(s.commit_token(0).unwrap());
     assert!(allowed(&s.mask(), 7));
     assert!(!allowed(&s.mask(), 1));
-    assert!(s.commit_token(7));
-    assert!(s.commit_token(3));
+    assert!(s.commit_token(7).unwrap());
+    assert!(s.commit_token(3).unwrap());
     assert!(s.is_accepting());
 }
 
@@ -189,8 +189,8 @@ fn compiled_exact_token_bind_matches_source_at_every_step() {
     let mut b = expected.start();
     for id in [0, 7, 3] {
         assert_eq!(a.mask(), b.mask(), "before {id}");
-        assert!(a.commit_token(id));
-        assert!(b.commit_token(id));
+        assert!(a.commit_token(id).unwrap());
+        assert!(b.commit_token(id).unwrap());
         assert_eq!(a.is_accepting(), b.is_accepting());
     }
     assert_eq!(a.mask(), b.mask());
@@ -206,7 +206,7 @@ fn unbound_exact_token_survives_save_load() {
     loaded = loaded.bind("MARK", TokenSet::new([7])).unwrap();
     let c = loaded.compile(&v).unwrap();
     let mut s = c.start();
-    assert!(s.commit_token(0));
+    assert!(s.commit_token(0).unwrap());
     assert!(allowed(&s.mask(), 7));
     assert!(!allowed(&s.mask(), 1));
 }
@@ -222,11 +222,11 @@ fn token_membership_and_compiled_vocabulary_are_validated() {
     widened = widened.bind("child", TokenSet::new([7])).unwrap();
     let c = widened.compile(&v).unwrap();
     let mut state = c.start();
-    assert!(state.commit_token(0));
+    assert!(state.commit_token(0).unwrap());
     assert!(allowed(&state.mask(), 7));
     assert!(!allowed(&state.mask(), 1));
-    assert!(state.commit_token(7));
-    assert!(state.commit_token(3));
+    assert!(state.commit_token(7).unwrap());
+    assert!(state.commit_token(3).unwrap());
     assert!(state.is_accepting());
 
     let mut child = Module::new(&Grammar::from_ebnf(r#"start ::= "a""#).unwrap());
@@ -276,25 +276,25 @@ fn root_end_tokens_can_extend_the_mask_without_changing_body_caches() {
         assert_eq!(&buffer[..8], state.mask());
         assert_eq!(&buffer[8..], &[0, 0]);
         assert!(!allowed(&state.mask(), 130));
-        assert!(state.commit_token(1));
+        assert!(state.commit_token(1).unwrap());
         // Grammar complete, but acceptance needs an end token.
         assert!(!state.is_accepting());
         assert!(allowed(&state.mask(), 130));
         assert!(allowed(&state.mask(), 255));
         let mut other = state.clone();
-        assert!(state.commit_token(130));
+        assert!(state.commit_token(130).unwrap());
         assert!(state.is_accepting());
         assert_eq!(state.mask(), vec![0; 8]);
         assert!(state.forced_canonical_reference().is_empty());
-        assert!(!state.commit_token(1));
-        assert!(!state.commit_bytes(b"a"));
+        assert!(!state.commit_token(1).unwrap());
+        assert!(!state.commit_bytes(b"a").unwrap());
         assert!(!other.is_accepting());
         assert!(allowed(&other.mask(), 130));
         assert!(allowed(&other.mask(), 255));
-        assert!(other.commit_token(255));
+        assert!(other.commit_token(255).unwrap());
         assert!(other.is_accepting());
         assert_eq!(other.mask(), vec![0; 8]);
-        assert!(!other.commit_token(1));
+        assert!(!other.commit_token(1).unwrap());
         constraint = Constraint::load(&constraint.save(), &v).unwrap();
     }
     assert_eq!(module.compile(&v).unwrap().mask_bit_len().div_ceil(32), 1);
@@ -317,16 +317,16 @@ fn root_end_ids_are_reserved_and_early_end_rejects_even_with_matching_bytes() {
     assert!(allowed(&state.mask(), 1));
     assert!(!allowed(&state.mask(), 7));
     // An end token before a complete match is a failed commit.
-    assert!(!state.commit_token(7));
+    assert!(!state.commit_token(7).unwrap());
     assert!(state.mask().iter().all(|word| *word == 0));
     assert!(!state.is_accepting());
     let mut valid = constraint.start();
-    assert!(valid.commit_token(1));
+    assert!(valid.commit_token(1).unwrap());
     assert!(allowed(&valid.mask(), 7));
-    assert!(valid.commit_token(7));
+    assert!(valid.commit_token(7).unwrap());
     assert!(valid.is_accepting());
     assert!(valid.mask().iter().all(|word| *word == 0));
-    assert!(!valid.commit_token(1));
+    assert!(!valid.commit_token(1).unwrap());
     assert!(module_expr(Expr::sequence([
         Expr::from(Grammar::from_ebnf(r#"start ::= "a""#).unwrap()),
         Expr::from(TokenSet::new([7, 7])),
@@ -345,19 +345,19 @@ fn exact_only_model_tokens_survive_open_module_and_constraint_roundtrips() {
     let constraint = loaded_open.compile(&vocab).unwrap();
 
     let mut state = constraint.start();
-    assert!(state.commit_token(0));
+    assert!(state.commit_token(0).unwrap());
     assert!(allowed(&state.mask(), 2));
     assert!(!allowed(&state.mask(), 77));
-    assert!(state.commit_token(2));
-    assert!(state.commit_token(1));
+    assert!(state.commit_token(2).unwrap());
+    assert!(state.commit_token(1).unwrap());
     assert!(state.is_accepting());
 
     let loaded = Constraint::load(&constraint.save(), &vocab).unwrap();
     let mut state = loaded.start();
-    assert!(state.commit_token(0));
+    assert!(state.commit_token(0).unwrap());
     assert!(allowed(&state.mask(), 2));
-    assert!(state.commit_token(2));
-    assert!(state.commit_token(1));
+    assert!(state.commit_token(2).unwrap());
+    assert!(state.commit_token(1).unwrap());
     assert!(state.is_accepting());
 
     let missing_domain = Vocab::new(vec![(0, b"x".to_vec()), (1, b"different".to_vec())]).unwrap();
@@ -516,7 +516,7 @@ fn focused_9_auto_reusing_retained_engine() {
         .unwrap();
     let c_dwa = m_dwa.compile(&v).unwrap();
     let mut s_dwa = c_dwa.start();
-    assert!(s_dwa.commit_token(1));
+    assert!(s_dwa.commit_token(1).unwrap());
     assert!(s_dwa.is_accepting());
 
     // 2. Auto reuses retained TokenClassTrie
@@ -525,7 +525,7 @@ fn focused_9_auto_reusing_retained_engine() {
         .unwrap();
     let c_tct = m_tct.compile(&v).unwrap();
     let mut s_tct = c_tct.start();
-    assert!(s_tct.commit_token(1));
+    assert!(s_tct.commit_token(1).unwrap());
     assert!(s_tct.is_accepting());
 
     // 3. Auto never resolves to TokenTrie even if TokenTrie was precompiled
@@ -538,7 +538,7 @@ fn focused_9_auto_reusing_retained_engine() {
     let c = parent.compile(&v).unwrap();
     let mut s = c.start();
     assert!(allowed(&s.mask(), 4)); // "xay" token matches host "x" child "a" host "y"
-    assert!(s.commit_token(4));
+    assert!(s.commit_token(4).unwrap());
     assert!(s.is_accepting());
 }
 
@@ -609,7 +609,7 @@ fn focused_12_module_precompile_retains_work() {
     let c = module.compile(&v).unwrap();
     let mut s = c.start();
     assert!(allowed(&s.mask(), 4), "xay must compose the precompiled child");
-    assert!(s.commit_token(4));
+    assert!(s.commit_token(4).unwrap());
     assert!(s.is_accepting());
 
     // Masks equal the explicit Module::new + bind + precompile path.
@@ -656,7 +656,7 @@ fn grammar_expressions_reject_modules_at_any_depth_but_module_bind_accepts_them(
             let mut module = Module::new(&host);
             module = module.bind("item", expr).unwrap();
             let mut state = module.compile(&v).unwrap().start();
-            assert!(state.commit_token(1));
+            assert!(state.commit_token(1).unwrap());
             assert!(state.is_accepting());
         }
     }
@@ -685,7 +685,7 @@ fn grammar_rejects_token_sets_transitively_but_module_accepts() {
         let v = Vocab::new([(0, b"x".to_vec())]).unwrap();
         let c = module_expr(expr).unwrap().compile(&v).unwrap();
         let mut s = c.start();
-        assert!(s.commit_token(5) && s.is_accepting());
+        assert!(s.commit_token(5).unwrap() && s.is_accepting());
     }
 }
 
@@ -712,7 +712,7 @@ fn mask_bit_domain_lengths() {
             let mut short = vec![u32::MAX; w-1];
             assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.fill_mask(&mut short))).is_err());
             assert!(short.iter().all(|&x| x == u32::MAX));
-            assert!(s.commit_token(n as u32 - 1));
+            assert!(s.commit_token(n as u32 - 1).unwrap());
             s.fill_mask(&mut packed);
             assert_eq!(packed, s.mask());
         }
@@ -741,7 +741,7 @@ fn cached_mask_extent_roundtrips_and_survives_commits() {
         let restored = Constraint::load(&c.save(), &v).unwrap();
         let mut s = restored.start();
         assert_eq!(s.mask_bit_len(), n as usize);
-        if n > 0 { assert!(s.commit_token(n - 1)); }
+        if n > 0 { assert!(s.commit_token(n - 1).unwrap()); }
         assert_eq!(s.mask_bit_len(), n as usize);
     }
 }
@@ -799,8 +799,8 @@ fn constraint_leaf_masks_match_inlined_grammar() {
         for &token in trajectory {
             assert_eq!(a.mask(), b.mask(), "masks differ before token {token}");
             assert_eq!(a.is_accepting(), b.is_accepting());
-            assert!(a.commit_token(token), "constraint leaf rejected token {token}");
-            assert!(b.commit_token(token), "grammar leaf rejected token {token}");
+            assert!(a.commit_token(token).unwrap(), "constraint leaf rejected token {token}");
+            assert!(b.commit_token(token).unwrap(), "grammar leaf rejected token {token}");
         }
         assert_eq!(a.mask(), b.mask(), "masks differ at the end");
         assert!(a.is_accepting() && b.is_accepting());

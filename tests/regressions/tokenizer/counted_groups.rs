@@ -47,7 +47,7 @@ fn compare(left: &ConstraintState, right: &ConstraintState, depth: usize, path: 
             continue;
         }
         let (mut left, mut right) = (left.clone(), right.clone());
-        assert!(left.commit_token(id) && right.commit_token(id), "{text:?} after {path:?}");
+        assert!(left.commit_token(id).unwrap() && right.commit_token(id).unwrap(), "{text:?} after {path:?}");
         complete += compare(&left, &right, depth - 1, &format!("{path}{text}"));
     }
     complete
@@ -101,8 +101,8 @@ fn two_capitalised_parts_in_a_json_string() {
                 let mut state = constraint.start();
                 format!("\"{text}\"").bytes().all(|byte| {
                     let offered = state.mask()[usize::from(byte) / 32] >> (byte % 32) & 1 == 1;
-                    assert_eq!(offered, state.clone().commit_token(u32::from(byte)));
-                    offered && state.commit_token(u32::from(byte))
+                    assert_eq!(offered, state.clone().commit_token(u32::from(byte)).unwrap());
+                    offered && state.commit_token(u32::from(byte)).unwrap()
                 }) && state.is_accepting()
             };
             for text in right {

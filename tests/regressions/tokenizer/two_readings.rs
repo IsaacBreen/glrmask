@@ -148,7 +148,7 @@ fn check(case: &Case, state: Option<&ConstraintState>, text: &mut Vec<u8>, depth
         for (first, &letter) in LETTERS.iter().enumerate() {
             let next = state.and_then(|state| {
                 let mut next = state.clone();
-                let committed = next.commit_token(u32::from(letter));
+                let committed = next.commit_token(u32::from(letter)).unwrap();
                 assert_eq!(
                     allows(state, usize::from(letter)),
                     committed,
@@ -190,7 +190,7 @@ fn a_text_is_possible_while_one_reading_is() {
                 .unwrap();
             let mut state = constraint.start();
             for byte in case.text.bytes() {
-                assert!(state.commit_token(u32::from(byte)), "{} {mode:?} refuses {:?}", case.source, case.text);
+                assert!(state.commit_token(u32::from(byte)).unwrap(), "{} {mode:?} refuses {:?}", case.source, case.text);
             }
             assert!(state.is_accepting(), "{} {mode:?}: {:?} can end", case.source, case.text);
             let count = check(case, Some(&constraint.start()), &mut Vec::new(), 7, mode);
@@ -211,7 +211,7 @@ fn a_grammar_of_all_texts_allows_every_token() {
         for (id, token) in (0u32..).zip(&TOKENS[..4]) {
             if depth > 0 {
                 let mut state = state.clone();
-                assert!(state.commit_token(id), "{mode:?}: {:?} after {shown:?}", token[0] as char);
+                assert!(state.commit_token(id).unwrap(), "{mode:?}: {:?} after {shown:?}", token[0] as char);
                 text.push(token[0]);
                 check(&state, text, depth - 1, mode);
                 text.pop();

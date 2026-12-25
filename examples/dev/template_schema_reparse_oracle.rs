@@ -114,8 +114,8 @@ fn main() -> Result<()> {
         for prefix_len in 0..=document.len() {
             if prefix_len > 0 {
                 let byte = &document.as_bytes()[prefix_len - 1..prefix_len];
-                let a_result = a.commit_bytes(byte);
-                let b_result = b.commit_bytes(byte);
+                let a_result = a.commit_bytes(byte).unwrap();
+                let b_result = b.commit_bytes(byte).unwrap();
                 if a_result != b_result {
                     return Err(format!("byte commit result differs: {label} prefix={prefix_len} original={a_result:?} reparsed={b_result:?}").into());
                 }
@@ -172,8 +172,8 @@ fn main() -> Result<()> {
     for (index, prefix) in frontiers.into_iter().enumerate() {
         let mut a = original.start();
         let mut b = reparsed.start();
-        assert!(a.commit_bytes(prefix.as_bytes()));
-        assert!(b.commit_bytes(prefix.as_bytes()));
+        assert!(a.commit_bytes(prefix.as_bytes()).unwrap());
+        assert!(b.commit_bytes(prefix.as_bytes()).unwrap());
         if (a.mask().iter().all(|word| *word == 0)) || (b.mask().iter().all(|word| *word == 0)) || a.is_accepting() != b.is_accepting() {
             return Err(format!("independent branch frontier is invalid: {prefix:?}").into());
         }
@@ -192,10 +192,10 @@ fn main() -> Result<()> {
             // scratch caches or prior token branch into the next commitment.
             let mut fresh_a = original.start();
             let mut fresh_b = reparsed.start();
-            assert!(fresh_a.commit_bytes(prefix.as_bytes()));
-            assert!(fresh_b.commit_bytes(prefix.as_bytes()));
-            let a_result = fresh_a.commit_token(token_id as u32);
-            let b_result = fresh_b.commit_token(token_id as u32);
+            assert!(fresh_a.commit_bytes(prefix.as_bytes()).unwrap());
+            assert!(fresh_b.commit_bytes(prefix.as_bytes()).unwrap());
+            let a_result = fresh_a.commit_token(token_id as u32).unwrap();
+            let b_result = fresh_b.commit_token(token_id as u32).unwrap();
             if a_result != b_result
                 || (fresh_a.mask().iter().all(|word| *word == 0)) != (fresh_b.mask().iter().all(|word| *word == 0))
                 || fresh_a.is_accepting() != fresh_b.is_accepting()

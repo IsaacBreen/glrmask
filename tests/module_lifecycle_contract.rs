@@ -42,7 +42,7 @@ fn prepared_parent_accepts_late_cold_children_and_preserves_snapshots() {
     assert_ne!(first.compile(&v).unwrap().start().mask(), second.compile(&v).unwrap().start().mask());
     let root = first.compile(&v).unwrap();
     let mut state = root.start();
-    assert!(state.commit_token(2));
+    assert!(state.commit_token(2).unwrap());
     assert!(state.is_accepting());
 }
 
@@ -62,7 +62,7 @@ fn native_local_modes_survive_expression_grouping_and_persistence() {
             .unwrap();
         let mut state = root.start();
         assert_ne!(state.mask()[0] & (1 << 2), 0, "a model token may span both leaves");
-        assert!(state.commit_token(2));
+        assert!(state.commit_token(2).unwrap());
         assert!(state.is_accepting());
     }
 }
@@ -100,9 +100,9 @@ fn compile_options_never_invalidate_retained_work() {
     )
     .unwrap();
     let mut state = root.start();
-    assert!(state.commit_token(0));
+    assert!(state.commit_token(0).unwrap());
     // Grammar complete, but acceptance needs the configured end token.
     assert!(!state.is_accepting());
-    assert!(state.commit_token(5));
+    assert!(state.commit_token(5).unwrap());
     assert!(state.is_accepting());
 }

@@ -24,6 +24,6 @@ fn a_state_outlives_its_constraint_variable() {
             .unwrap();
         c.start()
     };
-    assert!(state.commit_bytes(b"\"x\""));
+    assert!(state.commit_bytes(b"\"x\"").unwrap());
     assert!(state.is_accepting());
 }

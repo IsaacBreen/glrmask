@@ -76,7 +76,7 @@ nt reply = THINK_START "\n" ANY{{0,{cap}}} THINK_END "\n\n" ANSWER END_TURN"#);
                             assert_eq!(mask, expected, "thinking mask differs, step={i}");
                         }
                         assert_ne!(mask[token as usize / 32] & (1 << (token % 32)), 0, "cap={cap},set={set_size},strategy={name},step={i},token={token}");
-                        assert!(s.commit_token(token));
+                        assert!(s.commit_token(token).unwrap());
                     }
                     assert!(s.is_accepting());
                     let first_us = ns[0] as f64 / 1000.0;

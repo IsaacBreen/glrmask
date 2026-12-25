@@ -60,7 +60,7 @@ fn ordinary_token_bindings_still_compile() {
     grammar = grammar.bind("E", glrmask::TokenSet::new([70_000u32])).unwrap();
     let constraint = grammar.compile(&small_vocab()).unwrap();
     let mut state = constraint.start();
-    assert!(state.commit_token(70_000));
+    assert!(state.commit_token(70_000).unwrap());
     assert!(state.is_accepting());
 }
 

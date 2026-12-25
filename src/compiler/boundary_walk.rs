@@ -4499,11 +4499,11 @@ mod tests {
                 let mut module_trial = module_state.clone();
                 let mut prepared_trial = prepared_state.clone();
                 assert!(
-                    !module_trial.commit_token(id),
+                    !module_trial.commit_token(id).unwrap(),
                     "module accepted invalid token {id} at position {positions}",
                 );
                 assert!(
-                    !prepared_trial.commit_token(id),
+                    !prepared_trial.commit_token(id).unwrap(),
                     "prepared accepted invalid token {id} at position {positions}",
                 );
             }
@@ -4524,8 +4524,8 @@ mod tests {
                         &text[offset..(offset + 40).min(text.len())],
                     )
                 });
-            assert!(module_state.commit_token(id), "module commit");
-            assert!(prepared_state.commit_token(id), "prepared commit");
+            assert!(module_state.commit_token(id).unwrap(), "module commit");
+            assert!(prepared_state.commit_token(id).unwrap(), "prepared commit");
             offset += len;
             positions += 1;
         }
@@ -4794,8 +4794,8 @@ mod tests {
             };
             check(&mut st_dyn, &mut st_static, scenario, 0);
             for (consumed, &byte) in prefix.iter().enumerate() {
-                let r_dyn = st_dyn.commit_bytes(&[byte]);
-                let r_static = st_static.commit_bytes(&[byte]);
+                let r_dyn = st_dyn.commit_bytes(&[byte]).unwrap();
+                let r_static = st_static.commit_bytes(&[byte]).unwrap();
                 assert_eq!(
                     r_dyn,
                     r_static,
@@ -5036,8 +5036,8 @@ mod tests {
             record(0, &mut st_dyn, &mut st_static, &mut positions);
         }
         for (consumed, &byte) in prefix.iter().enumerate() {
-            let r_dyn = st_dyn.commit_bytes(&[byte]);
-            let r_static = st_static.commit_bytes(&[byte]);
+            let r_dyn = st_dyn.commit_bytes(&[byte]).unwrap();
+            let r_static = st_static.commit_bytes(&[byte]).unwrap();
             assert_eq!(
                 r_dyn,
                 r_static,
@@ -5225,8 +5225,8 @@ mod tests {
                 break;
             };
             path.push(token);
-            let r_dyn = st_dyn.commit_token(token);
-            let r_other = st_other.commit_token(token);
+            let r_dyn = st_dyn.commit_token(token).unwrap();
+            let r_other = st_other.commit_token(token).unwrap();
             if r_dyn != r_other {
                 mismatches += 1;
                 if first.is_none() {
@@ -5715,9 +5715,9 @@ mod tests {
             let mut st_dyn = dynamic.start();
             let mut st_splice = splice_static.start();
             let mut st_provider = provider_static.start();
-            assert!(st_dyn.commit_token(commit));
-            assert!(st_splice.commit_token(commit));
-            assert!(st_provider.commit_token(commit));
+            assert!(st_dyn.commit_token(commit).unwrap());
+            assert!(st_splice.commit_token(commit).unwrap());
+            assert!(st_provider.commit_token(commit).unwrap());
             let mask_dyn = st_dyn.mask();
             let mask_splice = st_splice.mask();
             let mask_provider = st_provider.mask();
@@ -6131,10 +6131,10 @@ mod tests {
             let mut direct = dynamic.start();
             let mut loaded = reloaded.start();
             for &token in &prefix {
-                assert!(expected.commit_token(token));
-                assert!(actual.commit_token(token));
-                assert!(direct.commit_token(token));
-                assert!(loaded.commit_token(token));
+                assert!(expected.commit_token(token).unwrap());
+                assert!(actual.commit_token(token).unwrap());
+                assert!(direct.commit_token(token).unwrap());
+                assert!(loaded.commit_token(token).unwrap());
             }
             let mask = expected.mask();
             assert_eq!(actual.mask(), mask, "static prefix {prefix:?}");
@@ -6293,8 +6293,8 @@ mod tests {
         for (commit, fused, sibling, site) in [(2u32, 0u32, 1u32, "L"), (3u32, 1u32, 0u32, "R")] {
             let mut st_dyn = dynamic.start();
             let mut st_static = installed.start();
-            assert!(st_dyn.commit_token(commit));
-            assert!(st_static.commit_token(commit));
+            assert!(st_dyn.commit_token(commit).unwrap());
+            assert!(st_static.commit_token(commit).unwrap());
             let mask_dyn = st_dyn.mask();
             let mask_static = st_static.mask();
             assert!(admits(&mask_dyn, fused), "dynamic admits fused {fused} after {site}");
@@ -6311,7 +6311,7 @@ mod tests {
             let mut trapped = Vec::new();
             for (commit, fused, _) in [(2u32, 0u32, "L"), (3u32, 1u32, "R")] {
                 let mut st = installed.start();
-                assert!(st.commit_token(commit));
+                assert!(st.commit_token(commit).unwrap());
                 trapped.push((fused, st.mask()));
             }
             trapped
@@ -6329,7 +6329,7 @@ mod tests {
         .expect("install empty");
         for (commit, fused, site) in [(2u32, 0u32, "L"), (3u32, 1u32, "R")] {
             let mut st = ablated.start();
-            assert!(st.commit_token(commit));
+            assert!(st.commit_token(commit).unwrap());
             assert!(
                 !admits(&st.mask(), fused),
                 "ablated composition must lose fused token {fused} after {site}",
@@ -6400,7 +6400,7 @@ mod tests {
             let mut actual = linked.start();
             for token in path.iter().copied() {
                 assert_eq!(actual.mask(), expected.mask(), "before {token} in {path:?}");
-                assert_eq!(actual.commit_token(token), expected.commit_token(token));
+                assert_eq!(actual.commit_token(token).unwrap(), expected.commit_token(token).unwrap());
             }
             assert_eq!(actual.mask(), expected.mask(), "prefix {path:?}");
             assert_eq!(actual.is_accepting(), expected.is_accepting(), "EOF prefix {path:?}");
@@ -7091,7 +7091,7 @@ mod tests {
                     ok = false;
                     break;
                 }
-                if !st.commit_token(token) {
+                if !st.commit_token(token).unwrap() {
                     ok = false;
                     break;
                 }
@@ -7128,7 +7128,7 @@ mod tests {
         for node in &nodes {
             let mut st = installed.start();
             for &token in &node.path {
-                assert!(st.commit_token(token), "static replay");
+                assert!(st.commit_token(token).unwrap(), "static replay");
             }
             let actual = st.mask();
             if actual != node.mask {
@@ -7152,7 +7152,7 @@ mod tests {
         ] {
             let mut st = installed.start();
             for &token in &prefix {
-                assert!(st.commit_token(token));
+                assert!(st.commit_token(token).unwrap());
             }
             let mask = st.mask();
             assert!(admits(&mask, fused), "nested admits {fused} after {site}mgm");
@@ -7160,14 +7160,14 @@ mod tests {
         }
         {
             let mut st = installed.start();
-            assert!(st.commit_token(L));
+            assert!(st.commit_token(L).unwrap());
             assert!(admits(&st.mask(), M), "nested admits m after L");
             assert!(admits(&st.mask(), MG), "nested admits mg after L");
             assert!(!admits(&st.mask(), RM), "nested rejects Rm after L");
         }
         {
             let mut st = installed.start();
-            assert!(st.commit_token(LM));
+            assert!(st.commit_token(LM).unwrap());
             assert!(admits(&st.mask(), GM), "nested admits gm after Lm");
             assert!(!admits(&st.mask(), GX), "nested rejects gx after Lm");
         }
@@ -7208,8 +7208,8 @@ mod tests {
                     diverged = true;
                     break;
                 }
-                assert!(st_dyn.commit_token(token), "dynamic replay");
-                assert!(st_abl.commit_token(token), "ablated replay");
+                assert!(st_dyn.commit_token(token).unwrap(), "dynamic replay");
+                assert!(st_abl.commit_token(token).unwrap(), "ablated replay");
                 assert!(
                     is_subset(&st_abl.mask(), &st_dyn.mask()),
                     "ablated masks must be subsets at path {:?}",

@@ -26,7 +26,7 @@ fn work(constraint: &Constraint, text: impl Iterator<Item = u8>) -> Vec<u64> {
     state.mask();
     take_work();
     text.map(|byte| {
-        assert!(state.commit_token(u32::from(byte)));
+        assert!(state.commit_token(u32::from(byte)).unwrap());
         state.mask();
         take_work()
     })
@@ -63,7 +63,7 @@ fn asking_whether_a_text_is_complete_joins_nothing() {
             let constraint = compile(rule, strategy);
             let mut state = constraint.start();
             for (step, byte) in text.bytes().cycle().take(40).enumerate() {
-                assert!(state.commit_token(u32::from(byte)));
+                assert!(state.commit_token(u32::from(byte)).unwrap());
                 take_work();
                 state.is_accepting();
                 assert_eq!(take_work(), 0, "{name} {mode} {step}");
@@ -98,7 +98,7 @@ fn ambiguous_masks_agree_with_the_dynamic_runtime() {
         let (one, two) = (compile(rule, MaskStrategy::FAST_MASKS), compile(rule, MaskStrategy::FAST_COMPILE));
         let (mut one, mut two) = (one.start(), two.start());
         for (step, byte) in text.bytes().cycle().take(40).enumerate() {
-            assert_eq!(one.commit_token(u32::from(byte)), two.commit_token(u32::from(byte)), "{name} {step}");
+            assert_eq!(one.commit_token(u32::from(byte)).unwrap(), two.commit_token(u32::from(byte)).unwrap(), "{name} {step}");
             assert_eq!(one.mask(), two.mask(), "{name} {step}");
             assert_eq!(one.is_accepting(), two.is_accepting(), "{name} {step}");
         }

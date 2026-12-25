@@ -604,9 +604,9 @@ fn validate_dynamic_link_artifact(
         let mut fast_state = fast.start();
         let mut reload_state = reloaded.start();
         let mut reference_state = reference.start();
-        let fast_commit = fast_state.commit_bytes(prefix);
-        let reload_commit = reload_state.commit_bytes(prefix);
-        let reference_commit = reference_state.commit_bytes(prefix);
+        let fast_commit = fast_state.commit_bytes(prefix).unwrap();
+        let reload_commit = reload_state.commit_bytes(prefix).unwrap();
+        let reference_commit = reference_state.commit_bytes(prefix).unwrap();
         assert_eq!(
             fast_commit,
             reference_commit,
@@ -757,7 +757,7 @@ fn cmd_tbm(cache_dir: &Path, vocab: &Vocab, which: &str, steps: usize) {
         // (consuming identical draws) but their timings are discarded.
         let record = only_scenario.is_none_or(|only| only == scenario);
         let mut state = constraint.start();
-        if !prefix.is_empty() && !state.commit_bytes(prefix) {
+        if !prefix.is_empty() && !state.commit_bytes(prefix).unwrap() {
             eprintln!("[tbm] which={which} prefix={:?} rejected; skipping scenario", String::from_utf8_lossy(prefix));
             continue;
         }
@@ -775,7 +775,7 @@ fn cmd_tbm(cache_dir: &Path, vocab: &Vocab, which: &str, steps: usize) {
             if record && trace {
                 trace_tokens.push(token);
             }
-            if !state.commit_token(token) {
+            if !state.commit_token(token).unwrap() {
                 if record {
                     admitted_but_rejected += 1;
                     eprintln!("[tbm] which={which} scenario={scenario} step={step} prefix={:?} mask-admitted token={token} COMMIT-REJECTED; ending scenario", String::from_utf8_lossy(prefix));
@@ -910,7 +910,7 @@ fn cmd_diff_masks(cache_dir: &Path, vocab: &Vocab, prefix: &str, tokens_csv: &st
     let composed = load_constraint(&cache_dir.join("composed-latest.bin"), vocab);
     let mut state = composed.start();
     if !prefix.is_empty() {
-        assert!(state.commit_bytes(prefix.as_bytes()), "prefix commit");
+        assert!(state.commit_bytes(prefix.as_bytes()).unwrap(), "prefix commit");
     }
     let tokens: Vec<u32> = if tokens_csv.is_empty() {
         Vec::new()
@@ -918,7 +918,7 @@ fn cmd_diff_masks(cache_dir: &Path, vocab: &Vocab, prefix: &str, tokens_csv: &st
         tokens_csv.split(',').map(|t| t.trim().parse().unwrap()).collect()
     };
     for (step, token) in tokens.iter().enumerate() {
-        if !state.commit_token(*token) {
+        if !state.commit_token(*token).unwrap() {
             println!("[diff-masks] replay stopped: step={step} token={token} rejected");
             return;
         }
@@ -1214,8 +1214,8 @@ fn cmd_prefix_diff(
             if global_index < 8 {
                 mark(&format!("commit start prefix consumed={consumed} global={global_index}"));
             }
-            let r_static = st_static.commit_bytes(&[byte]);
-            let r_dynamic = st_dynamic.commit_bytes(&[byte]);
+            let r_static = st_static.commit_bytes(&[byte]).unwrap();
+            let r_dynamic = st_dynamic.commit_bytes(&[byte]).unwrap();
             if global_index < 8 {
                 mark(&format!("commit done prefix consumed={consumed} global={global_index}"));
             }
@@ -1303,8 +1303,8 @@ fn cmd_prefix_diff(
             // mask dump): the first-8 sampling hid the step-8 hang location.
             mark(&format!("loop top continuation step={continuation_steps} global={global_index}"));
             mark(&format!("commit start continuation step={continuation_steps} token={token}"));
-            let r_static = st_static.commit_token(token);
-            let r_dynamic = st_dynamic.commit_token(token);
+            let r_static = st_static.commit_token(token).unwrap();
+            let r_dynamic = st_dynamic.commit_token(token).unwrap();
             mark(&format!("commit done continuation step={continuation_steps} token={token} static_ok={} dynamic_ok={}", r_static, r_dynamic));
             assert_eq!(
                 r_static,
@@ -1560,8 +1560,8 @@ fn cmd_trace_replay(
             assert_eq!(m_fresh, m_re, "prepare verify {backend} initial mask differs");
             for (i, token) in first_ids.iter().take(4).enumerate() {
                 assert!(mask_admits_token(&m_fresh, *token), "prepare verify {backend} token {token} not admitted at {i}");
-                assert!(st_fresh.commit_token(*token), "fresh commit");
-                assert!(st_re.commit_token(*token), "reload commit");
+                assert!(st_fresh.commit_token(*token).unwrap(), "fresh commit");
+                assert!(st_re.commit_token(*token).unwrap(), "reload commit");
                 m_fresh = st_fresh.mask();
                 m_re = st_re.mask();
                 assert_eq!(m_fresh, m_re, "prepare verify {backend} mask differs at commit {i}");
@@ -1619,8 +1619,8 @@ fn cmd_trace_replay(
             for (pi, token) in ids[..trace_start].iter().enumerate() {
                 let m = st_static.mask();
                 assert!(mask_admits_token(&m, *token), "prefix token {token} not admitted at {pi}");
-                assert!(st_static.commit_token(*token));
-                assert!(st_dynamic.commit_token(*token));
+                assert!(st_static.commit_token(*token).unwrap());
+                assert!(st_dynamic.commit_token(*token).unwrap());
             }
             // Mask at chunk start (after prefix), then one per chunk commit.
             let mut positions: Vec<serde_json::Value> = Vec::with_capacity(count + 1);
@@ -1646,11 +1646,11 @@ fn cmd_trace_replay(
                 let global = trace_start + k;
                 assert!(mask_admits_token(&m_static, *token), "chunk token {token} not admitted at global {global}");
                 let c0 = Instant::now();
-                assert!(st_static.commit_token(*token));
+                assert!(st_static.commit_token(*token).unwrap());
                 us = c0.elapsed().as_secs_f64() * 1e6;
                 op_us.push(serde_json::json!({"op": "static-commit", "global_index": global, "us": us}));
                 let c0 = Instant::now();
-                assert!(st_dynamic.commit_token(*token));
+                assert!(st_dynamic.commit_token(*token).unwrap());
                 us = c0.elapsed().as_secs_f64() * 1e6;
                 op_us.push(serde_json::json!({"op": "dynamic-commit", "global_index": global, "us": us}));
                 let t0 = Instant::now();
@@ -1716,12 +1716,12 @@ fn cmd_trace_replay(
             }
             progress("commit", label, index, *token);
             let c0 = Instant::now();
-            let r_static = st_static.commit_token(*token);
+            let r_static = st_static.commit_token(*token).unwrap();
             let us = c0.elapsed().as_secs_f64() * 1e6;
             static_commit_ns.push(us * 1e3);
             timed("static-commit", label, index, *token, us);
             let c0 = Instant::now();
-            let r_dynamic = st_dynamic.commit_token(*token);
+            let r_dynamic = st_dynamic.commit_token(*token).unwrap();
             let us = c0.elapsed().as_secs_f64() * 1e6;
             dynamic_commit_ns.push(us * 1e3);
             timed("dynamic-commit", label, index, *token, us);

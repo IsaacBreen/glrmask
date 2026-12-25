@@ -188,8 +188,8 @@ fn main() {
         );
         let mut alive = true;
         for (consumed, &byte) in prefix.iter().enumerate() {
-            let r_static = st_static.commit_bytes(&[byte]);
-            let r_dynamic = st_dynamic.commit_bytes(&[byte]);
+            let r_static = st_static.commit_bytes(&[byte]).unwrap();
+            let r_dynamic = st_dynamic.commit_bytes(&[byte]).unwrap();
             if r_static != r_dynamic {
                 mismatches += 1;
                 if first_mismatch.is_none() {
@@ -225,8 +225,8 @@ fn main() {
             // Reuse the previous position's dynamic mask: masks are
             // deterministic, so the RNG stream is identical to re-masking.
             let Some(token) = choose_token(&last_dynamic_mask, &mut rng) else { break };
-            let r_static = st_static.commit_token(token);
-            let r_dynamic = st_dynamic.commit_token(token);
+            let r_static = st_static.commit_token(token).unwrap();
+            let r_dynamic = st_dynamic.commit_token(token).unwrap();
             if r_static != r_dynamic {
                 mismatches += 1;
                 if first_mismatch.is_none() {

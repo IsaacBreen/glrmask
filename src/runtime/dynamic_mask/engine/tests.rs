@@ -120,7 +120,7 @@ fn walk_states_from(start: &ConstraintState, steps: usize, mut f: impl FnMut(&Co
             }
             random = random.wrapping_mul(0x0019_660d).wrapping_add(0x3c6e_f35f);
             let token = allowed[(random >> 8) as usize % allowed.len()];
-            assert!(state.commit_token(token));
+            assert!(state.commit_token(token).unwrap());
         }
     }
 }
@@ -132,7 +132,7 @@ fn allowed_tokens(constraint: &Constraint, state: &ConstraintState, tokens: &[Ve
     (0u32..)
         .zip(tokens)
         .filter_map(|(id, token)| {
-            let commits = state.clone().commit_token(id);
+            let commits = state.clone().commit_token(id).unwrap();
             let masked = mask[id as usize / 32] >> (id % 32) & 1 != 0;
             assert_eq!(masked, commits, "{:?} in\n{about}", String::from_utf8_lossy(token));
             commits.then_some(id)
@@ -183,7 +183,7 @@ fn counted_strings_end_at_their_limits() {
         assert!(lexer.counted_lexers().is_some_and(|lexers| !lexers.is_empty()), "{pattern}");
         for characters in [0, 2, min - 16, min - 2, min, max - 30, max - 16, max - 10, max - 4, max - 2, max] {
             let mut state = constraint.start_dynamic();
-            assert!(state.commit_bytes(format!("{{\"s\": \"{}", block.repeat(characters / 2)).as_bytes()));
+            assert!(state.commit_bytes(format!("{{\"s\": \"{}", block.repeat(characters / 2)).as_bytes()).unwrap());
             walk_states_from(&state, 4, |state| allowed_tokens(&constraint, state, &tokens, pattern));
         }
     }
@@ -223,7 +223,7 @@ fn long_runs_are_read_in_all_ways_at_once() {
                 MEMORY.set(Some(memory));
                 (0..tokens.len() as u32)
                     .filter(|&id| {
-                        let commits = state.clone().commit_token(id);
+                        let commits = state.clone().commit_token(id).unwrap();
                         let masked = mask[id as usize / 32] >> (id % 32) & 1 != 0;
                         assert_eq!(masked, commits, "{:?} in {rules}", tokens[id as usize]);
                         commits

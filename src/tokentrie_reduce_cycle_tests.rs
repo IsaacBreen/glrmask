@@ -254,7 +254,7 @@ fn check_masks_and_acceptance(cfg: &Cfg, lark: &str, try_auxiliary_backends: boo
         for prefix in &words {
             if !expected_viable[prefix] {
                 assert!(
-                    !constraint.start().commit_bytes(prefix),
+                    !constraint.start().commit_bytes(prefix).unwrap(),
                     "{mode:?} accepted non-viable prefix {prefix:?}"
                 );
                 continue;
@@ -264,7 +264,7 @@ fn check_masks_and_acceptance(cfg: &Cfg, lark: &str, try_auxiliary_backends: boo
             // its mask depend only on the committed bytes, not on how the test
             // enumerated them.
             let mut byte_state = constraint.start();
-            assert!(byte_state.commit_bytes(prefix));
+            assert!(byte_state.commit_bytes(prefix).unwrap());
             let byte_mask = byte_state.mask().to_vec();
             let expected = &expected_masks[prefix];
             for token in 0..TOKEN_BYTES.len() {
@@ -284,7 +284,7 @@ fn check_masks_and_acceptance(cfg: &Cfg, lark: &str, try_auxiliary_backends: boo
             // (greedy longest match) and require the identical mask/language.
             let mut token_state = constraint.start();
             for token in tokenize(prefix) {
-                assert!(token_state.commit_token(token));
+                assert!(token_state.commit_token(token).unwrap());
             }
             assert_eq!(
                 token_state.mask(),

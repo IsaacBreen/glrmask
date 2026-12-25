@@ -57,7 +57,7 @@ fn commit_tokens(
         let mut state = constraint.start();
         for &token in tokens {
             let _ = state.mask();
-            if !state.commit_token(token) {
+            if !state.commit_token(token).unwrap() {
                 tx.send(None).ok();
                 return;
             }

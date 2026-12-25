@@ -280,7 +280,7 @@ fn bench(cache_dir: &Path, vocab: &Vocab, runs: usize, save_output: bool) {
             b"const x = tools.tool_0({".as_slice(),
         ] {
             let mut probe = composed.start();
-            assert!(probe.commit_bytes(prefix));
+            assert!(probe.commit_bytes(prefix).unwrap());
             std::hint::black_box(probe.mask());
         }
         if std::env::var_os("SELECTED10_EXTRA_BOUNDARY_PROBES").is_some() {
@@ -291,11 +291,11 @@ fn bench(cache_dir: &Path, vocab: &Vocab, runs: usize, save_output: bool) {
                 b"const x = tools.tool_0({}".as_slice(),
             ] {
                 let mut probe = composed.start();
-                assert!(probe.commit_bytes(prefix));
+                assert!(probe.commit_bytes(prefix).unwrap());
                 std::hint::black_box(probe.mask());
             }
         }
-        assert!(state.commit_bytes(b"const x = tools.tool_0({})"));
+        assert!(state.commit_bytes(b"const x = tools.tool_0({})").unwrap());
         std::hint::black_box(state.mask());
 
         let save_started = Instant::now();

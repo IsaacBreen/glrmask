@@ -2,7 +2,7 @@ use glrmask::test_modes::MaskMode;
 use glrmask::{ConstraintInner as Constraint,Grammar,Module,PreparedGrammar,TokenSet,Vocab};
 const MODES: [MaskMode; 6] = MaskMode::ALL;
 fn allowed(mask:&[u32],id:u32)->bool{mask.get(id as usize/32).is_some_and(|w|w&(1<<(id%32))!=0)}
-fn accepts(c:&Constraint,ids:&[u32])->bool {let mut s=c.start();for &id in ids {if !allowed(&s.mask(),id) || !s.commit_token(id){return false;}}s.is_accepting()}
+fn accepts(c:&Constraint,ids:&[u32])->bool {let mut s=c.start();for &id in ids {if !allowed(&s.mask(),id) || !s.commit_token(id).unwrap(){return false;}}s.is_accepting()}
 fn words(words:&[&str])->Vocab{Vocab::new(words.iter().enumerate().map(|(i,w)|(i as u32,w.as_bytes().to_vec())).collect::<Vec<_>>()).unwrap()}
 fn lark(source:&str)->Grammar{Grammar::from_lark(source).unwrap()}
 #[test]
@@ -166,7 +166,7 @@ fn transcript(c: &Constraint, texts: &[&[u32]]) -> Vec<(Vec<u32>, bool)> {
         for step in 0..=ids.len() {
             let mask = state.mask();
             out.push(((0..=10).filter(|&id| allowed(&mask, id)).collect(), state.is_accepting()));
-            if step < ids.len() && !state.commit_token(ids[step]) { break; }
+            if step < ids.len() && !state.commit_token(ids[step]).unwrap() { break; }
         }
     }
     out

@@ -38,7 +38,7 @@ fn c_abi_masks_and_commits_match_direct_rust_every_mode() {
                 let mut accepting = true;
                 assert_eq!(glrmask_state_is_accepting(state, &mut accepting), 0);
                 assert_eq!(accepting, reference.is_accepting());
-                if let Some(token) = token { let mut accepted = false; assert_eq!(glrmask_state_commit_token(state, token, &mut accepted), 0); assert!(accepted); assert!(reference.commit_token(token)); }
+                if let Some(token) = token { let mut accepted = false; assert_eq!(glrmask_state_commit_token(state, token, &mut accepted), 0); assert!(accepted); assert!(reference.commit_token(token).unwrap()); }
             }
             glrmask_state_free(state);
         }

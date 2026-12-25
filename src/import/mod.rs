@@ -2440,7 +2440,7 @@ mod tests {
 
     fn accepts_bytes(constraint: &Constraint, bytes: &[u8]) -> bool {
         let mut state = constraint.start();
-        state.commit_bytes(bytes) && state.is_accepting()
+        state.commit_bytes(bytes).unwrap() && state.is_accepting()
     }
 
     fn assert_native_import_compiler_policy(
@@ -2698,13 +2698,13 @@ mod tests {
         let mut state = constraint.start();
         assert!(!token_allowed(&state.mask(), 100));
         assert!(!token_allowed(&state.mask(), 101));
-        assert!(state.commit_token(2));
+        assert!(state.commit_token(2).unwrap());
         assert!(!state.is_accepting());
         let mask = state.mask();
         assert!(token_allowed(&mask, 100));
         assert!(token_allowed(&mask, 101));
         assert_eq!(state.forced_canonical_reference(), Vec::<u32>::new());
-        assert!(state.commit_token(100));
+        assert!(state.commit_token(100).unwrap());
         assert!(state.is_accepting());
     }
 
@@ -2719,9 +2719,9 @@ mod tests {
         .unwrap();
 
         let mut state = constraint.start();
-        assert!(state.commit_token(2));
+        assert!(state.commit_token(2).unwrap());
         assert_eq!(state.forced_canonical_reference(), vec![100]);
-        assert!(state.commit_token(100));
+        assert!(state.commit_token(100).unwrap());
         assert!(state.is_accepting());
     }
 
@@ -2737,10 +2737,10 @@ mod tests {
 
         let mut state = constraint.start();
         assert_eq!(state.forced_canonical_reference(), vec![100, 100]);
-        assert!(state.commit_token(100));
+        assert!(state.commit_token(100).unwrap());
         assert!(!state.is_accepting());
         assert_eq!(state.forced_canonical_reference(), vec![100]);
-        assert!(state.commit_token(100));
+        assert!(state.commit_token(100).unwrap());
         assert!(state.is_accepting());
     }
 
@@ -2844,7 +2844,7 @@ mod tests {
             "uniform scoped ignore should remain a global ignore terminal",
         );
         let mut state = constraint.start();
-        assert!(state.commit_bytes(b"  < a   b >  "));
+        assert!(state.commit_bytes(b"  < a   b >  ").unwrap());
         assert!(state.is_accepting());
     }
 
@@ -2880,7 +2880,7 @@ mod tests {
 
         assert!(constraint.ignore_terminal.is_some());
         let mut state = constraint.start();
-        assert!(state.commit_bytes(b" < [ x ] > "));
+        assert!(state.commit_bytes(b" < [ x ] > ").unwrap());
         assert!(state.is_accepting());
     }
 
@@ -2911,7 +2911,7 @@ mod tests {
             "different scoped ignores must retain explicit scope-local lowering",
         );
         let mut state = constraint.start();
-        assert!(state.commit_bytes(b" <\ta\t\tb\t> "));
+        assert!(state.commit_bytes(b" <\ta\t\tb\t> ").unwrap());
         assert!(state.is_accepting());
     }
 
@@ -2937,7 +2937,7 @@ mod tests {
 
         assert!(constraint.ignore_terminal.is_none());
         let mut state = constraint.start();
-        assert!(state.commit_bytes(b" <ab> "));
+        assert!(state.commit_bytes(b" <ab> ").unwrap());
         assert!(state.is_accepting());
     }
 
@@ -2980,8 +2980,8 @@ mod tests {
             let mut expected = inline.start();
             for token_id in sequence {
                 assert_eq!(actual.mask(), expected.mask());
-                assert!(actual.commit_token(token_id));
-                assert!(expected.commit_token(token_id));
+                assert!(actual.commit_token(token_id).unwrap());
+                assert!(expected.commit_token(token_id).unwrap());
             }
             assert_eq!(actual.is_accepting(), expected.is_accepting());
             assert!(actual.is_accepting());
@@ -3021,8 +3021,8 @@ mod tests {
         let mut expected = inline.start();
         for token_id in [3, 1, 2] {
             assert_eq!(actual.mask(), expected.mask());
-            assert!(actual.commit_token(token_id));
-            assert!(expected.commit_token(token_id));
+            assert!(actual.commit_token(token_id).unwrap());
+            assert!(expected.commit_token(token_id).unwrap());
         }
         assert!(actual.is_accepting());
         assert!(expected.is_accepting());
@@ -3096,8 +3096,8 @@ mod tests {
         let bytes = b" <\ta\t\tb\t> ";
         let mut actual = composed.start();
         let mut expected = inline.start();
-        assert!(actual.commit_bytes(bytes));
-        assert!(expected.commit_bytes(bytes));
+        assert!(actual.commit_bytes(bytes).unwrap());
+        assert!(expected.commit_bytes(bytes).unwrap());
         assert!(actual.is_accepting());
         assert!(expected.is_accepting());
     }
@@ -3120,7 +3120,7 @@ mod tests {
             .bind_grammar("child", child.clone())
             .expect("the retained external slot must remain bindable");
         let mut state = late_bound.start();
-        assert!(state.commit_token(0));
+        assert!(state.commit_token(0).unwrap());
         assert!(state.is_accepting());
 
         let duplicate = Constraint::from_glrm_grammar_with_subgrammars(
@@ -3165,9 +3165,9 @@ mod tests {
         .unwrap();
 
         let mut state = composed.start();
-        assert!(state.commit_token(0));
-        assert!(state.commit_token(2));
-        assert!(state.commit_token(1));
+        assert!(state.commit_token(0).unwrap());
+        assert!(state.commit_token(2).unwrap());
+        assert!(state.commit_token(1).unwrap());
         assert!(state.is_accepting());
     }
 
@@ -3209,12 +3209,12 @@ mod tests {
 
         for constraint in [&composed, &loaded] {
             let mut state = constraint.start();
-            assert!(state.commit_token(0));
+            assert!(state.commit_token(0).unwrap());
             for _ in 0..2 {
                 let mask = state.mask();
                 assert_ne!(mask[0] & (1 << 1), 0, "end token missing from cached mask");
             }
-            assert!(state.commit_token(1));
+            assert!(state.commit_token(1).unwrap());
             assert!(state.is_accepting());
         }
     }

@@ -428,8 +428,8 @@ fn main() {
                         eprintln!("right_stacks={:#?}", right_state.debug_parser_stacks());
                         return;
                     }
-                    let left_result = left_state.commit_token(token);
-                    let right_result = right_state.commit_token(token);
+                    let left_result = left_state.commit_token(token).unwrap();
+                    let right_result = right_state.commit_token(token).unwrap();
                     if left_result != right_result {
                         eprintln!(
                             "commit result divergence sample={sample_index} example={example_index} token_index={token_index} token={token} left={left_result:?} right={right_result:?}"

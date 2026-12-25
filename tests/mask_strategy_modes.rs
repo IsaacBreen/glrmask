@@ -41,7 +41,7 @@ fn assert_same_masks(a: &glrmask::Constraint, b: &glrmask::Constraint) {
     for id in 0..17u32 {
         let mut left = a.start();
         let mut right = b.start();
-        assert_eq!(left.commit_token(id), right.commit_token(id), "commit {id}");
+        assert_eq!(left.commit_token(id).unwrap(), right.commit_token(id).unwrap(), "commit {id}");
         assert_eq!(left.mask(), right.mask(), "masks differ after {id}");
         assert_eq!(left.is_accepting(), right.is_accepting(), "acceptance after {id}");
     }
@@ -66,7 +66,7 @@ fn compare_exhaustive(
             bits &= bits - 1;
             let mut next_a = a.clone();
             let mut next_d = d.clone();
-            assert_eq!(next_a.commit_token(token), next_d.commit_token(token), "{label}: commit {token}");
+            assert_eq!(next_a.commit_token(token).unwrap(), next_d.commit_token(token).unwrap(), "{label}: commit {token}");
             compare_exhaustive(&next_a, &next_d, depth - 1, label);
         }
     }

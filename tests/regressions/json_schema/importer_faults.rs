@@ -11,7 +11,7 @@ fn check(schema: &str, right: &[&str], wrong: &[&str]) {
             let mut state = constraint.start();
             for byte in text.bytes() {
                 let allowed = state.mask()[usize::from(byte) / 32] >> (byte % 32) & 1 == 1;
-                assert_eq!(state.commit_token(u32::from(byte)), allowed, "{schema} {text}: mask and commit differ");
+                assert_eq!(state.commit_token(u32::from(byte)).unwrap(), allowed, "{schema} {text}: mask and commit differ");
                 if !allowed { return false; }
             }
             state.is_accepting()

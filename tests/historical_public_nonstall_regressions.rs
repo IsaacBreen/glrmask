@@ -20,13 +20,13 @@ fn check_positive_word(lark: &str, bytes: &[u8], seed: u32) {
             .compile_with(&vocab, mode.compile_options())
             .unwrap_or_else(|e| panic!("seed {seed} mode {mode:?}: {e:?}"));
         let mut state = c.start();
-        assert!(state.commit_bytes(bytes), "seed {seed} mode {mode:?} falsely rejected {bytes:?}");
+        assert!(state.commit_bytes(bytes).unwrap(), "seed {seed} mode {mode:?} falsely rejected {bytes:?}");
         assert!(state.is_accepting(), "seed {seed} mode {mode:?} did not accept {bytes:?}");
         // The historical source harness also checked incremental byte and
         // token feeds. Exercise those separately from whole-string commitment.
         let mut byte_state = c.start();
         for &byte in bytes {
-            assert!(byte_state.commit_bytes(&[byte]), "seed {seed} mode {mode:?} byte {byte:?}");
+            assert!(byte_state.commit_bytes(&[byte]).unwrap(), "seed {seed} mode {mode:?} byte {byte:?}");
         }
         assert!(byte_state.is_accepting(), "seed {seed} mode {mode:?} byte-by-byte acceptance");
         let mut token_state = c.start();
@@ -34,7 +34,7 @@ fn check_positive_word(lark: &str, bytes: &[u8], seed: u32) {
             let token = u32::from(byte - b'a');
             assert!((token_state.mask()[0] & (1u32 << token)) != 0,
                 "seed {seed} mode {mode:?}: expected token {token} absent from mask");
-            assert!(token_state.commit_token(token),
+            assert!(token_state.commit_token(token).unwrap(),
                 "seed {seed} mode {mode:?}: token {token} falsely rejected");
         }
         assert!(token_state.is_accepting(), "seed {seed} mode {mode:?}: token acceptance");
@@ -52,7 +52,7 @@ fn check_positive_word(lark: &str, bytes: &[u8], seed: u32) {
             let (token, consumed) = pair_token.map_or((u32::from(bytes[at] - b'a'), 1), |token| (token, 2));
             assert!((pair_state.mask()[0] & (1u32 << token)) != 0,
                 "seed {seed} mode {mode:?}: expected paired token {token} absent from mask");
-            assert!(pair_state.commit_token(token),
+            assert!(pair_state.commit_token(token).unwrap(),
                 "seed {seed} mode {mode:?}: paired token {token} falsely rejected");
             at += consumed;
         }
@@ -124,7 +124,7 @@ fn check_positive_word(lark: &str, bytes: &[u8], seed: u32) {
                         }
                         let original_cfg_viable = viable.iter().any(|p| p.as_bytes() == prefix);
                         let mut state = c.start();
-                        let committed = state.commit_bytes(&prefix);
+                        let committed = state.commit_bytes(&prefix).unwrap();
                         assert_eq!(committed, original_cfg_viable,
                             "seed {seed} mode {mode:?}: prefix viability for {prefix:?}");
                         if committed {
@@ -133,7 +133,7 @@ fn check_positive_word(lark: &str, bytes: &[u8], seed: u32) {
                             // source-CFG prefix, not only complete witnesses.
                             let mut separately_fed = c.start();
                             for &byte in &prefix {
-                                assert!(separately_fed.commit_token(u32::from(byte - b'a')));
+                                assert!(separately_fed.commit_token(u32::from(byte - b'a')).unwrap());
                             }
                             assert_eq!(state.is_accepting(), separately_fed.is_accepting(),
                                 "seed {seed} mode {mode:?} byte/token prefix acceptance {prefix:?}");
@@ -150,9 +150,9 @@ fn check_positive_word(lark: &str, bytes: &[u8], seed: u32) {
                                     "seed {seed} mode {mode:?} mask token {id} after {prefix:?}");
                                 if actual_allowed {
                                     let mut by_token = state.clone();
-                                    assert!(by_token.commit_token(id as u32));
+                                    assert!(by_token.commit_token(id as u32).unwrap());
                                     let mut by_bytes = c.start();
-                                    assert!(by_bytes.commit_bytes(&extended));
+                                    assert!(by_bytes.commit_bytes(&extended).unwrap());
                                     assert_eq!(by_token.is_accepting(), by_bytes.is_accepting(),
                                         "seed {seed} mode {mode:?} token-vs-byte continuation acceptance {extended:?}");
                                     assert_eq!(by_token.mask(), by_bytes.mask(),
@@ -172,7 +172,7 @@ fn check_positive_word(lark: &str, bytes: &[u8], seed: u32) {
                     }
                     let accepted_by_original_cfg = expected.iter().any(|x| x.as_bytes() == word);
                     let mut query = c.start();
-                    let observed = query.commit_bytes(&word) && query.is_accepting();
+                    let observed = query.commit_bytes(&word).unwrap() && query.is_accepting();
                     assert_eq!(observed, accepted_by_original_cfg,
                         "seed {seed} mode {mode:?} unexpected recognition for {word:?}");
                     if accepted_by_original_cfg {
@@ -183,7 +183,7 @@ fn check_positive_word(lark: &str, bytes: &[u8], seed: u32) {
                             let token = u32::from(next_byte - b'a');
                             assert_ne!(incremental.mask()[0] & (1u32 << token), 0,
                                 "seed {seed} mode {mode:?} missing valid token {token} after a prefix of {word:?}");
-                            assert!(incremental.commit_token(token));
+                            assert!(incremental.commit_token(token).unwrap());
                         }
                         assert!(incremental.is_accepting(),
                             "seed {seed} mode {mode:?} token-path completion missing for {word:?}");
@@ -218,7 +218,7 @@ fn check_positive_word(lark: &str, bytes: &[u8], seed: u32) {
                         }
                         let expected_accepts = expected.iter().any(|x| x.as_bytes() == word);
                         let mut state = eos_constraint.start();
-                        let admitted = state.commit_bytes(&word);
+                        let admitted = state.commit_bytes(&word).unwrap();
                         assert!(admitted || !expected_accepts,
                             "seed {seed} mode {mode:?} EOS grammar admission for {word:?}");
                         if admitted {
@@ -227,7 +227,7 @@ fn check_positive_word(lark: &str, bytes: &[u8], seed: u32) {
                             assert_eq!(eos_is_allowed, expected_accepts,
                                 "seed {seed} mode {mode:?} EOS mask for {word:?}");
                             if expected_accepts {
-                                assert!(state.commit_token(99), "allowed EOS must commit");
+                                assert!(state.commit_token(99).unwrap(), "allowed EOS must commit");
                                 assert!(state.is_accepting());
                                 assert!(state.mask().iter().all(|&w| w == 0),
                                     "seed {seed} mode {mode:?} EOS did not terminate generation");

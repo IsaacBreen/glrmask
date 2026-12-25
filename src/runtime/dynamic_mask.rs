@@ -10213,7 +10213,7 @@ mod tests {
                     }
                     assert_eq!(a.full_walk_token_markers(),b.full_walk_token_markers());
                     for prefix in [b"".as_slice(),b"P",b"Pa",b"Pab",b"Pac",b"PabQ"] {
-                        let mut state=c.start();assert!(state.commit_bytes(prefix));
+                        let mut state=c.start();assert!(state.commit_bytes(prefix).unwrap());
                         let mut x=vec![0;c.mask_bit_len().div_ceil(32)];let mut y=x.clone();
                         assert!(try_fill_recursive_mask_with_vocab(&state,&mut x,&a).unwrap());
                         assert!(try_fill_recursive_mask_with_vocab(&state,&mut y,&b).unwrap());
@@ -10278,7 +10278,7 @@ mod tests {
             }
             for prefix in ["", "X", "Xa", "Xaa", "Xaab", "Xaac", "Xaab!", "Xaac?"] {
                 let mut state = constraint.start();
-                assert!(state.commit_bytes(prefix.as_bytes()));
+                assert!(state.commit_bytes(prefix.as_bytes()).unwrap());
                 let mut owners = BTreeSet::new();
                 for gss in state.state.values() {
                     for top in gss.peek_values() {
@@ -10297,7 +10297,7 @@ mod tests {
                 for &id in &ids {
                     if token_allowed(&expected, id) {
                         let mut branch = state.clone();
-                        assert!(branch.commit_token(id));
+                        assert!(branch.commit_token(id).unwrap());
                     }
                 }
             }
@@ -10324,7 +10324,7 @@ mod tests {
         ), &vocab).unwrap();
         let bound = parent.bind_grammar_dynamic_boundary("child",child).unwrap();
         let prepared = PreparedMaskVocabulary::new(&bound,&ids).unwrap();
-        let mut state = bound.start(); assert!(state.commit_bytes(b"X"));
+        let mut state = bound.start(); assert!(state.commit_bytes(b"X").unwrap());
         let mut full = vec![0;bound.mask_bit_len().div_ceil(32)];
         state.fill_recursive_mask_by_exact_full_walk(&mut full);
         let mut seed=0xb3ea1935u32;
@@ -10360,7 +10360,7 @@ mod tests {
                 source, &vocab).unwrap();
             let bound = parent.bind_grammar_dynamic_boundary("leaf", child).unwrap();
             for prefix in [b"".as_slice(),b"P",b"Pa",b"Pab",b"Pac",b"PabQ"] {
-                let mut state = bound.start(); assert!(state.commit_bytes(prefix));
+                let mut state = bound.start(); assert!(state.commit_bytes(prefix).unwrap());
                 let reusable = PreparedMaskVocabulary::new(&bound, &ids).unwrap();
                 let mut full_a = vec![0; bound.mask_bit_len().div_ceil(32)];
                 state.fill_recursive_mask_by_exact_full_walk(&mut full_a);
@@ -10447,8 +10447,8 @@ mod tests {
                 {
                     let mut reference = static_constraint.start();
                     let mut candidate = dynamic.inner.start();
-                    let reference_result = reference.commit_bytes(prefix);
-                    let candidate_result = candidate.commit_bytes(prefix);
+                    let reference_result = reference.commit_bytes(prefix).unwrap();
+                    let candidate_result = candidate.commit_bytes(prefix).unwrap();
                     assert_eq!(reference_result, candidate_result,
                         "commit status differs for {prefix:?}: {grammar}");
                     let reference_mask = reference.mask();
@@ -10512,7 +10512,7 @@ mod tests {
                     assert_eq!(owned.token_ids(canonical),borrowed.token_ids(canonical));
                 }
                 for prefix in ["","X","Xa","Xa!"] {
-                    let mut state=constraint.start();assert!(state.commit_bytes(prefix.as_bytes()));
+                    let mut state=constraint.start();assert!(state.commit_bytes(prefix.as_bytes()).unwrap());
                     let mut a=vec![0;constraint.mask_bit_len().div_ceil(32)];let mut b=a.clone();
                     assert_eq!(try_fill_recursive_mask_with_vocab(&state,&mut a,&owned).unwrap(),
                         try_fill_recursive_mask_with_vocab(&state,&mut b,&borrowed).unwrap());
@@ -10551,7 +10551,7 @@ mod tests {
                     assert_eq!(owned.token_ids(canonical),borrowed.token_ids(canonical));
                 }
                 for prefix in ["","X","Xa","Xa!"] {
-                    let mut state=constraint.start();assert!(state.commit_bytes(prefix.as_bytes()));
+                    let mut state=constraint.start();assert!(state.commit_bytes(prefix.as_bytes()).unwrap());
                     let mut a=vec![0;constraint.mask_bit_len().div_ceil(32)];let mut b=a.clone();
                     assert_eq!(try_fill_recursive_mask_with_vocab(&state,&mut a,&owned).unwrap(),
                         try_fill_recursive_mask_with_vocab(&state,&mut b,&borrowed).unwrap());
@@ -10576,7 +10576,7 @@ mod tests {
             let bound=parent.bind_grammar_dynamic_boundary("child",child).unwrap();
             let loaded=Constraint::load(bound.save(), &vocab).unwrap();
             for constraint in [&bound,&loaded] {
-                let mut state=constraint.start();assert!(state.commit_bytes(b"P"));
+                let mut state=constraint.start();assert!(state.commit_bytes(b"P").unwrap());
                 for id in [1,2,3,4] {
                     for depth in [1,2] {
                         let domain=PureMaskByteDomain::for_ids_with_depth(constraint,&[id],depth).unwrap();
@@ -10658,7 +10658,7 @@ mod tests {
         for constraint in [&bound, &loaded] {
             let domain = [2, 7];
             let prepared = PreparedMaskVocabulary::new(constraint, &domain).unwrap();
-            let mut state = constraint.start(); assert!(state.commit_bytes(b"P"));
+            let mut state = constraint.start(); assert!(state.commit_bytes(b"P").unwrap());
             let mut mask = vec![0; constraint.mask_bit_len().div_ceil(32)];
             assert!(prepared.or_mask(&state, &mut mask).unwrap());
             assert!(mask.iter().all(|&word| word == 0));
@@ -10668,7 +10668,7 @@ mod tests {
                 called.set(true); PreparedMaskVocabulary::make_vocab(constraint, &domain)
             }).unwrap());
             assert!(!called.get(), "supplier callback must not run for a dead domain");
-            assert!(state.commit_bytes(b"x"));
+            assert!(state.commit_bytes(b"x").unwrap());
             assert!(prepared.or_mask(&state, &mut mask).unwrap());
             assert!(token_allowed(&mask, 2) && token_allowed(&mask, 7));
             let ready = prepared.vocab.clone();
@@ -10702,7 +10702,7 @@ mod tests {
             for domain in [vec![2, 7, 8, 9001], vec![7], vec![2, 9001], vec![], vec![1, 3, 5, 7, 9, 20]] {
                 let actual = PreparedMaskVocabulary::new(constraint, &domain).unwrap();
                 for prefix in [b"".as_slice(), b"P", b"Px", b"Pxa", b"Pxa!"] {
-                    let mut state = constraint.start(); assert!(state.commit_bytes(prefix));
+                    let mut state = constraint.start(); assert!(state.commit_bytes(prefix).unwrap());
                     let mut full = vec![0; constraint.mask_bit_len().div_ceil(32)];
                     state.fill_recursive_mask_by_exact_full_walk(&mut full);
                     for seed in 0..16u32 {
@@ -10719,7 +10719,7 @@ mod tests {
                     }
                 }
             }
-            let mut state = constraint.start(); assert!(state.commit_bytes(b"P"));
+            let mut state = constraint.start(); assert!(state.commit_bytes(b"P").unwrap());
             let prepared = PreparedMaskVocabulary::new(constraint, &[2, 7, 9001]).unwrap();
             let mut mask = vec![0; constraint.mask_bit_len().div_ceil(32)];
             assert!(prepared.or_mask(&state, &mut mask).unwrap());
@@ -10749,7 +10749,7 @@ mod tests {
                 let prepared = PreparedMaskVocabulary::new(constraint, &domain).unwrap();
                 for prefix in ["", "X", "Xa", "Xaa", "Xa!"] {
                     let mut state = constraint.start();
-                    assert!(state.commit_bytes(prefix.as_bytes()));
+                    assert!(state.commit_bytes(prefix.as_bytes()).unwrap());
                     let mut full = vec![0; constraint.mask_bit_len().div_ceil(32)];
                     state.fill_recursive_mask_by_exact_full_walk(&mut full);
                     for baseline in [vec![0; full.len()], full.clone()] {
@@ -10780,7 +10780,7 @@ mod tests {
                 &format!("glrm 1; start child; nt child = {word:?};")), &vocab).unwrap();
             let bound = parent.bind_grammar_dynamic_boundary("child", child).unwrap();
             let prepared = PreparedMaskVocabulary::new(&bound, &[1,3,4]).unwrap();
-            let mut state = bound.start(); assert!(state.commit_bytes(b"X"));
+            let mut state = bound.start(); assert!(state.commit_bytes(b"X").unwrap());
             for _ in 0..3 {
                 let mut actual = vec![0; bound.mask_bit_len().div_ceil(32)];
                 prepared.or_mask(&state, &mut actual).unwrap();
@@ -10806,7 +10806,7 @@ mod tests {
         for domain in [vec![0,7,31],vec![0,31,40],vec![7],vec![2,7,40]] {
             let prepared=PreparedMaskVocabulary::new(&bound,&domain).unwrap();
             for prefix in ["", "X", "Xa", "Xa!"] {
-                let mut state=bound.start();assert!(state.commit_bytes(prefix.as_bytes()));
+                let mut state=bound.start();assert!(state.commit_bytes(prefix.as_bytes()).unwrap());
                 let mut full=vec![0;bound.mask_bit_len().div_ceil(32)];state.fill_recursive_mask_by_exact_full_walk(&mut full);
                 let mut expected=vec![0;full.len()];for &id in &domain {
                     expected[id as usize/32]|=full[id as usize/32]&(1<<(id%32));
@@ -11025,7 +11025,7 @@ mod tests {
             ] {
                 for prefix in &prefixes {
                     let mut state = constraint.start_dynamic();
-                    assert!(state.commit_bytes(prefix));
+                    assert!(state.commit_bytes(prefix).unwrap());
                     let mut reference = vec![0u32; constraint.mask_bit_len().div_ceil(32)];
                     state.fill_recursive_mask_by_exact_full_walk(&mut reference);
                     let mut shared = vec![0u32; constraint.mask_bit_len().div_ceil(32)];
@@ -11131,7 +11131,7 @@ mod tests {
         .bind_grammar_dynamic_boundary("middle", middle)
         .unwrap();
         let mut state = bound.start_dynamic();
-        assert!(state.commit_bytes(b"X[a"));
+        assert!(state.commit_bytes(b"X[a").unwrap());
         let (hash, query) = dynamic_mask_lookup_query(&state).expect("recursive key");
         let key = query.to_owned_state_key();
         assert!(matches!(
@@ -11151,7 +11151,7 @@ mod tests {
         assert_recursive_persistent_roundtrip(&state);
         let loaded = Constraint::load(bound.save(), &vocab).unwrap();
         let mut loaded_state = loaded.start_dynamic();
-        assert!(loaded_state.commit_bytes(b"X[a"));
+        assert!(loaded_state.commit_bytes(b"X[a").unwrap());
         assert_recursive_persistent_roundtrip(&loaded_state);
 
         // A colliding hash is only a bucket hint; exact equality remains
@@ -11179,7 +11179,7 @@ mod tests {
         assert!(dynamic_mask_lookup_query(&too_deep).is_none(),
             "a depth-limited key must decline rather than cache a truncated stack");
 
-        assert!(state.commit_bytes(b"b"));
+        assert!(state.commit_bytes(b"b").unwrap());
         let (next_hash, next_query) =
             dynamic_mask_lookup_query(&state).expect("next recursive key");
         assert!(
@@ -11204,8 +11204,8 @@ mod tests {
         let bound_b = parent.bind_grammar_dynamic_boundary("child", b).unwrap();
         let mut state_a = bound_a.start_dynamic();
         let mut state_b = bound_b.start_dynamic();
-        assert!(state_a.commit_bytes(b"X"));
-        assert!(state_b.commit_bytes(b"X"));
+        assert!(state_a.commit_bytes(b"X").unwrap());
+        assert!(state_b.commit_bytes(b"X").unwrap());
         for _ in 0..3 {
             assert_recursive_persistent_roundtrip(&state_a);
             assert_recursive_persistent_roundtrip(&state_b);
@@ -11255,7 +11255,7 @@ mod tests {
             for constraint in [&composed, &loaded] {
                 for prefix in &prefixes {
                     let mut state = constraint.start();
-                    assert!(state.commit_bytes(prefix.as_bytes()));
+                    assert!(state.commit_bytes(prefix.as_bytes()).unwrap());
                     let mut expected = vec![0;constraint.mask_bit_len().div_ceil(32)];
                     state.fill_recursive_mask_by_exact_full_walk(&mut expected);
                     let mut actual = vec![0;expected.len()];
@@ -11293,13 +11293,13 @@ mod tests {
         )
         .unwrap();
         let mut state = dynamic.inner.start();
-        assert!(state.commit_token(0));
-        assert!(state.commit_token(1));
+        assert!(state.commit_token(0).unwrap());
+        assert!(state.commit_token(1).unwrap());
         let exact_before = state.state.clone();
         let key_before = dynamic_mask_state_key(&state).expect("cache key before commit");
         let mask_before = direct_mask(&state);
 
-        assert!(state.commit_token(1));
+        assert!(state.commit_token(1).unwrap());
         assert_ne!(exact_before, state.state, "test must change the exact lexer coordinate");
         let key_after = dynamic_mask_state_key(&state).expect("cache key after commit");
         assert_eq!(
@@ -11401,9 +11401,9 @@ mod tests {
         )
         .unwrap();
         let mut state = dynamic.inner.start();
-        assert!(state.commit_token(0));
+        assert!(state.commit_token(0).unwrap());
         for step in [1, 2, 3, 1, 2] {
-            let _ = state.commit_token(step % 4);
+            let _ = state.commit_token(step % 4).unwrap();
             let (query_hash, query) = dynamic_mask_lookup_query(&state).expect("query");
             let owned_key = dynamic_mask_state_key(&state).expect("state key");
             let owned_hash = crate::runtime::artifact::dynamic_mask_state_key_hash(&owned_key);
@@ -11453,7 +11453,7 @@ mod tests {
         let schema = r#"{"anyOf":[{"type":"object","properties":{"a":{"type":"integer"}}},{"type":"object","properties":{"b":{"type":"boolean"}}}]}"#;
         let dynamic = DynamicConstraint::from_json_schema(schema, &vocab).unwrap();
         let mut state = dynamic.inner.start();
-        assert!(state.commit_token(0)); // "{"
+        assert!(state.commit_token(0).unwrap()); // "{"
         let (query_hash, query) = dynamic_mask_lookup_query(&state).expect("query");
         let owned_key = dynamic_mask_state_key(&state).expect("state key");
         let owned_hash = crate::runtime::artifact::dynamic_mask_state_key_hash(&owned_key);
@@ -11483,8 +11483,8 @@ mod tests {
             &vocab,
         ).unwrap();
         let mut state = dynamic.inner.start();
-        assert!(state.commit_token(0));
-        assert!(state.commit_token(1));
+        assert!(state.commit_token(0).unwrap());
+        assert!(state.commit_token(1).unwrap());
 
         let iters = 20_000;
 
@@ -11575,7 +11575,7 @@ mod tests {
                 for (token_id, bytes) in constraint.token_bytes_iter() {
                     let expected = token_allowed(&static_mask, token_id);
                     let mut advanced = state.clone();
-                    let accepted = advanced.commit_bytes(bytes);
+                    let accepted = advanced.commit_bytes(bytes).unwrap();
                     assert_eq!(
                         accepted, expected,
                         "static mask/commit mismatch during dynamic sweep: {context} depth={depth} path={path:?} token={token_id}"
@@ -11762,7 +11762,7 @@ nt start = A | B | A A | A B | B A | B B;
         for (token_id, _) in dynamic.inner.token_bytes_iter() {
             let expected = token_allowed(&mask, token_id);
             let mut advanced = state.clone();
-            let accepted = advanced.commit_token(token_id);
+            let accepted = advanced.commit_token(token_id).unwrap();
             assert_eq!(accepted, expected, "token={token_id}");
         }
     }
@@ -11841,7 +11841,7 @@ nt start = A;
         for (token_id, _) in dynamic.inner.token_bytes_iter() {
             let expected = token_allowed(&mask, token_id);
             let mut advanced = state.clone();
-            assert_eq!(advanced.commit_token(token_id), expected, "token={token_id}");
+            assert_eq!(advanced.commit_token(token_id).unwrap(), expected, "token={token_id}");
         }
     }
 
@@ -11868,11 +11868,11 @@ nt start = A B | A;
         assert_dynamic_parity(&state);
         assert!(token_allowed(&state.mask(), 3));
 
-        assert!(state.commit_token(1));
+        assert!(state.commit_token(1).unwrap());
         assert_dynamic_parity(&state);
         assert!(token_allowed(&state.mask(), 2));
 
-        assert!(state.commit_token(2));
+        assert!(state.commit_token(2).unwrap());
         assert!(state.is_accepting());
         assert_dynamic_parity(&state);
     }
@@ -11916,7 +11916,7 @@ nt start = A B;
         assert!(token_allowed(&mask, 7));
         assert!(token_allowed(&mask, 12));
 
-        assert!(state.commit_token(7));
+        assert!(state.commit_token(7).unwrap());
         assert_dynamic_parity(&state);
         assert!(token_allowed(&direct_mask(&state), 1));
     }
@@ -11943,11 +11943,11 @@ nt start = A B;
 
         let mut state = constraint.start();
         assert_dynamic_parity(&state);
-        assert!(state.commit_token(1));
+        assert!(state.commit_token(1).unwrap());
         assert_dynamic_parity(&state);
         assert!(token_allowed(&state.mask(), 3));
 
-        assert!(state.commit_token(3));
+        assert!(state.commit_token(3).unwrap());
         assert!(state.is_accepting());
         assert_dynamic_parity(&state);
     }
@@ -11995,8 +11995,8 @@ nt start = item item? item?;
 "#;
         let constraint = Constraint::from_glrm_grammar(grammar, &vocab).unwrap();
         let mut state = constraint.start();
-        assert!(state.commit_token(0));
-        assert!(state.commit_token(16));
+        assert!(state.commit_token(0).unwrap());
+        assert!(state.commit_token(16).unwrap());
 
         assert_dynamic_parity(&state);
         assert!(token_allowed(&direct_mask(&state), 0));
@@ -12025,14 +12025,14 @@ nt start = item item? item?;
 "#;
         let constraint = Constraint::from_glrm_grammar(grammar, &vocab).unwrap();
         let mut state = constraint.start();
-        assert!(state.commit_token(0));
-        assert!(state.commit_token(4));
+        assert!(state.commit_token(0).unwrap());
+        assert!(state.commit_token(4).unwrap());
 
         let static_mask = state.mask();
         let dynamic_mask = direct_mask(&state);
 
         let mut probe = state.clone();
-        assert!(probe.commit_bytes(b"b"));
+        assert!(probe.commit_bytes(b"b").unwrap());
         assert!(
             token_allowed(&static_mask, 1),
             "static mask must admit b because a-ab = B WS A"
@@ -12169,7 +12169,7 @@ nt start = A B C | B A C | A C | B C;
                     continue;
                 }
                 let mut next = state.clone();
-                assert!(next.commit_token(token_id));
+                assert!(next.commit_token(token_id).unwrap());
                 visit(next, depth + 1);
             }
         }
@@ -12204,7 +12204,7 @@ nt start = A A;
                     continue;
                 }
                 let mut next = state.clone();
-                assert!(next.commit_token(token_id));
+                assert!(next.commit_token(token_id).unwrap());
                 visit(next, depth + 1);
             }
         }
@@ -12228,11 +12228,11 @@ nt start = A A;
 
         let mut state = constraint.start();
         assert_dynamic_parity(&state);
-        assert!(state.commit_token(0));
+        assert!(state.commit_token(0).unwrap());
         assert_dynamic_parity(&state);
-        assert!(state.commit_token(1));
+        assert!(state.commit_token(1).unwrap());
         assert_dynamic_parity(&state);
-        assert!(state.commit_token(0));
+        assert!(state.commit_token(0).unwrap());
         assert!(state.is_accepting());
         assert_dynamic_parity(&state);
     }
@@ -12257,10 +12257,10 @@ nt start = U* 'a';
         assert!(token_allowed(&state.mask(), 0));
         assert!(token_allowed(&state.mask(), 1));
 
-        assert!(state.commit_token(1));
+        assert!(state.commit_token(1).unwrap());
         assert_dynamic_parity(&state);
         assert!(token_allowed(&state.mask(), 2));
-        assert!(state.commit_token(2));
+        assert!(state.commit_token(2).unwrap());
     }
 
     #[test]
@@ -12282,7 +12282,7 @@ nt start = U* 'a';
         let mut state = constraint.start();
         assert_dynamic_parity(&state);
         for bytes in [b"1".as_slice(), b".".as_slice(), b"2".as_slice(), b"e".as_slice(), b"-".as_slice(), b"3".as_slice()] {
-            assert!(state.commit_bytes(bytes));
+            assert!(state.commit_bytes(bytes).unwrap());
             assert_dynamic_parity(&state);
         }
         assert!(state.is_accepting());
@@ -12307,7 +12307,7 @@ nt start = A C | B D;
 "#;
         let constraint = Constraint::from_glrm_grammar(grammar, &vocab).unwrap();
         let mut state = constraint.start();
-        assert!(state.commit_token(0));
+        assert!(state.commit_token(0).unwrap());
 
         let paths = state
             .state
@@ -12319,7 +12319,7 @@ nt start = A C | B D;
 
         assert_dynamic_parity(&state);
         assert!(token_allowed(&direct_mask(&state), 1));
-        assert!(state.commit_token(1));
+        assert!(state.commit_token(1).unwrap());
         assert!(state.is_accepting());
         assert_dynamic_parity(&state);
     }
@@ -12415,19 +12415,19 @@ nt start = A;
 
         assert_eq!(dynamic_state.mask(), ordinary_state.mask());
         assert!(!token_allowed(&dynamic_state.mask(), 5));
-        assert!(dynamic_state.commit_token(2)); // consume three a's
-        assert!(ordinary_state.commit_token(2));
+        assert!(dynamic_state.commit_token(2).unwrap()); // consume three a's
+        assert!(ordinary_state.commit_token(2).unwrap());
         assert_eq!(dynamic_state.mask(), ordinary_state.mask());
         assert!(token_allowed(&dynamic_state.mask(), 0));
         assert!(token_allowed(&dynamic_state.mask(), 1));
         assert!(!token_allowed(&dynamic_state.mask(), 2));
 
-        assert!(dynamic_state.commit_token(1)); // reach the exact upper bound
-        assert!(ordinary_state.commit_token(1));
+        assert!(dynamic_state.commit_token(1).unwrap()); // reach the exact upper bound
+        assert!(ordinary_state.commit_token(1).unwrap());
         assert_eq!(dynamic_state.mask(), ordinary_state.mask());
         assert!(dynamic_state.is_accepting());
         assert!(!token_allowed(&dynamic_state.mask(), 0));
-        assert!(!dynamic_state.clone().commit_token(0));
+        assert!(!dynamic_state.clone().commit_token(0).unwrap());
     }
 
     #[test]
@@ -12483,11 +12483,11 @@ nt start = B A;
         assert!(token_allowed(&dynamic_state.mask(), 5));
         assert!(!token_allowed(&dynamic_state.mask(), 6));
 
-        assert!(dynamic_state.commit_token(0));
-        assert!(ordinary_state.commit_token(0));
+        assert!(dynamic_state.commit_token(0).unwrap());
+        assert!(ordinary_state.commit_token(0).unwrap());
         assert_eq!(dynamic_state.mask(), ordinary_state.mask());
-        assert!(dynamic_state.commit_token(3));
-        assert!(ordinary_state.commit_token(3));
+        assert!(dynamic_state.commit_token(3).unwrap());
+        assert!(ordinary_state.commit_token(3).unwrap());
         assert_eq!(dynamic_state.mask(), ordinary_state.mask());
     }
 
@@ -12605,7 +12605,7 @@ nt start = A;
         // the next mask exercises the delayed-terminal exclusion table that is
         // derived from the sole global-L1 transition.
         let mut after_a = constraint.start();
-        assert!(after_a.commit_token(0));
+        assert!(after_a.commit_token(0).unwrap());
         assert!(after_a.is_accepting());
         assert!(after_a.state.values().any(|gss| {
             !gss.all_accs_satisfy(|excluded: &TerminalsDisallowed| excluded.is_empty())
@@ -12640,10 +12640,10 @@ nt start = A B;
 
         let mut state = constraint.start();
         assert_dynamic_parity(&state);
-        assert!(state.commit_token(1));
+        assert!(state.commit_token(1).unwrap());
         assert_dynamic_parity(&state);
         assert!(token_allowed(&state.mask(), 3));
-        assert!(state.commit_token(3));
+        assert!(state.commit_token(3).unwrap());
         assert!(state.is_accepting());
         assert_dynamic_parity(&state);
     }
@@ -12667,11 +12667,11 @@ nt start = A;
 
         let mut state = constraint.start();
         assert_dynamic_parity(&state);
-        assert!(state.commit_token(0));
+        assert!(state.commit_token(0).unwrap());
         assert_dynamic_parity(&state);
         assert!(token_allowed(&state.mask(), 3));
         assert!(!token_allowed(&state.mask(), 4));
-        assert!(state.commit_token(3));
+        assert!(state.commit_token(3).unwrap());
         assert!(state.is_accepting());
         assert_dynamic_parity(&state);
     }
@@ -12715,7 +12715,7 @@ nt start = A;
             for constraint in [&composed, &loaded] {
                 for prefix in ["X", "Xa", "Xaa"] {
                     let mut state = constraint.start();
-                    assert!(state.commit_bytes(prefix.as_bytes()));
+                    assert!(state.commit_bytes(prefix.as_bytes()).unwrap());
                     let mut expected = vec![0; constraint.mask_bit_len().div_ceil(32)];
                     state.fill_recursive_mask_by_exact_full_walk(&mut expected);
                     for capacity in [0, 1, 2, 16, 2048] {
@@ -12770,7 +12770,7 @@ nt start = A;
             assert_eq!(constraint.prepared_dynamic_execution_vocab.get().is_some(), was_lazy);
             for prefix in ["", "X", "Xa", "Xa!"] {
                 let mut state = constraint.start();
-                assert!(state.commit_bytes(prefix.as_bytes()));
+                assert!(state.commit_bytes(prefix.as_bytes()).unwrap());
                 let mut oracle = vec![0; constraint.mask_bit_len().div_ceil(32)];
                 state.fill_recursive_mask_by_exact_full_walk(&mut oracle);
                 let mut actual = vec![u32::MAX; oracle.len()];
@@ -12789,7 +12789,7 @@ nt start = A;
             let mut state = constraint.start();
             for token in [1, 7, 2, 3] {
                 assert!(token_allowed(&state.mask(), token));
-                assert!(state.commit_token(token));
+                assert!(state.commit_token(token).unwrap());
             }
             assert!(state.is_accepting());
         }

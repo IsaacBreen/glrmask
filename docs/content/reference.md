@@ -8,6 +8,8 @@ GLRMask needs each token's exact bytes. Unfortunately, Hugging Face tokenizers h
 
 Use one `ConstraintState` per sequence. Allow EOS when `is_accepting()` is true; stop if EOS is sampled. `is_terminated()` indicates that no further tokens or bytes are accepted. A rejected commit terminates the state.
 
+A commit returns false if the grammar doesn't allow the token or the bytes. If the step needs too much work, it fails with a `resource_limit` error, and the state is terminated too: the text may be valid, but GLRMask can't tell. In Rust, `commit_token` and `commit_bytes` return `Result<bool>`.
+
 For PyTorch serving, allocate a reusable packed mask on the CPU, with `V` equal to the logits width (at least each state's mask bit length):
 
 ```python

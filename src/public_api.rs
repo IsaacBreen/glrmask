@@ -3489,7 +3489,7 @@ mod tests {
             let mut next = Vec::new();
             for prefix in prefixes {
                 let mut a = left.start(); let mut b = right.start();
-                for &token in &prefix { assert!(a.commit_token(token)); assert!(b.commit_token(token)); }
+                for &token in &prefix { assert!(a.commit_token(token).unwrap()); assert!(b.commit_token(token).unwrap()); }
                 let before_a = a.mask(); let before_b = b.mask();
                 assert_eq!(before_a, before_b, "mask at {prefix:?}");
                 assert_eq!(a.is_accepting(), b.is_accepting());
@@ -3497,12 +3497,12 @@ mod tests {
                 // complete, and committing it makes the state accepting.
                 let mut eof = a.clone();
                 let allowed_eof = token_allowed(&before_a, 99);
-                assert_eq!(eof.commit_token(99), allowed_eof, "root EOF policy");
+                assert_eq!(eof.commit_token(99).unwrap(), allowed_eof, "root EOF policy");
                 if allowed_eof { assert!(eof.is_accepting()); }
                 for token in (0..=8).chain([99]) {
                     let mut trial_a = a.clone(); let mut trial_b = b.clone();
-                    let ok_a = trial_a.commit_token(token);
-                    let ok_b = trial_b.commit_token(token);
+                    let ok_a = trial_a.commit_token(token).unwrap();
+                    let ok_b = trial_b.commit_token(token).unwrap();
                     assert_eq!(ok_a, ok_b, "commit {token} at {prefix:?}");
                     assert_eq!(trial_a.mask(), trial_b.mask());
                     assert_eq!(trial_a.is_accepting(), trial_b.is_accepting());
@@ -3809,8 +3809,8 @@ mod tests {
         for token in [0u32, 1, 2, 3, 4, 5] {
             let mut ordinary_state = ordinary.start();
             let mut optimized_state = optimized.start();
-            assert!(ordinary_state.commit_token(token));
-            assert!(optimized_state.commit_token(token));
+            assert!(ordinary_state.commit_token(token).unwrap());
+            assert!(optimized_state.commit_token(token).unwrap());
             assert_eq!(ordinary_state.is_accepting(), optimized_state.is_accepting());
             assert_eq!(ordinary_state.mask(), optimized_state.mask(), "token {token}");
         }
@@ -3857,16 +3857,16 @@ mod tests {
         for open in [1u32, 5] {
             let mut ordinary_state = ordinary.start();
             let mut optimized_state = optimized.start();
-            assert!(ordinary_state.commit_token(open));
-            assert!(optimized_state.commit_token(open));
+            assert!(ordinary_state.commit_token(open).unwrap());
+            assert!(optimized_state.commit_token(open).unwrap());
             assert_eq!(ordinary_state.is_accepting(), optimized_state.is_accepting());
             assert_eq!(ordinary_state.mask(), optimized_state.mask());
         }
 
         let mut ordinary_done = ordinary.start();
         let mut optimized_done = optimized.start();
-        assert!(ordinary_done.commit_token(3));
-        assert!(optimized_done.commit_token(3));
+        assert!(ordinary_done.commit_token(3).unwrap());
+        assert!(optimized_done.commit_token(3).unwrap());
         assert!(ordinary_done.is_accepting());
         assert!(optimized_done.is_accepting());
         assert_eq!(ordinary_done.mask(), optimized_done.mask());
@@ -3878,7 +3878,7 @@ mod tests {
         let loaded = DynamicConstraint::load_with_vocab(&saved, &vocab).unwrap();
         assert_eq!(loaded.start().mask(), optimized.start().mask());
         let mut loaded_done = loaded.start();
-        assert!(loaded_done.commit_token(3));
+        assert!(loaded_done.commit_token(3).unwrap());
         assert!(loaded_done.is_accepting());
     }
 
@@ -3917,8 +3917,8 @@ mod tests {
             let mut ordinary_state = ordinary.start();
             let mut optimized_state = optimized.start();
             for &token in &prefix {
-                assert!(ordinary_state.commit_token(token));
-                assert!(optimized_state.commit_token(token));
+                assert!(ordinary_state.commit_token(token).unwrap());
+                assert!(optimized_state.commit_token(token).unwrap());
             }
 
             assert_eq!(
@@ -4076,8 +4076,8 @@ mod tests {
 
         let mut ordinary_state = ordinary.start();
         let mut optimized_state = optimized.start();
-        assert!(ordinary_state.commit_token(0));
-        assert!(optimized_state.commit_token(0));
+        assert!(ordinary_state.commit_token(0).unwrap());
+        assert!(optimized_state.commit_token(0).unwrap());
         assert_eq!(ordinary_state.mask(), optimized_state.mask());
     }
 
@@ -4556,7 +4556,7 @@ mod tests {
             );
 
             let mut state = loaded.start();
-            assert!(state.commit_token(2));
+            assert!(state.commit_token(2).unwrap());
             assert!(state.is_accepting());
 
             let mut live_state = bound.start();
@@ -4567,8 +4567,8 @@ mod tests {
                     live_state.mask(),
                     "all-static segmented state changed after round-trip before token {token} (dynamic_boundary={dynamic_boundary})",
                 );
-                assert!(live_state.commit_token(token));
-                assert!(loaded_state.commit_token(token));
+                assert!(live_state.commit_token(token).unwrap());
+                assert!(loaded_state.commit_token(token).unwrap());
             }
             assert_eq!(loaded_state.is_accepting(), live_state.is_accepting());
             assert!(loaded_state.is_accepting());
@@ -4616,7 +4616,7 @@ mod tests {
                 "composed dynamic transfer changed initial mask (dynamic_boundary={dynamic_boundary})",
             );
             let mut state = loaded.start();
-            assert!(state.commit_token(2));
+            assert!(state.commit_token(2).unwrap());
             assert!(state.is_accepting());
         }
     }
@@ -4744,8 +4744,8 @@ mod tests {
                     expected.mask(),
                     "Exact-trigger dynamic boundary mismatch before {tokens:?} token {token}",
                 );
-                assert!(actual.commit_token(token));
-                assert!(expected.commit_token(token));
+                assert!(actual.commit_token(token).unwrap());
+                assert!(expected.commit_token(token).unwrap());
             }
             assert_eq!(actual.is_accepting(), expected.is_accepting(), "{tokens:?}");
             assert!(actual.is_accepting(), "{tokens:?}");
@@ -4821,8 +4821,8 @@ mod tests {
                     expected.mask(),
                     "control-bearing Exact trigger mismatch before {tokens:?} token {token}",
                 );
-                assert!(actual.commit_token(token));
-                assert!(expected.commit_token(token));
+                assert!(actual.commit_token(token).unwrap());
+                assert!(expected.commit_token(token).unwrap());
             }
             assert_eq!(actual.is_accepting(), expected.is_accepting(), "{tokens:?}");
             assert!(actual.is_accepting(), "{tokens:?}");
@@ -4930,8 +4930,8 @@ mod tests {
         let mut expected = reference.start();
         for token in [0, 1] {
             assert_eq!(actual.mask(), expected.mask());
-            assert!(actual.commit_token(token));
-            assert!(expected.commit_token(token));
+            assert!(actual.commit_token(token).unwrap());
+            assert!(expected.commit_token(token).unwrap());
         }
 
         if !explicitly_disabled
@@ -5118,8 +5118,8 @@ mod tests {
                 let mut actual = constraint.start();
                 let mut expected = monolithic.start();
                 for &token in &path {
-                    assert!(actual.commit_token(token));
-                    assert!(expected.commit_token(token));
+                    assert!(actual.commit_token(token).unwrap());
+                    assert!(expected.commit_token(token).unwrap());
                 }
                 let actual_mask = actual.mask();
                 let expected_mask = expected.mask();
@@ -5156,8 +5156,8 @@ mod tests {
             let mut expected = monolithic.start();
             for &token in tokens {
                 assert_eq!(actual.mask(), expected.mask(), "before {tokens:?} token {token}");
-                assert!(actual.commit_token(token));
-                assert!(expected.commit_token(token));
+                assert!(actual.commit_token(token).unwrap());
+                assert!(expected.commit_token(token).unwrap());
             }
             assert_eq!(actual.is_accepting(), expected.is_accepting(), "{tokens:?}");
             assert!(actual.is_accepting(), "{tokens:?}");
@@ -5221,8 +5221,8 @@ mod tests {
                 let mut expected = monolithic.start();
                 for &token in tokens {
                     assert_eq!(actual.mask(), expected.mask(), "before {tokens:?} token {token}");
-                    assert!(actual.commit_token(token));
-                    assert!(expected.commit_token(token));
+                    assert!(actual.commit_token(token).unwrap());
+                    assert!(expected.commit_token(token).unwrap());
                 }
                 assert_eq!(actual.is_accepting(), expected.is_accepting(), "{tokens:?}");
                 assert!(actual.is_accepting(), "{tokens:?}");
@@ -5256,15 +5256,15 @@ mod tests {
         assert_no_materialized_outer_table(&mut no_outer_table);
         for constraint in [&bound, &loaded, &no_outer_table] {
             let mut state = constraint.start();
-            assert!(state.commit_token(0));
+            assert!(state.commit_token(0).unwrap());
             let mask = state.mask();
             assert_ne!(mask[100 / 32] & (1u32 << (100 % 32)), 0);
 
-            assert!(state.commit_token(100));
+            assert!(state.commit_token(100).unwrap());
             let mask = state.mask();
             assert_ne!(mask[1 / 32] & (1u32 << 1), 0);
 
-            assert!(state.commit_token(1));
+            assert!(state.commit_token(1).unwrap());
             assert!(state.is_accepting());
         }
     }
@@ -5330,12 +5330,12 @@ mod tests {
             let mut reference = inline.start();
             assert_eq!(state.mask(), reference.mask());
             assert!(token_allowed(&state.mask(), 9));
-            assert!(state.commit_token(9));
-            assert!(reference.commit_token(9));
+            assert!(state.commit_token(9).unwrap());
+            assert!(reference.commit_token(9).unwrap());
             assert_eq!(state.mask(), reference.mask());
             assert!(token_allowed(&state.mask(), 10));
-            assert!(state.commit_token(10));
-            assert!(reference.commit_token(10));
+            assert!(state.commit_token(10).unwrap());
+            assert!(reference.commit_token(10).unwrap());
             assert_eq!(state.mask(), reference.mask());
             assert_eq!(state.is_accepting(), reference.is_accepting());
             assert!(state.is_accepting());
@@ -5344,14 +5344,14 @@ mod tests {
             let mut exact_bytes = b"X\"x:".to_vec();
             exact_bytes.extend(std::iter::repeat_n(b'a', 4998));
             exact_bytes.extend_from_slice(b"\"!");
-            assert!(exact.commit_bytes(&exact_bytes));
+            assert!(exact.commit_bytes(&exact_bytes).unwrap());
             assert!(exact.is_accepting());
 
             let mut over = constraint.start();
             let mut over_bytes = b"X\"x:".to_vec();
             over_bytes.extend(std::iter::repeat_n(b'a', 4999));
             over_bytes.extend_from_slice(b"\"!");
-            assert!(!over.commit_bytes(&over_bytes));
+            assert!(!over.commit_bytes(&over_bytes).unwrap());
         }
     }
 
@@ -5471,8 +5471,8 @@ mod tests {
                 let mut actual = actual_constraint.start();
                 let mut expected = expected_constraint.start();
                 for &token in &path {
-                    assert!(actual.commit_token(token));
-                    assert!(expected.commit_token(token));
+                    assert!(actual.commit_token(token).unwrap());
+                    assert!(expected.commit_token(token).unwrap());
                 }
                 let actual_mask = actual.mask();
                 let expected_mask = expected.mask();
@@ -5512,8 +5512,8 @@ mod tests {
                 let mut expected = monolithic.start();
                 for &token in tokens {
                     assert_eq!(actual.mask(), expected.mask(), "before {tokens:?} token {token}");
-                    assert!(actual.commit_token(token));
-                    assert!(expected.commit_token(token));
+                    assert!(actual.commit_token(token).unwrap());
+                    assert!(expected.commit_token(token).unwrap());
                 }
                 assert_eq!(actual.is_accepting(), expected.is_accepting(), "{tokens:?}");
                 assert!(actual.is_accepting(), "{tokens:?}");
@@ -5573,8 +5573,8 @@ mod tests {
                 let mut expected = monolithic.start();
                 for &token in tokens {
                     assert_eq!(actual.mask(), expected.mask(), "before {tokens:?} token {token}");
-                    assert!(actual.commit_token(token));
-                    assert!(expected.commit_token(token));
+                    assert!(actual.commit_token(token).unwrap());
+                    assert!(expected.commit_token(token).unwrap());
                 }
                 assert_eq!(actual.is_accepting(), expected.is_accepting(), "{tokens:?}");
                 assert!(actual.is_accepting(), "{tokens:?}");
@@ -6076,13 +6076,13 @@ mod tests {
             let mut split = constraint.start();
             for token in [0, 1, 2, 3] {
                 assert_ne!(split.mask()[0] & (1 << token), 0);
-                assert!(split.commit_token(token));
+                assert!(split.commit_token(token).unwrap());
             }
             assert!(split.is_accepting());
 
             let mut fused = constraint.start();
             assert_ne!(fused.mask()[0] & (1 << 4), 0);
-            assert!(fused.commit_token(4));
+            assert!(fused.commit_token(4).unwrap());
             assert!(fused.is_accepting());
         }
     }
@@ -6241,9 +6241,9 @@ mod tests {
                     expected.mask(),
                     "restored static shards differ before {tokens:?} token {token}",
                 );
-                assert!(sharded.commit_token(token));
-                assert!(restored.commit_token(token));
-                assert!(expected.commit_token(token));
+                assert!(sharded.commit_token(token).unwrap());
+                assert!(restored.commit_token(token).unwrap());
+                assert!(expected.commit_token(token).unwrap());
             }
             assert_eq!(sharded.is_accepting(), expected.is_accepting(), "{tokens:?}");
             assert_eq!(restored.is_accepting(), expected.is_accepting(), "{tokens:?}");
@@ -6368,8 +6368,8 @@ mod tests {
             let mut expected = monolithic.start();
             assert_eq!(actual.mask(), expected.mask(), "{kind} initial mask");
             for token in [1, 0, 2, 3, 1, 4] {
-                assert!(actual.commit_token(token));
-                assert!(expected.commit_token(token));
+                assert!(actual.commit_token(token).unwrap());
+                assert!(expected.commit_token(token).unwrap());
                 assert_eq!(actual.mask(), expected.mask(), "after token {token}");
             }
             assert!(actual.is_accepting());
@@ -6379,8 +6379,8 @@ mod tests {
                 let mut actual = constraint.start();
                 let mut expected = monolithic.start();
                 assert_eq!(
-                    actual.commit_token(token),
-                    expected.commit_token(token),
+                    actual.commit_token(token).unwrap(),
+                    expected.commit_token(token).unwrap(),
                     "fused token {token}",
                 );
                 assert_eq!(actual.is_accepting(), expected.is_accepting());
@@ -6435,15 +6435,15 @@ mod tests {
             let mut expected = monolithic.start();
             for token in [0, 1] {
                 assert_eq!(actual.mask(), expected.mask(), "before token {token}");
-                assert!(actual.commit_token(token));
-                assert!(expected.commit_token(token));
+                assert!(actual.commit_token(token).unwrap());
+                assert!(expected.commit_token(token).unwrap());
             }
             let actual_mask = actual.mask();
             let expected_mask = expected.mask();
             assert_eq!(actual_mask, expected_mask, "after child completion");
             assert_ne!(actual_mask[0] & (1 << 4), 0, "fused parent token !? must be allowed");
-            assert!(actual.commit_token(4));
-            assert!(expected.commit_token(4));
+            assert!(actual.commit_token(4).unwrap());
+            assert!(expected.commit_token(4).unwrap());
             assert!(actual.is_accepting());
             assert!(expected.is_accepting());
         }
@@ -6615,7 +6615,7 @@ mod cached_parent_main_tests {
 
     fn accepts(constraint: &RuntimeConstraint, bytes: &[u8]) -> bool {
         let mut state = constraint.start();
-        state.commit_bytes(bytes) && state.is_accepting()
+        state.commit_bytes(bytes).unwrap() && state.is_accepting()
     }
 
     #[test]
@@ -6757,7 +6757,7 @@ mod cached_parent_main_tests {
         .unwrap();
         let bound = open.bind_grammar("payload", &child).unwrap();
         let mut state = bound.start();
-        assert!(state.commit_bytes(b"a"));
+        assert!(state.commit_bytes(b"a").unwrap());
         assert!(state.is_accepting());
     }
 
@@ -6787,8 +6787,8 @@ mod cached_parent_main_tests {
         let mut build_state = fast_build.start();
         let mut runtime_state = fast_runtime.start();
         assert_eq!(build_state.mask(), runtime_state.mask());
-        assert!(build_state.commit_token(2));
-        assert!(runtime_state.commit_token(2));
+        assert!(build_state.commit_token(2).unwrap());
+        assert!(runtime_state.commit_token(2).unwrap());
         assert_eq!(build_state.is_accepting(), runtime_state.is_accepting());
 
         let loaded = RuntimeConstraint::load(fast_build.save(), &vocab).unwrap();
@@ -6914,7 +6914,7 @@ mod final_ordinary_dynamic_selection_tests {
             assert!(!restored.has_template_parser()); assert!(restored.table.is_present());
             for prefix in [b"".as_slice(),b"(",b"()",b"()("] {
                 let mut a=restored.start();let mut b=oracle.start_dynamic();
-                assert!(a.commit_bytes(prefix));assert!(b.commit_bytes(prefix));
+                assert!(a.commit_bytes(prefix).unwrap());assert!(b.commit_bytes(prefix).unwrap());
                 assert_eq!(a.mask(),b.mask());assert_eq!(a.is_accepting(),b.is_accepting());
             }
         }
@@ -6963,7 +6963,7 @@ mod final_unsplit_dynamic_tests {
             RuntimeConstraint::load(c.save(),&v).unwrap()] {
             for prefix in [b"".as_slice(),b"a",b"aa",b"b",b"bb",b"ax",b"bx",b"ab",b"ba"] {
                 let mut a=actual.start();let mut o=oracle.start();
-                let _=a.commit_bytes(prefix);let _=o.commit_bytes(prefix);
+                let _=a.commit_bytes(prefix).unwrap();let _=o.commit_bytes(prefix).unwrap();
                 assert_eq!(a.mask(),o.mask(),"after {prefix:?}");
                 assert_eq!(a.is_accepting(),o.is_accepting());
                 assert_eq!((a.mask().iter().all(|word| *word == 0)),(o.mask().iter().all(|word| *word == 0)));
@@ -7012,7 +7012,7 @@ mod bare_direct_region_regression_tests {
                 (b"aa",133,true,false),(b"b",10,true,false),(b"bb",10,true,false),
                 (b"ab",0,false,true),(b"ba",0,false,true)] {
                 let mut a=actual.start();let mut o=union.start();
-                let ae= a.commit_bytes(prefix);let oe= o.commit_bytes(prefix);
+                let ae= a.commit_bytes(prefix).unwrap();let oe= o.commit_bytes(prefix).unwrap();
                 assert_eq!(!ae,!oe,"after {prefix:?}");
                 assert_eq!(a.mask(),vec![mask],"unsplit after {prefix:?}");
                 assert_eq!(o.mask(),vec![mask],"union after {prefix:?}");
@@ -7038,7 +7038,7 @@ mod static_whole_token_regression_tests {
                 assert!(c.direct_regular_automaton.is_some());
                 for c in [c.clone(),RuntimeConstraint::load(c.save(), &v).unwrap(),RuntimeConstraint::load(c.save(),&v).unwrap()] {
                     let mut state=c.start();assert_eq!(state.mask(),vec![if singleton {8} else {13}]);
-                    assert!(state.commit_token(3));assert!(state.is_accepting());assert!(state.mask().iter().all(|word| *word == 0));
+                    assert!(state.commit_token(3).unwrap());assert!(state.is_accepting());assert!(state.mask().iter().all(|word| *word == 0));
                 }
             }
         }
@@ -7218,7 +7218,7 @@ mod tiny_cfg_compile_blowup_tests {
                     break;
                 }
                 assert!(state
-                    .commit_token((byte - b'a') as u32));
+                    .commit_token((byte - b'a') as u32).unwrap());
             }
             if alive {
                 assert_eq!(
@@ -7437,9 +7437,9 @@ mod mask_strategy_configuration_tests {
                 }
                 let token = (word * 32 + bit) as u32;
                 let mut next_reference = reference.clone();
-                assert!(next_reference.commit_token(token));
+                assert!(next_reference.commit_token(token).unwrap());
                 let mut next_candidate = candidate.clone();
-                assert!(next_candidate.commit_token(token));
+                assert!(next_candidate.commit_token(token).unwrap());
                 visited += assert_same_language(&next_reference, &next_candidate, depth - 1);
             }
         }
@@ -7465,8 +7465,8 @@ mod mask_strategy_configuration_tests {
                     unmerged_state.is_accepting(),
                     "acceptance mismatch before token {token} in {input:?}",
                 );
-                let merged_commit = merged_state.commit_token(token);
-                let unmerged_commit = unmerged_state.commit_token(token);
+                let merged_commit = merged_state.commit_token(token).unwrap();
+                let unmerged_commit = unmerged_state.commit_token(token).unwrap();
                 assert_eq!(merged_commit, unmerged_commit, "commit mismatch for {input:?}");
                 if !merged_commit {
                     break;

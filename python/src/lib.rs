@@ -888,8 +888,8 @@ impl PyDynamicConstraintState {
 
     /// Commits raw bytes. If they aren't allowed, returns `False` and terminates the state.
     #[pyo3(signature = (data, /))]
-    fn commit_bytes(&mut self, data: &[u8]) -> bool {
-        with_state_mut(&mut self.inner, |state| state.commit_bytes(data))
+    fn commit_bytes(&mut self, data: &[u8]) -> PyResult<bool> {
+        with_state_mut(&mut self.inner, |state| state.commit_bytes(data)).map_err(final_api::api_error)
     }
 
     /// Commits a token. If it isn't allowed, returns `False` and terminates the state.
@@ -899,7 +899,7 @@ impl PyDynamicConstraintState {
             with_state_mut(&mut self.inner, |state| state.reject());
             return Ok(false);
         };
-        Ok(with_state_mut(&mut self.inner, |state| state.commit_token(id)))
+        with_state_mut(&mut self.inner, |state| state.commit_token(id)).map_err(final_api::api_error)
     }
 
 
@@ -1075,14 +1075,14 @@ impl PyConstraintState {
             with_state_mut(&mut self.inner, |state| state.reject());
             return Ok(false);
         };
-        catch_python_panic(|| with_state_mut(&mut self.inner, |state| state.commit_token(id)))
+        catch_python_panic(|| with_state_mut(&mut self.inner, |state| state.commit_token(id)))?.map_err(final_api::api_error)
     }
 
 
     /// Advances the state by the bytes. If they aren't allowed, returns `False` and terminates the state.
     #[pyo3(signature = (data, /))]
     fn commit_bytes(&mut self, data: &[u8]) -> PyResult<bool> {
-        catch_python_panic(|| with_state_mut(&mut self.inner, |state| state.commit_bytes(data)))
+        catch_python_panic(|| with_state_mut(&mut self.inner, |state| state.commit_bytes(data)))?.map_err(final_api::api_error)
     }
 
     /// The bytes that must come next.

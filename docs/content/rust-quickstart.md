@@ -39,7 +39,7 @@ loop {
     let mask = state.mask();
     let token = sample(&logits, &mask, state.is_accepting()); // mask the logits; allow EOS only if accepting
     if token == EOS { break; }
-    assert!(state.commit_token(token));
+    assert!(state.commit_token(token)?);
     output.push(token);
 }
 # assert!(state.is_accepting());

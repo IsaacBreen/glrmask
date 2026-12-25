@@ -148,7 +148,7 @@ fn compare(
     for (id, token) in tokens.iter().enumerate() {
         let (mut next, mut next_one) = (linked.clone(), one.clone());
         let (offered, expected) = (allows(linked, id), allows(one, id));
-        let taken = next.commit_token(id as u32);
+        let taken = next.commit_token(id as u32).unwrap();
         if (offered, taken) != (expected, expected) {
             wrong.push(format!(
                 "after {:?}, {:?} is offered: {offered}, taken: {taken}, right: {expected}",
@@ -156,7 +156,7 @@ fn compare(
                 String::from_utf8_lossy(token),
             ));
         }
-        if next_one.commit_token(id as u32) && taken && depth > 0 {
+        if next_one.commit_token(id as u32).unwrap() && taken && depth > 0 {
             text.extend(token);
             compare(&next, &next_one, tokens, text, depth - 1, wrong);
             text.truncate(text.len() - token.len());
@@ -192,7 +192,7 @@ fn a_terminal_of_another_grammar_takes_its_longest_match() {
         for (texts, right) in [(case.possible, true), (case.impossible, false)] {
             for text in texts {
                 let mut state = one.start();
-                assert_eq!(state.commit_bytes(text.as_bytes()), right, "{text:?} in {}", case.one);
+                assert_eq!(state.commit_bytes(text.as_bytes()).unwrap(), right, "{text:?} in {}", case.one);
             }
         }
         for outer in [MaskStrategy::FAST_MASKS, MaskStrategy::FAST_COMPILE] {

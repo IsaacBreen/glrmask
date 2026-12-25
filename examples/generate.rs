@@ -43,7 +43,7 @@ fn main() -> glrmask::Result<()> {
             break;
         }
 
-        assert!(state.commit_token(token as u32));
+        assert!(state.commit_token(token as u32)?);
         text.extend_from_slice(vocab.get(token as u32).unwrap_or_default());
     }
     assert!(state.is_accepting());

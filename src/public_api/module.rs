@@ -1562,7 +1562,7 @@ mod precompile_boundary_tests {
         let loaded = Module::load(&module.save(), Some(&vocab)).unwrap();
         for _ in 0..3 {
             let mut state = loaded.compile(&vocab).unwrap().start();
-            assert!(state.commit_token(0));
+            assert!(state.commit_token(0).unwrap());
             assert!(state.is_accepting());
         }
         assert_eq!(static_build_probe::builds(&loaded), 0);
@@ -1600,7 +1600,7 @@ mod precompile_boundary_tests {
             assert_eq!(request.index().unwrap().len(), 1);
             let result = request.compile(&vocab).unwrap();
             let mut state = result.start();
-            assert!(state.commit_token(0));
+            assert!(state.commit_token(0).unwrap());
             assert!(state.is_accepting());
             assert_eq!(static_build_probe::builds(&request), before);
         }
@@ -1707,9 +1707,9 @@ mod precompile_boundary_tests {
             if depth == 0 { return; }
             for token in a.mask() {
                 let mut next_a = a.clone();
-                if !next_a.commit_token(token) { continue; }
+                if !next_a.commit_token(token).unwrap() { continue; }
                 let mut next_b = b.clone();
-                assert!(next_b.commit_token(token), "same masks accept the same token");
+                assert!(next_b.commit_token(token).unwrap(), "same masks accept the same token");
                 compare(&next_a, &next_b, depth - 1);
             }
         }
@@ -1780,9 +1780,9 @@ mod precompile_boundary_tests {
         });
         for token in tokens {
             let mut next_a = a.clone();
-            assert!(next_a.commit_token(token), "masked token commits");
+            assert!(next_a.commit_token(token).unwrap(), "masked token commits");
             let mut next_b = b.clone();
-            assert!(next_b.commit_token(token), "same masks accept the same token");
+            assert!(next_b.commit_token(token).unwrap(), "same masks accept the same token");
             same_language(&next_a, &next_b, depth - 1);
         }
     }
@@ -1891,7 +1891,7 @@ mod b_shell_tests {
         let mut right = compiled.start();
         assert_eq!(left.mask(), right.mask());
         for token in [0u32, 1, 3, 0] {
-            assert_eq!(left.commit_token(token), right.commit_token(token));
+            assert_eq!(left.commit_token(token).unwrap(), right.commit_token(token).unwrap());
             assert_eq!(left.mask(), right.mask());
             assert_eq!(left.is_accepting(), right.is_accepting());
         }
@@ -1936,7 +1936,7 @@ mod module_precompile_tests {
         parent = parent.bind("child", module).expect("bind child");
         let composed = parent.compile_inner(&vocab).expect("compile composed modules");
         let mut state = composed.start();
-        assert!(state.commit_token(4));
+        assert!(state.commit_token(4).unwrap());
         assert!(state.is_accepting());
 
         let mut reference_parent = Module::new(&Grammar::from_glrm(HOST).unwrap());
@@ -1989,11 +1989,11 @@ mod boundary_gate_tests {
             }
             let mut next_gated = gated.clone();
             let mut next_ungated = ungated.clone();
-            if !next_gated.commit_token(token) {
+            if !next_gated.commit_token(token).unwrap() {
                 continue;
             }
             assert!(next_ungated
-                .commit_token(token), "ungated commit must accept a gated token");
+                .commit_token(token).unwrap(), "ungated commit must accept a gated token");
             walk(&mut next_gated, &mut next_ungated, depth - 1);
         }
     }
@@ -2114,8 +2114,8 @@ mod boundary_strategy_tests {
             let mut a = static_boundary.start();
             let mut b = token_trie.start();
             for &token in prefix {
-                assert!(a.commit_token(token));
-                assert!(b.commit_token(token));
+                assert!(a.commit_token(token).unwrap());
+                assert!(b.commit_token(token).unwrap());
             }
             assert_eq!(a.mask(), b.mask(), "mask mismatch after {prefix:?}");
         }
@@ -2228,7 +2228,7 @@ mod public_preference_tests {
             let mut b = dynamic.start();
             for token in [0, 1, 31, 2] {
                 assert_eq!(a.mask(), b.mask());
-                assert_eq!(a.commit_token(token), b.commit_token(token));
+                assert_eq!(a.commit_token(token).unwrap(), b.commit_token(token).unwrap());
             }
             assert_eq!(a.mask(), b.mask());
             assert!(a.is_accepting() && b.is_accepting());
@@ -2279,7 +2279,7 @@ mod public_preference_tests {
         let retained = &overlay.segmented_parser_components[1].constraint;
         assert_static_without_dynamic_execution(retained);
         let mut state = compiled.start();
-        assert!(state.commit_token(3));
+        assert!(state.commit_token(3).unwrap());
         assert!(state.is_accepting());
         assert_static_without_dynamic_execution(retained);
     }
@@ -2308,7 +2308,7 @@ mod public_preference_tests {
             assert!(c.has_local_static_mask_plan());
             assert!(!c.dynamic_mask_vocab.is_initialized());
             let mut state = c.start();
-            assert!(state.commit_token(3));
+            assert!(state.commit_token(3).unwrap());
             assert!(state.is_accepting());
         }
     }

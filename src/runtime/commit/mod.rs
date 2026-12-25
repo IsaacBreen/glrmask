@@ -8487,13 +8487,9 @@ impl ConstraintState {
         true
     }
 
-    /// Advances the state by the token. If it isn't allowed, returns `false` and terminates the state.
-    #[must_use]
-    pub fn commit_token(
-        &mut self,
-        token_id: u32,
-    ) -> bool {
-        self.commit_token_raw(token_id).is_ok()
+    /// Advances the state by the token. If it isn't allowed, returns `false` and terminates the state. Fails with `ResourceLimit`, which also terminates the state, if the step needs too much work.
+    pub fn commit_token(&mut self, token_id: u32) -> crate::Result<bool> {
+        self.within_limits(|state| state.commit_token_raw_inner(token_id)).map(|result| result.is_ok())
     }
 
 
@@ -8521,14 +8517,20 @@ impl ConstraintState {
     }
 
     pub(crate) fn commit_token_raw(&mut self, token_id: u32) -> Result<(), String> {
-        if !self.constraint.parser_has_controls() { return self.commit_token_raw_inner(token_id); }
-        match glrmask_invariant::__private::catch_compilation_resource_limit(|| self.commit_token_raw_inner(token_id)) {
-            Ok(result) => result,
-            Err(message) => {
-                self.reject_after_control_resource_limit();
-                panic!("parser resource limit: {message}")
-            }
-        }
+        self.within_limits(|state| state.commit_token_raw_inner(token_id))
+            .unwrap_or_else(|error| panic!("{error}"))
+    }
+
+    /// Runs a commit. If it reaches a resource limit, terminates the state and returns the error.
+    fn within_limits(
+        &mut self,
+        commit: impl FnOnce(&mut Self) -> Result<(), String>,
+    ) -> crate::Result<Result<(), String>> {
+        if !self.constraint.parser_has_controls() { return Ok(commit(self)); }
+        glrmask_invariant::__private::catch_compilation_resource_limit(|| commit(self)).map_err(|message| {
+            self.reject_after_control_resource_limit();
+            <crate::Error as crate::error::ErrorExt>::ResourceLimit(message)
+        })
     }
 
     fn reject_after_control_resource_limit(&mut self) {
@@ -8782,24 +8784,12 @@ impl ConstraintState {
         result
     }
 
-    /// Advances the state by the bytes. If they aren't allowed, returns `false` and terminates the state.
-    #[must_use]
-    pub fn commit_bytes(&mut self, bytes: &[u8]) -> bool {
+    /// Advances the state by the bytes. If they aren't allowed, returns `false` and terminates the state. Fails with `ResourceLimit`, which also terminates the state, if the step needs too much work.
+    pub fn commit_bytes(&mut self, bytes: &[u8]) -> crate::Result<bool> {
         if bytes.is_empty() {
-            return !self.is_terminated() || self.is_accepting();
+            return Ok(!self.is_terminated() || self.is_accepting());
         }
-        self.commit_bytes_raw(bytes).is_ok()
-    }
-
-    pub(crate) fn commit_bytes_raw(&mut self, bytes: &[u8]) -> Result<(), String> {
-        if !self.constraint.parser_has_controls() { return self.commit_bytes_raw_inner(bytes); }
-        match glrmask_invariant::__private::catch_compilation_resource_limit(|| self.commit_bytes_raw_inner(bytes)) {
-            Ok(result) => result,
-            Err(message) => {
-                self.reject_after_control_resource_limit();
-                panic!("parser resource limit: {message}")
-            }
-        }
+        self.within_limits(|state| state.commit_bytes_raw_inner(bytes)).map(|result| result.is_ok())
     }
 
     fn commit_bytes_raw_inner(&mut self, bytes: &[u8]) -> Result<(), String> {
@@ -8822,6 +8812,32 @@ mod tests {
     use super::*;
     use crate::{runtime::Constraint as Constraint, DynamicConstraint, Grammar, Vocab};
     use std::collections::BTreeSet;
+
+    #[test]
+    fn a_commit_that_reaches_a_limit_is_an_error_and_ends_the_state() {
+        let vocab = Vocab::new(vec![(0, b"<".to_vec()), (1, b"a".to_vec()), (2, b">".to_vec())]).unwrap();
+        let host = Grammar::from_glrm("start s extern grammar E nt s = \"<\" E \">\"").unwrap();
+        let part = Grammar::from_glrm("start s nt s = \"a\"").unwrap();
+        let part = Constraint::compile(part, &vocab).unwrap();
+        let constraint = Constraint::compile(host, &vocab).unwrap()
+            .bind_grammar_dynamic_boundary("E", part)
+            .unwrap();
+        let mut state = constraint.start();
+        assert!(state.constraint.parser_has_controls(), "only such parsers have a limit in a commit");
+        assert!(state.commit_token(0).unwrap());
+        let mut other = state.clone();
+        let error = state
+            .within_limits(|_| glrmask_invariant::__private::fail_compilation_resource_limit("too much work"))
+            .unwrap_err();
+        assert_eq!(error.kind(), crate::ErrorKind::ResourceLimit);
+        assert_eq!(error.to_string(), "resource limit exceeded: too much work");
+        assert!(state.is_terminated() && !state.is_accepting());
+        assert!(!state.commit_token(1).unwrap());
+        assert!(state.mask().iter().all(|word| *word == 0));
+        // A clone made before goes on.
+        assert!(other.commit_token(1).unwrap() && other.commit_bytes(b">").unwrap());
+        assert!(other.is_accepting());
+    }
 
     type CanonicalCommitState =
         Vec<(u32, Vec<(Vec<u32>, Vec<(u32, Vec<u32>)>)>)>;
@@ -8889,7 +8905,7 @@ mod tests {
                             for (token, _) in constraint.token_bytes_iter() {
                                 if !token_in_mask(&mask, token) { continue; }
                                 let mut advanced = state.clone();
-                                assert!(advanced.commit_token(token));
+                                assert!(advanced.commit_token(token).unwrap());
                                 next.push(advanced);
                             }
                         }
@@ -8951,7 +8967,7 @@ mod tests {
         "#), &vocab).unwrap();
         for constraint in [&compiled, &Constraint::load(compiled.save(), &vocab).unwrap()] {
             let mut state = constraint.start();
-            assert!(state.commit_bytes(b"ab"));
+            assert!(state.commit_bytes(b"ab").unwrap());
             let mut reference = state.state.clone();
             assert!(commit_token_no_fast_path_reference(constraint, &mut reference, 1).is_ok());
             let mut actual = state.state.clone();
@@ -9001,9 +9017,9 @@ mod tests {
                         let mut reference = before.clone();
                         assert!(commit_token_no_fast_path_reference(constraint, &mut reference, token).is_ok(),
                             "general queue must retain unfinished ignore token={token}");
-                        assert!(actual.commit_token(token));
+                        assert!(actual.commit_token(token).unwrap());
                         assert_commit_fast_path_equivalence(constraint, before, token, &actual.state, true);
-                        for byte in fragments[token as usize] { assert!(bytewise.commit_bytes(&[*byte])); }
+                        for byte in fragments[token as usize] { assert!(bytewise.commit_bytes(&[*byte]).unwrap()); }
                         assert_eq!(actual.mask(), bytewise.mask(), "token-vs-byte prefix token={token}");
                     }
                     assert!(actual.is_accepting());
@@ -9034,7 +9050,7 @@ mod tests {
             for constraint in [&outer, &loaded] {
                 for prefix in ["", "[", "[a", "[ab", "[ab]", "[ab]!", "[ ", "[]"] {
                     let mut state = constraint.start();
-                    if !state.commit_bytes(prefix.as_bytes()) {continue;}
+                    if !state.commit_bytes(prefix.as_bytes()).unwrap() {continue;}
                     let runtime = &state.constraint;
                     let count = runtime_terminal_count(runtime);
                     for (_, gss) in state.state.iter() {
@@ -9078,7 +9094,7 @@ mod tests {
         .unwrap();
 
         let mut state = constraint.start();
-        assert!(state.commit_token(0));
+        assert!(state.commit_token(0).unwrap());
 
         // Populate the ordinary per-sequence mask cache while inside A. A
         // further `a` is an exact lexer self-loop: no parser terminal is
@@ -9091,7 +9107,7 @@ mod tests {
             assert_eq!(cache.as_ref().unwrap().generation, before_generation);
         }
 
-        assert!(state.commit_token(0));
+        assert!(state.commit_token(0).unwrap());
         assert_eq!(state.generation(), before_generation + 1);
         assert_eq!(before_state, state.state);
         {
@@ -9103,7 +9119,7 @@ mod tests {
 
         // Completing A and advancing the parser must invalidate the cached
         // generation. The following mask is therefore recomputed for B.
-        assert!(state.commit_token(2));
+        assert!(state.commit_token(2).unwrap());
         {
             let cache = state.mask_cache.lock().unwrap();
             assert_ne!(cache.as_ref().unwrap().generation, state.generation());
@@ -9130,13 +9146,13 @@ mod tests {
         // byte changes the exact symbolic residual coordinate while the parser
         // has not seen a terminal boundary and the finite vocabulary-horizon
         // mask coordinate remains unchanged.
-        assert!(state.commit_token(0)); // opening quote
-        assert!(state.commit_token(1)); // first interior 'a'
+        assert!(state.commit_token(0).unwrap()); // opening quote
+        assert!(state.commit_token(1).unwrap()); // first interior 'a'
         let cached_mask = state.mask();
         let before_generation = state.generation();
         let before_state = state.state.clone();
 
-        assert!(state.commit_token(1)); // second interior 'a'
+        assert!(state.commit_token(1).unwrap()); // second interior 'a'
         assert_ne!(before_state, state.state, "test must exercise a changed exact lexer state");
         assert!(
             state.dynamic_mask_projection_state_eq(&before_state, &state.state),
@@ -9196,7 +9212,7 @@ mod tests {
         ] {
             let mut state = bound.start();
             for &token in path {
-                assert!(state.commit_token(token));
+                assert!(state.commit_token(token).unwrap());
             }
 
             let mut batch_candidates = bound.token_bytes_iter().collect::<Vec<_>>();
@@ -9397,7 +9413,7 @@ mod tests {
         }
         for (token, _) in constraint.token_bytes_iter() {
             let admitted = state.mask()[token as usize / 32] & (1 << (token % 32)) != 0;
-            assert_eq!(state.clone().commit_token(token), admitted, "token={token}");
+            assert_eq!(state.clone().commit_token(token).unwrap(), admitted, "token={token}");
         }
     }
 
@@ -9440,7 +9456,7 @@ mod tests {
             &crate::env::var("GLRMASK_DEBUG_VOCAB").expect("GLRMASK_DEBUG_VOCAB"));
         let constraint = Constraint::load(&bytes, &vocab).unwrap();
         let mut state = constraint.start();
-        assert!(state.commit_bytes(b"const x = tools.tool_0({})"));
+        assert!(state.commit_bytes(b"const x = tools.tool_0({})").unwrap());
         eprintln!("STACKS {:?}", state.debug_parser_stacks());
         for (_, gss) in state.state.iter() {
             let all = BitSet::all(constraint.parser_terminal_count() as usize + 1);
@@ -9670,8 +9686,8 @@ mod tests {
             let mut fs = full.start();
             let mut hs = fast.start();
             if !prefix.is_empty() {
-                assert!(fs.commit_bytes(prefix));
-                assert!(hs.commit_bytes(prefix));
+                assert!(fs.commit_bytes(prefix).unwrap());
+                assert!(hs.commit_bytes(prefix).unwrap());
             }
             let fm = fs.mask();
             let started = Instant::now();
@@ -9733,13 +9749,13 @@ mod tests {
                 .collect::<BTreeSet<_>>(),
             BTreeSet::from([0, 1]),
         );
-        assert!(state.commit_token(0));
-        assert!(state.commit_token(2));
+        assert!(state.commit_token(0).unwrap());
+        assert!(state.commit_token(2).unwrap());
         assert!(state.is_accepting());
 
         let loaded = Constraint::load(constraint.save(), &crate::public_api::constraint_vocab(&constraint)).unwrap();
         let mut loaded_state = loaded.start();
-        assert!(loaded_state.commit_token(1));
+        assert!(loaded_state.commit_token(1).unwrap());
         assert!(loaded_state.is_accepting());
     }
 
@@ -9758,7 +9774,7 @@ mod tests {
         .unwrap();
 
         let mut state = constraint.start();
-        assert!(state.commit_token(0));
+        assert!(state.commit_token(0).unwrap());
         assert!(
             state.state.has_duplicate_keys(),
             "the bounded runtime should retain the completed alternatives separately"
@@ -9792,15 +9808,15 @@ mod tests {
         .unwrap();
 
         let mut flat = constraint.start();
-        assert!(flat.commit_token(0));
+        assert!(flat.commit_token(0).unwrap());
         assert!(flat.state.has_duplicate_keys());
 
         let mut normalized = flat.clone();
         normalized.state.normalize_duplicate_keys();
         assert_eq!(flat.mask(), normalized.mask());
 
-        assert!(flat.commit_token(100));
-        assert!(normalized.commit_token(100));
+        assert!(flat.commit_token(100).unwrap());
+        assert!(normalized.commit_token(100).unwrap());
         assert!(flat.is_accepting());
         assert!(normalized.is_accepting());
         assert_eq!(
@@ -9903,7 +9919,7 @@ mod tests {
 
         let mut states = vec![constraint.start()];
         let mut after_a = constraint.start();
-        assert!(after_a.commit_token(0));
+        assert!(after_a.commit_token(0).unwrap());
         states.push(after_a);
 
         for state in states {
@@ -10027,7 +10043,7 @@ nt start = item item? item?;
 "#;
         let constraint = Constraint::from_glrm_grammar(grammar, &vocab).unwrap();
         let mut state = constraint.start();
-        assert!(state.commit_token(0));
+        assert!(state.commit_token(0).unwrap());
 
         let tokenizer_state = constraint.runtime_commit_initial_state();
         // This test exercises the GSS pruning primitive itself, so cross the
@@ -10088,9 +10104,9 @@ nt start = item item? item?;
         .unwrap();
 
         let mut state = constraint.start();
-        assert!(state.commit_token(0));
-        assert!(state.commit_token(1));
-        assert!(state.commit_token(2));
+        assert!(state.commit_token(0).unwrap());
+        assert!(state.commit_token(1).unwrap());
+        assert!(state.commit_token(2).unwrap());
 
         let mask = state.mask();
         let allowed = |token: u32| {
@@ -10100,9 +10116,9 @@ nt start = item item? item?;
         assert!(!allowed(4), "the consumed ID cannot also satisfy the next ID");
         assert!(!allowed(5), "a prefix of %= cannot follow until a new ID is consumed");
         let mut probe = state.clone();
-        assert!(!probe.commit_token(4));
+        assert!(!probe.commit_token(4).unwrap());
         let mut probe = state.clone();
-        assert!(!probe.commit_token(5));
+        assert!(!probe.commit_token(5).unwrap());
     }
 
     #[test]
@@ -10143,22 +10159,22 @@ nt start = item item? item?;
 
         let mut expected = body.start();
         for token in [0, 1, 2] {
-            assert!(expected.commit_token(token));
+            assert!(expected.commit_token(token).unwrap());
         }
         let expected_mask = expected.mask();
         for constraint in [&bound, &loaded] {
             let mut state = constraint.start();
             for token in [0, 1, 2] {
-                assert!(state.commit_token(token));
+                assert!(state.commit_token(token).unwrap());
             }
             assert_eq!(state.mask(), expected_mask);
             assert!(state.state.iter().any(|(_, gss)| {
                 !gss.all_accs_satisfy(|td: &TerminalsDisallowed| td.is_empty())
             }));
             let mut probe = state.clone();
-            assert!(!probe.commit_token(4));
+            assert!(!probe.commit_token(4).unwrap());
             let mut probe = state.clone();
-            assert!(!probe.commit_token(5));
+            assert!(!probe.commit_token(5).unwrap());
         }
     }
 
@@ -10246,7 +10262,7 @@ nt start = item item? item?;
 
                                 if depth < 4 {
                                     let mut advanced = state.clone();
-                                    if advanced.commit_bytes(bytes) {
+                                    if advanced.commit_bytes(bytes).unwrap() {
                                         let mut next_path = path.clone();
                                         next_path.push(token_id);
                                         next.push((advanced, next_path));
@@ -10281,7 +10297,7 @@ nt start = item item? item?;
         };
 
         let mut state = constraint.start();
-        assert!(!state.commit_token(1));
+        assert!(!state.commit_token(1).unwrap());
         assert_failed(&state);
 
         let mut state = constraint.start();
@@ -10297,7 +10313,7 @@ nt start = item item? item?;
         assert_failed(&state);
 
         let mut state = constraint.start();
-        assert!(!state.commit_bytes(b"b"));
+        assert!(!state.commit_bytes(b"b").unwrap());
         assert_failed(&state);
     }
 
@@ -10407,9 +10423,9 @@ nt start = item item? item?;
 
         let mut actual = start.clone();
         actual.state = state;
-        assert!(actual.commit_bytes(b"a"));
+        assert!(actual.commit_bytes(b"a").unwrap());
         let mut expected = start;
-        assert!(expected.commit_bytes(b"a"));
+        assert!(expected.commit_bytes(b"a").unwrap());
         assert_eq!(canonical_commit_state(&actual.state), canonical_commit_state(&expected.state));
         assert_eq!(actual.mask(), expected.mask());
         assert_eq!(actual.is_accepting(), expected.is_accepting());

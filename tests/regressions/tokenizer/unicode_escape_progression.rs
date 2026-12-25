@@ -55,7 +55,7 @@ fn glrm_unicode_escape_progression_accepts_bare_u_without_full_vocab_continuatio
     let mut state = constraint.start();
 
     assert!(state
-        .commit_bytes(br#"\u"#));
+        .commit_bytes(br#"\u"#).unwrap());
 }
 
 #[test]
@@ -65,7 +65,7 @@ fn glrm_unicode_escape_progression_accepts_bare_u_with_only_dead_continuation() 
     let mut state = constraint.start();
 
     assert!(state
-        .commit_bytes(br#"\u"#));
+        .commit_bytes(br#"\u"#).unwrap());
 }
 
 #[test]
@@ -98,5 +98,5 @@ fn structured_glrm_trailing_backslash_byte_prefix_is_accepted() {
     let mut state = constraint.start();
 
     assert!(state
-        .commit_bytes(b" \"\\"));
+        .commit_bytes(b" \"\\").unwrap());
 }

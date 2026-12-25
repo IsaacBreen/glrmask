@@ -70,8 +70,8 @@ fn check_prefixes(reference: &Constraint, candidate: &Constraint) {
                 break;
             };
             assert_eq!(
-                a.commit_bytes(&[byte]),
-                b.commit_bytes(&[byte])
+                a.commit_bytes(&[byte]).unwrap(),
+                b.commit_bytes(&[byte]).unwrap()
             );
             if a.mask().iter().all(|word| *word == 0) {
                 break;
@@ -187,8 +187,8 @@ fn loaded_exact_transition_cache_crosses_the_old_8192_state_cutoff() {
         assert_eq!(loaded.parser_backend(), backend);
         let mut left = fresh.start();
         let mut right = loaded.start();
-        assert!(left.commit_bytes(literal.as_bytes()));
-        assert!(right.commit_bytes(literal.as_bytes()));
+        assert!(left.commit_bytes(literal.as_bytes()).unwrap());
+        assert!(right.commit_bytes(literal.as_bytes()).unwrap());
         assert_eq!(left.is_accepting(), right.is_accepting());
         assert!(left.is_accepting());
         let mut a = vec![0; fresh.mask_bit_len().div_ceil(32)];

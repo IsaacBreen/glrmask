@@ -24,12 +24,12 @@ fn main() -> glrmask::Result<()> {
         )?;
         assert_eq!(linked.parser_backend(), ParserBackend::TemplateDfa);
         let mut state = linked.start();
-        assert!(state.commit_token(4)); // The child body can be empty.
+        assert!(state.commit_token(4).unwrap()); // The child body can be empty.
         assert!(state.is_accepting());
     
         let loaded = Constraint::load(&linked.save(), &vocab)?;
         let mut state = loaded.start();
-        assert!(state.commit_token(3));
+        assert!(state.commit_token(3).unwrap());
         assert!(state.is_accepting());
     }
     Ok(())

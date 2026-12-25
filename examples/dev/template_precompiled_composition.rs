@@ -84,7 +84,7 @@ fn measure_arm(constraint: &Constraint, arm: &str, repeat: Option<usize>,
             let previous = step.checked_sub(1).map(|step| trace.token_ids[step]);
             let started = Instant::now();
             let commit_started = Instant::now();
-            let commit_result = previous.map(|token| state.commit_token(token));
+            let commit_result = previous.map(|token| state.commit_token(token).unwrap());
             let commit_ns = if previous.is_some() { commit_started.elapsed().as_nanos() } else { 0 };
             let mask_started = Instant::now();
             state.fill_mask(&mut mask);
@@ -101,7 +101,7 @@ fn measure_arm(constraint: &Constraint, arm: &str, repeat: Option<usize>,
             }
         }
         let eof = [b"<|end".as_slice(), b"oftext|>"].concat();
-        assert!(state.commit_bytes(&eof)); assert!(state.is_accepting());
+        assert!(state.commit_bytes(&eof).unwrap()); assert!(state.is_accepting());
     }
     csv.flush()?;
     eprintln!("ISOLATED arm={arm} repeat={repeat:?} positions=11767");
@@ -270,7 +270,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             writeln!(csv, "{index},{step},{},{inline_ns},{},{},{},{hash:016x}", token.map(|id| id.to_string()).unwrap_or_default(), times[0], times[1], times[2])?;
             if let Some(token) = token {
                 assert_ne!(mask[token as usize / 32] & (1 << (token % 32)), 0, "canonical token not admitted");
-                assert!(oracle.commit_token(token)); assert!(fresh.commit_token(token)); assert!(reloaded.commit_token(token)); assert!(ext.commit_token(token));
+                assert!(oracle.commit_token(token).unwrap()); assert!(fresh.commit_token(token).unwrap()); assert!(reloaded.commit_token(token).unwrap()); assert!(ext.commit_token(token).unwrap());
             }
             samples += 1;
             if step % 512 == 0 { csv.flush()?; eprintln!("TRACE {index} {}/{}", step, trace.token_ids.len()); }
@@ -281,11 +281,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // rather than silently dropping a failing end-of-program assertion.
         let eof = [b"<|end".as_slice(), b"oftext|>"].concat();
         assert!(!oracle.is_accepting(), "the canonical trajectory omits its literal EOF");
-        assert!(oracle.commit_bytes(&eof));
+        assert!(oracle.commit_bytes(&eof).unwrap());
         oracle.fill_mask(&mut reference_mask);
         assert!(oracle.is_accepting(), "the canonical program plus its explicit EOF must accept");
         for state in [&mut fresh, &mut reloaded, &mut ext] {
-            assert!(state.commit_bytes(&eof)); state.fill_mask(&mut mask);
+            assert!(state.commit_bytes(&eof).unwrap()); state.fill_mask(&mut mask);
             assert!(state.is_accepting()); assert_eq!(mask, reference_mask);
         }
         expected.push(trace_expected);

@@ -20,7 +20,7 @@ fn ignored_text_that_could_begin_a_terminal_ends_a_text() {
             for (texts, complete) in [(right, true), (wrong, false)] {
                 for text in texts {
                     let mut state = constraint.start();
-                    let read = text.bytes().all(|byte| state.commit_bytes(&[byte]));
+                    let read = text.bytes().all(|byte| state.commit_bytes(&[byte]).unwrap());
                     assert_eq!(read && state.is_accepting(), complete, "{mode:?} {body} {text:?}");
                 }
             }

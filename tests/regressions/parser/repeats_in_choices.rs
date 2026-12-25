@@ -20,7 +20,7 @@ fn accepted(constraint: &Constraint) -> BTreeSet<String> {
     while let Some(text) = open.pop() {
         let mut state = constraint.start();
         for letter in text.bytes() {
-            assert!(state.commit_token(u32::from(letter - b'a')));
+            assert!(state.commit_token(u32::from(letter - b'a')).unwrap());
         }
         if state.is_accepting() {
             found.insert(text.clone());

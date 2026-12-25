@@ -31,6 +31,7 @@
 
 ### Errors
 
+- Rust: `commit_token` and `commit_bytes` return `Result<bool>`. A step that reaches a work limit is a `ResourceLimit` error and terminates the state. It was a panic, and an `internal` error in the other languages.
 - `ErrorKind` has no payloads. New kinds `Syntax`, `InvalidInput`, `UnboundExtern` and `Internal` replace `GrammarParse` and `InternalInvariant` and move caller mistakes from `Compilation` to `InvalidInput`. `kind()` returns it by value. If a part bound to an extern can't be compiled, the message names the extern. Public `From` implementations for internal error types are removed.
 - Python raises `glrmask.GLRMaskError` (a `ValueError`) with `.kind`. Node's `GLRMaskError` has `.code` and a plain message. Caught Rust panics are reported as Internal in C and Node.
 

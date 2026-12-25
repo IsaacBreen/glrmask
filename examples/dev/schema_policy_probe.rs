@@ -62,7 +62,7 @@ fn probe(request: &Value, vocab: &Vocab, mode: MaskMode) -> Value {
                 if mask.get(id as usize / 32).is_none_or(|word| word & (1 << (id % 32)) == 0) {
                     return Ok(false);
                 }
-                if !state.commit_token(id) {
+                if !state.commit_token(id).unwrap() {
                     return Ok(false);
                 }
                 if state.mask().iter().all(|word| *word == 0) {

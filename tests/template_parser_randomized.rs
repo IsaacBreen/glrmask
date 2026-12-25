@@ -177,14 +177,14 @@ fn check(
     let mut state = c.start();
     for b in prefix {
         assert!(state
-            .commit_bytes(&[*b]));
+            .commit_bytes(&[*b]).unwrap());
     }
     let complete = expected.iter().any(|w| !apply(done, w).is_empty());
     assert!(!state.is_accepting(),
         "completion case{case} {representation} prefix{prefix:?} words{expected:?} completion={done:?}"
     );
     let mut eos = state.clone();
-    assert_eq!(eos.commit_token(255) && eos.is_accepting(), complete,
+    assert_eq!(eos.commit_token(255).unwrap() && eos.is_accepting(), complete,
         "completion case{case} {representation} prefix{prefix:?} words{expected:?} completion={done:?}"
     );
     let mut mask = vec![0; c.mask_bit_len().div_ceil(32)];
@@ -205,12 +205,12 @@ fn check(
             let next_words = advance(ts, expected, bytes);
             let next_complete = next_words.iter().any(|w| !apply(done, w).is_empty());
             let mut next_state = state.clone();
-            assert!(next_state.commit_token(*id));
+            assert!(next_state.commit_token(*id).unwrap());
             assert!(!next_state.is_accepting(),
                 "token-commit completion case{case} {representation} prefix{prefix:?} token{id}"
             );
             let mut eos = next_state.clone();
-            assert_eq!(eos.commit_token(255) && eos.is_accepting(), next_complete,
+            assert_eq!(eos.commit_token(255).unwrap() && eos.is_accepting(), next_complete,
                 "token-commit completion case{case} {representation} prefix{prefix:?} token{id}"
             );
             let next_mask = next_state.mask();
@@ -235,7 +235,7 @@ fn check(
         }
     }
     if complete {
-        assert!(state.commit_token(255));
+        assert!(state.commit_token(255).unwrap());
         state.fill_mask(&mut mask);
         assert!(mask.iter().all(|x| *x == 0), "terminated mask");
     }
@@ -541,13 +541,13 @@ fn verify_overlapping_programs(offset: u64, count: u64, repeats: bool) {
                 assert_eq!(c.parser_backend(), ParserBackend::TemplateDfa);
                 let mut st = c.start();
                 for b in &prefix {
-                    assert!(st.commit_bytes(&[*b]));
+                    assert!(st.commit_bytes(&[*b]).unwrap());
                 }
                 assert!(!st.is_accepting(),
                     "completion case{case} {name} prefix{prefix:?} done{done:?}"
                 );
                 let mut eos = st.clone();
-                assert_eq!(eos.commit_token(255) && eos.is_accepting(), complete,
+                assert_eq!(eos.commit_token(255).unwrap() && eos.is_accepting(), complete,
                     "completion case{case} {name} prefix{prefix:?} done{done:?}"
                 );
                 let mask = st.mask();
@@ -563,12 +563,12 @@ fn verify_overlapping_programs(offset: u64, count: u64, repeats: bool) {
                         next_prefix.extend(word);
                         let expected_complete = recognize(&patterns, &ts, &done, &next_prefix).1;
                         let mut next_state = st.clone();
-                        assert!(next_state.commit_token(*id));
+                        assert!(next_state.commit_token(*id).unwrap());
                         assert!(!next_state.is_accepting(),
                             "model-token completion case{case} {name} prefix{prefix:?} token{id}"
                         );
                         let mut eos = next_state.clone();
-                        assert_eq!(eos.commit_token(255) && eos.is_accepting(), expected_complete,
+                        assert_eq!(eos.commit_token(255).unwrap() && eos.is_accepting(), expected_complete,
                             "model-token completion case{case} {name} prefix{prefix:?} token{id}"
                         );
                         let next_mask = next_state.mask();

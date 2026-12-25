@@ -119,7 +119,7 @@ fn minimal_right_recursion_grammar_compiles_and_masks_match_the_language() {
             let mut state = constraint.start();
             let mut accepted_prefix = true;
             for &token in &word {
-                if !state.commit_token(token) {
+                if !state.commit_token(token).unwrap() {
                     accepted_prefix = false;
                     break;
                 }

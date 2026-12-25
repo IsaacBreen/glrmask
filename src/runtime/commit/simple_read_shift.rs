@@ -338,7 +338,7 @@ mod tests {
             let mut balance = 0i32;
             for committed in [None, Some(0u32), Some(1u32)] {
                 if let Some(token) = committed {
-                    assert!(state.commit_token(token));
+                    assert!(state.commit_token(token).unwrap());
                     balance += if token == 0 { 1 } else { -1 };
                 }
                 state.fill_mask(&mut mask);
@@ -556,7 +556,7 @@ mod tests {
                     let mut mask = vec![0; constraint.mask_bit_len().div_ceil(32)];
                     state.fill_mask(&mut mask);
                     assert_ne!(mask[0] & 1, 0);
-                    assert!(state.commit_token(0));
+                    assert!(state.commit_token(0).unwrap());
                     assert!(state.is_accepting());
                 }
                 assert!(

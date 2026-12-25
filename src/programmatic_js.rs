@@ -397,7 +397,7 @@ mod tests {
 
     fn accepts_bytes(constraint: &Constraint, bytes: &[u8]) -> bool {
         let mut state = constraint.start();
-        state.commit_bytes(bytes) && state.is_accepting()
+        state.commit_bytes(bytes).unwrap() && state.is_accepting()
     }
 
     #[test]
@@ -645,8 +645,8 @@ mod tests {
                     "static vs dynamic mask mismatch before step {index} ({:?})",
                     std::str::from_utf8(step).unwrap_or("<binary>"),
                 );
-                let a_ok = a.commit_bytes(step);
-                let b_ok = b.commit_bytes(step);
+                let a_ok = a.commit_bytes(step).unwrap();
+                let b_ok = b.commit_bytes(step).unwrap();
                 if !a_ok || !b_ok {
                     stopped = Some(index);
                     break;
@@ -715,7 +715,7 @@ mod tests {
         for (label, constraint) in [("static", &production_static), ("dynamic", &dynamic)] {
             let mut state = constraint.start();
             assert!(state
-                .commit_bytes(value_slot_prefix));
+                .commit_bytes(value_slot_prefix).unwrap());
             assert!(
                 state.mask().first().is_some_and(|word| word & 1 != 0),
                 "{label}: token 0 (`tools`) must be allowed at the value slot",
@@ -823,8 +823,8 @@ mod tests {
                 "serde roundtrip mask mismatch while committing accepted input",
             );
             assert_eq!(
-                before.commit_bytes(step),
-                after.commit_bytes(step),
+                before.commit_bytes(step).unwrap(),
+                after.commit_bytes(step).unwrap(),
                 "serde roundtrip commit divergence on accepted input",
             );
         }
@@ -837,8 +837,8 @@ mod tests {
                 rejected_after.mask(),
                 "serde roundtrip mask mismatch on rejected input",
             );
-            let a = rejected_before.commit_bytes(step);
-            let b = rejected_after.commit_bytes(step);
+            let a = rejected_before.commit_bytes(step).unwrap();
+            let b = rejected_after.commit_bytes(step).unwrap();
             assert_eq!(a, b, "serde roundtrip commit divergence on rejected input");
             if !a {
                 break;
@@ -879,7 +879,7 @@ mod tests {
 
             let mut state = composed.start();
             assert!(state
-                .commit_bytes(value_slot_prefix));
+                .commit_bytes(value_slot_prefix).unwrap());
             assert!(
                 state.mask().first().is_some_and(|word| word & 1 != 0),
                 "{label}: token 0 (`tools`) must be allowed at the value slot",
@@ -887,18 +887,18 @@ mod tests {
             value_slot_masks.push(state.mask());
 
             let mut toolsx = composed.start();
-            assert!(toolsx.commit_bytes(value_slot_prefix), "value-slot prefix must commit");
-            assert!(toolsx.commit_bytes(b"tools"));
-            assert!(toolsx.commit_bytes(b"x"));
-            assert!(toolsx.commit_bytes(b"}"));
+            assert!(toolsx.commit_bytes(value_slot_prefix).unwrap(), "value-slot prefix must commit");
+            assert!(toolsx.commit_bytes(b"tools").unwrap());
+            assert!(toolsx.commit_bytes(b"x").unwrap());
+            assert!(toolsx.commit_bytes(b"}").unwrap());
             assert!(toolsx.is_accepting(), "{label}: `toolsx` value must be accepted");
 
             let mut tools_id = composed.start();
             assert!(tools_id
-                .commit_bytes(value_slot_prefix));
-            let reached_accepting = tools_id.commit_bytes(b"tools")
-                && tools_id.commit_bytes(b".id")
-                && tools_id.commit_bytes(b"}")
+                .commit_bytes(value_slot_prefix).unwrap());
+            let reached_accepting = tools_id.commit_bytes(b"tools").unwrap()
+                && tools_id.commit_bytes(b".id").unwrap()
+                && tools_id.commit_bytes(b"}").unwrap()
                 && tools_id.is_accepting();
             assert!(
                 !reached_accepting,

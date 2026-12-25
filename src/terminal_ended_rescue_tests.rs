@@ -226,7 +226,7 @@ fn fill_mask(constraint: &Constraint, prefix: &[u32]) -> (Vec<u32>, bool) {
     let mut state = constraint.start();
     for &token in prefix {
         assert!(state
-            .commit_token(token));
+            .commit_token(token).unwrap());
     }
     let mut mask = vec![0u32; constraint.mask_bit_len().div_ceil(32)];
     state.fill_mask(&mut mask);
@@ -318,7 +318,7 @@ fn check_exact_oracle_with_tokens(constraint: &Constraint, case: &Case, tokens: 
             let mut next = prefix.clone();
             next.extend_from_slice(token_bytes);
             let mut committed = state.clone();
-            assert!(committed.commit_token(token as u32));
+            assert!(committed.commit_token(token as u32).unwrap());
             queue.push_back((committed, next));
         }
         checked += 1;

@@ -1135,7 +1135,7 @@ mod clone_and_scratch_tests {
             let mut histogram = std::collections::BTreeMap::new();
             *histogram.entry(s.state.len()).or_insert(0usize) += 1;
             for (i,b) in bytes.iter().enumerate().take(512) {
-                assert!(s.commit_token(byte_ids[*b as usize]), "{name}: byte {i}");
+                assert!(s.commit_token(byte_ids[*b as usize]).unwrap(), "{name}: byte {i}");
                 *histogram.entry(s.state.len()).or_insert(0) += 1;
             }
             eprintln!("FRONTIER {name} {histogram:?}");
@@ -1217,7 +1217,7 @@ mod clone_and_scratch_tests {
     fn sequence_clone_shares_gss_nodes_but_not_frontier_storage() {
         let c = constraint("start root; nt root = 'a' ('b' | 'c');");
         let mut original = c.start();
-        assert!(original.commit_token(0));
+        assert!(original.commit_token(0).unwrap());
         let expected = original.mask();
         let mut accepted = original.clone();
         let mut rejected = original.clone();
@@ -1225,15 +1225,15 @@ mod clone_and_scratch_tests {
             assert!(a.ptr_eq(b) && a.ptr_eq(d));
         }
         assert!(!std::ptr::eq(&original.state, &accepted.state));
-        assert!(accepted.commit_token(1));
+        assert!(accepted.commit_token(1).unwrap());
         assert!(accepted.is_accepting());
-        assert!(!rejected.commit_token(0));
+        assert!(!rejected.commit_token(0).unwrap());
         assert!(!rejected.is_accepting());
         assert!(rejected.is_terminated());
         assert!(rejected.mask().iter().all(|&word| word == 0));
         assert_eq!(original.mask(), expected);
         assert!(!original.is_accepting());
-        assert!(original.commit_token(2));
+        assert!(original.commit_token(2).unwrap());
         assert!(original.is_accepting());
     }
 }

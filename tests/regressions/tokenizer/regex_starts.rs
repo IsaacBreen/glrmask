@@ -84,7 +84,7 @@ fn check(pattern: &[Part], state: Option<&ConstraintState>, text: &mut Vec<u8>, 
             let next = state.and_then(|state| {
                 let offered = state.mask()[0] >> id & 1 == 1;
                 let mut state = state.clone();
-                assert_eq!(offered, state.commit_token(id), "{what}: {:?}", letter as char);
+                assert_eq!(offered, state.commit_token(id).unwrap(), "{what}: {:?}", letter as char);
                 offered.then_some(state)
             });
             text.push(letter);
@@ -148,7 +148,7 @@ fn what_follows_an_unfinished_optional_group_is_kept() {
             let constraint = grammar.unwrap().compile_with_build_options(&vocab, mode.build_options()).unwrap();
             let accepts = |text: &str| {
                 let mut state = constraint.start();
-                text.bytes().all(|byte| state.commit_token(u32::from(byte))) && state.is_accepting()
+                text.bytes().all(|byte| state.commit_token(u32::from(byte)).unwrap()) && state.is_accepting()
             };
             for text in right {
                 assert!(accepts(text), "{mode:?} refuses {text:?}");

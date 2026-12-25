@@ -76,7 +76,7 @@ fn check(state: &ConstraintState, tokens: &[String], text: &str, depth: usize, j
             allowed += 1;
             if depth > 0 {
                 let mut state = state.clone();
-                assert!(state.commit_token(id as u32), "{name}: commit {token:?} after {text:?}");
+                assert!(state.commit_token(id as u32).unwrap(), "{name}: commit {token:?} after {text:?}");
                 allowed += check(&state, tokens, &next, depth - 1, judge, name);
             }
         }
@@ -121,7 +121,7 @@ fn bold_inside_bold() {
             ["*", "**", "a", "\n", "****\n", "****************", "****************\n"],
             "{mode:?} at the start",
         );
-        assert!(state.commit_token(1));
+        assert!(state.commit_token(1).unwrap());
         assert_eq!(
             offered(&state),
             ["*", "**", "a", "**\n", "a**\n", "****************"],

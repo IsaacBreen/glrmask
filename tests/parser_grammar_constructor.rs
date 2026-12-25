@@ -93,7 +93,7 @@ fn check_words(c: &Constraint, vocab: &[Vec<u8>], language: &[&[u8]]) {
     let mut prefixes = BTreeSet::new();
     for word in language { for length in 0..=word.len() { prefixes.insert(word[..length].to_vec()); } }
     for prefix in prefixes {
-        let mut state = c.start(); assert!(state.commit_bytes(&prefix));
+        let mut state = c.start(); assert!(state.commit_bytes(&prefix).unwrap());
         // Acceptance needs the configured end token, never just completion.
         assert!(!state.is_accepting(), "unexpected acceptance at {prefix:?}");
         let mask = state.mask();
@@ -102,7 +102,7 @@ fn check_words(c: &Constraint, vocab: &[Vec<u8>], language: &[&[u8]]) {
             assert_eq!(bit(&mask, token as u32), language.iter().any(|word| word.starts_with(&extension)),
                 "prefix={prefix:?} token={bytes:?}");
             if bit(&mask, token as u32) {
-                let mut replay = c.start(); assert!(replay.commit_bytes(&prefix)); assert!(replay.commit_token(token as u32));
+                let mut replay = c.start(); assert!(replay.commit_bytes(&prefix).unwrap()); assert!(replay.commit_token(token as u32).unwrap());
                 assert!(!replay.is_accepting(), "unexpected acceptance at {extension:?}");
             }
         }
@@ -212,7 +212,7 @@ fn all_source_frontends_reach_the_public_constructor() {
     for (source, word) in sources {
         for optimization in [InternalMaskStrategy::FAST_COMPILE, InternalMaskStrategy::ParserDwa] {
             let c = source.compile_with_parser(&v, &finite_compiler, TemplateBuildOptions::default().optimization(optimization)).unwrap();
-            let mut state = c.start(); assert!(state.commit_bytes(word)); assert!(state.is_accepting());
+            let mut state = c.start(); assert!(state.commit_bytes(word).unwrap()); assert!(state.is_accepting());
         }
     }
 }
@@ -231,17 +231,17 @@ fn exact_token_binding_is_not_its_vocabulary_byte_spelling() {
             assert_eq!(state.mask(), mask);
             for id in [0, 1, 70] {
                 let mut candidate = state.clone();
-                assert_eq!(candidate.commit_token(id), bit(&mask, id), "initial token {id}");
+                assert_eq!(candidate.commit_token(id).unwrap(), bit(&mask, id), "initial token {id}");
             }
-            assert!(state.commit_token(70)); assert!(!state.is_accepting()); assert!(bit(&state.mask(), 1));
+            assert!(state.commit_token(70).unwrap()); assert!(!state.is_accepting()); assert!(bit(&state.mask(), 1));
             let mask = state.mask();
             assert_eq!(state.mask(), mask);
             for id in [0, 1, 70] {
                 let mut candidate = state.clone();
-                assert_eq!(candidate.commit_token(id), bit(&mask, id), "after exact token {id}");
+                assert_eq!(candidate.commit_token(id).unwrap(), bit(&mask, id), "after exact token {id}");
             }
-            assert!(state.commit_token(1)); assert!(state.is_accepting());
-            let mut wrong = c.start(); assert!(!wrong.commit_token(0));
+            assert!(state.commit_token(1).unwrap()); assert!(state.is_accepting());
+            let mut wrong = c.start(); assert!(!wrong.commit_token(0).unwrap());
         }
     }
 }
@@ -266,16 +266,16 @@ fn exact_token_extern_mask_cache_agrees_with_commit_and_forcing() {
                 assert_eq!(state.mask(), mask);
                 for id in [0, 1, 70, 71] {
                     assert_eq!(bit(&mask, id), id == wanted, "expected {wanted}, candidate {id}");
-                    assert_eq!(state.clone().commit_token(id), bit(&mask, id));
+                    assert_eq!(state.clone().commit_token(id).unwrap(), bit(&mask, id));
                 }
-                assert!(state.commit_token(wanted));
+                assert!(state.commit_token(wanted).unwrap());
             }
             assert!(state.is_accepting());
             let mut forced = c.start();
             assert!(forced.forced_bytes().is_empty());
-            assert!(forced.commit_token(70));
+            assert!(forced.commit_token(70).unwrap());
             assert!(!forced.forced_bytes().is_empty());
-            assert!(forced.commit_token(1));
+            assert!(forced.commit_token(1).unwrap());
             assert!(forced.is_accepting());
         }
     }
@@ -343,9 +343,9 @@ fn ignores_internal_lexical_helpers_and_partition_conflicts_remain_host_owned() 
     for optimization in [InternalMaskStrategy::FAST_COMPILE, InternalMaskStrategy::ParserDwa] {
         let c = parser.compile_with(&v, TemplateBuildOptions::default().optimization(optimization)).unwrap();
         for word in [b"a".as_slice(), b" a", b"a ", b"  a  "] {
-            let mut state = c.start(); assert!(state.commit_bytes(word)); assert!(state.is_accepting(), "{word:?}");
+            let mut state = c.start(); assert!(state.commit_bytes(word).unwrap()); assert!(state.is_accepting(), "{word:?}");
         }
-        let mut state = c.start(); assert!(state.commit_bytes(b" ")); assert!(!state.is_accepting());
+        let mut state = c.start(); assert!(state.commit_bytes(b" ").unwrap()); assert!(!state.is_accepting());
         assert!(bit(&state.mask(), b'a' as u32)); assert!(!bit(&state.mask(), b'b' as u32));
     }
     let mut private_reference = source.clone(); private_reference.rules[0].expr = reference("LETTER");
@@ -405,7 +405,7 @@ fn required_nullable_separated_items_match_the_existing_grammar_semantics() {
                 words.sort(); words.dedup();
                 for word in words {
                     let mut a = reference.start(); let mut b = c.start();
-                    let accepted_a = a.commit_bytes(&word); let accepted_b = b.commit_bytes(&word);
+                    let accepted_a = a.commit_bytes(&word).unwrap(); let accepted_b = b.commit_bytes(&word).unwrap();
                     assert_eq!(accepted_a, accepted_b, "prefix {word:?}");
                     if accepted_a { assert_eq!(a.is_accepting(), b.is_accepting(), "word {word:?}");
                         assert_eq!(a.mask(), b.mask(), "word={word:?} allow_empty={allow_empty}"); }

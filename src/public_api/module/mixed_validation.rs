@@ -344,10 +344,10 @@ fn compare_exhaustive(
     for token in allowed_tokens(&reference_mask) {
         let mut next_reference = reference.clone();
         assert!(next_reference
-            .commit_token(token));
+            .commit_token(token).unwrap());
         let mut next_candidate = candidate.clone();
         assert!(next_candidate
-            .commit_token(token));
+            .commit_token(token).unwrap());
         visited += compare_exhaustive(&next_reference, &next_candidate, depth - 1, label);
     }
     visited

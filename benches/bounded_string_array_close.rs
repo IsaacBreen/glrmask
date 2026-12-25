@@ -114,10 +114,10 @@ fn prepare_state(
         )
         .unwrap();
     let mut state = constraint.start();
-    assert!(state.commit_bytes(prefix));
+    assert!(state.commit_bytes(prefix).unwrap());
     let close_token_id = token_id_override.unwrap_or_else(|| close_token_id(vocab, close_token_bytes));
     let mut verify = state.clone();
-    assert!(verify.commit_token(close_token_id));
+    assert!(verify.commit_token(close_token_id).unwrap());
     state
 }
 
@@ -143,7 +143,7 @@ fn bench_bounded_string_array_close(c: &mut Criterion) {
             b.iter_batched(
                 || prepared.clone(),
                 |mut state| {
-                    assert!(state.commit_token(black_box(close_token_id)));
+                    assert!(state.commit_token(black_box(close_token_id)).unwrap());
                     black_box(state);
                 },
                 BatchSize::SmallInput,
@@ -155,7 +155,7 @@ fn bench_bounded_string_array_close(c: &mut Criterion) {
                 || (prepared.clone(), vec![0u32; mask_words]),
                 |(mut state, mut mask_buf)| {
                     state.fill_mask(&mut mask_buf);
-                    assert!(state.commit_token(black_box(close_token_id)));
+                    assert!(state.commit_token(black_box(close_token_id)).unwrap());
                     black_box((&state, &mask_buf));
                 },
                 BatchSize::SmallInput,
@@ -263,7 +263,7 @@ fn bench_bounded_string_array_close(c: &mut Criterion) {
                         )
                         .unwrap();
                         let mut state = constraint.start();
-                        assert!(state.commit_bytes(case.prefix));
+                        assert!(state.commit_bytes(case.prefix).unwrap());
                         let mut mask_buf = vec![0u32; mask_words];
                         let mask_profile = state.fill_mask_profiled(&mut mask_buf);
                         let commit_profile = state

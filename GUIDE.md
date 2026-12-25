@@ -156,7 +156,7 @@ loop {
     let mask = state.mask();
     let token = sample(&logits, &mask, state.is_accepting()); // mask the logits; allow EOS only if accepting
     if token == EOS { break; }
-    assert!(state.commit_token(token));
+    assert!(state.commit_token(token)?);
     output.push(token);
 }
 ```
@@ -205,7 +205,7 @@ fn main() -> glrmask::Result<()> {
         let mask = state.mask();
         let token = sample(&logits, &mask, state.is_accepting()); // mask the logits; allow EOS only if accepting
         if token == EOS { break; }
-        assert!(state.commit_token(token));
+        assert!(state.commit_token(token)?);
         output.push(token);
     }
     assert!(state.is_accepting());
@@ -226,6 +226,8 @@ GLRMask needs each token's exact bytes. Unfortunately, Hugging Face tokenizers h
 ## Generating
 
 Use one `ConstraintState` per sequence. Allow EOS when `is_accepting()` is true; stop if EOS is sampled. `is_terminated()` indicates that no further tokens or bytes are accepted. A rejected commit terminates the state.
+
+A commit returns false if the grammar doesn't allow the token or the bytes. If the step needs too much work, it fails with a `resource_limit` error, and the state is terminated too: the text may be valid, but GLRMask can't tell. In Rust, `commit_token` and `commit_bytes` return `Result<bool>`.
 
 For PyTorch serving, allocate a reusable packed mask on the CPU, with `V` equal to the logits width (at least each state's mask bit length):
 
@@ -360,7 +362,7 @@ fn main() -> glrmask::Result<()> {
     let call = Module::new(&parent).bind("ARGS", &weather)?;
     let constraint = call.compile(&vocab)?;
     let mut state = constraint.start();
-    assert!(state.commit_bytes(b"<weather>{\"city\": \"Perth\"}</weather>"));
+    assert!(state.commit_bytes(b"<weather>{\"city\": \"Perth\"}</weather>")?);
     assert!(state.is_accepting());
     Ok(())
 }

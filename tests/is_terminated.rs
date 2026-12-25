@@ -30,19 +30,19 @@ fn allowed(mask: &[u32], id: u32) -> bool {
 fn oracle_terminated(state: &ConstraintState, vocab: &Vocab, special: &[u32]) -> bool {
     for byte in 0..=u8::MAX {
         let mut probe = state.clone();
-        if probe.commit_bytes(&[byte]) {
+        if probe.commit_bytes(&[byte]).unwrap() {
             return false;
         }
     }
     for (id, _) in vocab.iter() {
         let mut probe = state.clone();
-        if probe.commit_token(id) {
+        if probe.commit_token(id).unwrap() {
             return false;
         }
     }
     for &id in special {
         let mut probe = state.clone();
-        if probe.commit_token(id) {
+        if probe.commit_token(id).unwrap() {
             return false;
         }
     }
@@ -63,7 +63,7 @@ fn assert_oracle(
         "{label}: prefix 0"
     );
     for (index, &byte) in accepted.iter().enumerate() {
-        assert!(state.commit_bytes(&[byte]), "{label}: commit byte {index}");
+        assert!(state.commit_bytes(&[byte]).unwrap(), "{label}: commit byte {index}");
         assert_eq!(
             state.is_terminated(),
             oracle_terminated(&state, vocab, special),
@@ -83,12 +83,12 @@ fn complete_match_terminates_and_a_rejected_commit_stays_terminated() {
         assert!(!state.is_accepting());
         assert!(!state.is_terminated());
 
-        assert!(state.commit_bytes(b"a"));
+        assert!(state.commit_bytes(b"a").unwrap());
         assert!(state.is_accepting());
         assert!(state.is_terminated());
         assert!(state.mask().iter().all(|word| *word == 0));
 
-        assert!(!state.commit_bytes(b"a"));
+        assert!(!state.commit_bytes(b"a").unwrap());
         assert!(state.is_terminated());
         assert!(!state.is_accepting());
     }
@@ -103,10 +103,10 @@ fn ignore_lexeme_keeps_an_accepting_state_live() {
 
         let mut state = constraint.start();
         assert!(!state.is_terminated());
-        assert!(state.commit_token(0));
+        assert!(state.commit_token(0).unwrap());
         assert!(state.is_accepting());
         assert!(!state.is_terminated());
-        assert!(state.commit_bytes(b" "));
+        assert!(state.commit_bytes(b" ").unwrap());
         assert!(!state.is_terminated());
     }
 }
@@ -117,10 +117,10 @@ fn partial_lexeme_is_not_terminated() {
         let vocab = Vocab::new(vec![(0, b"a".to_vec()), (1, b"ab".to_vec())]).unwrap();
         let constraint = compile(&Grammar::from_ebnf(r#"start ::= "ab""#).unwrap(), &vocab, strategy);
         let mut state = constraint.start();
-        assert!(state.commit_bytes(b"a"));
+        assert!(state.commit_bytes(b"a").unwrap());
         assert!(!state.is_accepting());
         assert!(!state.is_terminated());
-        assert!(state.commit_bytes(b"b"));
+        assert!(state.commit_bytes(b"b").unwrap());
         assert!(state.is_accepting());
         assert!(state.is_terminated());
     }
@@ -132,10 +132,10 @@ fn repetition_keeps_an_accepting_state_live() {
         let vocab = Vocab::new(vec![(0, b"a".to_vec())]).unwrap();
         let constraint = compile(&Grammar::from_ebnf(r#"start ::= "a"+"#).unwrap(), &vocab, strategy);
         let mut state = constraint.start();
-        assert!(state.commit_token(0));
+        assert!(state.commit_token(0).unwrap());
         assert!(state.is_accepting());
         assert!(!state.is_terminated());
-        assert!(state.commit_token(0));
+        assert!(state.commit_token(0).unwrap());
         assert!(state.is_accepting());
         assert!(!state.is_terminated());
     }
@@ -150,12 +150,12 @@ fn end_token_root_terminates_only_after_the_end_token() {
 
         let mut state = constraint.start();
         assert!(!state.is_terminated());
-        assert!(state.commit_token(0));
+        assert!(state.commit_token(0).unwrap());
         assert!(!state.is_accepting());
         assert!(!state.is_terminated());
         assert!(allowed(&state.mask(), 99));
 
-        assert!(state.commit_token(99));
+        assert!(state.commit_token(99).unwrap());
         assert!(state.is_accepting());
         assert!(state.is_terminated());
         assert!(state.mask().iter().all(|word| *word == 0));
@@ -177,13 +177,13 @@ fn special_token_on_the_normal_path_keeps_the_state_live() {
 
         let mut state = constraint.start();
         assert!(!state.is_terminated());
-        assert!(state.commit_token(0));
+        assert!(state.commit_token(0).unwrap());
         assert!(!state.is_accepting());
         // The only remaining input is the zero-width special token; probe on a
         // clone because a rejected commit kills the state.
-        assert!(!state.clone().commit_bytes(b"a"));
+        assert!(!state.clone().commit_bytes(b"a").unwrap());
         assert!(!state.is_terminated());
-        assert!(state.commit_token(99));
+        assert!(state.commit_token(99).unwrap());
         assert!(state.is_accepting());
         assert!(state.is_terminated());
     }
@@ -210,13 +210,13 @@ fn ignored_root_with_a_special_token_stays_live() {
             .unwrap();
 
         let mut state = constraint.start();
-        assert!(state.commit_token(0));
+        assert!(state.commit_token(0).unwrap());
         assert!(!state.is_terminated());
-        assert!(state.commit_token(99));
+        assert!(state.commit_token(99).unwrap());
         assert!(state.is_accepting());
         // Trailing ignore is still committable after the grammar completes.
         assert!(!state.is_terminated());
-        assert!(state.commit_bytes(b" "));
+        assert!(state.commit_bytes(b" ").unwrap());
     }
 }
 
@@ -296,7 +296,7 @@ fn dynamic_runtime_oracle_agrees_with_commit_for_every_prefix() {
             "{label}: prefix 0"
         );
         for (index, &byte) in accepted.iter().enumerate() {
-            assert!(state.commit_bytes(&[byte]), "{label}: byte {index}");
+            assert!(state.commit_bytes(&[byte]).unwrap(), "{label}: byte {index}");
             assert_eq!(
                 state.is_terminated(),
                 dynamic_oracle(&state, vocab),
@@ -310,13 +310,13 @@ fn dynamic_runtime_oracle_agrees_with_commit_for_every_prefix() {
 fn dynamic_oracle(state: &glrmask::DynamicConstraintState, vocab: &Vocab) -> bool {
     for byte in 0..=u8::MAX {
         let mut probe = state.clone();
-        if probe.commit_bytes(&[byte]) {
+        if probe.commit_bytes(&[byte]).unwrap() {
             return false;
         }
     }
     for (id, _) in vocab.iter() {
         let mut probe = state.clone();
-        if probe.commit_token(id) {
+        if probe.commit_token(id).unwrap() {
             return false;
         }
     }
@@ -333,23 +333,23 @@ fn empty_commits_preserve_state() {
         let mut fresh = constraint.start();
         assert!(!fresh.is_terminated());
         assert!(!fresh.is_accepting());
-        assert!(fresh.commit_bytes(b""));
+        assert!(fresh.commit_bytes(b"").unwrap());
 
 
         // Finished state (terminated and accepting): empty byte commits return true; zero tokens committed
         let mut finished = constraint.start();
-        assert!(finished.commit_bytes(b"a"));
+        assert!(finished.commit_bytes(b"a").unwrap());
         assert!(finished.is_accepting());
         assert!(finished.is_terminated());
-        assert!(finished.commit_bytes(b""));
+        assert!(finished.commit_bytes(b"").unwrap());
 
 
         // Failed state: committing a disallowed token
         let mut failed = constraint.start();
-        assert!(!failed.commit_token(999));
+        assert!(!failed.commit_token(999).unwrap());
         assert!(failed.is_terminated());
         assert!(!failed.is_accepting());
-        assert!(!failed.commit_bytes(b""));
+        assert!(!failed.commit_bytes(b"").unwrap());
         assert!(failed.is_terminated());
         assert!(!failed.is_accepting());
 
@@ -377,15 +377,15 @@ fn rejected_commits_terminate_live_state() {
             let mut s = c.start();
             assert!(!s.is_terminated());
             match rejection {
-                0 => assert!(!s.commit_token(2)),
-                1 => { assert!(s.commit_token(0)); assert!(!s.commit_token(2)); },
-                _ => assert!(!s.commit_bytes(b"az")),
+                0 => assert!(!s.commit_token(2).unwrap()),
+                1 => { assert!(s.commit_token(0).unwrap()); assert!(!s.commit_token(2).unwrap()); },
+                _ => assert!(!s.commit_bytes(b"az").unwrap()),
             }
             assert!(s.is_terminated());
             assert!(!s.is_accepting());
             assert!(s.mask().iter().all(|&w| w == 0));
             assert!(s.forced_bytes().is_empty());
-            assert!(!s.commit_token(1));
+            assert!(!s.commit_token(1).unwrap());
         }
     }
 }
@@ -407,7 +407,7 @@ fn byte_commit_outcome_is_independent_of_chunking() {
         }
         for bytes in inputs {
             let mut whole = constraint.start();
-            let expected = whole.commit_bytes(&bytes);
+            let expected = whole.commit_bytes(&bytes).unwrap();
             assert_eq!(expected, !whole.is_terminated() || whole.is_accepting());
             let expected_state = (whole.is_accepting(), whole.is_terminated(), whole.mask(), whole.forced_bytes());
             for cuts in 0..(1usize << bytes.len().saturating_sub(1)) {
@@ -416,13 +416,13 @@ fn byte_commit_outcome_is_independent_of_chunking() {
                 let mut start = 0;
                 for end in 1..bytes.len() {
                     if cuts & (1 << (end - 1)) != 0 {
-                        let result = split.commit_bytes(&bytes[start..end]);
+                        let result = split.commit_bytes(&bytes[start..end]).unwrap();
                         assert_eq!(result, !split.is_terminated() || split.is_accepting());
                         accepted &= result;
                         start = end;
                     }
                 }
-                let result = split.commit_bytes(&bytes[start..]);
+                let result = split.commit_bytes(&bytes[start..]).unwrap();
                 assert_eq!(result, !split.is_terminated() || split.is_accepting());
                 accepted &= result;
                 assert_eq!(accepted, expected, "{bytes:?}, cuts={cuts:b}");
@@ -448,14 +448,14 @@ fn commit_outcome_reports_post_state_viability() {
             for prefix in [b"".as_slice(), b"a", b"ab", b"z"] {
                 for id in [0, 1, 2, 3, 999, u32::MAX] {
                     let mut s = c.start();
-                    let _ = s.commit_bytes(prefix);
-                    let result = s.commit_token(id);
+                    let _ = s.commit_bytes(prefix).unwrap();
+                    let result = s.commit_token(id).unwrap();
                     assert_eq!(result, !s.is_terminated() || s.is_accepting(), "{prefix:?} token={id}");
                 }
                 for bytes in [b"".as_slice(), b"a", b"b", b"z", b"ab"] {
                     let mut s = c.start();
-                    let _ = s.commit_bytes(prefix);
-                    let result = s.commit_bytes(bytes);
+                    let _ = s.commit_bytes(prefix).unwrap();
+                    let result = s.commit_bytes(bytes).unwrap();
                     assert_eq!(result, !s.is_terminated() || s.is_accepting(), "{prefix:?} bytes={bytes:?}");
                 }
             }

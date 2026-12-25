@@ -2295,7 +2295,7 @@ mod tests {
                         assert_eq!(mask, expected, "strategy={strategy:?}, step={step}");
                         masks.push(mask);
                         let token = match step { 0 => start, 1..=4 => ids[0], 5 => stop, _ => ids[0] };
-                        assert!(state.commit_token(token));
+                        assert!(state.commit_token(token).unwrap());
                     }
                     assert!(state.is_accepting());
                     if let Some(reference) = &all_masks { assert_eq!(&masks, reference); }
@@ -2330,7 +2330,7 @@ mod tests {
                 assert!(state.try_fill_mask_from_cache(&mut cached));
                 assert_eq!(cached, mask);
                 let before = state.state.clone();
-                assert!(state.commit_token(token));
+                assert!(state.commit_token(token).unwrap());
                 if before == state.state {
                     assert!(state.try_fill_mask_from_cache(&mut cached));
                     unchanged_cache_reuses += 1;
@@ -2341,7 +2341,7 @@ mod tests {
             }
             assert!(unchanged_cache_reuses > 0, "fixture must exercise a repeated-state cache hit");
             assert!(state.is_accepting());
-            assert!(!state.commit_token(0));
+            assert!(!state.commit_token(0).unwrap());
             assert!(state.mask().iter().all(|&word| word == 0), "failed commit invalidates cache");
             assert_eq!(state.mask(), state.clone().mask());
         }
@@ -2459,8 +2459,8 @@ mod tests {
         let mut expected = monolithic.start();
         for prefix_token in [None, Some(0), Some(1)] {
             if let Some(token) = prefix_token {
-                assert!(actual.commit_token(token));
-                assert!(expected.commit_token(token));
+                assert!(actual.commit_token(token).unwrap());
+                assert!(expected.commit_token(token).unwrap());
             }
             let mut fallback = vec![0u32; poisoned.body_mask_len()];
             actual.fill_recursive_mask_by_exact_full_walk(&mut fallback);
@@ -2598,23 +2598,23 @@ mod tests {
                 };
                 for prefix in [b"".as_slice(), b"X", b"X[", b"X[a", b"X[a]", b"X[a]!"] {
                     let mut state = constraint.start();
-                    assert!(state.commit_bytes(prefix));
+                    assert!(state.commit_bytes(prefix).unwrap());
                     check(&state);
                 }
                 for special in [11, 9001] {
                     let mut state = constraint.start();
-                    assert!(state.commit_bytes(b"X["));
+                    assert!(state.commit_bytes(b"X[").unwrap());
                     let mask = state.mask();
                     assert_ne!(mask[special / 32] & (1 << (special % 32)), 0);
                     assert_eq!(mask[0] & (1 << 12), 0, "byte alias has no special route");
-                    assert!(state.commit_token(special as u32));
+                    assert!(state.commit_token(special as u32).unwrap());
                     check(&state);
-                    assert!(state.commit_bytes(b"]!"));
+                    assert!(state.commit_bytes(b"]!").unwrap());
                     check(&state);
                 }
                 if nullable {
                     let mut state = constraint.start();
-                    assert!(state.commit_bytes(b"X[]!"));
+                    assert!(state.commit_bytes(b"X[]!").unwrap());
                     check(&state);
                 }
             }
@@ -2657,7 +2657,7 @@ mod tests {
             assert_ne!(alphabet[b'a' as usize], alphabet[b']' as usize]);
             for prefix in [b"".as_slice(), b"X", b"X[", b"X[a", b"X[abc", b"X[abc]", b"X[abc]!"] {
                 let mut state = bound.start();
-                assert!(state.commit_bytes(prefix));
+                assert!(state.commit_bytes(prefix).unwrap());
                 let expected = recursive_unpruned_reference(&state);
                 for budget in [0, 2, 256] {
                     let mut actual = vec![0u32; bound.mask_bit_len().div_ceil(32)];
@@ -2778,7 +2778,7 @@ mod tests {
         .expect("literal-choice terminal should compile");
 
         let mut state = constraint.start();
-        assert!(state.commit_token(0), "opening quote should commit");
+        assert!(state.commit_token(0).unwrap(), "opening quote should commit");
 
         let mut static_mask = vec![0u32; constraint.body_mask_len()];
         state.fill_mask(&mut static_mask);
@@ -2953,7 +2953,7 @@ mod tests {
                         }
                         let mut advanced = state.clone();
                         assert!(advanced
-                            .commit_bytes(bytes), "dynamically admitted token must commit");
+                            .commit_bytes(bytes).unwrap(), "dynamically admitted token must commit");
                         let mut next_path = path.clone();
                         next_path.push(token);
                         next.push((advanced, next_path));
@@ -3001,7 +3001,7 @@ mod tests {
                 assert_eq!(second, expected, "same-state cache hit changed the mask");
             }
             assert!(state
-                .commit_bytes(bytes), "test sequence should remain valid");
+                .commit_bytes(bytes).unwrap(), "test sequence should remain valid");
             if index == 1 {
                 checkpoint = Some(state.clone());
             }
