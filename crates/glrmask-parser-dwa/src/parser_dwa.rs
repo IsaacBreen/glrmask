@@ -11268,6 +11268,8 @@ mod tests {
             Weight::from_uniform(0..=0, RangeSetBlaze::from_iter(std::iter::once(start..=end)))
         };
 
+        // As in an ordinary compile: the interner keeps the addresses of dead weights.
+        let _cleanup = crate::ds::weight::defer_weight_interner_cleanup();
         let mut nwa = NWA::new(0, 0);
         let states: [u32; 12] = std::array::from_fn(|_| nwa.add_state());
         let [left, right, narrow, wide, mixed, spare, end, step1, step2, step3, late_left, late_right] = states;
