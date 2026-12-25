@@ -2348,6 +2348,53 @@ mod tests {
         }
     }
 
+    /// The host's W stays open over the whole text, so every reading excludes it. The
+    /// child can still check the rest, and all stacks need only one mask of the child.
+    #[test]
+    fn a_foreign_exclusion_of_all_readings_stands_beside_the_others() {
+        use crate::{CompileOptions, MaskStrategy, Module};
+        let letters = *b"abcxy.";
+        let vocab = Vocab::from_entries_unchecked((0u32..).zip(letters.map(|letter| vec![letter])).collect());
+        let host = "glrm 1; start s; extern grammar c; nt s = W r \".\"; nt r = i | r i;
+            nt i = c \"x\" | \"by\" | \"cy\"; t W = /c([abcxy]*cab)?/;";
+        let child = "glrm 1; start i; nt i = T | U;
+            t T = /a(x([abc][xy]){7}c)?/; t U = /a(x([abc][xy]){7}b)?/;";
+        let mut module = Module::new(&Grammar::glrm(host));
+        module.bind("c", Grammar::glrm(child)).unwrap();
+        let options = CompileOptions::default().mask_strategy(MaskStrategy::FAST_MASKS);
+        let constraint = module.compile_inner_with(&vocab, options).unwrap();
+        assert!(constraint.uses_compact_segmented_parser_runtime());
+        let components = &constraint.static_dynamic_overlay.as_ref().unwrap().segmented_parser_components;
+        let mut state = constraint.start();
+        let (mut beside, mut whole) = (0, 0);
+        for letter in ["c", &"ax".repeat(8), &"cyby".repeat(4)].concat().bytes() {
+            let id = letters.iter().position(|&other| other == letter).unwrap() as u32;
+            assert!(state.commit_token(id));
+            for (_, gss) in state.state.iter() {
+                gss.for_each_acc(|acc| {
+                    if !acc.has_alternatives() {
+                        return;
+                    }
+                    for (index, component) in components.iter().enumerate() {
+                        let split = |set: &TerminalsDisallowed| state.segmented_split_disallowed(index, component, set);
+                        let (local, foreign) = split(acc);
+                        let each = acc.alternatives().iter().map(split).collect::<Vec<_>>();
+                        if each.iter().all(|(_, other)| *other == each[0].1) {
+                            assert_eq!(foreign, each[0].1);
+                            beside += usize::from(!foreign.is_empty());
+                            assert_eq!(Some(local), TerminalsDisallowed::any_of(each.into_iter().map(|(local, _)| local)));
+                        } else {
+                            assert!(local.is_empty());
+                            assert_eq!(foreign, *acc);
+                            whole += 1;
+                        }
+                    }
+                });
+            }
+        }
+        assert!(beside > 0 && whole > 0, "{beside} beside the others, {whole} whole");
+    }
+
     #[test]
     fn segmented_static_result_cache_tracks_exact_scoped_state() {
         let vocab = Vocab::from_entries_unchecked(vec![
