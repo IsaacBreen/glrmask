@@ -11,7 +11,7 @@ use super::ast::{
 };
 use super::error::{ImportResult, SchemaImportError};
 use super::lower::{
-    choice, never, normalize_local_ref, r, Lowerer, JSON_ADDITIONAL_EXCLUDED_KEY_COLON_SHARED_RULE,
+    choice, never, normalize_local_ref, r, with_other_types, Lowerer, JSON_ADDITIONAL_EXCLUDED_KEY_COLON_SHARED_RULE,
     JSON_ADDITIONAL_KEY_COLON_SHARED_RULE, JSON_BOOL_RULE, JSON_INTEGER_RULE,
     JSON_ITEM_SEPARATOR_RULE, JSON_KEY_SEPARATOR_RULE, JSON_KEY_STRING_RULE, JSON_NULL_RULE,
     JSON_NUMBER_RULE, JSON_OBJECT_RULE, JSON_STRING_CHAR_RULE, JSON_STRING_RULE,
@@ -176,7 +176,8 @@ impl<'a> Lowerer<'a> {
             return Ok(expr);
         }
         if let Some((object, any_required_names)) = try_factor_required_property_any_of(assertions) {
-            return self.lower_object_requiring_any_property(&object, &any_required_names);
+            let expr = self.lower_object_requiring_any_property(&object, &any_required_names)?;
+            return Ok(if assertions.types.is_none() { with_other_types(SchemaType::Object, expr) } else { expr });
         }
         if let Some(object) = self.try_merge_single_object_any_of_with_siblings(assertions)? {
             return self.lower_object(&object);
@@ -311,7 +312,8 @@ impl<'a> Lowerer<'a> {
             return Ok(None);
         }
         let sibling_schema = Schema::assertions("<single-anyOf-siblings>", siblings);
-        Ok(try_merge_all_of_objects(&[branch, sibling_schema]))
+        // The declared properties come first, as with several branches.
+        Ok(try_merge_all_of_objects(&[sibling_schema, branch]))
     }
 
     fn try_lower_mixed_closed_object_any_of_variants(

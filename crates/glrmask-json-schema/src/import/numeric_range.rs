@@ -188,16 +188,17 @@ fn lexi_0_to_x(x: &str, incl: bool) -> Result<String> {
             return Ok(format!("[0-{}][0-9]*", x0 - 1));
         }
 
-        let mut parts = vec![format!(
-            "{}{}",
-            x.chars().next().unwrap(),
-            lexi_0_to_x(x_rest, incl)?
-        )];
+        let mut parts = vec![format!("{x0}{}", shorter_or(x_rest, lexi_0_to_x(x_rest, incl)?))];
         if x0 > 0 {
             parts.push(format!("[0-{}][0-9]*", x0 - 1));
         }
         Ok(mk_or(parts))
     }
+}
+
+/// `rest` after a digit, or no more digits: a decimal that stops before the limit's last digits is below it.
+fn shorter_or(limit_rest: &str, rest: String) -> String {
+    if limit_rest.is_empty() { rest } else { format!("({rest})?") }
 }
 
 fn lexi_range(ld: &str, rd: &str, ld_incl: bool, rd_incl: bool) -> Result<String> {
@@ -216,11 +217,10 @@ fn lexi_range(ld: &str, rd: &str, ld_incl: bool, rd_incl: bool) -> Result<String
         if l0 == r0 {
             let ld_rest = &ld[1..];
             let rd_rest = &rd[1..];
-            Ok(format!(
-                "{}{}",
-                ld.chars().next().unwrap(),
-                lexi_range(ld_rest, rd_rest, ld_incl, rd_incl)?
-            ))
+            let rest = lexi_range(ld_rest, rd_rest, ld_incl, rd_incl)?;
+            // Stopping here writes the lower limit itself when only zeros are left of it.
+            let is_lower_limit = ld_incl && ld_rest.bytes().all(|digit| digit == b'0');
+            Ok(if is_lower_limit { format!("{l0}({rest})?") } else { format!("{l0}{rest}") })
         } else {
             let ld_rest = ld[1..].trim_end_matches('0');
             let mut parts = vec![format!(
@@ -233,11 +233,7 @@ fn lexi_range(ld: &str, rd: &str, ld_incl: bool, rd_incl: bool) -> Result<String
             }
             let rd_rest = rd[1..].trim_end_matches('0');
             if !rd_rest.is_empty() || rd_incl {
-                parts.push(format!(
-                    "{}{}",
-                    rd.chars().next().unwrap(),
-                    lexi_0_to_x(rd_rest, rd_incl)?
-                ));
+                parts.push(format!("{r0}{}", shorter_or(rd_rest, lexi_0_to_x(rd_rest, rd_incl)?)));
             }
             Ok(mk_or(parts))
         }
@@ -329,6 +325,7 @@ fn same_integer_float_part(
     );
 
     if mode == FloatRangeMode::AllowIntegers
+        && left_inclusive
         && bounds.left_fraction.parse::<i64>().unwrap_or(0) == 0
     {
         Ok(format!("({}({suffix})?)", bounds.left_integer))
@@ -501,8 +498,10 @@ pub fn rx_float_range(
                     ))
                 } else {
                     let mut parts = vec![];
+                    // Below 1 there is no whole part, and `-0` is written like any other zero.
+                    let zero = left > -1.0 && (right > 0.0 || right_inclusive);
                     let neg_part =
-                        rx_float_range(Some(0.0), Some(-left), false, left_inclusive)?;
+                        rx_float_range(Some(0.0), Some(-left), zero, left_inclusive)?;
                     parts.push(format!("(-{neg_part})"));
 
                     if right > 0.0 || right_inclusive {
@@ -678,3 +677,33 @@ fn nonneg_float_range_no_ints(
     )?))
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every pair of limits in hundredths from -1.5 to 1.5, on every number with up to three decimals there.
+    #[test]
+    fn float_ranges_contain_the_shortest_spelling_of_every_number() {
+        let shortest = |thousandths: i32| {
+            let text = format!("{:.3}", f64::from(thousandths.abs()) / 1000.0);
+            let sign = if thousandths < 0 { "-" } else { "" };
+            format!("{sign}{}", text.trim_end_matches('0').trim_end_matches('.'))
+        };
+        let numbers = (-1600..=1600).map(|n| (n, shortest(n))).collect::<Vec<_>>();
+        for left in (-150..=150).step_by(5) {
+            for right in (left + 5..=150).step_by(15) {
+                for (left_in, right_in) in [(true, true), (true, false), (false, true), (false, false)] {
+                    let limits = (f64::from(left) / 100.0, f64::from(right) / 100.0);
+                    let range = rx_float_range(Some(limits.0), Some(limits.1), left_in, right_in).unwrap();
+                    let regex = regex::Regex::new(&format!("^(?:{range})$")).unwrap();
+                    for (number, text) in &numbers {
+                        let inside = (*number > left * 10 || left_in && *number == left * 10)
+                            && (*number < right * 10 || right_in && *number == right * 10);
+                        assert_eq!(regex.is_match(text), inside, "{text} in {limits:?} {left_in} {right_in}: {range}");
+                    }
+                }
+            }
+        }
+    }
+}

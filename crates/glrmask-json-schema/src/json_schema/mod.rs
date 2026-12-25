@@ -1,4 +1,5 @@
 pub(crate) mod acceptance;
+mod anchors;
 pub(crate) mod dialect;
 pub(crate) mod array;
 pub(crate) mod ast;

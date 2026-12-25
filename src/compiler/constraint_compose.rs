@@ -78,7 +78,7 @@ use crate::compiler::stages::templates::compile_dfa::{
 };
 use crate::compiler::stages::templates::Templates;
 use crate::compiler::constraint_possible_matches::{
-    build_internal_token_bytes_from_groups, runtime_dynamic_vocab_for_vocab,
+    self as pm, build_internal_token_bytes_from_groups, runtime_dynamic_vocab_for_vocab,
 };
 use crate::compiler::glr::table::{
     Action, ComposedTable, ControlEliminationReport, SubgrammarTableInput,
@@ -11211,10 +11211,25 @@ pub(super) fn prepared_leaf_possible_matches(
         return Ok(None);
     }
     let started=Instant::now();
-    let components=leaves.iter().zip(tokenizer_offsets).zip(terminal_offsets)
+    let mut components=leaves.iter().zip(tokenizer_offsets).zip(terminal_offsets)
         .map(|((&constraint,&tokenizer_state_offset),&terminal_offset)|ParserDwaComponent {
             constraint,parser_state_relation:&[],tokenizer_state_offset,terminal_offset,composed_table:None,
         }).collect::<Vec<_>>();
+    let one_terminal=components.iter().copied()
+        .filter(|component|component.constraint.possible_matches_may_lack_longer_tokens())
+        .map(|component|full_leaf_possible_matches(&component,merged_tokenizer_states,vocab))
+        .collect::<Option<Vec<_>>>();
+    let Some(one_terminal)=one_terminal else {return Ok(None)};
+    components.retain(|component|!component.constraint.possible_matches_may_lack_longer_tokens());
+    let join=|parts:Vec<MappedArtifact<PossibleMatches>>| {
+        let (parts,id_map)=MappedArtifact::reconcile_vec(parts).into_parts();
+        MappedArtifact::new(parts.into_iter().flatten().collect::<PossibleMatches>(),id_map)
+    };
+    if components.is_empty() {
+        let mut mapped=join(one_terminal);
+        mapped.compact_dimensions_fast();
+        return Ok(Some(mapped));
+    }
     let mut original_tokens=vocab.entries_map().keys().copied().collect::<Vec<_>>();
     original_tokens.sort_unstable();
     // Native leaf PM deliberately leaves non-query lexer states unmapped.
@@ -11224,7 +11239,7 @@ pub(super) fn prepared_leaf_possible_matches(
     let mut state_map=vec![u32::MAX;merged_tokenizer_states as usize];
     let mut state_groups=vec![vec![0]];
     if let Some(root)=state_map.first_mut() {*root=0;}
-    let mut local_state_maps=Vec::with_capacity(leaves.len());
+    let mut local_state_maps=Vec::with_capacity(components.len());
     for component in &components {
         let leaf=component.constraint;
         let groups=leaf.internal_tsid_groups();
@@ -11271,6 +11286,9 @@ pub(super) fn prepared_leaf_possible_matches(
     let remap_ms=remap_started.elapsed().as_secs_f64()*1000.0;
     let compact_started=Instant::now();
     let mut mapped=MappedArtifact::new(possible,id_map);
+    if !one_terminal.is_empty() {
+        mapped=join(std::iter::once(mapped).chain(one_terminal).collect());
+    }
     // Remove component parser-only distinctions before B is reconciled. This
     // exact PM observation quotient avoids inflating the boundary artifact.
     mapped.compact_dimensions_fast();
@@ -11280,6 +11298,39 @@ pub(super) fn prepared_leaf_possible_matches(
             compact_started.elapsed().as_secs_f64()*1000.0,started.elapsed().as_secs_f64()*1000.0);
     }
     Ok(Some(mapped))
+}
+
+/// The complete relation of one leaf, computed from its lexer, in the numbers of
+/// the disjoint lexer union.
+fn full_leaf_possible_matches(
+    leaf: &ParserDwaComponent<'_>,
+    merged_tokenizer_states: u32,
+    vocab: &Vocab,
+) -> Option<MappedArtifact<PossibleMatches>> {
+    let computed = pm::compute_constraint_possible_matches_for_vocab(
+        &leaf.constraint.tokenizer,
+        vocab,
+        pm::ConstraintPossibleMatchesConfig::EAGER,
+    );
+    if !computed.complete {
+        return None;
+    }
+    let (possible, ids) = computed.mapped_possible_matches.into_parts();
+    let local = &ids.tokenizer_states;
+    let mut states = vec![u32::MAX; merged_tokenizer_states as usize];
+    let first = leaf.tokenizer_state_offset as usize;
+    states
+        .get_mut(first..first + local.original_to_internal.len())?
+        .copy_from_slice(&local.original_to_internal);
+    // The root of the union starts every leaf.
+    states[0] = local.original_to_internal[leaf.constraint.tokenizer.initial_state() as usize];
+    let tokenizer_states =
+        ManyToOneIdMap::from_original_to_internal_allowing_unmapped(states, local.num_internal_ids());
+    let possible = possible
+        .into_iter()
+        .map(|(terminal, weight)| (leaf.terminal_offset + terminal, weight))
+        .collect();
+    Some(MappedArtifact::new(possible, InternalIdMap { tokenizer_states, ..ids }))
 }
 
 fn component_possible_matches(

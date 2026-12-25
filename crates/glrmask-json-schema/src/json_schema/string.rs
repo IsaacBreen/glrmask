@@ -1,8 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use regex::{Regex, escape as regex_escape};
-use regex_syntax::hir::{Class, Hir, HirKind, Literal, Look, Repetition};
-use regex_syntax::Parser;
+use regex_syntax::hir::{Class, ClassUnicode, ClassUnicodeRange, Hir, HirKind, Literal, Look, Repetition};
 
 use crate::import::ast::{GrammarExpr, Quantifier};
 
@@ -23,6 +22,7 @@ use super::lower::{
     JSON_STRING_CHAR_RULE,
     JSON_STRING_PATTERN_DOT_CHAR_RULE, JSON_STRING_RULE, MAX_SHARED_ADDITIONAL_EXCLUSION_KEYS,
 };
+use super::anchors::parse_pattern;
 use super::pattern_splitting::{
     analyze_complex_anchored_pattern, ComplexPatternBranch, ComplexPatternPlan,
     CountedPatternBranch,
@@ -534,7 +534,7 @@ impl<'a> Lowerer<'a> {
         {
             return Ok(None);
         }
-        let hir = Parser::new().parse(&preprocessed).map_err(|error| {
+        let hir = parse_pattern(&preprocessed).map_err(|error| {
             SchemaImportError::new(format!("invalid string pattern {pattern:?}: {error}"))
         })?;
         let (body, anchored_start, anchored_end) = strip_outer_anchors(hir);
@@ -916,8 +916,7 @@ impl<'a> Lowerer<'a> {
 
     fn lower_string_pattern_expr(&mut self, pattern: &str) -> ImportResult<Option<GrammarExpr>> {
         let pattern = preprocess_ascii_shorthand(pattern);
-        let hir = Parser::new()
-            .parse(&pattern)
+        let hir = parse_pattern(&pattern)
             .map_err(|error| SchemaImportError::new(format!("invalid string pattern {pattern:?}: {error}")))?;
         if matches!(json_string_compat_mode(), JsonStringCompatMode::LlGuidanceNative)
             && hir_contains_pattern_non_whitespace_class(&hir)
@@ -1031,8 +1030,7 @@ impl<'a> Lowerer<'a> {
         pattern: &str,
     ) -> ImportResult<Option<GrammarExpr>> {
         let pattern = preprocess_ascii_shorthand(pattern);
-        let hir = Parser::new()
-            .parse(&pattern)
+        let hir = parse_pattern(&pattern)
             .map_err(|error| SchemaImportError::new(format!("invalid string pattern {pattern:?}: {error}")))?;
         if matches!(json_string_compat_mode(), JsonStringCompatMode::JsonSchema)
             && pattern.len() >= LARGE_ORDINARY_PATTERN_STRUCTURAL_THRESHOLD
@@ -1480,7 +1478,7 @@ impl<'a> Lowerer<'a> {
         if is_unicode_decimal_digit_class(class) {
             return Some(self.string_pattern_digit_char_ref());
         }
-        if is_unicode_non_decimal_digit_class(class) {
+        if is_non_decimal_digit_class(class) {
             return Some(GrammarExpr::Exclude {
                 expr: Box::new(r(JSON_STRING_CHAR_RULE)),
                 exclude: Box::new(self.string_pattern_digit_char_ref()),
@@ -2871,52 +2869,84 @@ impl<'a> Lowerer<'a> {
 
 fn string_pattern_as_body_regex(pattern: &str, context: JsonStringContext) -> ImportResult<String> {
     let pattern = preprocess_ascii_shorthand(pattern);
-    let hir = Parser::new()
-        .parse(&pattern)
+    let hir = parse_pattern(&pattern)
         .map_err(|error| SchemaImportError::new(format!("invalid string pattern {pattern:?}: {error}")))?;
     string_pattern_hir_as_body_regex(&hir, context)
 }
 
+/// Writes an ECMAScript pattern so that the `regex` crate reads it the same way: `\d`, `\w` and their
+/// opposites are ASCII, and a class has no nested classes and no set operators.
 pub fn preprocess_ascii_shorthand(pattern: &str) -> String {
     let mut lowered = String::with_capacity(pattern.len());
     let mut chars = pattern.chars().peekable();
-    let mut in_class = false;
-
     while let Some(ch) = chars.next() {
-        if ch == '\\' {
-            match chars.next() {
-                Some('d') => {
-                    if in_class {
-                        lowered.push_str("0-9");
-                    } else {
-                        lowered.push_str("[0-9]");
-                    }
-                }
-                Some('w') => {
-                    if in_class {
-                        lowered.push_str("A-Za-z0-9_");
-                    } else {
-                        lowered.push_str("[A-Za-z0-9_]");
-                    }
-                }
-                Some(next) => {
+        match ch {
+            '[' => lower_pattern_class(&mut chars, &mut lowered),
+            '\\' => match chars.next() {
+                Some('d') => lowered.push_str("[0-9]"),
+                Some('D') => lowered.push_str("[^0-9]"),
+                Some('w') => lowered.push_str("[A-Za-z0-9_]"),
+                Some('W') => lowered.push_str("[^A-Za-z0-9_]"),
+                next => {
                     lowered.push('\\');
-                    lowered.push(next);
+                    lowered.extend(next);
                 }
-                None => lowered.push('\\'),
-            }
+            },
+            _ => lowered.push(ch),
+        }
+    }
+    lowered
+}
+
+/// Writes the class whose `[` was just read, up to its `]`.
+fn lower_pattern_class(chars: &mut std::iter::Peekable<std::str::Chars<'_>>, lowered: &mut String) {
+    lowered.push('[');
+    lowered.extend(chars.next_if_eq(&'^'));
+    let mut is_first = true;
+    // Whether the last character can begin a range, and whether this one ends it.
+    let mut can_begin_range = false;
+    let mut ends_range = false;
+    while let Some(ch) = chars.next() {
+        let next = chars.peek().copied();
+        let is_last = next == Some(']');
+        let shorthand = |ch, next| if ch != '\\' { None } else { match next {
+            Some('d') => Some("0-9"),
+            Some('D') => Some(r"\x00-/:-\x{10FFFF}"),
+            Some('w') => Some("A-Za-z0-9_"),
+            Some('W') => Some(r"\x00-/:-@\[-\^`{-\x{10FFFF}"),
+            Some('s') => Some(r"\s"),
+            Some('S') => Some(r"\S"),
+            _ => None,
+        } };
+        if ch == ']' {
+            lowered.push(ch);
+            return;
+        }
+        if ch == '-' && can_begin_range && !is_last && next.is_some_and(|next| {
+            shorthand(next, chars.clone().nth(1)).is_none()
+        }) {
+            lowered.push(ch);
+            (can_begin_range, ends_range) = (false, true);
             continue;
         }
-
-        match ch {
-            '[' if !in_class => in_class = true,
-            ']' if in_class => in_class = false,
-            _ => {}
+        if let Some(shorthand) = shorthand(ch, next) {
+            lowered.push_str(shorthand);
+            chars.next();
+            (can_begin_range, ends_range) = (false, false);
+        } else {
+            let is_operator = match ch {
+                '[' => true,
+                '&' | '~' => next == Some(ch),
+                '-' => ends_range || next == Some('-') || !is_first && !is_last,
+                _ => false,
+            };
+            if is_operator { lowered.push('\\'); }
+            lowered.push(ch);
+            if ch == '\\' { lowered.extend(chars.next()); }
+            (can_begin_range, ends_range) = (!ends_range, false);
         }
-        lowered.push(ch);
+        is_first = false;
     }
-
-    lowered
 }
 
 fn pattern_matches_any_key(pattern: &str) -> bool {
@@ -3211,7 +3241,7 @@ fn fixed_decoded_pattern_length(hir: &Hir) -> Option<usize> {
         HirKind::Empty => Some(0),
         HirKind::Look(_) => None,
         HirKind::Literal(Literal(bytes)) => Some(std::str::from_utf8(bytes).ok()?.chars().count()),
-        HirKind::Class(_) => Some(1),
+        HirKind::Class(class) => (!class.is_empty()).then_some(1),
         HirKind::Capture(capture) => fixed_decoded_pattern_length(&capture.sub),
         HirKind::Concat(parts) => parts.iter().try_fold(0usize, |total, part| {
             total.checked_add(fixed_decoded_pattern_length(part)?)
@@ -3242,7 +3272,7 @@ struct PatternLengthComplexity {
 }
 
 fn pattern_max_length_complexity_score(pattern: &str, max_length: usize) -> usize {
-    let Ok(hir) = Parser::new().parse(pattern) else {
+    let Ok(hir) = parse_pattern(pattern) else {
         return usize::MAX;
     };
     let (hir, _, _) = strip_outer_anchors(hir);
@@ -3261,7 +3291,7 @@ fn pattern_length_envelope_relation(
     min_length: usize,
     max_length: usize,
 ) -> Option<PatternLengthEnvelopeRelation> {
-    let Ok(hir) = Parser::new().parse(pattern) else {
+    let Ok(hir) = parse_pattern(pattern) else {
         // Invalid patterns are diagnosed by the normal lowering path. Until
         // then, never use a failed analysis either to remove a sibling
         // constraint or to replace the parse error with a budget error.
@@ -3379,7 +3409,7 @@ fn clamp_absolute_single_fixed_width_repetition(
     min_length: usize,
     max_length: usize,
 ) -> Option<FixedWidthRepeatClamp> {
-    let hir = Parser::new().parse(pattern).ok()?;
+    let hir = parse_pattern(pattern).ok()?;
     let (body, anchored_start, anchored_end) = strip_outer_absolute_anchors(hir);
     if !anchored_start || !anchored_end {
         return None;
@@ -3451,7 +3481,7 @@ fn pattern_array_repeat_complexity_score(
     pattern: &str,
     explicit_max_length: Option<usize>,
 ) -> Option<usize> {
-    let Ok(hir) = Parser::new().parse(pattern) else {
+    let Ok(hir) = parse_pattern(pattern) else {
         return None;
     };
     let (hir, _, _) = strip_outer_anchors(hir);
@@ -3692,8 +3722,7 @@ fn pattern_key_colon_lowered(
             common_anchored_end: false,
         });
     }
-    let hir = Parser::new()
-        .parse(&preprocessed)
+    let hir = parse_pattern(&preprocessed)
         .map_err(|error| SchemaImportError::new(format!(
             "invalid string pattern {preprocessed:?}: {error}"
         )))?;
@@ -3865,11 +3894,11 @@ pub(super) fn strip_outer_anchors(hir: Hir) -> (Hir, bool, bool) {
     (hir, anchored_start, anchored_end)
 }
 
-fn is_start_look(look: Look) -> bool {
+pub(super) fn is_start_look(look: Look) -> bool {
     matches!(look, Look::Start | Look::StartLF | Look::StartCRLF)
 }
 
-fn is_end_look(look: Look) -> bool {
+pub(super) fn is_end_look(look: Look) -> bool {
     matches!(look, Look::End | Look::EndLF | Look::EndCRLF)
 }
 
@@ -3886,7 +3915,7 @@ fn hir_contains_pattern_non_whitespace_class(hir: &Hir) -> bool {
     }
 }
 
-fn hir_can_match_empty(hir: &Hir) -> bool {
+pub(super) fn hir_can_match_empty(hir: &Hir) -> bool {
     match hir.kind() {
         HirKind::Empty => true,
         HirKind::Literal(Literal(bytes)) => bytes.is_empty(),
@@ -3977,6 +4006,9 @@ fn lower_decoded_repetition_to_json_body_regex(
         (min, None) => format!("{atom}{{{min},}}"),
     })
 }
+
+/// Matches nothing. The terminal regex parser reads classes as sets of bytes.
+const NO_CHARACTER_REGEX: &str = r"[^\x00-\xFF]";
 
 fn lower_decoded_class_to_json_body_regex(class: &Class, context: JsonStringContext) -> String {
     lower_decoded_class_to_json_body_regex_at_start(class, context, true)
@@ -4095,6 +4127,10 @@ fn lower_decoded_class_to_json_body_regex_with_unicode_escapes(
     if !raw_ranges.is_empty() {
         alternatives.push(format!("[{}]", raw_ranges.join("")));
     }
+    // It is never written raw, and the generic string character has this escape too.
+    if decoded_class_contains(class, '\u{7f}') {
+        ascii_unicode_escape_codes.insert(0x7f);
+    }
     if let Some(escaped_ascii) = json_unicode_escape_regex_for_ascii_codes(&ascii_unicode_escape_codes) {
         alternatives.push(escaped_ascii);
     }
@@ -4112,11 +4148,8 @@ fn lower_decoded_class_to_json_body_regex_with_unicode_escapes(
             ));
         }
     }
-    if class_contains_general_non_ascii_non_whitespace(class) {
-        alternatives.push(json_string_body_non_ascii_non_whitespace_regex().to_string());
-    }
     match alternatives.len() {
-        0 => r"[^\s\S]".to_string(),
+        0 => NO_CHARACTER_REGEX.to_string(),
         1 => alternatives.remove(0),
         _ => format!("(?:{})", alternatives.join("|")),
     }
@@ -4128,7 +4161,7 @@ fn lower_llguidance_value_pattern_class_expr(class: &Class, at_start: bool) -> O
         JsonStringContext::Value,
         at_start,
     );
-    if raw_regex == r"[^\s\S]" {
+    if raw_regex == NO_CHARACTER_REGEX {
         None
     } else {
         Some(GrammarExpr::RawRegex(raw_regex))
@@ -4289,11 +4322,11 @@ fn is_unicode_decimal_digit_class(class: &Class) -> bool {
     })
 }
 
-fn is_unicode_non_decimal_digit_class(class: &Class) -> bool {
-    ['0', '1', '9'].into_iter().all(|ch| !decoded_class_contains(class, ch))
-        && ['A', '_', '-', 'π', '中', '😀']
-            .into_iter()
-            .all(|ch| decoded_class_contains(class, ch))
+fn is_non_decimal_digit_class(class: &Class) -> bool {
+    let Class::Unicode(class) = class else { return false; };
+    let mut others = class.clone();
+    others.negate();
+    matches!(others.ranges(), [digits] if digits.start() == '0' && digits.end() == '9')
 }
 
 const PATTERN_WHITESPACE_CHARS: &[char] = &[
@@ -4349,17 +4382,18 @@ fn class_contains_pattern_whitespace(class: &Class) -> bool {
 }
 
 fn is_unicode_pattern_whitespace_class(class: &Class) -> bool {
-    PATTERN_WHITESPACE_CHARS.iter().copied().all(|ch| decoded_class_contains(class, ch))
-        && ['A', '0', '_', '-', '/', 'π', '中', '😀']
-            .into_iter()
-            .all(|ch| !decoded_class_contains(class, ch))
+    matches!(class, Class::Unicode(class) if *class == pattern_whitespace_class())
 }
 
 fn is_unicode_pattern_non_whitespace_class(class: &Class) -> bool {
-    PATTERN_WHITESPACE_CHARS.iter().copied().all(|ch| !decoded_class_contains(class, ch))
-        && ['A', '0', '_', '-', '/', 'π', '中', '😀']
-            .into_iter()
-            .all(|ch| decoded_class_contains(class, ch))
+    let Class::Unicode(class) = class else { return false; };
+    let mut others = class.clone();
+    others.negate();
+    others == pattern_whitespace_class()
+}
+
+fn pattern_whitespace_class() -> ClassUnicode {
+    ClassUnicode::new(PATTERN_WHITESPACE_CHARS.iter().map(|&ch| ClassUnicodeRange::new(ch, ch)))
 }
 
 fn is_dot_like_unicode_class(class: &Class) -> bool {
@@ -4884,10 +4918,6 @@ pub fn json_string_body_char_regex_in_mode(
     }
 }
 
-fn json_string_body_non_ascii_non_whitespace_regex() -> &'static str {
-    r#"(?:\xC2[\x80-\x84\x86-\x9F\xA1-\xBF]|[\xC3-\xDF][\x80-\xBF]|\xE0[\xA0-\xBF][\x80-\xBF]|\xE1[\x80-\x99\x9B-\xBF][\x80-\xBF]|\xE1\x9A[\x81-\xBF]|\xE2\x80[\x8B-\xA7\xAA-\xAE\xB0-\xBF]|\xE2\x81[\x80-\x9E\xA0-\xBF]|\xE2[\x82-\xBF][\x80-\xBF]|\xE3\x80[\x81-\xBF]|\xE3[\x81-\xBF][\x80-\xBF]|[\xE4-\xEC\xEE-\xEF][\x80-\xBF]{2}|\xED[\x80-\x9F][\x80-\xBF]|\xF0[\x90-\xBF][\x80-\xBF]{2}|[\xF1-\xF3][\x80-\xBF]{3}|\xF4[\x80-\x8F][\x80-\xBF]{2})"#
-}
-
 fn json_string_body_dot_regex() -> &'static str {
     json_string_body_dot_regex_in_mode(json_string_compat_mode(), JsonStringContext::Value)
 }
@@ -5128,6 +5158,19 @@ mod tests {
     fn preprocess_ascii_shorthand_rewrites_generic_word_shorthand() {
         assert_eq!(preprocess_ascii_shorthand(r"^\w+$"), r"^[A-Za-z0-9_]+$");
         assert_eq!(preprocess_ascii_shorthand(r"^[\w.-]+$"), r"^[A-Za-z0-9_.-]+$");
+        assert_eq!(preprocess_ascii_shorthand(r"[-a-z\]&-/~-]"), r"[-a-z\]&-/~-]");
+    }
+
+    #[test]
+    fn preprocess_ascii_shorthand_escapes_set_operators() {
+        for (pattern, lowered) in [
+            ("[a-c&&b-d]", r"[a-c\&&b-d]"), ("[[:alpha:]]", r"[\[:alpha:]]"), ("[a-c--0]", r"[a-c\--0]"),
+            ("[+--]", r"[+-\-]"), ("[--/]", r"[\--/]"), ("[a~~b]", r"[a\~~b]"), (r"[\w-.]", r"[A-Za-z0-9_\-.]"),
+            (r"[a-\d]", r"[a\-0-9]"), (r"\[[&&]", r"\[[\&&]"), ("[]a]", "[]a]"),
+        ] {
+            assert_eq!(preprocess_ascii_shorthand(pattern), lowered);
+            assert_eq!(preprocess_ascii_shorthand(lowered), lowered);
+        }
     }
 
     #[test]

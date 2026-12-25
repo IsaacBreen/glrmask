@@ -287,6 +287,10 @@ path = "tests/forcing_semantics_oracle.rs"
 
 # Focused JSON Schema suites.
 [[test]]
+name = "json_schema_importer_faults"
+path = "tests/regressions/json_schema/importer_faults.rs"
+
+[[test]]
 name = "json_schema_unicode_class_pattern"
 path = "tests/json_schema/unicode_class_pattern.rs"
 
@@ -338,6 +342,10 @@ name = "o25804_mask_commit_mismatch"
 path = "tests/regressions/json_schema/o25804_mask_commit_mismatch.rs"
 
 [[test]]
+name = "linked_exclusions"
+path = "tests/regressions/tokenizer/linked_exclusions.rs"
+
+[[test]]
 name = "two_readings"
 path = "tests/regressions/tokenizer/two_readings.rs"
 
@@ -348,6 +356,10 @@ path = "tests/regressions/json_schema/word_limit_totality.rs"
 [[test]]
 name = "counted_groups"
 path = "tests/regressions/tokenizer/counted_groups.rs"
+
+[[test]]
+name = "regex_starts"
+path = "tests/regressions/tokenizer/regex_starts.rs"
 
 [[test]]
 name = "o4836_unicode_escape_key"
@@ -371,12 +383,20 @@ path = "tests/regressions/json_schema/resjson_recursive_ref.rs"
 
 # Tokenizer and lexical-state regressions.
 [[test]]
+name = "ignored_text_at_the_end"
+path = "tests/regressions/tokenizer/ignored_text_at_the_end.rs"
+
+[[test]]
 name = "byte_restricted_state_equivalence_mre"
 path = "tests/regressions/tokenizer/byte_restricted_state_equivalence.rs"
 
 [[test]]
 name = "o35155_tokenizer_scaling"
 path = "tests/regressions/tokenizer/o35155_scaling.rs"
+
+[[test]]
+name = "ignored_terminal"
+path = "tests/regressions/tokenizer/ignored_terminal.rs"
 
 [[test]]
 name = "unicode_escape_progression_glrm_mre"

@@ -6,8 +6,8 @@
 //! branch. Profitability is heuristic; language preservation is algebraic.
 
 use regex_syntax::hir::{Hir, HirKind, Literal};
-use regex_syntax::Parser;
 
+use super::anchors::parse_pattern;
 use super::error::{ImportResult, SchemaImportError};
 use super::string::strip_outer_anchors;
 
@@ -100,7 +100,7 @@ pub(super) fn analyze_complex_anchored_pattern(
     preserved_min_length: usize,
     preserved_max_length: Option<usize>,
 ) -> ImportResult<Option<ComplexPatternPlan>> {
-    let hir = Parser::new().parse(pattern).map_err(|error| {
+    let hir = parse_pattern(pattern).map_err(|error| {
         SchemaImportError::new(format!("invalid string pattern {pattern:?}: {error}"))
     })?;
     let branches = top_level_branches(hir);

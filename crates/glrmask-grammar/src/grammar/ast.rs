@@ -942,6 +942,8 @@ struct Lowerer<'a> {
     repeat_min1_max_cache: BTreeMap<(Symbol, usize), NonterminalID>,
     parser_cfg_shape: Option<(RepeatTreeShape, CommaSepShape, bool)>,
     direct_regular_automaton: Option<DirectRegularAutomaton>,
+    /// The name of the ignored terminal, and its number once it has one.
+    ignored: Option<(String, Option<TerminalID>)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1059,6 +1061,7 @@ impl<'a> Lowerer<'a> {
             repeat_min1_max_cache: BTreeMap::new(),
             direct_regular_automaton: None,
             parser_cfg_shape: None,
+            ignored: None,
         }
     }
 
@@ -3136,7 +3139,21 @@ impl<'a> Lowerer<'a> {
     }
 
     /// Register a pre-resolved terminal Expr, deduplicating by value.
+    ///
+    /// Only the ignored terminal always gets a number of its own. A rule can use
+    /// another terminal with the same pattern, and the parser must see that one.
     fn register_terminal_expr(&mut self, name: &str, expr: Expr) -> TerminalID {
+        if let Some((ignored, id)) = &mut self.ignored
+            && ignored == name
+        {
+            return *id.get_or_insert_with(|| {
+                let id = self.terminals.len() as TerminalID;
+                self.terminal_names.insert(id, name.to_string());
+                self.terminal_ids_by_name.insert(name.to_string(), id);
+                self.terminals.push(Terminal::Expr { id, expr });
+                id
+            });
+        }
         let mut hasher = FxHasher::default();
         expr.hash(&mut hasher);
         let hash = hasher.finish();
@@ -3800,6 +3817,7 @@ fn lower_with_resolved_terminal_exprs_impl(
     let setup_started_at = profile_enabled.then(glrmask_invariant::Instant::now);
     let mut lowerer = Lowerer::new();
     lowerer.parser_cfg_shape = parser_cfg_shape;
+    lowerer.ignored = grammar.ignore.clone().map(|name| (name, None));
     const COMPOUND_EXPR_CACHE_NODE_THRESHOLD: usize = 2048;
     lowerer.cache_compound_exprs = grammar
         .rules
@@ -4097,8 +4115,9 @@ fn lower_with_resolved_terminal_exprs_impl(
         .map(|(name, id)| (*id, name.clone()))
         .collect();
 
-    let ignore_terminal = grammar.ignore.as_ref().and_then(|ignore_name| {
-        lowerer.terminal_ids_by_name.get(ignore_name).copied()
+    // A literal can be spelled like the ignored terminal's name.
+    let ignore_terminal = lowerer.ignored.as_ref().and_then(|(name, id)| {
+        id.or_else(|| lowerer.terminal_ids_by_name.get(name).copied())
     });
     if ignore_terminal.is_some_and(|ignore_id| {
         lowerer.terminals.iter().any(|terminal| {

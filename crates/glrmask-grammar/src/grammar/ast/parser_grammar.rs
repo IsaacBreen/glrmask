@@ -213,6 +213,7 @@ pub fn resolve_parser_grammar(grammar: &NamedGrammar) -> Result<(ParserGrammar, 
         if !names.insert(rule.name.as_str()) { return Err(error(format!("duplicate rule {:?}", rule.name))); }
     }
     let mut lexical = Lowerer::new();
+    lexical.ignored = grammar.ignore.clone().map(|name| (name, None));
     lexical.named_rule_exprs = grammar.rules.iter().map(|rule| (rule.name.clone(), &rule.expr)).collect();
     lexical.named_rule_is_terminal = grammar.rules.iter().map(|rule| (rule.name.clone(), rule.is_terminal)).collect();
     lexical.terminal_bodies = grammar.rules.iter().filter(|rule| rule.is_terminal)
