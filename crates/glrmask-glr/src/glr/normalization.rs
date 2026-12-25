@@ -1852,6 +1852,44 @@ fn normalize_impl(rules: &mut Vec<Rule>, start: NonterminalID) {
     }
 }
 
+/// A copy of some rules that costs two allocations instead of one for each rule.
+/// Every build makes such copies, and hardly any build looks at them again.
+pub struct RuleCopy {
+    /// The left side of each rule, and where its right side ends in `symbols`.
+    ends: Vec<(NonterminalID, usize)>,
+    symbols: Vec<Symbol>,
+}
+
+impl RuleCopy {
+    pub fn new(rules: &[Rule]) -> Self {
+        let mut copy = Self {
+            ends: Vec::with_capacity(rules.len()),
+            symbols: Vec::with_capacity(rules.iter().map(|rule| rule.rhs.len()).sum()),
+        };
+        for rule in rules {
+            copy.symbols.extend_from_slice(&rule.rhs);
+            copy.ends.push((rule.lhs, copy.symbols.len()));
+        }
+        copy
+    }
+
+    pub fn symbol_count(&self) -> usize {
+        self.symbols.len()
+    }
+
+    pub fn rules(&self) -> Vec<Rule> {
+        let mut start = 0;
+        self.ends
+            .iter()
+            .map(|&(lhs, end)| {
+                let rhs = self.symbols[start..end].to_vec();
+                start = end;
+                Rule { lhs, rhs }
+            })
+            .collect()
+    }
+}
+
 /// The new order of `eliminate_right_recursion_in_order` may only add grammars.
 /// Substitution alone can take many passes and still end, so where a recursion
 /// stays with the new order, the rules are normalized once more without it.
@@ -1861,11 +1899,11 @@ fn normalize_in_order_or_not(rules: &mut Vec<Rule>, start: NonterminalID) {
         normalize_impl(rules, start);
         return;
     }
-    let original = rules.clone();
+    let original = RuleCopy::new(rules);
     let InOrder { mut used, gave_up, .. } =
         with_right_recursion_in_order(true, || normalize_impl(rules, start));
     if (used || gave_up) && has_indirect_recursion(rules) {
-        let mut other = original;
+        let mut other = original.rules();
         with_right_recursion_in_order(false, || normalize_impl(&mut other, start));
         if !has_indirect_recursion(&other) {
             *rules = other;

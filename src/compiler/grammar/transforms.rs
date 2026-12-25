@@ -8,7 +8,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::automata::regex::Expr;
 use crate::compiler::glr::analysis::{
-    eliminate_right_recursion, has_indirect_left_recursion, has_indirect_recursion,
+    RuleCopy, eliminate_right_recursion, has_indirect_left_recursion, has_indirect_recursion,
     merge_identical_nonterminals, inline_null_productions, normalize_dynamic_glr_grammar,
     normalize_grammar, with_right_recursion_in_order,
 };
@@ -1611,7 +1611,7 @@ fn prepare_grammar_transforms_impl(
     nullable_terminals: &BTreeSet<TerminalID>,
     profiling: bool,
 ) {
-    let rules = normalized.rules.clone();
+    let given = RuleCopy::new(&normalized.rules);
     let nonterminals = normalized.num_nonterminals();
     let in_order = with_right_recursion_in_order(true, || {
         normalize_rules(normalized, nullable_terminals, profiling);
@@ -1620,20 +1620,20 @@ fn prepare_grammar_transforms_impl(
     if in_order.used || in_order.gave_up {
         let reachable = |grammar: &GrammarDef| prune_unreachable_rules(&grammar.rules, grammar.start);
         let symbols = |rules: &[Rule]| rules.iter().map(|rule| rule.rhs.len() as u64).sum::<u64>();
-        let given = symbols(&rules);
+        let own_symbols = given.symbol_count() as u64;
         let new_rules = reachable(normalized);
         let stuck = has_indirect_recursion(&new_rules);
         if stuck || in_order.used {
             let names = normalized.nonterminal_names.range(..nonterminals);
             let mut without = GrammarDef {
-                rules,
+                rules: given.rules(),
                 start: normalized.start,
                 nonterminal_names: names.map(|(&id, name)| (id, name.clone())).collect(),
                 ..GrammarDef::default()
             };
             with_right_recursion_in_order(false, || {
                 normalize_rules(&mut without, nullable_terminals, profiling);
-                let small = symbols(&without.rules) <= MAX_SYMBOLS_TO_RETRY.max(4 * given);
+                let small = symbols(&without.rules) <= MAX_SYMBOLS_TO_RETRY.max(4 * own_symbols);
                 if stuck || small || !has_indirect_recursion(&reachable(&without)) {
                     shorten_rules(&mut without, profiling);
                 }
@@ -1649,7 +1649,7 @@ fn prepare_grammar_transforms_impl(
                 // The rules are fine now, but the automata made from them can still
                 // explode. Where the table build would have refused the grammar at
                 // once, that must not take minutes until the ordinary limit stops it.
-                leave_template_build_budget(IN_ORDER_WORK + IN_ORDER_WORK_PER_SYMBOL * given);
+                leave_template_build_budget(IN_ORDER_WORK + IN_ORDER_WORK_PER_SYMBOL * own_symbols);
             }
         }
     }
