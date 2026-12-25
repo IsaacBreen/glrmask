@@ -21,6 +21,10 @@ pub(super) fn pays(gss: &ParserGSS) -> bool {
 /// With more sets than this the steps on the graph itself take over.
 const MAX_SETS: usize = 1 << 16;
 
+/// So they do for stacks with more states than this. They only touch the top of
+/// a stack, while the sets are made from all of it, in every step.
+const MAX_DEPTH: u32 = 1_000;
+
 struct Work {
     stacks: Stacks,
     nodes: Nodes<u32, Set>,
@@ -32,12 +36,15 @@ thread_local! {
         RefCell::new(Work { stacks: Stacks::new(), nodes: Nodes::default() });
 }
 
-/// Call `f` with the set of `gss`. `None` if it has several accumulators or
-/// becomes too many sets.
+/// Call `f` with the set of `gss`. `None` if it has several accumulators, is too
+/// deep or becomes too many sets.
 fn with_set<R>(
     table: &GLRTable, gss: &ParserGSS,
     f: impl FnOnce(&mut Work, TerminalsDisallowed, Set) -> R,
 ) -> Option<R> {
+    if gss.max_depth() > MAX_DEPTH {
+        return None;
+    }
     WORK.with_borrow_mut(|work| {
         work.stacks.clear(table, MAX_SETS);
         let result = work
@@ -182,5 +189,29 @@ mod tests {
         }
         assert!(compared > 300, "{compared}");
         assert!(most_tops >= MANY_TOPS, "{most_tops}");
+    }
+
+    #[test]
+    fn deep_stacks_stay_on_the_graph() {
+        // Brackets around a sum that can be read in many ways.
+        let table = table(&["S->bSc", "S->E", "E->EE", "E->a"], GlrTableConstruction::Lalr);
+        let all = BitSet::all(table.num_terminals as usize);
+        let [a, open] = [0, 1];
+        let mut gss = ParserGSS::from_single_stack(vec![0], TerminalsDisallowed::new());
+        let mut opened = 0;
+        while gss.max_depth() <= MAX_DEPTH {
+            assert!(advance(&table, &gss, open).is_some());
+            assert!(admissible(&table, &gss, &all).is_some());
+            gss = advance_stacks_core(&table, gss, open);
+            opened += 1;
+            assert!(opened <= 2 * MAX_DEPTH);
+        }
+        for _ in 0..5 {
+            assert!(advance(&table, &gss, a).is_none());
+            assert!(admissible(&table, &gss, &all).is_none());
+            let expected = advance_nondeterministically(&table, gss.clone(), a);
+            gss = advance_stacks_core(&table, gss, a);
+            assert_eq!(stacks(&gss), stacks(&expected));
+        }
     }
 }
