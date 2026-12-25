@@ -119,6 +119,7 @@ impl<'a> Lexer<'a> {
                         Some(b'n') => s.push('\n'),
                         Some(b't') => s.push('\t'),
                         Some(b'r') => s.push('\r'),
+                        Some(b'f') => s.push('\x0c'),
                         Some(b'\\') => s.push('\\'),
                         Some(c) if c == quote => s.push(c as char),
                         Some(b'"') => s.push('"'),

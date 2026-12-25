@@ -4331,6 +4331,7 @@ impl Constraint {
         };
         let data = Arc::make_mut(&mut self.data);
         data.cached_mask_bit_len.take();
+        data.first_mask.take();
         data.token_mask_domain = Arc::new(TokenMaskDomain {
             max_id, max_byte_len, mapped_internal_count,
             known: known.into_boxed_slice(), byte_words, empty: empty.into_boxed_slice(),

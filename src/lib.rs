@@ -364,7 +364,7 @@ pub(crate) fn warm_ti_pool() {
 /// subtraction lowering.
 pub(crate) fn dump_json_schema_grammar_glrm(schema_json: &str) -> Result<String> {
     let schema: serde_json::Value = serde_json::from_str(schema_json)
-        .map_err(|e| Error::Syntax(format!("invalid JSON: {e}")))?;
+        .map_err(error::from_json)?;
     let named = import::json_schema::schema_to_named_grammar(&schema).map_err(crate::error::from_grammar)?;
     let mut factored = grammar::factoring::factor_named_grammar(named);
     import::json_schema::prepare_named_grammar_for_dump(&mut factored).map_err(crate::error::from_grammar)?;

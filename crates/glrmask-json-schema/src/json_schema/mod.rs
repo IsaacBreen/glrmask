@@ -14,6 +14,7 @@ pub(crate) mod pattern_splitting;
 pub(crate) mod preflight;
 mod place;
 mod regex_check;
+mod self_reference;
 mod shape;
 pub(crate) mod string;
 

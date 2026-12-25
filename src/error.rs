@@ -175,13 +175,31 @@ pub(crate) fn from_grammar(error: glrmask_grammar::Error) -> Error {
 
 /// Valid input that GLRMask doesn't support is `Compilation`; malformed input is
 /// `Syntax`. The front ends word every unsupported-feature error with "unsupported"
-/// or "not supported".
+/// or "not supported". Input that is nested too deep is `ResourceLimit`. The front
+/// ends word that with "nesting exceeds", and the regex parser says it in its last
+/// line, below the pattern.
 fn syntax_or_unsupported(message: String) -> Error {
+    const TOO_DEEP: [&str; 2] = ["nesting exceeds", "maximum number of nested parentheses/brackets"];
+    let last = message.lines().last().unwrap_or_default();
+    if TOO_DEEP.iter().any(|words| last.contains(words)) {
+        return Error::ResourceLimit(message);
+    }
     let lower = message.to_ascii_lowercase();
     if lower.contains("unsupported") || lower.contains("not supported") {
         Error::Compilation(message)
     } else {
         Error::Syntax(message)
+    }
+}
+
+/// Converts an error of the JSON parser, which has no kind for a source that is
+/// nested too deep.
+pub(crate) fn from_json(error: serde_json::Error) -> Error {
+    let message = error.to_string();
+    if message.starts_with("recursion limit exceeded") {
+        Error::ResourceLimit(format!("the JSON is nested too deep: {message}"))
+    } else {
+        Error::Syntax(format!("invalid JSON: {message}"))
     }
 }
 

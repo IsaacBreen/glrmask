@@ -634,6 +634,7 @@ pub(crate) fn inline_single_use_nonterminals(
             break;
         }
 
+        keep_long_shared_rules(&mut inline_candidates, &indexes);
         expand_inline_candidates(&mut inline_candidates);
 
         let remove_indexes: BTreeSet<usize> =
@@ -836,6 +837,56 @@ fn remove_cyclic_inline_candidates_by_reachability(
     }
 }
 
+
+/// How many symbols a rule with several uses may stand for when it is inlined.
+const MAX_SHARED_LEN: usize = 256;
+
+/// A rule with several uses is inlined only if it has one symbol. But that symbol
+/// may be inlined too, and stand for many: with `c = s`, `t = c c`, `d = t`,
+/// `u = d d` and so on, every level would double the text. The rule behind such a
+/// symbol is kept once it is long.
+fn keep_long_shared_rules(
+    inline_candidates: &mut BTreeMap<NonterminalID, (usize, Vec<Symbol>)>,
+    indexes: &SingleUseInlineIndexes,
+) {
+    let mut lengths = BTreeMap::<NonterminalID, usize>::new();
+    let mut kept = Vec::new();
+    for &candidate in inline_candidates.keys() {
+        let mut open = vec![candidate];
+        while let Some(&nonterminal) = open.last() {
+            if lengths.contains_key(&nonterminal) {
+                open.pop();
+                continue;
+            }
+            let rhs = &inline_candidates[&nonterminal].1;
+            let (mut length, waiting) = (0, open.len());
+            for symbol in rhs {
+                match symbol {
+                    Symbol::Nonterminal(id) if inline_candidates.contains_key(id) => match lengths.get(id) {
+                        Some(known) => length += known,
+                        None => open.push(*id),
+                    },
+                    _ => length += 1,
+                }
+            }
+            if open.len() > waiting {
+                continue;
+            }
+            if length > MAX_SHARED_LEN && indexes.use_count(nonterminal) != 1 {
+                kept.extend(rhs.iter().filter_map(|symbol| match symbol {
+                    Symbol::Nonterminal(id) => Some(*id),
+                    Symbol::Terminal(_) => None,
+                }));
+                length = 1;
+            }
+            lengths.insert(nonterminal, length);
+            open.pop();
+        }
+    }
+    for nonterminal in kept {
+        inline_candidates.remove(&nonterminal);
+    }
+}
 
 /// Expand acyclic inline candidates bottom-up.
 ///
@@ -2372,6 +2423,37 @@ mod tests {
                 },
             ]
         );
+    }
+
+    /// `s1 = c1 c1`, `c1 = s0`: one rule of each pair has one symbol and the other
+    /// has one use. Inlining both doubled the grammar with every level.
+    #[test]
+    fn shared_rules_are_not_written_out_at_every_use() {
+        let nonterminal = |id| Symbol::Nonterminal(id);
+        let nested = |levels: u32| {
+            // `s` of level k is 2k, and the `c` that names it is 2k + 1.
+            let mut rules = vec![Rule { lhs: 0, rhs: vec![Symbol::Terminal(0)] }];
+            for level in 1..=levels {
+                rules.push(Rule { lhs: 2 * level - 1, rhs: vec![nonterminal(2 * level - 2)] });
+                rules.push(Rule { lhs: 2 * level, rhs: vec![nonterminal(2 * level - 1); 2] });
+            }
+            inline_single_use_nonterminals(&mut rules, &BTreeSet::new(), 2 * levels);
+            rules
+        };
+        // Short ones are still written out.
+        assert_eq!(nested(8), vec![Rule { lhs: 16, rhs: vec![Symbol::Terminal(0); 256] }]);
+        let rules = nested(60);
+        assert!(rules.iter().map(|rule| rule.rhs.len()).sum::<usize>() <= 60 * MAX_SHARED_LEN);
+        // The text is the same: every rule stands for its power of two.
+        let mut lengths = BTreeMap::<NonterminalID, u64>::new();
+        for rule in &rules {
+            let length = rule.rhs.iter().map(|symbol| match symbol {
+                Symbol::Terminal(_) => 1,
+                Symbol::Nonterminal(id) => lengths[id],
+            }).sum();
+            assert!(lengths.insert(rule.lhs, length).is_none());
+        }
+        assert_eq!(lengths[&120], 1 << 60);
     }
 
     #[test]

@@ -41,6 +41,44 @@ def test_resource_limit():
         glrmask.Grammar.from_expr(expr)
     assert exc.value.kind == "resource_limit"
 
+def test_module_in_use_by_another_thread():
+    import copy
+    import json
+    import threading
+    properties = {f"name{i}": {"type": "string", "pattern": f"^[a-z]{{{i % 9 + 1}}}[0-9]*$"} for i in range(400)}
+    module = glrmask.Module(glrmask.Grammar.from_json_schema(json.dumps({"type": "object", "properties": properties})))
+    vocab = glrmask.Vocab({i: bytes([i]) for i in range(256)})
+    host = glrmask.Module(glrmask.Grammar.from_glrm("start s extern grammar child nt s = child"))
+    uses = [
+        lambda: module.externs,
+        lambda: module.save(),
+        lambda: module.copy(),
+        lambda: copy.copy(module),
+        lambda: copy.deepcopy(module),
+        lambda: module.compile(vocab),
+        lambda: module.precompile(vocab),
+        lambda: module.bind("child", glrmask.Expr.literal("a")),
+        lambda: host.bind("child", module),
+        lambda: glrmask.Expr.sequence(module),
+    ]
+    thread = threading.Thread(target=module.precompile, args=(vocab,))
+    thread.start()
+    refused = None
+    while refused is None and thread.is_alive():
+        try:
+            uses[0]()
+        except glrmask.GLRMaskError as error:
+            refused = error
+    assert refused is not None
+    for use in uses:
+        with pytest.raises(glrmask.GLRMaskError, match="another thread") as exc:
+            use()
+        assert exc.value.kind == "invalid_input"
+    assert thread.is_alive()
+    thread.join()
+    for use in uses[:7]:
+        use()
+
 def test_vocab_mismatch_and_buffer_too_small():
     import numpy as np
     v1 = glrmask.Vocab({0: b"a"})

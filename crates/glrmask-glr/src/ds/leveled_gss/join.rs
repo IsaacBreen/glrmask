@@ -35,17 +35,56 @@ pub(super) fn merge_lower<T>(a: &Arc<Lower<T>>, b: &Arc<Lower<T>>) -> Arc<Lower<
 where
     T: Clone + Eq + Hash,
 {
+    merge_unless_very_long(a, b).unwrap_or_else(|| KeepOnce::<T, ()>::default().merge_lower(a, b))
+}
+
+/// Joins two parts, but gives up where the join gets very long.
+fn merge_unless_very_long<T>(a: &Arc<Lower<T>>, b: &Arc<Lower<T>>) -> Option<Arc<Lower<T>>>
+where
+    T: Clone + Eq + Hash,
+{
     let mut joins = LowerJoins::default();
     let joined = joins.join(a, b);
     if !joins.stopped {
-        return joined;
+        return Some(joined);
     }
     let mut joins = LowerJoins { long: true, ..Default::default() };
     let joined = joins.join(a, b);
-    if !joins.stopped {
-        return joined;
+    (!joins.stopped).then_some(joined)
+}
+
+/// Gives each value of a part with what is below it, in one part.
+///
+/// A value has one child for each depth, and on a very ambiguous text there can
+/// be many, all the way down. Then each value here would take many long joins,
+/// and so would each one below, for every way that leads there. So once a join
+/// gets very long, the whole part is rebuilt with one child for each value.
+pub(super) fn for_each_below<T: Clone + Eq + Hash>(
+    node: &Arc<Lower<T>>,
+    children: &Children<T, Lower<T>>,
+    mut give: impl FnMut(&T, Arc<Lower<T>>),
+) {
+    let mut rebuilt = None;
+    for (value, kids) in children.iter() {
+        let mut kids = kids.values();
+        let first = kids.next().expect("a value has a child").clone();
+        let joined = match rebuilt {
+            None => kids.try_fold(first, |a, b| merge_unless_very_long(&a, b)),
+            Some(_) => None,
+        };
+        let below = joined.unwrap_or_else(|| {
+            let rebuilt = rebuilt.get_or_insert_with(|| KeepOnce::<T, ()>::default().keep(node));
+            match &**rebuilt {
+                Lower::Segment(_) => rebuilt.segment_rest_arc(),
+                Lower::General { children, .. } => {
+                    // Several are left only where they are very deep.
+                    let kids = children.get(value).expect("the same values").values().cloned();
+                    kids.reduce(|a, b| merge_lower(&a, &b)).expect("a value has a child")
+                }
+            }
+        });
+        give(value, below);
     }
-    KeepOnce::<T, ()>::default().merge_lower(a, b)
 }
 
 pub(super) fn merge_upper<T, A>(a: &Arc<Upper<T, A>>, b: &Arc<Upper<T, A>>) -> Arc<Upper<T, A>>

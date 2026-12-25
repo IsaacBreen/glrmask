@@ -505,35 +505,40 @@ pub(crate) struct MaskScratch {
     /// that case reuse the component's already-cached initial mask rather than
     /// invoking its uncached mask engine through a synthetic shadow state.
     pub segmented_component_initial_states: Vec<ParserStateMap>,
-    pub segmented_component_initial_masks: Vec<Vec<u32>>,
+    pub segmented_component_initial_masks: Vec<Arc<[u32]>>,
+}
+
+/// How many mask scratches this thread made, and how many of them it was making at once.
+#[cfg(test)]
+#[derive(Clone, Copy, Default)]
+struct ScratchesMade { all: usize, open: usize, nested: usize }
+
+#[cfg(test)]
+thread_local! {
+    static MASK_SCRATCHES_MADE: std::cell::Cell<ScratchesMade> = std::cell::Cell::default();
+}
+
+#[cfg(test)]
+fn count_mask_scratch(change: impl FnOnce(&mut ScratchesMade)) {
+    let mut made = MASK_SCRATCHES_MADE.get();
+    change(&mut made);
+    MASK_SCRATCHES_MADE.set(made);
 }
 
 impl MaskScratch {
     pub(crate) fn for_constraint(constraint: &Constraint) -> Self {
+        #[cfg(test)]
+        count_mask_scratch(|made| {
+            made.all += 1;
+            made.open += 1;
+            made.nested = made.nested.max(made.open);
+        });
         let dense_words = constraint.internal_token_dense_words;
-        let mut segmented_component_initial_states = Vec::new();
-        let mut segmented_component_initial_masks = Vec::new();
-        if let Some(overlay) = constraint.static_dynamic_overlay.as_ref() {
-            let authoritative_dynamic_direct = overlay.segmented_mask_authoritative
-                && !overlay.segmented_parser_components.is_empty()
-                && overlay.segmented_parser_components.iter().all(|component| {
-                    component.boundary.as_ref().is_some_and(|shard| {
-                        matches!(
-                            shard.backend,
-                            crate::runtime::SegmentedBoundaryShardBackend::DynamicDirect
-                        )
-                    })
-                });
-            if !authoritative_dynamic_direct {
-                segmented_component_initial_states.reserve(overlay.segmented_parser_components.len());
-                segmented_component_initial_masks.reserve(overlay.segmented_parser_components.len());
-                for component in &overlay.segmented_parser_components {
-                    let source = component.constraint.as_ref();
-                    segmented_component_initial_states.push(source.initial_state_map());
-                    segmented_component_initial_masks.push(source.start_unwarmed().mask());
-                }
-            }
-        }
+        let parts = constraint.parts_with_first_masks();
+        let segmented_component_initial_states = parts.iter().map(|part| part.constraint.initial_state_map()).collect();
+        let segmented_component_initial_masks = parts.iter().map(|part| part.constraint.first_mask()).collect();
+        #[cfg(test)]
+        count_mask_scratch(|made| made.open -= 1);
         Self {
             merged_dense: Vec::with_capacity(dense_words),
             chain_merged_dense: Vec::with_capacity(dense_words),
@@ -1049,6 +1054,46 @@ mod clone_and_scratch_tests {
         assert!(cache.get_mut().unwrap().is_none());
         cache.clear();
         assert!(cache.lock().unwrap().is_none());
+    }
+
+    /// Every level needs the first mask of the level below. Made afresh each
+    /// time, 40 levels took two seconds to start and 56 levels half a minute.
+    /// The mask of a level walks through all levels below it, so twice the
+    /// levels may cost four times as much, but not a thousand times.
+    #[test]
+    fn starting_nested_modules_does_not_double_with_each_level() {
+        use crate::{CompileOptions, MaskStrategy, Module};
+        let vocab = Vocab::new(vec![(0, b"a".to_vec()), (1, b"b".to_vec())]).unwrap();
+        for strategy in [MaskStrategy::FAST_MASKS, MaskStrategy::FAST_COMPILE] {
+            let made = |levels: usize| {
+                let mut module = Module::new(&Grammar::glrm("start s; nt s = 'a';"));
+                for _ in 1..levels {
+                    let mut outer = Module::new(&Grammar::glrm("extern grammar C; start s; nt s = C 'b';"));
+                    outer.bind("C", module).unwrap();
+                    module = outer;
+                }
+                let constraint = module.compile_with(&vocab, CompileOptions::default().mask_strategy(strategy.clone())).unwrap();
+                MASK_SCRATCHES_MADE.take();
+                let state = constraint.start();
+                let made = MASK_SCRATCHES_MADE.get();
+                assert_eq!(state.mask(), [1]);
+                made
+            };
+            let (few, many) = (made(12), made(24));
+            assert!(many.all <= 8 * few.all, "12 levels {}, 24 levels {}", few.all, many.all);
+            assert!(many.nested <= 2, "{} at once", many.nested);
+        }
+    }
+
+    #[test]
+    fn a_changed_constraint_makes_its_first_mask_again() {
+        let original = constraint("start root; nt root = 'a'+;");
+        assert_eq!(*original.first_mask(), original.start().mask()[..]);
+        let mut changed = original.clone();
+        assert!(changed.first_mask.get().is_some());
+        changed.end_tokens = Arc::from([2u32]);
+        assert!(changed.first_mask.get().is_none());
+        assert!(original.first_mask.get().is_some());
     }
 
     #[test]

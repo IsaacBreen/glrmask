@@ -219,6 +219,11 @@ impl<T: Clone + Eq + Hash, A: Merge + Clone + Eq + Hash> Default for KeepOnce<T,
 }
 
 impl<T: Clone + Eq + Hash, A: Merge + Clone + Eq + Hash> KeepOnce<T, A> {
+    /// The same stacks, with one child for each value, except for very deep ones.
+    pub(super) fn keep(mut self, node: &Arc<Lower<T>>) -> Arc<Lower<T>> {
+        self.lower(node)
+    }
+
     pub(super) fn merge_lower(mut self, a: &Arc<Lower<T>>, b: &Arc<Lower<T>>) -> Arc<Lower<T>> {
         let (a, b) = (self.lower(a), self.lower(b));
         self.join_lower(&a, &b)
