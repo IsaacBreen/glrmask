@@ -1,5 +1,5 @@
-//! One grammar and vocabulary give one saved file, however the build's threads
-//! run.
+//! This grammar and vocabulary give one saved file, however the build's threads
+//! run. Large grammars can still give several.
 //!
 //! Two equal token sets were once two objects, and the order of their addresses
 //! decided which of them the automata kept. The masks were the same, the files
