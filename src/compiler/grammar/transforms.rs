@@ -1604,6 +1604,12 @@ const IN_ORDER_WORK_PER_SYMBOL: u64 = 20_000;
 /// random grammars it then never removed a recursion that was still there. A
 /// grammar that is large itself may have four times its own symbols instead.
 const MAX_SYMBOLS_TO_RETRY: u64 = 10_000;
+/// Rules from substitution alone stay up to this many times the symbols of the new
+/// ones. In a model of these steps, 663 random grammars had more symbols that way:
+/// at most ten times as many where substitution ended, and 230 to 16,000 times as
+/// many where it stopped after its 200 rounds, all but one. Shortening so many can
+/// take minutes.
+const MAX_TIMES_THE_SYMBOLS: u64 = 100;
 
 /// The shared grammar transform steps (without tokenizer build).
 fn prepare_grammar_transforms_impl(
@@ -1623,6 +1629,8 @@ fn prepare_grammar_transforms_impl(
         let own_symbols = given.symbol_count() as u64;
         let new_rules = reachable(normalized);
         let stuck = has_indirect_recursion(&new_rules);
+        let to_retry = MAX_SYMBOLS_TO_RETRY.max(4 * own_symbols);
+        let to_keep = to_retry.max(MAX_TIMES_THE_SYMBOLS * symbols(&new_rules));
         if stuck || in_order.used {
             let names = normalized.nonterminal_names.range(..nonterminals);
             let mut without = GrammarDef {
@@ -1633,16 +1641,17 @@ fn prepare_grammar_transforms_impl(
             };
             with_right_recursion_in_order(false, || {
                 normalize_rules(&mut without, nullable_terminals, profiling);
-                let small = symbols(&without.rules) <= MAX_SYMBOLS_TO_RETRY.max(4 * own_symbols);
-                if stuck || small || !has_indirect_recursion(&reachable(&without)) {
+                let size = symbols(&without.rules);
+                let ended = || !has_indirect_recursion(&reachable(&without));
+                if stuck || size <= to_retry || (size <= to_keep && ended()) {
                     shorten_rules(&mut without, profiling);
                 }
             });
             let old_rules = reachable(&without);
             let refused_before = has_indirect_recursion(&old_rules);
-            if !refused_before && (stuck || symbols(&old_rules) <= symbols(&new_rules)) {
-                // The new order may only add grammars or make their rules smaller.
-                // Where substitution ends, its rules can be six times fewer.
+            if !refused_before && (stuck || symbols(&old_rules) <= to_keep) {
+                // The new order may only add grammars. Its rules can have half the
+                // symbols and still give a parser automaton of 58 times the states.
                 normalized.rules = without.rules;
                 normalized.nonterminal_names = without.nonterminal_names;
             } else if !stuck && refused_before {
@@ -1948,24 +1957,69 @@ mod tests {
         GrammarDef { rules, terminals: terminals.collect(), ..GrammarDef::default() }
     }
 
-    #[test]
-    fn where_substitution_ends_too_the_smaller_rules_stay() {
-        let symbols = |grammar: &GrammarDef| {
-            let rules = prune_unreachable_rules(&grammar.rules, grammar.start);
-            rules.iter().map(|rule| rule.rhs.len()).sum::<usize>()
-        };
-        let grammar = lists(9, 2);
-        let [(_, old), (used, new)] = [false, true].map(|allowed| {
-            let mut grammar = grammar.clone();
-            let in_order = with_right_recursion_in_order(allowed, || {
-                normalize_rules(&mut grammar, &BTreeSet::new(), false);
-                shorten_rules(&mut grammar, false);
-            });
-            (in_order.used, symbols(&grammar))
+    /// `r0: "a" | "b" r0 | "c" r0 | "d" r1`, `r1: "a" | "b" r1 | "c" r1 | "d" r2` and
+    /// so on. The last one ends in `r0` again.
+    fn ring_with_two_prefixes(members: u32) -> GrammarDef {
+        let rules = (0..members).flat_map(|member| {
+            let next = (member + 1) % members;
+            [vec![t(0)], vec![t(1), nt(member)], vec![t(2), nt(member)], vec![t(3), nt(next)]]
+                .map(|rhs| Rule { lhs: member, rhs })
         });
-        assert!(used && new > 2 * old, "{old} and {new} symbols");
-        let prepared = with_epsfree_prepass_override(Some(false), || prepare_grammar_transforms_only(grammar));
-        assert_eq!(symbols(&prepared), old);
+        let terminals = (0..4u8).map(|id| Terminal::Literal { id: id.into(), bytes: vec![b'a' + id] });
+        GrammarDef { rules: rules.collect(), terminals: terminals.collect(), ..GrammarDef::default() }
+    }
+
+    fn symbol_count(grammar: &GrammarDef) -> usize {
+        let rules = prune_unreachable_rules(&grammar.rules, grammar.start);
+        rules.iter().map(|rule| rule.rhs.len()).sum()
+    }
+
+    fn prepared(grammar: GrammarDef) -> GrammarDef {
+        with_epsfree_prepass_override(Some(false), || prepare_grammar_transforms_only(grammar))
+    }
+
+    #[test]
+    fn where_substitution_ends_too_its_rules_stay() {
+        let symbols = |grammar: GrammarDef| {
+            let [old, new] = [false, true].map(|allowed| {
+                let mut grammar = grammar.clone();
+                let in_order = with_right_recursion_in_order(allowed, || {
+                    normalize_rules(&mut grammar, &BTreeSet::new(), false);
+                    shorten_rules(&mut grammar, false);
+                });
+                assert_eq!(in_order.used, allowed);
+                symbol_count(&grammar)
+            });
+            [old, new, symbol_count(&prepared(grammar))]
+        };
+        let [old, new, taken] = symbols(lists(9, 2));
+        assert!(new > 2 * old, "{old} and {new} symbols");
+        assert_eq!(taken, old);
+        // The new rules have fewer symbols here. But the parser automaton had 30,039
+        // states with them, and 521 without.
+        let [old, new, taken] = symbols(ring_with_two_prefixes(8));
+        assert!(new < old, "{old} and {new} symbols");
+        assert_eq!(taken, old);
+    }
+
+    /// `u: "a" | "b" c` and `c: u | "c" "d" "e" c`: substitution stops after 200
+    /// rounds, with rules of hundreds of symbols. No recursion is left in them.
+    #[test]
+    fn where_substitution_was_cut_off_the_new_rules_stay() {
+        let rules: [(u32, &[Symbol]); 4] =
+            [(0, &[t(0)]), (0, &[t(1), nt(1)]), (1, &[nt(0)]), (1, &[t(2), t(3), t(4), nt(1)])];
+        let terminals = (0..5u8).map(|id| Terminal::Literal { id: id.into(), bytes: vec![b'a' + id] });
+        let grammar = GrammarDef {
+            rules: rules.into_iter().map(|(lhs, rhs)| Rule { lhs, rhs: rhs.to_vec() }).collect(),
+            terminals: terminals.collect(),
+            ..GrammarDef::default()
+        };
+        let mut old = grammar.clone();
+        with_right_recursion_in_order(false, || normalize_rules(&mut old, &BTreeSet::new(), false));
+        assert!(!has_indirect_recursion(&prune_unreachable_rules(&old.rules, old.start)));
+        assert!(symbol_count(&old) as u64 > MAX_SYMBOLS_TO_RETRY, "{}", symbol_count(&old));
+        let taken = symbol_count(&prepared(grammar));
+        assert!(taken < 100, "{taken}");
     }
 
     /// The rules of this grammar have more than `MAX_SYMBOLS_TO_RETRY` symbols
