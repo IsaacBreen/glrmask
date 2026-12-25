@@ -9,9 +9,11 @@ use std::sync::{Arc, OnceLock};
 mod fold;
 mod join;
 mod keep_once;
+mod place;
 mod prefix_projection;
 
 pub use fold::StackFold;
+pub use place::{Place, PlaceId};
 #[cfg(feature = "count-work")]
 pub use keep_once::take_work;
 use join::{change_once, for_each_below, merge_lower, merge_upper, put_back};
