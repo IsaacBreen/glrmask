@@ -594,6 +594,8 @@ void error_categories() {
         auto g = Grammar::from_glrm("start s extern token E nt s = E");
         Module(g).bind("missing", TokenSet(std::vector<TokenId>{0}));
     }, ErrorKind::InvalidInput);
+    // unbound_extern
+    throws([&]{ (void)Grammar::from_glrm("start s extern token E nt s = E").compile(v1); }, ErrorKind::UnboundExtern);
     // resource_limit
     throws([]{
         Expr expr = Expr::literal("a");

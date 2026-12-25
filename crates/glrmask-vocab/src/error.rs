@@ -35,6 +35,8 @@ pub struct Error {
     kind: ErrorKind,
     message: String,
     span: Option<SourceSpan>,
+    /// The externs around the part that failed, outermost first.
+    part: Option<String>,
 }
 
 /// What kind of error happened.
@@ -45,6 +47,8 @@ pub enum ErrorKind {
     Syntax,
     /// An invalid argument, binding or token ID.
     InvalidInput,
+    /// An extern is still unbound.
+    UnboundExtern,
     /// A valid grammar that GLRMask can't compile, including unsupported JSON Schema features and rules that can never finish.
     Compilation,
     /// A resource limit, such as a size, memory or work budget, was exceeded.
@@ -83,10 +87,13 @@ impl fmt::Display for Error {
                 "internal error (a bug in GLRMask; please report it): {}",
                 self.message
             )?,
-            ErrorKind::InvalidInput | ErrorKind::Compilation | ErrorKind::VocabMismatch | ErrorKind::BufferTooSmall => f.write_str(&self.message)?,
+            ErrorKind::InvalidInput | ErrorKind::UnboundExtern | ErrorKind::Compilation | ErrorKind::VocabMismatch | ErrorKind::BufferTooSmall => f.write_str(&self.message)?,
         }
         if let Some(span) = self.span {
             write!(f, " ({span})")?;
+        }
+        if let Some(part) = &self.part {
+            write!(f, " (in the part bound to extern {part})")?;
         }
         Ok(())
     }
@@ -108,12 +115,27 @@ pub(crate) mod internal {
 
     /// A new error of `kind` with `message`.
     pub fn new_error(kind: ErrorKind, message: String) -> Error {
-        Error { kind, message, span: None }
+        Error { kind, message, span: None, part: None }
     }
 
     /// The error's message, without the kind prefix or source span.
     pub fn error_message(error: &Error) -> &str {
         &error.message
+    }
+
+    /// The same error with another message.
+    pub fn with_message(mut error: Error, message: String) -> Error {
+        error.message = message;
+        error
+    }
+
+    /// Says that the error happened in the part bound to extern `name`. Call it from the inside out.
+    pub fn in_extern(mut error: Error, name: &str) -> Error {
+        error.part = Some(match error.part.take() {
+            Some(inner) => format!("{name:?} > {inner}"),
+            None => format!("{name:?}"),
+        });
+        error
     }
 
     /// Internal diagnostic coordinates, not part of the stable error API.

@@ -90,6 +90,7 @@ pub(crate) fn glrmask_error(kind: &str, message: impl Into<String>) -> PyErr {
 fn kind_name(kind: glrmask::ErrorKind) -> &'static str {
     match kind {
         glrmask::ErrorKind::InvalidInput => "invalid_input",
+        glrmask::ErrorKind::UnboundExtern => "unbound_extern",
         glrmask::ErrorKind::Compilation => "compilation",
         glrmask::ErrorKind::Syntax => "syntax",
         glrmask::ErrorKind::ResourceLimit => "resource_limit",

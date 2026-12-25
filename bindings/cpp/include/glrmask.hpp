@@ -70,6 +70,8 @@ enum class ErrorKind : std::int32_t {
     Syntax = GLRMASK_ERROR_SYNTAX,
     /// An invalid argument, binding or token ID.
     InvalidInput = GLRMASK_ERROR_INVALID_INPUT,
+    /// An extern is still unbound.
+    UnboundExtern = GLRMASK_ERROR_UNBOUND_EXTERN,
     /// A valid grammar that GLRMask can't compile, including unsupported JSON Schema features and rules that can never finish.
     Compilation = GLRMASK_ERROR_COMPILATION,
     /// A resource limit, such as a size, memory or work budget, was exceeded.
@@ -179,6 +181,7 @@ inline ErrorKind error_kind(glrmask_status status) noexcept {
     switch (status) {
         case GLRMASK_ERROR_SYNTAX: return ErrorKind::Syntax;
         case GLRMASK_ERROR_INVALID_INPUT: return ErrorKind::InvalidInput;
+        case GLRMASK_ERROR_UNBOUND_EXTERN: return ErrorKind::UnboundExtern;
         case GLRMASK_ERROR_COMPILATION: return ErrorKind::Compilation;
         case GLRMASK_ERROR_RESOURCE_LIMIT: return ErrorKind::ResourceLimit;
         case GLRMASK_ERROR_STRATEGY_UNSUPPORTED: return ErrorKind::StrategyUnsupported;

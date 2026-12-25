@@ -11,6 +11,7 @@ use std::{ops::{Deref, DerefMut}, sync::{Arc, Mutex, MutexGuard}};
 fn error(e: core::Error) -> napi::Error {
     let kind = match e.kind {
         core::ErrorKind::InvalidInput => "invalid_input",
+        core::ErrorKind::UnboundExtern => "unbound_extern",
         core::ErrorKind::Compilation => "compilation",
         core::ErrorKind::BufferTooSmall => "buffer_too_small",
         core::ErrorKind::Syntax => "syntax",

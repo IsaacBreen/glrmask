@@ -909,9 +909,7 @@ impl Grammar {
         self.validate_exact_target(vocab)?;
         self.validate_ebnf(vocab)?;
         if let Some(name) = self.unresolved_external_names()?.first() {
-            return Err(Error::InvalidInput(format!(
-                "extern {name:?} is unbound; bind it before compiling, or precompile to leave it open",
-            )));
+            return Err(crate::error::unbound_extern(name));
         }
         if engine == Engine::TokenTrie {
             let constraint = self.compile_token_trie(
@@ -981,9 +979,7 @@ impl Grammar {
                     let mut spec = ConstraintSpec::builder(attempt_grammar.clone(), vocab)?.build()?;
                     spec.automatic_boundary_selection = true;
                     if let Some(name) = spec.unbound_grammar_names.first() {
-                        return Err(Error::InvalidInput(format!(
-                            "extern {name:?} is unbound; bind it before compiling, or precompile to leave it open",
-                        )));
+                        return Err(crate::error::unbound_extern(name));
                     }
                     let mut constraint = spec.compile_final(engine)?;
                     ensure_runnable_constraint(&constraint)?;
@@ -2339,9 +2335,7 @@ impl SpecGrammarBinding<'_> {
                 ChildCompileMode::Static => {
                     if !allow_open_source_tokens
                         && let Some(name) = grammar.unresolved_external_names()?.first() {
-                            return Err(Error::InvalidInput(format!(
-                                "extern {name:?} is unbound; bind it before compiling, or precompile to leave it open",
-                            )));
+                            return Err(crate::error::unbound_extern(name));
                         }
                     let module = grammar.prepare_unlinked(vocab, BuildOptions::default())?;
                     Ok(CompiledChild::StaticOwned(Box::new(module.materialize_template_components(Engine::Auto)?)))
@@ -2381,9 +2375,7 @@ impl SpecGrammarBinding<'_> {
             Self::Source(grammar) => match mode {
                 ChildCompileMode::Static => {
                     if let Some(name) = grammar.unresolved_external_names()?.first() {
-                        return Err(Error::InvalidInput(format!(
-                            "extern {name:?} is unbound; bind it before compiling, or precompile to leave it open",
-                        )));
+                        return Err(crate::error::unbound_extern(name));
                     }
                     let module = grammar.prepare_unlinked(vocab, BuildOptions::default())?;
                     Ok(CompiledChild::StaticOwned(Box::new(module.materialize_template_components(Engine::Auto)?)))
@@ -2848,10 +2840,7 @@ fn apply_final_boundary_trigger(constraint: &mut RuntimeConstraint, detail: Boun
 
 fn ensure_runnable_constraint(constraint: &RuntimeConstraint) -> Result<()> {
     if let Some(slot) = constraint.late_grammar_slots.first() {
-        return Err(Error::InvalidInput(format!(
-            "extern {:?} is unbound; bind it before compiling, or precompile to leave it open",
-            slot.name,
-        )));
+        return Err(crate::error::unbound_extern(&slot.name));
     }
     constraint.prepare_boundary_mask_vocabularies().map_err(Error::Compilation)?;
     Ok(())
@@ -3230,9 +3219,7 @@ impl PreparedGrammar {
     pub fn link_with(&self, options: BuildOptions) -> Result<RuntimeConstraint> {
         graph::prepared_preflight(self)?;
         if let Some(name) = self.first_open_slot()? {
-            return Err(Error::InvalidInput(format!(
-                "extern {name:?} is unbound; bind it before compiling, or precompile to leave it open",
-            )));
+            return Err(crate::error::unbound_extern(name));
         }
         let engine = options.engine()?;
         let mut constraint = if options.parser_backend == ParserBackend::TemplateDfa && self.requires_template_linker() {

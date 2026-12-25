@@ -68,6 +68,7 @@ Fallible operations report an error category with the same meaning across all bi
 | --- | --- |
 | `syntax` | The grammar source (GLRM or Lark) or JSON Schema is malformed. |
 | `invalid_input` | An invalid argument, binding or token ID. |
+| `unbound_extern` | An extern is still unbound. |
 | `compilation` | A valid grammar that GLRMask can't compile, including unsupported JSON Schema features and rules that can never finish. |
 | `resource_limit` | A resource limit, such as a size, memory or work budget, was exceeded. |
 | `strategy_unsupported` | The chosen strategy can't handle this grammar; another strategy may work. |
@@ -76,7 +77,7 @@ Fallible operations report an error category with the same meaning across all bi
 | `buffer_too_small` | The supplied output buffer is too small. |
 | `internal` | A bug in GLRMask. |
 
-Later releases may add error kinds. Handle kinds you don't know.
+If a bound part can't be compiled, the message names the extern it is bound to. Later releases may add error kinds. Handle kinds you don't know.
 
 ## Environment variables
 
