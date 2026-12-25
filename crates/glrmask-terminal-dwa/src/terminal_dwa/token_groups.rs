@@ -22,6 +22,8 @@ const MIN_TOKENS: usize = 512;
 const MIN_STATES: u32 = 700;
 /// The most lexer states that all sets together may list, 64 MB.
 const MAX_LISTED: usize = 16 << 20;
+/// The same for the first eighth of the tokens: lexers past this one reach the other in the end.
+const MAX_LISTED_EARLY: usize = 1 << 20;
 
 /// The tokens of a vocabulary in byte order, with the number of bytes each shares with the one before.
 struct TokensInByteOrder {
@@ -304,7 +306,8 @@ impl TokenGroups {
             let seen = index + 1;
             // Tokens in byte order show early that they stay apart.
             let useless = groups * 2 > vocab.len() || seen * 4 > vocab.len() && groups * 20 > seen * 11;
-            if useless || walker.listed > MAX_LISTED {
+            let max_listed = if seen * 8 < vocab.len() { MAX_LISTED_EARLY } else { MAX_LISTED };
+            if useless || walker.listed > max_listed {
                 return None;
             }
         }
