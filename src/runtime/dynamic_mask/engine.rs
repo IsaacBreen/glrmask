@@ -20,7 +20,8 @@
 //!   never makes a frontier.
 //! - A subtree is skipped whole when nothing survives above it, when a branch is
 //!   in a state that all its plain text survives in, or when one branch provably
-//!   survives every byte in it ([`Walk::prove`]).
+//!   survives every byte in it, by one way ([`Walk::prove`]) or by several
+//!   ([`Walk::prove_closed`]).
 //! - Where it is known how many characters of plain text survive, the tokens of
 //!   plain text are taken from ready made sets ([`text::Sorted`]).
 //! - A lexer state that counts characters goes without its count in every
@@ -67,6 +68,12 @@ const MIN_SPAN_TOKENS: usize = 64;
 const CROWD: usize = 16;
 /// A frontier is worth a proof once this many edges were met below it.
 const PROOF_EDGES: u32 = 48;
+/// After so many more, it is worth a search for a [closed
+/// proof](`Walk::prove_closed`).
+const CLOSED_EDGES: u32 = if cfg!(test) { 64 } else { 512 };
+/// A mask gives such searches up after this many in vain. That bounds what they
+/// cost where they are no use.
+const MAX_VAIN: usize = 8;
 /// After this many edges, a walk tries the shapes. Strings of any text and words with
 /// a limit take up to 13,000. There are about 18,500 edges of shapes, so a try in
 /// vain costs at most that many, and usually far fewer: bytes that differ after many
@@ -119,6 +126,10 @@ struct Proof {
     plain: u64,
     /// Any string of up to `depth` bytes made of these groups.
     survives: u64,
+    /// Any string with these needs, however long.
+    closed: u64,
+    /// What a search for `closed` may add: where nothing is lost at once.
+    alive: u64,
     /// One byte of these groups, by at least one branch.
     possible: u64,
     /// Strings of `far` bytes or more, by at least one branch, when they begin
@@ -134,6 +145,8 @@ impl Proof {
     const NEW: Self = Self {
         plain: 0,
         survives: 0,
+        closed: 0,
+        alive: 0,
         possible: u64::MAX,
         possible_far: u64::MAX,
         seen: 0,
@@ -146,6 +159,13 @@ impl Proof {
     fn covers(&self, needs: u64) -> bool {
         (needs & NEEDS & !self.plain == 0) & (needs_depth(needs) <= self.plain_depth)
             | (needs & NEEDS & !self.survives == 0) & (needs_depth(needs) <= self.depth)
+            | (needs & NEEDS & !self.closed == 0)
+    }
+
+    /// Whether it is worth looking for a proof by several ways.
+    #[inline(always)]
+    fn may_close(&self, needs: u64) -> bool {
+        needs & NEEDS & !self.alive == 0
     }
 
     /// Whether it is worth looking for a proof.
@@ -267,6 +287,9 @@ struct Counts {
     leaf_misses: usize,
     steps: usize,
     proofs: usize,
+    /// Searches for closed proofs, and those in vain.
+    closed: usize,
+    vain: usize,
 }
 
 struct Walk<'a> {
@@ -859,6 +882,7 @@ impl Walk<'_> {
         const GROUPS: u64 = (1 << ASCII_GROUPS) - 1;
         let (start, end) = self.memory.frontiers[usize::from(frontier)];
         let mut proof = self.memory.proofs[usize::from(frontier)];
+        let phase = ((needs & NEEDS) >> PHASE).trailing_zeros() as u8;
         if proof.seen < PROOF_EDGES {
             proof.seen = proof.seen.saturating_add(edges as u32);
             if proof.seen >= PROOF_EDGES {
@@ -868,8 +892,16 @@ impl Walk<'_> {
                         proof.possible |= self.scanner.level(lexer).groups
                             | MULTIBYTES
                             | (NEEDS & u64::MAX << PHASE);
+                        if self.counts.vain < MAX_VAIN
+                            && let Some(lexer) = self.scanner.finish_character(lexer, phase)
+                        {
+                            proof.alive |= self.scanner.alive(lexer);
+                        }
                     }
                 }
+            }
+            if proof.alive != 0 {
+                proof.alive |= MULTIBYTES | 1 << (PHASE + u32::from(phase));
             }
             self.memory.proofs[usize::from(frontier)] = proof;
             if proof.seen < PROOF_EDGES || !proof.may_cover(needs) {
@@ -877,7 +909,6 @@ impl Walk<'_> {
             }
         }
         self.counts.proofs += 1;
-        let phase = ((needs & NEEDS) >> PHASE).trailing_zeros() as u8;
         // Where every branch fails, and what might still survive there.
         let (mut far, mut possible_far) = (0, NEEDS & u64::MAX << PHASE);
         for at in start..end {
@@ -935,6 +966,65 @@ impl Walk<'_> {
         if phase == 0 {
             let proof = &mut self.memory.proofs[usize::from(frontier)];
             (proof.far, proof.possible_far) = (far, possible_far);
+        }
+        false
+    }
+
+    /// Whether one branch survives every byte of a subtree with these needs, by
+    /// more ways than one.
+    ///
+    /// [`Self::prove`] follows most bytes only. But in a string that must end in
+    /// `.java`, a dot and each letter of `java` may lead elsewhere than the rest.
+    /// Here the branch may be in any of a few lexer states, as long as no byte in
+    /// question leads out of them, and the parser takes a terminal still ahead of
+    /// each. Then the order and the number of the bytes do not matter.
+    #[inline(never)]
+    fn prove_closed(&mut self, frontier: u16, needs: u64, edges: usize) -> bool {
+        let (start, end) = self.memory.frontiers[usize::from(frontier)];
+        let phase = ((needs & NEEDS) >> PHASE).trailing_zeros() as u8;
+        let phase_bit = 1 << (PHASE + u32::from(phase));
+        let text = needs & NEEDS & !phase_bit;
+        let proof = &mut self.memory.proofs[usize::from(frontier)];
+        proof.seen = proof.seen.saturating_add(edges as u32);
+        let search = proof.seen >= PROOF_EDGES + CLOSED_EDGES;
+        if search {
+            proof.seen = PROOF_EDGES;
+        }
+        for at in start..end {
+            let Some((parser, lexer)) = self.lone(self.memory.lists[at as usize]) else {
+                continue;
+            };
+            let Some(lexer) = self.scanner.finish_character(lexer, phase) else {
+                continue;
+            };
+            // Only the end of a character may need no text at all.
+            let (known, states) = self.scanner.closed(lexer);
+            if states.is_empty() || text & !known != 0 {
+                if !search || self.counts.vain >= MAX_VAIN {
+                    continue;
+                }
+                self.counts.closed += 1;
+                if !self.scanner.close(lexer, text) {
+                    self.counts.vain += 1;
+                    continue;
+                }
+            }
+            let (known, states) = self.scanner.closed(lexer);
+            let states = SmallVec::<[u32; 16]>::from_slice(states);
+            let wanted = states.into_iter().all(|lexer| {
+                let state = self.scanner.state(lexer);
+                self.wants(parser, &state)
+            });
+            let proof = &mut self.memory.proofs[usize::from(frontier)];
+            if wanted {
+                proof.closed = known | phase_bit;
+                return true;
+            }
+            // The parser would refuse the same states every time.
+            proof.alive = 0;
+        }
+        if self.counts.vain >= MAX_VAIN {
+            self.memory.proofs[usize::from(frontier)].alive = 0;
         }
         false
     }
@@ -1016,8 +1106,9 @@ impl Walk<'_> {
                         *above.get_unchecked_mut(depth + 1) = cell;
                     }
                     let proof = *self.memory.proofs.get_unchecked(usize::from(cell));
-                    let survives =
-                        proof.covers(needs) || proof.may_cover(needs) && self.prove(cell, needs, len);
+                    let survives = proof.covers(needs)
+                        || proof.may_cover(needs) && self.prove(cell, needs, len)
+                        || proof.may_close(needs) && self.prove_closed(cell, needs, len);
                     if !survives {
                         opened += 1;
                         let walked = at - part.start as usize - skipped - opened * HEADER;
@@ -1264,7 +1355,7 @@ pub(super) fn try_fill(
     if let (Some(started), Some(prepared), Some(walked_at)) = (started, prepared, walked_at) {
         let us = |time: Duration| time.as_secs_f64() * 1e6;
         eprintln!(
-            "[glrmask/profile][dynamic_engine] generation={} us={:.1} roots_us={:.1} walk_us={:.1} complete={complete} roots={} tokens={} text={} shapes={} mixed={mixed} frontiers={} misses={} leaf_misses={} steps={} branches={} proofs={} parsers={} spans={}",
+            "[glrmask/profile][dynamic_engine] generation={} us={:.1} roots_us={:.1} walk_us={:.1} complete={complete} roots={} tokens={} text={} shapes={} mixed={mixed} frontiers={} misses={} leaf_misses={} steps={} branches={} proofs={} closed={} vain={} parsers={} spans={}",
             state.generation(),
             us(started.elapsed()),
             us(prepared),
@@ -1279,6 +1370,8 @@ pub(super) fn try_fill(
             counts.steps,
             memory.branches.len(),
             counts.proofs,
+            counts.closed,
+            counts.vain,
             memory.stacks.len(),
             memory.spans.len(),
         );

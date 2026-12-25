@@ -33,6 +33,8 @@ pub(super) const PASSED: u32 = 0;
 pub(super) const NO_LIMIT: u8 = u8::MAX;
 /// In a [`Stored`] set of terminals: a place in [`Plan::several`].
 const SEVERAL: u32 = 1 << 31;
+/// The most states that a search for [closed states](`Scanner::close`) goes through.
+const MAX_CLOSED: usize = 16;
 
 /// A set of bytes.
 pub(super) type Bytes = [u64; 4];
@@ -40,6 +42,11 @@ pub(super) type Bytes = [u64; 4];
 #[inline(always)]
 fn within(part: &Bytes, whole: &Bytes) -> bool {
     part.iter().zip(whole).all(|(part, whole)| part & !whole == 0)
+}
+
+#[inline(always)]
+fn meet(one: &Bytes, other: &Bytes) -> bool {
+    one.iter().zip(other).any(|(one, other)| one & other != 0)
 }
 
 const fn byte_range(low: u8, high: u8) -> Bytes {
@@ -125,6 +132,8 @@ pub(super) struct Shape {
     most: u8,
     /// The groups with all their bytes in that class.
     groups: u64,
+    /// The groups without a byte that leads nowhere.
+    alive: u64,
 }
 
 #[derive(Debug, Default)]
@@ -147,6 +156,7 @@ impl Shapes {
             classes: classes.len() as u32 + 1,
             most: 0,
             groups: 0,
+            alive: 0,
         };
         let dead = self.bytes.len();
         self.bytes.push([u64::MAX; 4]);
@@ -165,8 +175,10 @@ impl Shapes {
         }
         if most != 0 {
             let most = self.bytes[dead + usize::from(shape.most)];
+            let dead = self.bytes[dead];
             for (group, bytes) in GROUP_BYTES.iter().enumerate() {
                 shape.groups |= u64::from(within(bytes, &most)) << group;
+                shape.alive |= u64::from(!meet(bytes, &dead)) << group;
             }
         }
         self.shapes.push(shape);
@@ -798,6 +810,15 @@ struct Guard {
 /// state, the branch dies.
 pub(super) type Pending = SmallVec<[(u32, u32); 8]>;
 
+/// States that no text with some needs leads out of, however long it is.
+#[derive(Clone, Copy)]
+struct Closed {
+    needs: u64,
+    /// A part of [`Memory::closed_states`].
+    start: u32,
+    end: u32,
+}
+
 /// The scanner's arenas, kept between walks for their memory alone.
 pub(super) struct Memory {
     /// States of counted lexers: which lexer, and the state there.
@@ -812,6 +833,10 @@ pub(super) struct Memory {
     guard_ids: Table,
     /// Whether states take [multi-byte characters](`Scanner::level_takes_multibyte`).
     multibyte: Table,
+    /// The closed states found so far, by the state that they were found from.
+    closed_ids: Table,
+    closed: Vec<Closed>,
+    closed_states: Vec<u32>,
 }
 
 impl Memory {
@@ -826,6 +851,9 @@ impl Memory {
             pending: Vec::new(),
             guard_ids: Table::new(),
             multibyte: Table::new(),
+            closed_ids: Table::new(),
+            closed: Vec::new(),
+            closed_states: Vec::new(),
         }
     }
 
@@ -840,6 +868,9 @@ impl Memory {
         self.pending.clear();
         self.guard_ids.clear();
         self.multibyte.clear();
+        self.closed_ids.clear();
+        self.closed.clear();
+        self.closed_states.clear();
         self.guards.push(Guard { start: 0, end: 0, slack: NO_LIMIT });
     }
 }
@@ -1210,6 +1241,85 @@ impl<'a> Scanner<'a> {
             NONE | RESET => Level { groups: 0, next: state },
             next => Level { groups, next },
         }
+    }
+
+    /// The groups of plain characters that all lead somewhere from a state other
+    /// than the reset state.
+    pub(super) fn alive(&mut self, state: u32) -> u64 {
+        let (shape, _) = self.row(state);
+        self.shape(shape).alive & PLAIN_GROUPS
+    }
+
+    /// The needs of the text that is known to lead from `state` only to a few
+    /// states, and those states.
+    pub(super) fn closed(&self, state: u32) -> (u64, &[u32]) {
+        let Some(place) = self.memory.closed_ids.get(u64::from(state)) else {
+            return (0, &[]);
+        };
+        let Closed { needs, start, end } = self.memory.closed[place as usize];
+        (needs, &self.memory.closed_states[start as usize..end as usize])
+    }
+
+    /// Look for the few states that text with these needs leads to from `state`,
+    /// whatever its order and length, together with the text that is known to.
+    /// `false` when some of it leads nowhere, or the states are too many.
+    pub(super) fn close(&mut self, state: u32, needs: u64) -> bool {
+        let needs = needs | self.closed(state).0;
+        let mut ascii = [0; 4];
+        for (group, bytes) in GROUP_BYTES.iter().enumerate() {
+            if needs >> group & 1 != 0 {
+                ascii[0] |= bytes[0];
+                ascii[1] |= bytes[1];
+            }
+        }
+        let mut states = SmallVec::<[u32; MAX_CLOSED + 1]>::new();
+        states.push(state);
+        let mut at = 0;
+        while let Some(&from) = states.get(at) {
+            at += 1;
+            let (shape, targets) = self.row(from);
+            if meet(&ascii, self.bytes(self.shape(shape), 0)) {
+                return false;
+            }
+            for class in 1..self.shape(shape).classes as usize {
+                if !meet(&ascii, self.bytes(self.shape(shape), class)) {
+                    continue;
+                }
+                let to = self.target(targets, class);
+                if to == NONE || to == RESET {
+                    return false;
+                }
+                if !states.contains(&to) {
+                    states.push(to);
+                }
+                if states.len() > MAX_CLOSED {
+                    return false;
+                }
+            }
+            if needs & MULTIBYTES != 0 {
+                if needs & MULTIBYTES & !self.level_takes_multibyte(from) != 0 {
+                    return false;
+                }
+                let Level { next, .. } = self.level(from);
+                if !states.contains(&next) {
+                    states.push(next);
+                }
+                if states.len() > MAX_CLOSED {
+                    return false;
+                }
+            }
+        }
+        let start = self.memory.closed_states.len() as u32;
+        self.memory.closed_states.extend_from_slice(&states);
+        let closed = Closed { needs, start, end: start + states.len() as u32 };
+        match self.memory.closed_ids.get(u64::from(state)) {
+            Some(place) => self.memory.closed[place as usize] = closed,
+            None => {
+                self.memory.closed_ids.insert(u64::from(state), self.memory.closed.len() as u32);
+                self.memory.closed.push(closed);
+            }
+        }
+        true
     }
 
     /// The state after any one character of plain text, if there is only one.

@@ -297,6 +297,58 @@ fn shapes_stand_for_tokens_only_where_bytes_are_alike() {
     }
 }
 
+/// A string with a fixed end goes on by several ways: the letters of the end lead
+/// elsewhere than the others, and back again.
+#[test]
+fn strings_go_on_by_several_ways() {
+    const LETTERS: [&str; 8] = ["a", "f", "j", "v", "x", "0", "7", "."];
+    const OTHERS: [&str; 6] = ["é", "日", "\u{3000}", " ", ":", "\""];
+    let mut tokens = (0..=255u8).map(|byte| vec![byte]).collect::<Vec<_>>();
+    // Below `z` and inside its characters are other needs than below the letters.
+    for start in ["", "z", "é", "ぁ"] {
+        for first in LETTERS {
+            for second in LETTERS {
+                tokens.extend(LETTERS.map(|third| [start, first, second, third].concat().into_bytes()));
+                if !start.is_empty() {
+                    tokens.extend(OTHERS.map(|third| [start, first, second, third].concat().into_bytes()));
+                }
+            }
+        }
+    }
+    for end in ["java", ".java", "java:", ".java:", "a.java:", "jx", "!", "?", "ja", "va", "va:"] {
+        tokens.push(end.as_bytes().to_vec());
+    }
+    for last in 0x80..=0xBFu8 {
+        tokens.extend([vec![0xe3, 0x81, last], vec![0xc3, last], vec![0xe3, 0x81, last, b'j', b'a']]);
+    }
+    tokens.sort();
+    tokens.dedup();
+    for (terminals, closed) in [
+        (r"t A = /[a-z0-9.]*\.java:/; nt root = A+;", true),
+        (r"t A = /[^:]*\.java:/; nt root = A+;", true),
+        // Characters of other scripts lead elsewhere than letters.
+        (r"t A = /[^:]*é[a-z.]*j:/; nt root = A+;", true),
+        // Every letter leads somewhere, but after `!` the parser takes no word.
+        (r#"t KEY = /[af]*java/; t WORD = /[a-z0-9.]+/; nt root = ("!" KEY | "?" WORD)+;"#, true),
+        // `j` cannot be followed by just any letter, and here the ways are too many.
+        (r"t A = /([a-ik-z0-9.]|ja)*:/; nt root = A+;", false),
+        (r"t A = /([a-ik-z0-9.]*j){60}:/; nt root = A+;", false),
+    ] {
+        let source = format!("glrm 1; start root; {terminals}");
+        let constraint = compile_for(&source, tokens.clone());
+        assert_eq!(constraint.dynamic_engine_plan().err(), None, "{source}");
+        let mut any = false;
+        walk_states(&constraint, 8, |state| {
+            let allowed = allowed_tokens(&constraint, state, &tokens, &source);
+            let memory = MEMORY.take().unwrap();
+            any |= memory.proofs.iter().any(|proof| proof.closed != 0);
+            MEMORY.set(Some(memory));
+            allowed
+        });
+        assert_eq!(any, closed, "{source}");
+    }
+}
+
 /// A run of one character that can be cut into terminals in very many ways,
 /// each with a stack of its own.
 #[test]
