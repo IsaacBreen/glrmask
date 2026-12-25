@@ -728,6 +728,30 @@ struct IndirectRightRecursion {
     exceeded_budget: bool,
 }
 
+#[derive(Clone, Copy)]
+struct InOrder {
+    allowed: bool,
+    used: bool,
+}
+
+thread_local! {
+    static IN_ORDER: Cell<InOrder> = const { Cell::new(InOrder { allowed: true, used: false }) };
+}
+
+/// Runs `normalize` with or without `eliminate_right_recursion_in_order`, and
+/// says whether that changed anything.
+pub fn with_right_recursion_in_order(allowed: bool, normalize: impl FnOnce()) -> bool {
+    struct Restore(InOrder);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            IN_ORDER.set(self.0);
+        }
+    }
+    let _restore = Restore(IN_ORDER.replace(InOrder { allowed, used: false }));
+    normalize();
+    IN_ORDER.get().used
+}
+
 /// What `eliminate_right_recursion_in_order` and `eliminate_hidden_left_recursion`
 /// may add to a grammar, all rounds together. Real grammars stay far below it.
 /// A few rules like `x: x x | x "a" y x` can go far beyond, and took gigabytes
@@ -997,7 +1021,7 @@ fn eliminate_right_recursion_edit(
     }
     let original = edit.view().iter().cloned().collect::<Vec<_>>();
     let mut outcome = resolve_indirect_right_recursion(edit);
-    let mut try_in_order = outcome.exceeded_budget;
+    let too_large = outcome.exceeded_budget;
     if outcome.exceeded_budget {
         // A branching right-recursion cycle cannot be broken by substituting
         // one right boundary at a time.
@@ -1008,8 +1032,9 @@ fn eliminate_right_recursion_edit(
     }
     // A cycle of unit rules alone makes no rule longer. Later passes remove it.
     let longest = |view: View<'_>| view.iter().map(|rule| rule.rhs.len()).max();
-    try_in_order |= longest(edit.view()) > longest(View::plain(&original));
-    if !outcome.completed && try_in_order {
+    let longer = longest(edit.view()) > longest(View::plain(&original));
+    let allowed = IN_ORDER.get().allowed;
+    if !outcome.completed && (too_large || longer) && allowed {
         edit.replace_with_owned(original.clone());
         expand_unit_sccs(edit);
         let mut left = *room;
@@ -1017,6 +1042,7 @@ fn eliminate_right_recursion_edit(
         let before = before.get_or_insert(original);
         if outcome.completed {
             *room = left;
+            IN_ORDER.set(InOrder { allowed, used: true });
         } else {
             // No further sound rewrite is available. Keep the original
             // grammar rather than materialising an unbounded rule set; the
@@ -1024,6 +1050,9 @@ fn eliminate_right_recursion_edit(
             edit.replace_with_owned(before.clone());
             *budget_exhausted = true;
         }
+    } else if !outcome.completed && too_large {
+        edit.replace_with_owned(original);
+        *budget_exhausted = true;
     }
 
     resolve_direct_right_recursion(edit, fresh_nt);
@@ -1041,6 +1070,14 @@ pub fn eliminate_right_recursion(
         eliminate_right_recursion_edit(&mut edit, fresh_nt, &mut room, &mut None, &mut false);
     *rules = edit.publish();
     completed
+}
+
+/// Whether the table build refuses these rules for a recursion that stayed.
+pub fn has_indirect_recursion(rules: &[Rule]) -> bool {
+    let view = View::plain(rules);
+    let nullable = Nullable::compute(view);
+    [Boundary::Left, Boundary::Right].into_iter()
+        .any(|boundary| BoundaryGraph::build(view, &nullable, boundary).has_indirect_cycle())
 }
 
 pub fn has_indirect_left_recursion(rules: &[Rule]) -> bool {
