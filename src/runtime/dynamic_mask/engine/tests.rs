@@ -277,6 +277,9 @@ fn shapes_stand_for_tokens_only_where_bytes_are_alike() {
         ("t A = /[^ -~]+[a-z]?:/; t B = /[a-zA-Z]+-/; nt root = (A | B)+;", true, false),
         // One letter begins something else too.
         ("t A = /[a-z]+-/; t B = /i[0-9. ]+[a-z0-9]*:/; nt root = A | B;", true, true),
+        // Eight letters do, and with nine the shapes only help later on.
+        ("t A = /[a-z]+-/; t B = /[a-h][0-9. ]+[a-z0-9]*:/; nt root = A | B;", true, true),
+        ("t A = /[a-z]+-/; t B = /[a-i][0-9. ]+[a-z0-9]*:/; nt root = A | B;", true, false),
         // Another letter is not taken, wherever it stands.
         ("t A = /([a-z]-?[a-hj-z]-?)+:/; nt root = A+;", false, false),
         ("t A = /([0-9a-f]{2}-?)+:/; nt root = A+;", false, false),
