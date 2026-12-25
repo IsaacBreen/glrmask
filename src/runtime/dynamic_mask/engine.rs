@@ -771,7 +771,7 @@ impl Walk<'_> {
         self.counts.proofs += 1;
         let phase = ((needs & NEEDS) >> PHASE).trailing_zeros() as u8;
         // Where every branch fails, and what might still survive there.
-        let (mut far, mut possible_far) = (0, NEEDS & u64::MAX << PHASE);
+        let (mut far, mut possible_far) = (0, NEEDS & u64::MAX << PHASE & !MULTIBYTES);
         for at in start..end {
             let Some((parser, lexer)) = self.lone(self.memory.lists[at as usize]) else {
                 continue;
