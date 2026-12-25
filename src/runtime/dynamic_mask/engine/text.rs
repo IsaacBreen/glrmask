@@ -110,7 +110,8 @@ impl Walk<'_> {
             if most == longest {
                 break;
             }
-            if !self.wants(parser, &self.scanner.state(lexer)) {
+            let state = self.scanner.state(lexer);
+            if !self.wants(parser, &state) {
                 return (most.max(chars), exact);
             }
         }
@@ -175,7 +176,8 @@ impl Walk<'_> {
         let plain = Plain { read: read + 1, longest };
         for lexer in starts {
             let mut next = self.plain_chars_after_end(parser, lexer, plain, ends);
-            if self.wants(parser, &self.scanner.state(lexer)) {
+            let state = self.scanner.state(lexer);
+            if self.wants(parser, &state) {
                 let on = self.plain_chars_on(parser, lexer, plain, ends);
                 next = (next.0.max(on.0), next.1 && on.1);
             }
@@ -196,7 +198,7 @@ impl Walk<'_> {
             if phases == 0 {
                 continue;
             }
-            let arrivals: &[scanner::Start] = match self.scanner.target(targets, class) {
+            let arrivals: &[scanner::Start] = match self.scanner.target(RESET, targets, class) {
                 NONE => &[],
                 to => {
                     let (start, end) = plan.starts[to as usize];
