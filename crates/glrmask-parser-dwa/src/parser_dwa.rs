@@ -11255,6 +11255,71 @@ mod tests {
         DirectRegularAutomaton, GrammarDef, Rule, Symbol, Terminal,
     };
 
+    /// Merged weights die in the middle of this build, and later merges get their memory.
+    #[test]
+    fn address_keys_outlive_the_weights_they_name() {
+        const LABELS: i32 = 3_000;
+        const ROUTE: i32 = LABELS;
+        const MIX: i32 = LABELS + 1;
+        const END: i32 = LABELS + 2;
+        const LATER: u32 = 2 * LABELS as u32;
+        const ADDED: u32 = 2 * LATER;
+        let tokens = |start: u32, end: u32| {
+            Weight::from_uniform(0..=0, RangeSetBlaze::from_iter(std::iter::once(start..=end)))
+        };
+
+        let mut nwa = NWA::new(0, 0);
+        let states: [u32; 12] = std::array::from_fn(|_| nwa.add_state());
+        let [left, right, narrow, wide, mixed, spare, end, step1, step2, step3, late_left, late_right] = states;
+        nwa.set_start_states(vec![left, right]);
+        // `narrow` gets a weight merged from both sides, `wide` keeps the edge itself full.
+        for (from_left, from_right, base) in [(left, right, 0), (late_left, late_right, LATER)] {
+            for label in 0..LABELS {
+                let token = base + 2 * label as u32;
+                nwa.add_transition(from_left, label, narrow, tokens(token, token));
+                nwa.add_transition(from_right, label, narrow, tokens(token + 1, token + 1));
+                nwa.add_transition(from_left, label, wide, Weight::all());
+            }
+        }
+        nwa.add_transition(narrow, MIX, mixed, Weight::all());
+        nwa.add_transition(wide, MIX, mixed, tokens(ADDED, ADDED));
+        nwa.add_transition(wide, MIX, spare, Weight::all());
+        nwa.add_transition(mixed, END, end, Weight::all());
+        nwa.add_transition(spare, END, end, tokens(ADDED + 1, ADDED + 1));
+        nwa.set_final_weight(end, Weight::all());
+        // The late pair is read only when the first merged weights are gone.
+        for (from, to) in [(left, step1), (step1, step2), (step2, step3), (step3, late_left), (step3, late_right)] {
+            nwa.add_transition(from, ROUTE, to, Weight::all());
+        }
+
+        let weight_of = |dwa: &DWA, word: &[i32]| {
+            let mut state = dwa.start_state() as usize;
+            let mut weight = Weight::all();
+            for label in word {
+                let Some((target, edge)) = dwa.states()[state].transitions.get(label) else {
+                    return Weight::empty();
+                };
+                weight = weight.intersection(edge);
+                state = *target as usize;
+            }
+            dwa.states()[state].final_weight.as_ref().map_or_else(Weight::empty, |last| weight.intersection(last))
+        };
+        let routes: [(&[i32], u32); 2] = [(&[], 0), (&[ROUTE; 4], LATER)];
+        for defer_edge_unions in [false, true] {
+            let dwa = super::determinize_with_supports_mode(
+                &nwa, Some(END as u32 + 1), Some(defer_edge_unions), None, None,
+            ).dwa;
+            for (route, base) in routes {
+                let wrong = (0..LABELS).filter(|&label| {
+                    let token = base + 2 * label as u32;
+                    let expected = tokens(token, token + 1).union(&tokens(ADDED, ADDED + 1));
+                    weight_of(&dwa, &[route, &[label, MIX, END]].concat()) != expected
+                }).count();
+                assert_eq!(wrong, 0, "of {LABELS} words, {} labels before them, deferred unions {defer_edge_unions}", route.len());
+            }
+        }
+    }
+
     #[test]
     #[ignore = "slow (~13s); run with --ignored"]
     fn extended_boundary_weight_rows_preserve_exact_finite_algebra() {
