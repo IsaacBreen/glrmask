@@ -189,6 +189,63 @@ fn counted_strings_end_at_their_limits() {
     }
 }
 
+/// `\S` takes every multi-byte character but white space, so subtrees without
+/// any are allowed whole.
+#[test]
+fn words_go_on_through_all_but_white_space() {
+    const LETTERS: [&str; 9] = ["é", "ã", "ж", "ก", "\u{1681}", "ぁ", "ア", "日", "本"];
+    const OTHERS: [&str; 5] = ["\u{2010}", "\u{2060}", "\u{3002}", "\u{fffd}", "\u{1f600}"];
+    const SPACES: [&str; 9] = [
+        "\u{85}", "\u{a0}", "\u{1680}", "\u{2003}", "\u{2028}", "\u{2029}", "\u{202f}", "\u{205f}",
+        "\u{3000}",
+    ];
+    let mut tokens = (0..=255u8).map(|byte| vec![byte]).collect::<Vec<_>>();
+    for first in LETTERS {
+        for second in LETTERS {
+            tokens.extend(LETTERS.map(|third| [first, second, third].concat().into_bytes()));
+        }
+        tokens.extend(SPACES.map(|space| [first, space, first].concat().into_bytes()));
+        tokens.extend(SPACES.map(|space| ["a", first, space].concat().into_bytes()));
+    }
+    for other in OTHERS {
+        tokens.extend(SPACES.map(|space| [other, space, "b"].concat().into_bytes()));
+        tokens.extend(SPACES.map(|space| [space, other].concat().into_bytes()));
+        tokens.extend(LETTERS.map(|letter| ["a", other, letter].concat().into_bytes()));
+    }
+    // Characters cut off in the middle.
+    let cut = tokens.iter().filter(|token| token.len() > 2).map(|token| token[..token.len() - 1].to_vec());
+    tokens.extend(cut.collect::<Vec<_>>());
+    tokens.sort();
+    tokens.dedup();
+
+    let spaces = SPACES.concat();
+    let words = |end: &str| {
+        let source = format!(
+            "glrm 1; start root; t WORD = /[^ \\n{end}]+/; t GAP = /[ {spaces}]/; nt root = WORD (GAP WORD)*;"
+        );
+        Grammar::from_glrm(&source).unwrap()
+    };
+    let schema = serde_json::json!({"type": "string", "pattern": r"^(?:\S+\s+){0,3}\S+$", "maxLength": 40});
+    for (about, grammar, whole) in [
+        ("no white space in words", words(&spaces), true),
+        ("some white space in words", words("\u{85}\u{2028}"), true),
+        ("one letter not in words", words(&format!("ж{spaces}")), false),
+        ("a pattern", Grammar::from_json_schema(&schema.to_string()).unwrap(), true),
+    ] {
+        let constraint = compile_grammar(grammar, tokens.clone());
+        assert_eq!(constraint.dynamic_engine_plan().err(), None, "{about}");
+        let mut skipped = 0;
+        walk_states(&constraint, 5, |state| {
+            let allowed = allowed_tokens(&constraint, state, &tokens, about);
+            let memory = MEMORY.take().unwrap();
+            skipped += memory.spans.iter().filter(|span| span.allowed).count();
+            MEMORY.set(Some(memory));
+            allowed
+        });
+        assert_eq!(skipped > 0, whole, "{about}");
+    }
+}
+
 /// A run of one character that can be cut into terminals in very many ways,
 /// each with a stack of its own.
 #[test]
