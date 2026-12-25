@@ -55,6 +55,23 @@ fn taking_a_wide_graph_apart_rebuilds_it_once() {
     assert!(most < 40_000, "{most}");
 }
 
+/// In dynamic it used to join as much as the commit and the mask together.
+#[test]
+fn asking_whether_a_text_is_complete_joins_nothing() {
+    for (name, rule, text) in GRAMMARS {
+        for (mode, strategy) in [("static", MaskStrategy::FAST_MASKS), ("dynamic", MaskStrategy::FAST_COMPILE)] {
+            let constraint = compile(rule, strategy);
+            let mut state = constraint.start();
+            for (step, byte) in text.bytes().cycle().take(40).enumerate() {
+                assert!(state.commit_token(u32::from(byte)));
+                take_work();
+                state.is_accepting();
+                assert_eq!(take_work(), 0, "{name} {mode} {step}");
+            }
+        }
+    }
+}
+
 /// Joins open a deep stack only where two differ. They used to copy all of it
 /// once for each value: 1,000 brackets took a gigabyte.
 #[test]
