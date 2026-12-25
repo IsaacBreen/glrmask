@@ -26,6 +26,19 @@ fn nested_expression_is_a_resource_limit() {
 }
 
 #[test]
+fn an_expression_of_any_size_can_be_bound_and_dropped() {
+    let grammar = Grammar::from_glrm("start s extern grammar child nt s = child").unwrap();
+    let x = Expr::literal("x");
+    let deep = (0..200_000).fold(x.clone(), |inner, _| Expr::sequence([x.clone(), inner]));
+    // 2^60 literals, 61 parts.
+    let shared = (0..60).fold(x, |inner, _| Expr::choice([inner.clone(), inner]));
+    for expr in [deep, shared] {
+        assert_eq!(Grammar::from_expr(&expr).unwrap_err().kind(), ErrorKind::ResourceLimit);
+        assert_eq!(Module::new(&grammar).bind("child", expr).unwrap_err().kind(), ErrorKind::ResourceLimit);
+    }
+}
+
+#[test]
 fn a_source_that_is_nested_too_deep_is_a_resource_limit() {
     let nested = |open: &str, inner: &str, close: &str, levels| open.repeat(levels) + inner + &close.repeat(levels);
     let grammars = |levels| {
