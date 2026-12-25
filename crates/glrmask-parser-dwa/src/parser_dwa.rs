@@ -1875,6 +1875,7 @@ fn determinize_with_supports_mode(
       #[derive(Default)]
       struct UnionAllCache {
         entries: FxHashMap<SmallVec<[usize; 16]>, Weight>,
+        audit: crate::ds::weight::AddressAudit,
         ordered_keys: bool,
         profile_enabled: bool,
         hits: usize,
@@ -1933,6 +1934,7 @@ fn determinize_with_supports_mode(
             }
 
             if let Some(weight) = self.entries.get(&key) {
+                self.audit.hit(0, meaningful.iter().map(|weight| (0, *weight)));
                 let weight = weight.clone();
                 self.hits += 1;
                 self.record_elapsed(started);
@@ -1940,6 +1942,7 @@ fn determinize_with_supports_mode(
             }
 
             self.misses += 1;
+            self.audit.note(0, meaningful.iter().map(|weight| (0, *weight)));
             let direct_union =
                 glrmask_invariant::env::var_os("GLRMASK_DISABLE_PARSER_SUPPORT_DIRECT_UNION").is_none()
                     && (glrmask_invariant::env::var_os("GLRMASK_PARSER_SUPPORT_DIRECT_UNION").is_some()
@@ -2093,6 +2096,9 @@ fn determinize_with_supports_mode(
 
     let mut subset_map: FxHashMap<Vec<(u32, usize)>, u32> = FxHashMap::default();
     let mut singleton_subsets = ParserSingletonSubsetCache::new(nwa.states().len());
+    // 0 unions, 1 closures, 2 closures of one state, 3 subsets, 4 component rows.
+    let mut audit = crate::ds::weight::AddressAudit::default();
+    audit.note(3, canon_buf.iter().map(|(state, weight)| (*state, weight)));
     let start_key = subset_key(&canon_buf);
     subset_map.insert(start_key, dwa.start_state());
     if let [(state_id, weight)] = canon_buf.as_slice() {
@@ -2272,7 +2278,10 @@ fn determinize_with_supports_mode(
                     for (nwa_state_id, path_weight) in subset_entries {
                         let key = (*nwa_state_id, path_weight.ptr_key());
                         if !component_row_cache.contains_key(&key) {
+                            audit.note(4, [(*nwa_state_id, path_weight)]);
                             missing.entry(key).or_insert_with(|| (*nwa_state_id, path_weight.clone()));
+                        } else {
+                            audit.hit(4, [(*nwa_state_id, path_weight)]);
                         }
                     }
                 }
@@ -2318,6 +2327,7 @@ fn determinize_with_supports_mode(
             let closure_cache_ref = &deferred_closure_cache;
             let singleton_closure_cache_ref = &deferred_singleton_closure_cache;
             let singleton_subsets_ref = &singleton_subsets;
+            let audit_ref = &audit;
             let aggregate_started = fast_support_profile.then(Instant::now);
             let scanned = wave
                 .into_par_iter()
@@ -2373,6 +2383,9 @@ fn determinize_with_supports_mode(
                             if let Some(to_state) =
                                 singleton_subsets_ref.get(*state_id, subset_weight_key)
                             {
+                                if !normalize_singletons {
+                                    audit_ref.hit(3, [(*state_id, weight)]);
+                                }
                                 cached_transitions.push(DeferredTransition {
                                     from_state,
                                     label,
@@ -2395,6 +2408,7 @@ fn determinize_with_supports_mode(
                             }
                         };
                         if let Some(cached) = cached {
+                            audit_ref.hit(if contribs.len() == 1 { 2 } else { 1 }, contribs.iter().map(|(state, weight)| (*state, weight)));
                             cached_transitions.push(DeferredTransition {
                                 from_state,
                                 label,
@@ -2487,6 +2501,13 @@ fn determinize_with_supports_mode(
                 }
 
                 let cache_key = (*nwa_state_id, path_weight.ptr_key());
+                if component_row_cache_enabled {
+                    if component_row_cache.contains_key(&cache_key) {
+                        audit.hit(4, [(*nwa_state_id, path_weight)]);
+                    } else {
+                        audit.note(4, [(*nwa_state_id, path_weight)]);
+                    }
+                }
                 let cached_row = if component_row_cache_enabled {
                     Some(component_row_cache.entry(cache_key).or_insert_with(|| {
                     let mut row = Vec::new();
@@ -2625,6 +2646,9 @@ fn determinize_with_supports_mode(
                     );
                     let subset_lookup_started = detail.as_ref().map(|_| Instant::now());
                     let to_state = if let Some(existing) = singleton_subsets.get(singleton_key.0, singleton_key.1) {
+                        if !normalize_singletons {
+                            audit.hit(3, [(*only_state, only_weight)]);
+                        }
                         if let Some(detail) = detail.as_mut() {
                             detail.subset_intern_hits += 1;
                         }
@@ -2641,6 +2665,9 @@ fn determinize_with_supports_mode(
                         }
                         let new_state = dwa.add_state();
                         subset_map.insert(vec![singleton_key], new_state);
+                        if !normalize_singletons {
+                            audit.note(3, [(*only_state, only_weight)]);
+                        }
                         singleton_subsets.insert(singleton_key.0, singleton_key.1, new_state);
                         worklist.push_back((
                             new_state,
@@ -2707,6 +2734,7 @@ fn determinize_with_supports_mode(
                     detail.closure_lookup_ms += elapsed_ms(started_at);
                 }
                 if let Some(cached) = cached {
+                    audit.hit(if contribs.len() == 1 { 2 } else { 1 }, contribs.iter().map(|(state, weight)| (*state, weight)));
                     if let Some(detail) = detail.as_mut() {
                         detail.closure_cache_hits += 1;
                     }
@@ -2730,6 +2758,7 @@ fn determinize_with_supports_mode(
                     detail.closure_lookup_ms += elapsed_ms(started_at);
                 }
                 if let Some(cached) = cached {
+                    audit.hit(if contribs.len() == 1 { 2 } else { 1 }, contribs.iter().map(|(state, weight)| (*state, weight)));
                     if let Some(detail) = detail.as_mut() {
                         detail.closure_cache_hits += 1;
                     }
@@ -2854,6 +2883,9 @@ fn determinize_with_supports_mode(
                     normalized_closure_edge_weight = Some(only_weight.clone());
                 }
                 if let Some(existing) = singleton_subsets.get(singleton_key.0, singleton_key.1) {
+                        if !normalize_singletons {
+                            audit.hit(3, [(*only_state, only_weight)]);
+                        }
                     if let Some(detail) = detail.as_mut() {
                         detail.subset_intern_hits += 1;
                     }
@@ -2870,6 +2902,9 @@ fn determinize_with_supports_mode(
                     }
                     let new_state = dwa.add_state();
                     subset_map.insert(vec![singleton_key], new_state);
+                        if !normalize_singletons {
+                            audit.note(3, [(*only_state, only_weight)]);
+                        }
                     singleton_subsets.insert(singleton_key.0, singleton_key.1, new_state);
                     worklist.push_back((
                         new_state,
@@ -2896,6 +2931,7 @@ fn determinize_with_supports_mode(
                     detail.post_closure_subset_key_ms += elapsed_ms(started_at);
                 }
                 if let Some(existing) = subset_map.get(&key_buf).copied() {
+                    audit.hit(3, canon.iter().map(|(state, weight)| (*state, weight)));
                     if let Some(detail) = detail.as_mut() {
                         detail.subset_intern_hits += 1;
                     }
@@ -2912,6 +2948,7 @@ fn determinize_with_supports_mode(
                     }
                     let new_state = dwa.add_state();
                     subset_map.insert(key_buf.clone(), new_state);
+                    audit.note(3, canon.iter().map(|(state, weight)| (*state, weight)));
                     worklist.push_back((new_state, canon.to_vec()));
                     supports.push(canon.iter().map(|(sid, _)| *sid).collect());
                     new_state
@@ -2920,6 +2957,7 @@ fn determinize_with_supports_mode(
             if let (Some(detail), Some(started_at)) = (detail.as_mut(), subset_lookup_started) {
                 detail.subset_map_lookup_ms += elapsed_ms(started_at);
             }
+            audit.note(if contribs.len() == 1 { 2 } else { 1 }, contribs.iter().map(|(state, weight)| (*state, weight)));
             if defer_edge_unions {
                 let edge_weight = if let Some(weight) = normalized_closure_edge_weight.clone() {
                     DeferredEdgeWeight::Immediate(weight)
@@ -6963,6 +7001,9 @@ fn determinize_parser_dwa_with_fallbacks_and_classes_publication(
     let mut weighted_singleton_subsets: FxHashMap<(u32, usize), u32> = FxHashMap::default();
     let normalized_singleton_weight = Weight::all();
     let normalized_singleton_key = normalized_singleton_weight.ptr_key();
+    // 6 is a subset of the fallback pass.
+    let mut audit = crate::ds::weight::AddressAudit::default();
+    audit.note(6, canon_buf.iter().map(|(state, weight)| (*state, weight)));
     let start_key = subset_key(&canon_buf);
     subset_map.insert(start_key, result.start_state());
     if let [(state_id, weight)] = canon_buf.as_slice() {
@@ -7574,6 +7615,7 @@ fn determinize_parser_dwa_with_fallbacks_and_classes_publication(
                 } else {
                     let singleton_key = (*only_state, only_weight.ptr_key());
                     if let Some(existing) = weighted_singleton_subsets.get(&singleton_key).copied() {
+                        audit.hit(6, [(*only_state, only_weight)]);
                         if let Some(detail) = detail.as_mut() {
                             detail.subset_intern_hits += 1;
                         }
@@ -7585,6 +7627,7 @@ fn determinize_parser_dwa_with_fallbacks_and_classes_publication(
                         let new_state = result.add_state();
                         subset_map.insert(vec![singleton_key], new_state);
                         weighted_singleton_subsets.insert(singleton_key, new_state);
+                        audit.note(6, [(*only_state, only_weight)]);
                         worklist.push_back((new_state, contribs.into_iter().collect()));
                         new_state
                     }
@@ -7596,6 +7639,7 @@ fn determinize_parser_dwa_with_fallbacks_and_classes_publication(
                     detail.subset_key_constructions += 1;
                 }
                 if let Some(existing) = subset_map.get(&key_buf).copied() {
+                    audit.hit(6, contribs.iter().map(|(state, weight)| (*state, weight)));
                     if let Some(detail) = detail.as_mut() {
                         detail.subset_intern_hits += 1;
                     }
@@ -7606,6 +7650,7 @@ fn determinize_parser_dwa_with_fallbacks_and_classes_publication(
                     }
                     let new_state = result.add_state();
                     subset_map.insert(key_buf.clone(), new_state);
+                    audit.note(6, contribs.iter().map(|(state, weight)| (*state, weight)));
                     let next_entries: Vec<(u32, Weight)> = contribs.into_iter().collect();
                     worklist.push_back((new_state, next_entries));
                     new_state
