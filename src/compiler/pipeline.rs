@@ -4425,7 +4425,8 @@ fn terminal_family_joint_interned_range_count<T: WeightRefs>(
 
 /// States of the parser NWA from which on a single thread builds the parser DWA after the
 /// possible matches. Smaller ones are rewritten so fast that waiting costs more than it saves.
-const WAIT_FOR_ID_MAP_FROM_STATES: usize = 1 << 17;
+/// Unit tests wait from the first one on.
+const WAIT_FOR_ID_MAP_FROM_STATES: usize = if cfg!(test) { 1 } else { 1 << 17 };
 
 /// An upper bound for the states of the parser NWA of the l2p family: one template per edge.
 fn parser_nwa_states(families: &TerminalDwaFamilies, templates: &Templates) -> usize {
@@ -4444,6 +4445,23 @@ fn parser_nwa_states(families: &TerminalDwaFamilies, templates: &Templates) -> u
                 .map(|(&label, branches)| states(label as TerminalID) * branches.len())
                 .sum()
         }
+    }
+}
+
+/// Ranges in the weights of the l2p family from which on ordering its ids pays. Unit tests
+/// order from the first one on.
+const ORDER_IDS_FROM_RANGES: usize = if cfg!(test) { 1 } else { 1 << 14 };
+
+/// Renumbers the ids of the l2p family before the parser DWA is built from it, so that every
+/// weight operation there reads fewer ranges. The common map keeps the order: l2p comes first.
+fn order_l2p_ids(families: &mut TerminalDwaFamilies) {
+    let Some(l2p) = &mut families.l2p else { return };
+    let ranges = l2p.artifact().weight_refs().iter()
+        .flat_map(|weight| weight.raw_range_values())
+        .map(|(_, tokens)| tokens.ranges_len())
+        .sum::<usize>();
+    if ranges >= ORDER_IDS_FROM_RANGES {
+        l2p.order_ids();
     }
 }
 
@@ -4536,6 +4554,8 @@ fn launch_parser_dag_if_ready<'scope>(
                 >= terminal_run_collapse_profile.certificate_ms
                     + terminal_run_collapse_profile.rewrite_ms
         );
+
+        order_l2p_ids(&mut terminal_dwas);
 
         let (templates, prebuilt_parser_dwa, prebuilt_token_mask_caches) =
             if dwa_pm_mode.does_terminal_reconcile() {
