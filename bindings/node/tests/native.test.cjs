@@ -168,7 +168,8 @@ test('frontends and input validation preserve the public contracts',async()=>{
 test('raw native arguments reject truncation and unsafe typed-array backing',async()=>{
   const v=raw.NativeVocab.fromEntries([0,1,31],[b('a'),b('b'),b('ab')],[]);
   const g=raw.NativeGrammar.fromSource('lark','start: "a" "b"');const s=(await g.compile(v,0,0)).start();
-  const initial=s.mask();
+  const mask=()=>{const words=new Uint32Array(Math.ceil(s.maskBitLen/32));s.fillMask(words);return words;};
+  const initial=mask();
   const c=(await g.compile(v,0,0));
   for(const bad of [-1,0.1,NaN,Infinity,4294967296]) {
     const badArg=e=>e instanceof RangeError || /GLRMASK_ERROR:invalid_input/.test(String(e));
@@ -176,7 +177,7 @@ test('raw native arguments reject truncation and unsafe typed-array backing',asy
     assert.throws(()=>new TokenSet([bad]),badArg);
     await assert.rejects(async()=>(await g.compile(v,bad,0)),badArg);
   }
-  assert.deepEqual(s.mask(),initial);
+  assert.deepEqual(mask(),initial);
   const sharedWords=new Uint32Array(new SharedArrayBuffer(16));
   assert.throws(()=>s.fillMask(sharedWords),/SharedArrayBuffer/);
   assert.throws(()=>s.fillMask(new Int32Array(new SharedArrayBuffer(16))),/incorrect typed array element type/);
@@ -188,7 +189,7 @@ test('raw native arguments reject truncation and unsafe typed-array backing',asy
   const bytes=new Uint8Array([97]);structuredClone(bytes.buffer,{transfer:[bytes.buffer]});
   assert.throws(()=>s.commitBytes(bytes),/detached|typed array/);
   assert.throws(()=>s.fillMask(new DataView(new ArrayBuffer(16))),/typed array/);
-  assert.deepEqual(s.mask(),initial);
+  assert.deepEqual(mask(),initial);
 });
 
 test('garbage collection cannot invalidate a retained state or materialized mask',async()=>{

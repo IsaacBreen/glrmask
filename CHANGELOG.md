@@ -83,6 +83,7 @@ From 1.0, GLRMask follows semantic versioning. A 1.x release won't break the pub
 - A grammar, regular expression or JSON text that is nested too deep is a `resource_limit` error. It was `syntax`.
 - Lark: `\f` in a string is a form feed.
 - Python: using a module while another thread binds or precompiles it raises `GLRMaskError` with the kind `invalid_input`. It was a bare `RuntimeError`.
+- Node.js on Windows: a process could crash while it ended, after the right output, with `Assertion failed: !(handle->flags & UV_HANDLE_CLOSING)`. It happened when memory that `mask`, `forcedBytes` or `save` had lent to Node was freed at that moment (nodejs/node#67417). These arrays belong to Node now.
 
 ## 0.5.0
 
