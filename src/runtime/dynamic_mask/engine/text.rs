@@ -17,6 +17,17 @@ std::thread_local! {
     pub(super) static USES: Cell<usize> = const { Cell::new(0) };
 }
 
+/// How many ends of terminals are followed for one lexer state. Long strings with
+/// a limit are cut into pieces, and a token reaches few of them.
+const MAX_ENDS: u8 = 8;
+
+/// How many characters of plain text were read, and how many tokens have at most.
+#[derive(Clone, Copy)]
+struct Plain {
+    read: u16,
+    longest: u16,
+}
+
 /// The vocabulary with the tokens of plain text sorted by length.
 #[derive(Clone, Copy)]
 pub(super) struct Sorted<'a> {
@@ -71,25 +82,157 @@ impl Walk<'_> {
         if lexer == RESET {
             return None;
         }
-        let mut lexer = self.scanner.settled_for_all(lexer);
+        let lexer = self.scanner.settled_for_all(lexer);
+        Some(self.plain_chars_on(parser, lexer, Plain { read: 0, longest }, &mut { MAX_ENDS }))
+    }
+
+    /// The same for a branch that got to `lexer`, which the parser wants to go on
+    /// from. The characters read before count as well.
+    fn plain_chars_on(
+        &mut self, parser: Set, mut lexer: u32, plain: Plain, ends: &mut u8,
+    ) -> (u16, bool) {
+        let Plain { read, longest } = plain;
         if self.scanner.survives_any_text(lexer) {
-            return Some((longest, true));
+            return (longest, true);
         }
-        let mut exact = true;
-        for chars in 0..longest {
+        let (mut most, mut exact) = (read, true);
+        for chars in read..longest {
             let Some(next) = self.scanner.next_character(lexer) else {
-                return Some((chars, exact && self.scanner.refuses_plain_text(lexer)));
+                return (most.max(chars), exact && self.scanner.refuses_plain_text(lexer));
             };
             if next == lexer {
                 break;
             }
             lexer = next;
-            let state = self.scanner.state(lexer);
-            exact &= !state.ends_ignored && !self.admits(parser, state.ended);
-            if !self.wants(parser, &state) {
-                return Some((chars, exact));
+            let ended = self.plain_chars_after_end(parser, lexer, Plain { read: chars + 1, longest }, ends);
+            most = most.max(ended.0);
+            exact &= ended.1;
+            if most == longest {
+                break;
+            }
+            if !self.wants(parser, &self.scanner.state(lexer)) {
+                return (most.max(chars), exact);
             }
         }
-        Some((longest, true))
+        (longest, true)
+    }
+
+    /// The same through the terminals that end in `lexer`.
+    fn plain_chars_after_end(
+        &mut self, parser: Set, lexer: u32, plain: Plain, ends: &mut u8,
+    ) -> (u16, bool) {
+        let state = self.scanner.state(lexer);
+        if state.ends_ignored {
+            return (0, false);
+        }
+        if !self.admits(parser, state.ended) {
+            return (0, true);
+        }
+        let mut ended = SmallVec::<[u32; 4]>::new();
+        match state.ended {
+            Terminals::None => {}
+            Terminals::One(terminal) => ended.push(terminal),
+            Terminals::Several(words) => {
+                let may = self.memory.stacks.may(self.table, parser);
+                for (index, (word, may)) in words.iter().zip(may).enumerate() {
+                    let mut rest = word & may;
+                    while rest != 0 {
+                        ended.push(index as u32 * 64 + rest.trailing_zeros());
+                        rest &= rest - 1;
+                    }
+                }
+            }
+        }
+        let (mut most, mut exact) = (0, true);
+        for terminal in ended {
+            // A terminal that can go on leaves a guard, which isn't followed.
+            if terminal == self.ignored || state.ahead.contains(terminal) || *ends == 0 {
+                exact = false;
+                continue;
+            }
+            *ends -= 1;
+            let after = self.memory.stacks.advance(self.table, parser, terminal);
+            if after != NOTHING {
+                self.memory.stacks.prepare(self.table, after);
+                let next = self.plain_chars_from_start(after, plain, ends);
+                most = most.max(next.0);
+                exact &= next.1;
+            }
+        }
+        (most, exact)
+    }
+
+    /// The same for a branch between two terminals.
+    fn plain_chars_from_start(&mut self, parser: Set, plain: Plain, ends: &mut u8) -> (u16, bool) {
+        let Plain { read, longest } = plain;
+        if read == longest {
+            return (longest, true);
+        }
+        let Some(starts) = self.plain_starts(parser) else {
+            return (read, false);
+        };
+        let (mut most, mut exact) = (read + u16::from(!starts.is_empty()), true);
+        let plain = Plain { read: read + 1, longest };
+        for lexer in starts {
+            let mut next = self.plain_chars_after_end(parser, lexer, plain, ends);
+            if self.wants(parser, &self.scanner.state(lexer)) {
+                let on = self.plain_chars_on(parser, lexer, plain, ends);
+                next = (next.0.max(on.0), next.1 && on.1);
+            }
+            most = most.max(next.0);
+            exact &= next.1;
+        }
+        (most, exact)
+    }
+
+    /// The lexer states after the first character of a terminal that have to do
+    /// with what the parser takes, if they are the same for every plain character.
+    fn plain_starts(&mut self, parser: Set) -> Option<SmallVec<[u32; 4]>> {
+        let plan = self.scanner.plan;
+        let (shape, targets) = self.scanner.row(RESET);
+        let mut all: Option<SmallVec<[u32; 4]>> = None;
+        for class in 0..self.scanner.shape(shape).classes as usize {
+            let phases = self.scanner.plain_phases(class);
+            if phases == 0 {
+                continue;
+            }
+            let arrivals: &[scanner::Start] = match self.scanner.target(targets, class) {
+                NONE => &[],
+                to => {
+                    let (start, end) = plan.starts[to as usize];
+                    &plan.arrivals[start as usize..end as usize]
+                }
+            };
+            for phase in (0..8u8).filter(|phase| phases >> phase & 1 != 0) {
+                let mut starts = SmallVec::<[u32; 4]>::new();
+                for start in arrivals {
+                    if start.only != NONE && !has(self.memory.stacks.may(self.table, parser), start.only) {
+                        continue;
+                    }
+                    if phase == 0 {
+                        if self.lands(parser, start.state) {
+                            starts.push(start.state);
+                        }
+                        continue;
+                    }
+                    let state = self.scanner.state(start.state);
+                    if state.ends_ignored || self.admits(parser, state.ended) {
+                        return None;
+                    }
+                    if self.wants(parser, &state) {
+                        let state = self.scanner.finish_character(start.state, phase)?;
+                        if self.lands(parser, state) {
+                            starts.push(state);
+                        }
+                    }
+                }
+                starts.sort_unstable();
+                starts.dedup();
+                if *all.get_or_insert_with(|| starts.clone()) != starts {
+                    return None;
+                }
+            }
+        }
+        all
     }
 }

@@ -38,6 +38,20 @@ const LIMITS: &str = r##"glrm 1; start root; ignore WS;
     nt root = item ("," item)*;
     nt item = SHORT | LONG | WORDS | HASH | DIGITS | DIGITS "." DIGITS | "[" root "]";"##;
 
+/// Strings cut into pieces, as JSON Schema's length limits are. The parser takes
+/// the pieces, so a token's length matters across them.
+const PIECES: &str = r##"glrm 1; start root;
+    t CHAR = /[^"\\\x00-\x1f\x7f]|\\["\\n]/;
+    t WHOLE = /"([^"\\\x00-\x1f\x7f]|\\["\\n]){0,7}"/;
+    t FIRST = /"([^"\\\x00-\x1f\x7f]|\\["\\n]){7}/;
+    t MIDDLE = /([^"\\\x00-\x1f\x7f]|\\["\\n]){7}/;
+    t LAST = /([^"\\\x00-\x1f\x7f]|\\["\\n]){0,7}"/;
+    t SHORT = /([^"\\\x00-\x1f\x7f]|\\["\\n]){0,3}"/;
+    t WORDS = /[a-z ]{5}/; t NUMBER = /[0-9]+/;
+    nt root = item ("," item)*;
+    nt item = WHOLE | FIRST MIDDLE? LAST | FIRST MIDDLE MIDDLE SHORT | NUMBER
+        | "[" FIRST MIDDLE{25} LAST | "<" WORDS WORDS ">" | "(" CHAR CHAR CHAR? ")";"##;
+
 fn tokens() -> Vec<Vec<u8>> {
     let mut tokens = (0..=255u8).map(|byte| vec![byte]).collect::<Vec<_>>();
     for text in [
@@ -128,14 +142,14 @@ fn allowed_tokens(constraint: &Constraint, state: &ConstraintState, tokens: &[Ve
 
 #[test]
 fn masks_allow_exactly_what_commits() {
-    for source in [CALLS, AMBIGUOUS, TEXT, LIMITS] {
+    for source in [CALLS, AMBIGUOUS, TEXT, LIMITS, PIECES] {
         let constraint = compile(source);
         assert_eq!(constraint.dynamic_engine_plan().err(), None, "{source}");
         let tokens = tokens();
         text::USES.set(0);
         walk_states(&constraint, 12, |state| allowed_tokens(&constraint, state, &tokens, source));
         // Only strings with limits need the vocabulary sorted by length.
-        assert!(text::USES.get() > 0 || source != LIMITS);
+        assert!(text::USES.get() > 0 || ![LIMITS, PIECES].contains(&source));
     }
 }
 

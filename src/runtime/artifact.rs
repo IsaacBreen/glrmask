@@ -11082,6 +11082,8 @@ pub struct ConstraintData {
     /// packed token-set id and can therefore be rebuilt directly from the
     /// artifact without materializing RangeSet/Weight objects.
     pub(crate) packed_dwa_token_dense_masks: PackedDwaDenseWeightMaskCache,
+    /// Ready masks for the final token sets of the packed parser DWA.
+    pub(crate) ready_final_masks: Arc<super::constraint::ready_final_masks::ReadyFinalMasks>,
     pub(crate) weight_token_buf_masks: DenseWeightBufMaskCache,
     pub(crate) weight_token_sparse_buf_masks: SparseWeightBufMaskCache,
     /// Final-weight token sets eligible for the direct sparse-intersection
@@ -11513,6 +11515,8 @@ pub(crate) struct ConstraintSerde {
     /// artifact without materializing RangeSet/Weight objects.
     #[serde(skip, default)]
     pub(crate) packed_dwa_token_dense_masks: PackedDwaDenseWeightMaskCache,
+    #[serde(skip, default)]
+    pub(crate) ready_final_masks: Arc<super::constraint::ready_final_masks::ReadyFinalMasks>,
     #[serde(skip)]
     pub(crate) weight_token_buf_masks: DenseWeightBufMaskCache,
     #[serde(skip)]

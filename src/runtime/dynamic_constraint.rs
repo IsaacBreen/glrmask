@@ -1085,6 +1085,7 @@ impl DynamicConstraint {
             internal_token_dense_words: 0,
             weight_token_dense_masks: Default::default(),
             packed_dwa_token_dense_masks: Default::default(),
+            ready_final_masks: Default::default(),
             weight_token_buf_masks: Default::default(),
             weight_token_sparse_buf_masks: Default::default(),
             direct_sparse_weight_token_sets: Default::default(),

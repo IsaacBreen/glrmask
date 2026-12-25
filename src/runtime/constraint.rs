@@ -2,6 +2,7 @@ use glrmask_vocab::__private::VocabExt as _;
 use crate::ErrorExt as _;
 mod boundary_reset_support;
 pub(crate) mod packed_final_masks;
+pub(crate) mod ready_final_masks;
 mod scoped_admission_support;
 pub(crate) use scoped_admission_support::ScopedAdmissionSupport;
 
@@ -545,6 +546,13 @@ fn andnot_group_buf_mask(
         andnot_sparse_buf_entries(buf, sparse);
     }
     group_buf_mask_cost(sparse, dense)
+}
+
+/// The full bytes and the full nibbles of a word, each marked by its lowest bit.
+#[inline(always)]
+fn full_token_groups(bits: u64) -> (u64, u64) {
+    let quads = bits & (bits >> 1) & (bits >> 2) & (bits >> 3) & 0x1111_1111_1111_1111;
+    (quads & (quads >> 4) & 0x0101_0101_0101_0101, quads)
 }
 
 #[inline(always)]
@@ -9943,6 +9951,7 @@ impl Constraint {
             self.serialized_artifact_cache = None;
             self.parser_runtime_caches_prebuilt = false;
             self.packed_dwa_token_dense_masks.clear();
+            self.ready_final_masks = Default::default();
             self.dwa_fast_transitions = Default::default();
             self.indexed_dag_dense_transitions.clear();
             self.indexed_dag_dense_finals.clear();
@@ -10505,6 +10514,7 @@ impl Constraint {
         self.direct_sparse_weight_token_sets = direct_sparse_weight_token_sets;
         let weight_sparse_ms = 0.0;
         self.rebuild_packed_final_mask_cache();
+        self.ready_final_masks = Arc::new(self.compute_ready_final_masks());
         self.dwa_fast_transitions = fast_transitions;
         self.parser_runtime_caches_prebuilt = true;
         let indexed_dag_dense_started_at = profile.then(glrmask_invariant::Instant::now);
@@ -12636,6 +12646,20 @@ impl Constraint {
             .and_then(|id| self.packed_dwa_token_dense_masks.get(id))
     }
 
+    /// Takes one step on a sequence that is thrown away, so that the first real
+    /// step finds the code and the tables loaded. Keeps no result.
+    pub(crate) fn take_a_step_ahead(&self) {
+        if self.uses_dynamic_runtime() || self.parser_has_controls() || self.static_dynamic_overlay.is_some() { return; }
+        let mut state = self.start();
+        let mask = state.mask();
+        if let Some(word) = mask.iter().position(|&word| word != 0) {
+            let token = word as u32 * 32 + mask[word].trailing_zeros();
+            if state.commit_token_raw(token).is_ok() { state.mask(); }
+        }
+        drop(state);
+        super::state::drop_scratch(self);
+    }
+
     /// Starts a new sequence.
     pub fn start(&self) -> ConstraintState {
         let state = self.start_unwarmed();
@@ -13895,37 +13919,33 @@ impl Constraint {
         buf_len: usize,
     ) -> usize {
         let mut cost = 0usize;
-        for byte_idx in 0..8 {
-            let shift = byte_idx * 8;
-            let byte_valid = (valid_mask >> shift) & 0xff;
-            let byte_bits = (bits >> shift) & 0xff;
-            if byte_valid == 0xff && byte_bits == 0xff {
-                let group_idx = wi * 8 + byte_idx;
-                if let Some(group_mask) = self.byte_group_sparse_masks.get(group_idx) {
-                    let dense_mask = self
-                        .byte_group_dense_masks
-                        .get(group_idx)
-                        .and_then(Option::as_deref);
-                    cost += group_buf_mask_cost(group_mask, dense_mask);
-                    bits &= !(0xffu64 << shift);
-                }
+        let (mut bytes, mut quads) = full_token_groups(bits & valid_mask);
+        while bytes != 0 {
+            let shift = bytes.trailing_zeros() as usize;
+            bytes &= bytes - 1;
+            let group_idx = wi * 8 + shift / 8;
+            if let Some(group_mask) = self.byte_group_sparse_masks.get(group_idx) {
+                let dense_mask = self
+                    .byte_group_dense_masks
+                    .get(group_idx)
+                    .and_then(Option::as_deref);
+                cost += group_buf_mask_cost(group_mask, dense_mask);
+                bits &= !(0xffu64 << shift);
+                quads &= !(0x11u64 << shift);
             }
         }
 
-        for quad_idx in 0..16 {
-            let shift = quad_idx * 4;
-            let quad_valid = (valid_mask >> shift) & 0x0f;
-            let quad_bits = (bits >> shift) & 0x0f;
-            if quad_valid == 0x0f && quad_bits == 0x0f {
-                let group_idx = wi * 16 + quad_idx;
-                if let Some(group_mask) = self.quad_group_sparse_masks.get(group_idx) {
-                    let dense_mask = self
-                        .quad_group_dense_masks
-                        .get(group_idx)
-                        .and_then(Option::as_deref);
-                    cost += group_buf_mask_cost(group_mask, dense_mask);
-                    bits &= !(0x0fu64 << shift);
-                }
+        while quads != 0 {
+            let shift = quads.trailing_zeros() as usize;
+            quads &= quads - 1;
+            let group_idx = wi * 16 + shift / 4;
+            if let Some(group_mask) = self.quad_group_sparse_masks.get(group_idx) {
+                let dense_mask = self
+                    .quad_group_dense_masks
+                    .get(group_idx)
+                    .and_then(Option::as_deref);
+                cost += group_buf_mask_cost(group_mask, dense_mask);
+                bits &= !(0x0fu64 << shift);
             }
         }
 
@@ -14151,43 +14171,39 @@ impl Constraint {
         buf: &mut [u32],
         stats: &mut DenseToBufProfileStats,
     ) {
-        for byte_idx in 0..8 {
-            let shift = byte_idx * 8;
-            let byte_valid = (valid_mask >> shift) & 0xff;
-            let byte_bits = (bits >> shift) & 0xff;
-            if byte_valid == 0xff && byte_bits == 0xff {
-                let group_idx = wi * 8 + byte_idx;
-                if let Some(group_mask) = self.byte_group_sparse_masks.get(group_idx) {
-                    let dense_mask = self
-                        .byte_group_dense_masks
-                        .get(group_idx)
-                        .and_then(Option::as_deref);
-                    let replay_cost = or_group_buf_mask(buf, group_mask, dense_mask);
-                    if PROFILE {
-                        stats.group_or_sparse_entries += replay_cost as u64;
-                    }
-                    bits &= !(0xffu64 << shift);
+        let (mut bytes, mut quads) = full_token_groups(bits & valid_mask);
+        while bytes != 0 {
+            let shift = bytes.trailing_zeros() as usize;
+            bytes &= bytes - 1;
+            let group_idx = wi * 8 + shift / 8;
+            if let Some(group_mask) = self.byte_group_sparse_masks.get(group_idx) {
+                let dense_mask = self
+                    .byte_group_dense_masks
+                    .get(group_idx)
+                    .and_then(Option::as_deref);
+                let replay_cost = or_group_buf_mask(buf, group_mask, dense_mask);
+                if PROFILE {
+                    stats.group_or_sparse_entries += replay_cost as u64;
                 }
+                bits &= !(0xffu64 << shift);
+                quads &= !(0x11u64 << shift);
             }
         }
 
-        for quad_idx in 0..16 {
-            let shift = quad_idx * 4;
-            let quad_valid = (valid_mask >> shift) & 0x0f;
-            let quad_bits = (bits >> shift) & 0x0f;
-            if quad_valid == 0x0f && quad_bits == 0x0f {
-                let group_idx = wi * 16 + quad_idx;
-                if let Some(group_mask) = self.quad_group_sparse_masks.get(group_idx) {
-                    let dense_mask = self
-                        .quad_group_dense_masks
-                        .get(group_idx)
-                        .and_then(Option::as_deref);
-                    let replay_cost = or_group_buf_mask(buf, group_mask, dense_mask);
-                    if PROFILE {
-                        stats.group_or_sparse_entries += replay_cost as u64;
-                    }
-                    bits &= !(0x0fu64 << shift);
+        while quads != 0 {
+            let shift = quads.trailing_zeros() as usize;
+            quads &= quads - 1;
+            let group_idx = wi * 16 + shift / 4;
+            if let Some(group_mask) = self.quad_group_sparse_masks.get(group_idx) {
+                let dense_mask = self
+                    .quad_group_dense_masks
+                    .get(group_idx)
+                    .and_then(Option::as_deref);
+                let replay_cost = or_group_buf_mask(buf, group_mask, dense_mask);
+                if PROFILE {
+                    stats.group_or_sparse_entries += replay_cost as u64;
                 }
+                bits &= !(0x0fu64 << shift);
             }
         }
 
@@ -14216,45 +14232,41 @@ impl Constraint {
         buf: &mut [u32],
         stats: &mut DenseToBufProfileStats,
     ) {
-        for byte_idx in 0..8 {
-            let shift = byte_idx * 8;
-            let byte_valid = (valid_mask >> shift) & 0xff;
-            let byte_bits = (bits >> shift) & 0xff;
-            if byte_valid == 0xff && byte_bits == 0xff {
-                let group_idx = wi * 8 + byte_idx;
-                if let Some(group_mask) = self.byte_group_sparse_masks.get(group_idx) {
-                    let dense_mask = self
-                        .byte_group_dense_masks
-                        .get(group_idx)
-                        .and_then(Option::as_deref);
-                    let replay_cost = andnot_group_buf_mask(buf, group_mask, dense_mask);
-                    if PROFILE {
-                        stats.complement_full_byte_groups += 1;
-                        stats.group_andnot_sparse_entries += replay_cost as u64;
-                    }
-                    bits &= !(0xffu64 << shift);
+        let (mut bytes, mut quads) = full_token_groups(bits & valid_mask);
+        while bytes != 0 {
+            let shift = bytes.trailing_zeros() as usize;
+            bytes &= bytes - 1;
+            let group_idx = wi * 8 + shift / 8;
+            if let Some(group_mask) = self.byte_group_sparse_masks.get(group_idx) {
+                let dense_mask = self
+                    .byte_group_dense_masks
+                    .get(group_idx)
+                    .and_then(Option::as_deref);
+                let replay_cost = andnot_group_buf_mask(buf, group_mask, dense_mask);
+                if PROFILE {
+                    stats.complement_full_byte_groups += 1;
+                    stats.group_andnot_sparse_entries += replay_cost as u64;
                 }
+                bits &= !(0xffu64 << shift);
+                quads &= !(0x11u64 << shift);
             }
         }
 
-        for quad_idx in 0..16 {
-            let shift = quad_idx * 4;
-            let quad_valid = (valid_mask >> shift) & 0x0f;
-            let quad_bits = (bits >> shift) & 0x0f;
-            if quad_valid == 0x0f && quad_bits == 0x0f {
-                let group_idx = wi * 16 + quad_idx;
-                if let Some(group_mask) = self.quad_group_sparse_masks.get(group_idx) {
-                    let dense_mask = self
-                        .quad_group_dense_masks
-                        .get(group_idx)
-                        .and_then(Option::as_deref);
-                    let replay_cost = andnot_group_buf_mask(buf, group_mask, dense_mask);
-                    if PROFILE {
-                        stats.complement_full_nibble_groups += 1;
-                        stats.group_andnot_sparse_entries += replay_cost as u64;
-                    }
-                    bits &= !(0x0fu64 << shift);
+        while quads != 0 {
+            let shift = quads.trailing_zeros() as usize;
+            quads &= quads - 1;
+            let group_idx = wi * 16 + shift / 4;
+            if let Some(group_mask) = self.quad_group_sparse_masks.get(group_idx) {
+                let dense_mask = self
+                    .quad_group_dense_masks
+                    .get(group_idx)
+                    .and_then(Option::as_deref);
+                let replay_cost = andnot_group_buf_mask(buf, group_mask, dense_mask);
+                if PROFILE {
+                    stats.complement_full_nibble_groups += 1;
+                    stats.group_andnot_sparse_entries += replay_cost as u64;
                 }
+                bits &= !(0x0fu64 << shift);
             }
         }
 
@@ -14390,7 +14402,10 @@ impl Constraint {
         let dense_complement_fast_path =
             n_set.saturating_mul(5) >= n_internal.saturating_mul(4) && n_missing <= 128;
 
+        // Clearing the missing tokens can only pay when many are set, so a small
+        // rest skips the two estimates.
         let dirty_complement_fast_path = if !buf_zeroed
+            && n_set.saturating_mul(4) >= n_internal
             && dirty_complement_scratch.is_some()
             && !all_mask.is_empty()
         {

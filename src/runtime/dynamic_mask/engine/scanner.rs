@@ -1226,6 +1226,17 @@ impl<'a> Scanner<'a> {
         within(&PLAIN_BYTES, self.bytes(self.shape(shape), 0))
     }
 
+    /// The phases that the plain first bytes in a class of the reset state leave a
+    /// character in, as bits.
+    pub(super) fn plain_phases(&mut self, class: usize) -> u8 {
+        let (shape, _) = self.row(RESET);
+        let mut plain = PLAIN_BYTES;
+        intersect(&mut plain, self.bytes(self.shape(shape), class));
+        let mut phases = 0;
+        each_byte(&plain, |byte| phases |= 1 << lead_phase(byte as u8).unwrap_or(0));
+        phases
+    }
+
     /// Whether every multi-byte character leads where most ASCII bytes do.
     pub(super) fn level_takes_multibyte(&mut self, state: u32) -> bool {
         if let Some(takes) = self.memory.multibyte.get(u64::from(state)) {

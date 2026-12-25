@@ -145,6 +145,8 @@ pub(crate) struct SmallCommitQueueScratch {
     language_processing: [SmallLanguageParserStates; 17],
     language_pending: SmallLanguageParserStates,
     prune_union_starts: SmallVec<[u32; 8]>,
+    /// How many buckets of each row the last run may have filled.
+    used: usize,
 }
 
 impl Default for SmallCommitQueueScratch {
@@ -155,11 +157,19 @@ impl Default for SmallCommitQueueScratch {
             language_processing: std::array::from_fn(|_| SmallVec::new()),
             language_pending: SmallVec::new(),
             prune_union_starts: SmallVec::new(),
+            used: 0,
         }
     }
 }
 
 impl SmallCommitQueueScratch {
+    /// Empties what the last run left and opens the queue for `len` bytes.
+    /// The rows are far apart in memory, so only the buckets in use are touched.
+    fn open(&mut self, len: usize) {
+        self.clear();
+        self.used = len + 1;
+    }
+
     // Keep the fixed-array initialization frame outside callers which may be
     // recursively evaluating masks on a default-size worker stack. Normal
     // commit buffers call this at state construction, not at the first commit.
@@ -169,15 +179,16 @@ impl SmallCommitQueueScratch {
     }
 
     pub(crate) fn clear(&mut self) {
-        for bucket in &mut self.processing {
+        for bucket in &mut self.processing[..self.used] {
             bucket.clear();
         }
         self.pending.clear();
-        for bucket in &mut self.language_processing {
+        for bucket in &mut self.language_processing[..self.used] {
             bucket.clear();
         }
         self.language_pending.clear();
         self.prune_union_starts.clear();
+        self.used = 0;
     }
 }
 
@@ -451,7 +462,7 @@ impl FlatFrontierScratch {
         for (_, gss) in &state.entries {
             if gss.can_replace_single_path_state_in_place(&[0]) {
                 recyclable += 1;
-            } else {
+            } else if !gss.is_shared() {
                 retired += 1;
             }
         }
@@ -464,23 +475,26 @@ impl FlatFrontierScratch {
         if self.retired_gss.is_empty() || self.gss_pool.len() == FLAT_FRONTIER_GSS_POOL_CAPACITY {
             return;
         }
-        let mut still_retired =
-            SmallVec::<[ParserGSS; FLAT_FRONTIER_RETIRED_GSS_CAPACITY]>::new();
-        for gss in self.retired_gss.drain(..) {
-            if self.gss_pool.len() < FLAT_FRONTIER_GSS_POOL_CAPACITY
-                && gss.can_replace_single_path_state_in_place(&[0])
-            {
-                self.gss_pool.push(gss);
+        let mut index = 0;
+        while index < self.retired_gss.len()
+            && self.gss_pool.len() < FLAT_FRONTIER_GSS_POOL_CAPACITY
+        {
+            if self.retired_gss[index].can_replace_single_path_state_in_place(&[0]) {
+                self.gss_pool.push(self.retired_gss.swap_remove(index));
             } else {
-                still_retired.push(gss);
+                index += 1;
             }
         }
-        self.retired_gss = still_retired;
     }
 
     fn recycle_old_entries(&mut self, old_entries: impl IntoIterator<Item = (u32, ParserGSS)>) {
         for (_, gss) in old_entries {
-            if self.gss_pool.len() < FLAT_FRONTIER_GSS_POOL_CAPACITY
+            // Tokenizer states with the same stack hold clones of one GSS. The
+            // last clone is recycled; retiring the others would keep them all
+            // shared for good, and the lists would fill up.
+            if gss.is_shared() {
+                drop(gss);
+            } else if self.gss_pool.len() < FLAT_FRONTIER_GSS_POOL_CAPACITY
                 && gss.can_replace_single_path_state_in_place(&[0])
             {
                 self.gss_pool.push(gss);
@@ -3986,7 +4000,7 @@ fn simulate_language_commit_observed<O: CommitObserver>(
         return None;
     }
 
-    queue_scratch.clear();
+    queue_scratch.open(bytes.len());
     for (&tokenizer_state, gss) in state.iter() {
         let started = profile.is_some().then(glrmask_invariant::Instant::now);
         let components = template_runtime.language_components_from_gss(gss)?;
@@ -4605,7 +4619,7 @@ fn commit_bytes_small_queue_fast_path_observed<O: CommitObserver>(
     if bytes.len() > 16 || state.len() > 8 {
         return None;
     }
-    queue_scratch.clear();
+    queue_scratch.open(bytes.len());
     for (&tokenizer_state, gss) in state.iter() {
         merge_small_parser_state(
             &mut queue_scratch.processing[0],
@@ -7467,11 +7481,12 @@ fn try_commit_flat_frontier_in_place_observed<O: CommitObserver>(
     // recyclable. A seven-way lexer frontier could therefore decline with two
     // spares plus seven recyclable active entries and fall into the allocating
     // general path despite having nine usable objects for seven outputs.
-    let recyclable_old = state
+    let recyclable = state
         .entries
         .iter()
-        .filter(|(_, gss)| gss.can_replace_single_path_state_in_place(&[0]))
-        .count();
+        .map(|(_, gss)| gss.can_replace_single_path_state_in_place(&[0]))
+        .collect::<SmallVec<[bool; INLINE_PARSER_STATE_CAPACITY]>>();
+    let recyclable_old = recyclable.iter().filter(|&&recyclable| recyclable).count();
     let retired_old = state.len() - recyclable_old;
     let available_count = frontier.gss_pool.len() + recyclable_old;
     if available_count < outputs.len()
@@ -7530,10 +7545,10 @@ fn try_commit_flat_frontier_in_place_observed<O: CommitObserver>(
     let mut available = SmallVec::<[Option<ParserGSS>; 32]>::new();
     available.extend(frontier.gss_pool.drain(..).map(Some));
     let mut old_entries = std::mem::take(&mut state.entries);
-    for (_, gss) in old_entries.drain(..) {
-        if gss.can_replace_single_path_state_in_place(&[0]) {
+    for ((_, gss), recyclable) in old_entries.drain(..).zip(recyclable) {
+        if recyclable {
             available.push(Some(gss));
-        } else {
+        } else if !gss.is_shared() {
             frontier.retired_gss.push(gss);
         }
     }
@@ -8721,10 +8736,12 @@ impl ConstraintState {
                 // is currently proved for retaining a composed result.
                 && !self.constraint.uses_compact_segmented_parser_runtime()
                 && (self.dynamic_mask_projection_state_eq(&previous_state, &self.state)
-                    || (crate::env::var_os(
-                        "GLRMASK_DISABLE_DYNAMIC_MASK_PARSER_RELATIVE_COMMIT_REUSE",
-                    )
-                    .is_none()
+                    // Costs more than a mask of the engine does.
+                    || (self.constraint.dynamic_engine_plan().is_err()
+                        && crate::env::var_os(
+                            "GLRMASK_DISABLE_DYNAMIC_MASK_PARSER_RELATIVE_COMMIT_REUSE",
+                        )
+                        .is_none()
                         && self.dynamic_parser_relative_vocab_mask_eq(&previous_state))));
         if !mask_state_unchanged {
             return;

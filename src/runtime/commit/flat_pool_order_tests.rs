@@ -30,11 +30,28 @@ fn independent_replacement_does_not_lose_reusable_objects() {
 }
 #[test]
 fn old_entries_without_room_are_dropped() {
- let mut f=cache(256);let held=(0..300).map(unique).collect::<Vec<_>>();
- f.recycle_old_entries(held.iter().map(|gss|(0,gss.clone())));
+ let mut f=cache(256);f.recycle_old_entries((0..300).map(|id|(0,unique(id))));
  assert_eq!(f.gss_pool.len(),256);assert_eq!(f.retired_gss.len(),256);
  f.recycle_old_entries([(0,unique(1000))]);
  assert_eq!(f.gss_pool.len(),256);assert_eq!(f.retired_gss.len(),256);
- drop(held);f.gss_pool.clear();f.recycle_old_entries([(0,unique(1001))]);
- assert_eq!(f.gss_pool.len(),256);assert_eq!(f.retired_gss.len(),1);
+ f.gss_pool.clear();f.retired_gss.clear();f.recycle_old_entries([(0,unique(1001))]);
+ assert_eq!(f.gss_pool.len(),1);assert!(f.retired_gss.is_empty());
+}
+/// Many tokenizer states with one stack, commit after commit: the clones must not pile up.
+#[test]
+fn clones_of_one_stack_come_back_to_the_pool() {
+ let mut f=cache(4);
+ let mut state=ParserStateMap{entries:smallvec::smallvec![(1,unique(2000))]};
+ for round in 0..1000 {
+  assert!(f.replace_state_with_shared_uniform_stack_keys(&mut state,&[1,2,3],&[round],&TerminalsDisallowed::new()));
+  assert_eq!(state.entries.len(),3);assert_eq!(f.gss_pool.len(),4);assert!(f.retired_gss.is_empty());
+ }
+}
+/// Entries that somebody else still holds are let go, and theirs stay as they are.
+#[test]
+fn entries_held_elsewhere_are_not_retired() {
+ let mut f=cache(1);let held=(0..300).map(unique).collect::<Vec<_>>();
+ f.recycle_old_entries(held.iter().map(|gss|(0,gss.clone())));
+ assert_eq!(f.gss_pool.len(),1);assert!(f.retired_gss.is_empty());
+ assert!(held.iter().all(|gss|!gss.is_shared()));
 }

@@ -68,6 +68,7 @@ use crate::compiler::stages::id_map_and_terminal_dwa::grammar_helpers::{
     compute_terminal_coloring,
     ignore_transparent_disallowed_follows,
 };
+use crate::compiler::stages::id_map_and_terminal_dwa::token_groups::TokenGroups;
 use crate::compiler::stages::id_map_and_terminal_dwa::types::{
     TerminalColoring,
     TerminalDwaFamilies,
@@ -3682,6 +3683,7 @@ struct RuntimeTokenizerDagResult {
 
 struct FlatGlobalDagLane {
     flat_trans: Arc<[u32]>,
+    token_groups: Arc<Option<TokenGroups>>,
     shared_transition_cache: Arc<
         std::sync::OnceLock<
             crate::compiler::stages::id_map_and_terminal_dwa::l2p::equivalence_analysis::compat::FlatTransitionCache,
@@ -4680,6 +4682,7 @@ fn launch_terminal_dag_if_ready<'scope>(
                 tokenizer.partition_local_synthesis_plan.as_deref(),
                 tokenizer.prepared_partition_local_tokenizers.as_deref(),
                 None,
+                flat_global.token_groups.as_ref().as_ref(),
             );
         let special_started_at = Instant::now();
         let special_token_terminals = collect_special_token_terminals(prepared_grammar);
@@ -5281,6 +5284,7 @@ fn compile_prepared_with_profile_and_table_construction(
                         });
                     }
 
+                    let token_groups = Arc::new(TokenGroups::new(&flat_global_tokenizer, vocab, &flat_trans));
                     let global_max_length_started_at = Instant::now();
                     if crate::env::var_os("GLRMASK_PROFILE_COMPILE_SUMMARY").is_some() {
                         eprintln!("[glrmask/profile][compile_dag_global_max_start]");
@@ -5305,6 +5309,7 @@ fn compile_prepared_with_profile_and_table_construction(
                         .expect("terminal DAG join state poisoned")
                         .flat_global = Some(FlatGlobalDagLane {
                         flat_trans,
+                        token_groups,
                         shared_transition_cache,
                         flat_trans_ms,
                         global_max_length_state_map,
@@ -6335,6 +6340,7 @@ fn compile_prepared_with_profile_and_table_construction(
             internal_token_dense_words: 0,
             weight_token_dense_masks: rustc_hash::FxHashMap::default(),
             packed_dwa_token_dense_masks: Default::default(),
+            ready_final_masks: Default::default(),
             weight_token_buf_masks: rustc_hash::FxHashMap::default(),
             weight_token_sparse_buf_masks: rustc_hash::FxHashMap::default(),
             direct_sparse_weight_token_sets: rustc_hash::FxHashSet::default(),

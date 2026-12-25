@@ -26,6 +26,7 @@ pub mod grammar_helpers;
 pub mod l1;
 pub mod l2p;
 pub mod synthetic_state_map;
+pub mod token_groups;
 pub use glrmask_dwa_merge::__private::merge;
 pub mod partition;
 mod regular_partition;
@@ -1713,10 +1714,11 @@ pub fn build_terminal_dwa_families_with_precomputed_global_max_length(
     partition_local_synthesis_plan: Option<&PartitionLocalSynthesisPlan>,
     prepared_partition_local_tokenizers: Option<&PreparedPartitionLocalTokenizers>,
     active_terminal_filter: Option<&[bool]>,
+    groups: Option<&token_groups::TokenGroups>,
 ) -> (TerminalDwaFamilies, TerminalDwaPhaseProfile) {
-    build_terminal_dwa_families_with_precomputed_global_max_length_filtered(
+    let (mut families, profile) = build_terminal_dwa_families_with_precomputed_global_max_length_filtered(
         tokenizer,
-        vocab,
+        groups.map_or(vocab, |groups| &groups.vocab),
         terminal_coloring,
         use_terminal_coloring,
         ignore_terminal,
@@ -1732,7 +1734,11 @@ pub fn build_terminal_dwa_families_with_precomputed_global_max_length(
         None,
         None,
         false,
-    )
+    );
+    if let Some(groups) = groups {
+        groups.expand(&mut families);
+    }
+    (families, profile)
 }
 
 pub fn build_vocab_partition_from_static_id_maps(
@@ -3046,6 +3052,7 @@ pub fn build_restricted_id_map_and_terminal_dwa_with_precomputed_global_max_leng
             None,
             None,
             active_terminal_filter,
+            None,
         );
     let family_count = families.len();
     let final_merge_started_at = Instant::now();
