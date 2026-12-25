@@ -2305,6 +2305,49 @@ mod tests {
         }
     }
 
+    /// Eight items with two readings each, which leave the same stack: 256 readings.
+    /// What they exclude belongs to the child, and then half of it to the host.
+    #[test]
+    fn many_readings_of_linked_grammars_share_their_masks() {
+        use crate::{CompileOptions, MaskStrategy, Module};
+        let letters = *b"abcxy.";
+        let vocab = Vocab::from_entries_unchecked((0u32..).zip(letters.map(|letter| vec![letter])).collect());
+        let host = "glrm 1; start s; extern grammar c; nt s = r \".\"; nt r = i | r i;";
+        let t = "t T = /a(x([abc][xy]){7}c)?/;";
+        let u = "t U = /a(x([abc][xy]){7}b)?/;";
+        let linked = [
+            (
+                format!("{host} nt i = c \"x\" | \"by\" | \"cy\";"),
+                format!("glrm 1; start i; nt i = T | U; {t} {u}"),
+            ),
+            (
+                format!("{host} nt i = c | U \"x\" | \"by\" | \"cy\"; {u}"),
+                format!("glrm 1; start i; nt i = T \"x\"; {t}"),
+            ),
+        ];
+        for (host, child) in &linked {
+            let mut module = Module::new(&Grammar::glrm(host));
+            module.bind("c", Grammar::glrm(child)).unwrap();
+            let options = CompileOptions::default().mask_strategy(MaskStrategy::FAST_MASKS);
+            let constraint = module.compile_inner_with(&vocab, options).unwrap();
+            assert!(constraint.uses_compact_segmented_parser_runtime());
+            let mut state = constraint.start();
+            let mut text = String::new();
+            let mut most = 0;
+            for letter in ["ax".repeat(8), "cyby".repeat(4), ".".to_owned()].concat().chars() {
+                super::DOMAIN_WORD_OPS.with(|n| n.set(0));
+                let mask = state.mask();
+                most = most.max(super::DOMAIN_WORD_OPS.with(|n| n.get()));
+                let id = letters.iter().position(|&other| char::from(other) == letter).unwrap() as u32;
+                assert!(mask_contains(&mask, id) && state.commit_token(id), "{letter:?} after {text:?}\n{host}");
+                text.push(letter);
+            }
+            assert!(state.is_accepting());
+            // A mask is one word here.
+            assert!((1..=16).contains(&most), "{most} masks joined in one step\n{host}");
+        }
+    }
+
     #[test]
     fn segmented_static_result_cache_tracks_exact_scoped_state() {
         let vocab = Vocab::from_entries_unchecked(vec![
