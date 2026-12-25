@@ -36,6 +36,8 @@ function smoke(w){
  const c=await g.compile(v),s=c.start();
  for(const id of enc.encode('{"ok": true}'))check(s.commitToken(id),'commit');
  check(s.isAccepting(),'accept');
+ const xm=new w.Module(w.Grammar.fromGlrm('extern grammar E start s nt s = E'));xm.bind('E',w.Expr.sequence(new w.TokenSet([97]),w.Expr.literal('b')));
+ const xs=(await xm.compile(v)).start();check(xs.commitToken(97)&&xs.commitToken(98)&&xs.isAccepting(),'token set in an expression');
  const clone=s.clone();clone.dispose();clone.dispose();
  try{clone.mask();throw Error('disposed did not throw')}catch(e){check(e.kind==='invalid_input','disposed kind '+e)}
  const a=w.Expr.literal('a'),z=w.Expr.literal('b'),e=w.Expr.choice(a,z),cg=w.Grammar.fromExpr(e),cc=await cg.compile(v),cs=cc.start();check(cs.commitToken(97),'choice');
@@ -71,7 +73,7 @@ try{
  try{
  const page=await browser.newPage(),errors=[];page.on('pageerror',e=>errors.push(String(e)));
  for(const kind of ['plain','vite','webpack','esbuild']){
- await page.goto(url+'/'+kind+'.html');await page.waitForFunction(()=>window.result||window.error,undefined,{timeout:60000});
+ await page.goto(url+'/'+kind+'.html');await page.waitForFunction(()=>window.result||window.error,undefined,{timeout:60000}).catch(e=>{throw Error([...errors,String(e)].join('\n'))});
  assert.equal(await page.evaluate(()=>window.error),undefined);assert.equal(await page.evaluate(()=>window.result),native.version);console.log(name,kind,'PASS');
  }
  await page.goto(url+'/plain.html');await page.waitForFunction(()=>window.w);
