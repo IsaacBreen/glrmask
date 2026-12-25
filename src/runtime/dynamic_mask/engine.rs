@@ -332,7 +332,7 @@ impl Walk<'_> {
         let state = self.scanner.state(lexer);
         if state.ends_ignored {
             let guard = if state.open_gap {
-                self.scanner.guard_with(PASSED, lexer, self.ignored)
+                self.scanner.guard_of(scanner::Pending::from_slice(&[(lexer, self.ignored)]))
             } else {
                 PASSED
             };
@@ -375,7 +375,7 @@ impl Walk<'_> {
         }
         // Of two ends of one terminal, only the longer counts.
         let guard = if state.ahead.contains(terminal) {
-            self.scanner.guard_with(PASSED, lexer, terminal)
+            self.scanner.guard_of(scanner::Pending::from_slice(&[(lexer, terminal)]))
         } else {
             PASSED
         };
@@ -983,16 +983,16 @@ impl Walk<'_> {
     }
 
     fn root_guard(&mut self, guards: &TerminalsDisallowed) -> u32 {
-        let mut guard = PASSED;
+        let mut pending = scanner::Pending::new();
         for (&raw, terminals) in guards.iter() {
             let lexer = self.scanner.committed_state(raw);
             for &terminal in terminals.iter() {
                 if self.scanner.state(lexer).goes_on(terminal, self.ignored) {
-                    guard = self.scanner.guard_with(guard, lexer, terminal);
+                    pending.push((lexer, terminal));
                 }
             }
         }
-        guard
+        self.scanner.guard_of(pending)
     }
 }
 
