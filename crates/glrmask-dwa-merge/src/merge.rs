@@ -15,7 +15,7 @@ use smallvec::SmallVec;
 
 use crate::automata::weighted::determinize::{determinize, normalize_direct_singletons_enabled};
 use crate::automata::weighted::equivalence::find_difference;
-use crate::automata::weighted::dwa::{DWA, DWAState};
+use crate::automata::weighted::dwa::{map_items, map_rows, DWA, DWAState};
 use crate::automata::weighted::minimize::minimize_owned;
 use crate::automata::weighted::minimize_token_deterministic_nwa::{
     minimize_token_deterministic_nwa_owned, quotient_disjoint_source_nwa_owned,
@@ -24,7 +24,7 @@ use crate::automata::weighted::nwa::NWA;
 use crate::compiler::glr::labels::DEFAULT_LABEL;
 use crate::compiler::stages::equiv_types::{InternalIdMap, ManyToOneIdMap};
 use crate::compiler::stages::mapped_artifact::MappedArtifact;
-use crate::ds::weight::{ScopedWeightOpCache, Weight};
+use crate::ds::weight::{free_meanwhile, Weight, WeightOpBatch};
 
 use super::types::{LocalIdMapTerminalDwa, TerminalDwaPhaseProfile, compile_profile_enabled};
 
@@ -971,39 +971,40 @@ fn has_parser_fallback(dwa: &DWA) -> bool {
     dwa.states().iter().any(|row| row.transitions.contains_key(&DEFAULT_LABEL))
 }
 
+/// The targets of a row. Neighbours with the same target give one entry.
+fn row_targets(row: &DWAState) -> Vec<u32> {
+    let mut targets = Vec::new();
+    for (target, _) in row.transitions.values() {
+        if targets.last() != Some(target) {
+            targets.push(*target);
+        }
+    }
+    targets
+}
+
 fn union_two_parser_dwas_impl<const FALLBACK: bool>(mut left: DWA, mut right: DWA) -> DWA {
-    type PairKey = (u32, u32, Weight, Weight);
+    /// Two states, each with the number of the weight it is entered with.
+    type PairKey = (u32, u32, usize, usize);
     const ABSENT: u32 = u32::MAX;
 
     fn intern_pair(
         left_state: u32,
         right_state: u32,
-        left_weight: Weight,
-        right_weight: Weight,
+        left_weight: usize,
+        right_weight: usize,
         source_state_count: u32,
         pair_states: &mut Vec<DWAState>,
         pairs: &mut FxHashMap<PairKey, u32>,
-        worklist: &mut VecDeque<(u32, u32, u32, Weight, Weight)>,
+        worklist: &mut Vec<(u32, PairKey)>,
     ) -> u32 {
-        let key = (
-            left_state,
-            right_state,
-            left_weight.clone(),
-            right_weight.clone(),
-        );
+        let key = (left_state, right_state, left_weight, right_weight);
         if let Some(&state) = pairs.get(&key) {
             return state;
         }
         let state = source_state_count + pair_states.len() as u32;
         pair_states.push(DWAState::default());
         pairs.insert(key, state);
-        worklist.push_back((
-            state,
-            left_state,
-            right_state,
-            left_weight,
-            right_weight,
-        ));
+        worklist.push((state, key));
         state
     }
 
@@ -1011,35 +1012,44 @@ fn union_two_parser_dwas_impl<const FALLBACK: bool>(mut left: DWA, mut right: DW
     let right_start = right.start_state();
     let mut left_states = std::mem::take(left.states_mut());
     let mut right_states = std::mem::take(right.states_mut());
-    if FALLBACK {
-        // An explicit empty edge suppresses an operand's fallback. Preserve
-        // that structural barrier with a nonaccepting sink, rather than
-        // deleting it as raw-alphabet normalization legitimately would.
-        for states in [&mut left_states, &mut right_states] {
-            let dead = states.len() as u32;
-            let mut needed = false;
-            for row in states.iter_mut() {
+    // Take the edges with an empty weight out of the rows, and note where the
+    // rest lead. Generic expansion omits these edges, and copied rows must do
+    // the same, since an explicit empty edge would shadow DEFAULT_LABEL.
+    let clean = |states: &mut Vec<DWAState>| -> Vec<Vec<u32>> {
+        let dead = states.len() as u32;
+        let rows = map_rows(states, |_, row| {
+            let has_empty = row.transitions.values().any(|(_, weight)| weight.is_empty());
+            if has_empty && FALLBACK {
+                // Here an explicit empty edge suppresses an operand's fallback.
+                // Preserve that structural barrier with a nonaccepting sink,
+                // rather than deleting it as raw-alphabet normalization
+                // legitimately would.
                 for (target, weight) in row.transitions.values_mut() {
                     if weight.is_empty() {
                         *target = dead;
                         *weight = Weight::all();
-                        needed = true;
                     }
                 }
+            } else if has_empty {
+                row.transitions.retain(|_, (_, weight)| !weight.is_empty());
             }
-            if needed { states.push(DWAState::default()); }
+            (row_targets(row), has_empty)
+        });
+        let needs_dead = FALLBACK && rows.iter().any(|(_, has_empty)| *has_empty);
+        let mut targets: Vec<_> = rows.into_iter().map(|(targets, _)| targets).collect();
+        if needs_dead {
+            states.push(DWAState::default());
+            targets.push(Vec::new());
         }
-    }
+        targets
+    };
+    let left_targets = clean(&mut left_states);
+    let right_targets = clean(&mut right_states);
     let right_offset = left_states.len() as u32;
     let source_state_count = right_offset + right_states.len() as u32;
     // NWA::union_in_place appends each source without adding states. Use the
     // same size and override policy as the reference path.
     let normalize_singletons = normalize_direct_singletons_enabled(source_state_count as usize);
-    // Generic expansion omits empty-weight edges. Copied singleton rows must
-    // do the same, since an explicit empty edge would shadow DEFAULT_LABEL.
-    for row in left_states.iter_mut().chain(right_states.iter_mut()) {
-        row.transitions.retain(|_, (_, weight)| !weight.is_empty());
-    }
     // A zero contribution on a concrete label still needs to shadow a
     // nonzero default in the merged row. Its explicit dead edge must survive
     // ordinary empty-weight cleanup and singleton-row reuse.
@@ -1047,176 +1057,256 @@ fn union_two_parser_dwas_impl<const FALLBACK: bool>(mut left: DWA, mut right: DW
     let dead_output = source_state_count;
 
     let mut pairs = FxHashMap::<PairKey, u32>::default();
-    let mut worklist = VecDeque::<(u32, u32, u32, Weight, Weight)>::new();
+    let mut worklist = Vec::<(u32, PairKey)>::new();
+    // The numbers of the full and the empty weight; the others are those of
+    // the contributions.
+    const FULL: usize = usize::MAX;
+    const NONE: usize = usize::MAX - 1;
     let start = intern_pair(
         left_start,
         right_start,
-        Weight::all(),
-        Weight::all(),
+        FULL,
+        FULL,
         source_state_count,
         &mut pair_states,
         &mut pairs,
         &mut worklist,
     );
-    let mut weight_ops = ScopedWeightOpCache::default();
+    // The pairs are taken in waves: every pair that waits at the same time. A
+    // wave first notes the weight operations it needs, which are then done in
+    // parallel, each distinct one once. The numbers are given out afterwards, in
+    // the order of the pairs and their labels, so they don't depend on threads.
+    struct PairRow {
+        final_weights: [Option<usize>; 2],
+        edges_end: usize,
+    }
+    /// The label, and for each side the target and the number of its weight.
+    type PairEdge = (i32, [Option<(u32, usize)>; 2]);
+    let mut contributions = WeightOpBatch::intersections();
+    let mut unions = WeightOpBatch::unions();
 
-    while let Some((out_state, left_id, right_id, left_residual, right_residual)) =
-        worklist.pop_front()
-    {
-        let left_state = (left_id != ABSENT).then(|| &left_states[left_id as usize]);
-        let right_state = (right_id != ABSENT).then(|| &right_states[right_id as usize]);
-        let mut output = DWAState::default();
-
-        if let Some(final_weight) = left_state.and_then(|state| state.final_weight.as_ref()) {
-            let contribution = weight_ops.intersection(&left_residual, final_weight);
-            if !contribution.is_empty() {
-                output.final_weight = Some(contribution);
-            }
-        }
-        if let Some(final_weight) = right_state.and_then(|state| state.final_weight.as_ref()) {
-            let contribution = weight_ops.intersection(&right_residual, final_weight);
-            if !contribution.is_empty() {
-                output.final_weight = Some(match output.final_weight.take() {
-                    Some(existing) => weight_ops.union(&existing, &contribution),
-                    None => contribution,
+    while !worklist.is_empty() {
+        let wave = std::mem::take(&mut worklist);
+        let mut rows = Vec::<PairRow>::with_capacity(wave.len());
+        let mut edges = Vec::<PairEdge>::new();
+        for (_, (left_id, right_id, left_number, right_number)) in &wave {
+            let [left_residual, right_residual] = [left_number, right_number].map(|number| match *number {
+                FULL => Weight::all(),
+                NONE => Weight::empty(),
+                number => contributions[number].clone(),
+            });
+            let (left_residual, right_residual) = (&left_residual, &right_residual);
+            let left_state = (*left_id != ABSENT).then(|| &left_states[*left_id as usize]);
+            let right_state = (*right_id != ABSENT).then(|| &right_states[*right_id as usize]);
+            let final_weights = [(left_state, left_residual), (right_state, right_residual)]
+                .map(|(state, residual)| {
+                    let weight = state?.final_weight.as_ref()?;
+                    Some(contributions.ask(residual, weight))
                 });
+            let default_edge = |state: Option<&'_ DWAState>| {
+                state
+                    .filter(|_| FALLBACK)
+                    .and_then(|row| row.transitions.get(&DEFAULT_LABEL).cloned())
+            };
+            let left_default = default_edge(left_state);
+            let right_default = default_edge(right_state);
+
+            let mut left_transitions = left_state.into_iter().flat_map(|state| state.transitions.iter()).peekable();
+            let mut right_transitions = right_state.into_iter().flat_map(|state| state.transitions.iter()).peekable();
+            loop {
+                let label = match (left_transitions.peek(), right_transitions.peek()) {
+                    (Some((left_label, _)), Some((right_label, _))) => {
+                        (**left_label).min(**right_label)
+                    }
+                    (Some((left_label, _)), None) => **left_label,
+                    (None, Some((right_label, _))) => **right_label,
+                    (None, None) => break,
+                };
+                let left_edge = left_transitions
+                    .next_if(|(candidate, _)| **candidate == label)
+                    .map(|(_, edge)| edge)
+                    .or(left_default.as_ref());
+                let right_edge = right_transitions
+                    .next_if(|(candidate, _)| **candidate == label)
+                    .map(|(_, edge)| edge)
+                    .or(right_default.as_ref());
+                edges.push((
+                    label,
+                    [(left_edge, left_residual), (right_edge, right_residual)].map(
+                        |(edge, residual)| {
+                            let (target, weight) = edge?;
+                            Some((*target, contributions.ask(residual, weight)))
+                        },
+                    ),
+                ));
+            }
+            rows.push(PairRow { final_weights, edges_end: edges.len() });
+        }
+
+        // An empty contribution is none.
+        contributions.run();
+        contributions.compare();
+        for row in &mut rows {
+            for side in &mut row.final_weights {
+                *side = side.filter(|number| !contributions[*number].is_empty());
+            }
+        }
+        for (_, sides) in &mut edges {
+            for side in sides {
+                *side = side.filter(|(_, number)| !contributions[*number].is_empty());
             }
         }
 
-        let mut left_transitions = left_state.into_iter().flat_map(|state| state.transitions.iter()).peekable();
-        let mut right_transitions = right_state.into_iter().flat_map(|state| state.transitions.iter()).peekable();
-        loop {
-            let label = match (left_transitions.peek(), right_transitions.peek()) {
-                (Some((left_label, _)), Some((right_label, _))) => {
-                    Some((**left_label).min(**right_label))
-                }
-                (Some((left_label, _)), None) => Some(**left_label),
-                (None, Some((right_label, _))) => Some(**right_label),
-                (None, None) => None,
-            };
-            let Some(label) = label else { break };
+        let mut union_of = |left: usize, right: usize| {
+            unions.ask(&contributions[left], &contributions[right])
+        };
+        let final_unions = rows
+            .iter()
+            .map(|row| match row.final_weights {
+                [Some(left), Some(right)] => Some(union_of(left, right)),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let edge_unions = edges
+            .iter()
+            .map(|(_, sides)| match sides {
+                [Some((_, left)), Some((_, right))] => Some(union_of(*left, *right)),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        unions.run();
 
-            let left_edge = if left_transitions
-                .peek()
-                .is_some_and(|(candidate, _)| **candidate == label)
-            {
-                left_transitions.next().map(|(_, edge)| edge)
-            } else if FALLBACK {
-                left_state.and_then(|row| row.transitions.get(&DEFAULT_LABEL))
+        // Equal contributions have to lead to the same pair.
+        let number_of = |contribution: usize| {
+            if contributions[contribution].is_full() { FULL } else { contributions.first_equal(contribution) }
+        };
+        let mut first_edge = 0;
+        for (((out_state, ..), row), final_union) in wave.iter().zip(&rows).zip(final_unions) {
+            let final_weight = match (row.final_weights, final_union) {
+                (_, Some(number)) => Some(unions[number].clone()),
+                ([Some(number), None] | [None, Some(number)], None) => {
+                    Some(contributions[number].clone())
+                }
+                _ => None,
+            };
+            let own = first_edge..row.edges_end;
+            first_edge = row.edges_end;
+            let mut transitions = Vec::with_capacity(own.len());
+            for ((label, sides), union) in edges[own.clone()].iter().zip(&edge_unions[own]) {
+                let (target, weight) = match *sides {
+                    [None, None] if FALLBACK && *label != DEFAULT_LABEL => {
+                        (dead_output, Weight::all())
+                    }
+                    [None, None] => continue,
+                    [Some((target, number)), None] => {
+                        let weight = contributions[number].clone();
+                        let out_target = if normalize_singletons { target } else {
+                            intern_pair(target, ABSENT, number_of(number), NONE,
+                                source_state_count, &mut pair_states, &mut pairs, &mut worklist)
+                        };
+                        (out_target, weight)
+                    }
+                    [None, Some((target, number))] => {
+                        let weight = contributions[number].clone();
+                        let out_target = if normalize_singletons { right_offset + target } else {
+                            intern_pair(ABSENT, target, NONE, number_of(number),
+                                source_state_count, &mut pair_states, &mut pairs, &mut worklist)
+                        };
+                        (out_target, weight)
+                    }
+                    [Some((left_target, left_number)), Some((right_target, right_number))] => {
+                        let target = intern_pair(
+                            left_target,
+                            right_target,
+                            number_of(left_number),
+                            number_of(right_number),
+                            source_state_count,
+                            &mut pair_states,
+                            &mut pairs,
+                            &mut worklist,
+                        );
+                        let number = union.expect("both sides contribute");
+                        (target, unions[number].clone())
+                    }
+                };
+                transitions.push((*label, (target, weight)));
+            }
+            pair_states[(*out_state - source_state_count) as usize] = DWAState {
+                transitions: transitions.into_iter().collect(),
+                final_weight,
+            };
+        }
+    }
+
+    // Freeing all this takes as long as the rest, so do it meanwhile.
+    let finished = (pairs, contributions, unions);
+    let compact_rows = || {
+        // Copied rows keep their number in the union: the left ones as they are,
+        // the right ones behind them, the pairs last. Not every copied row can be
+        // reached from the paired start, so find the ones that can.
+        let state_count = source_state_count as usize + pair_states.len();
+        let mut reachable = vec![false; state_count];
+        let mut waiting = vec![start];
+        reachable[start as usize] = true;
+        while let Some(state) = waiting.pop() {
+            let mut reach = |target: u32| {
+                if !reachable[target as usize] {
+                    reachable[target as usize] = true;
+                    waiting.push(target);
+                }
+            };
+            if state < right_offset {
+                left_targets[state as usize].iter().for_each(|target| reach(*target));
+            } else if state < source_state_count {
+                right_targets[(state - right_offset) as usize]
+                    .iter()
+                    .for_each(|target| reach(right_offset + *target));
             } else {
-                None
-            };
-            let right_edge = if right_transitions
-                .peek()
-                .is_some_and(|(candidate, _)| **candidate == label)
-            {
-                right_transitions.next().map(|(_, edge)| edge)
-            } else if FALLBACK {
-                right_state.and_then(|row| row.transitions.get(&DEFAULT_LABEL))
-            } else {
-                None
-            };
-
-            let left_contribution = left_edge.and_then(|(target, weight)| {
-                let contribution = weight_ops.intersection(&left_residual, weight);
-                (!contribution.is_empty()).then_some((*target, contribution))
-            });
-            let right_contribution = right_edge.and_then(|(target, weight)| {
-                let contribution = weight_ops.intersection(&right_residual, weight);
-                (!contribution.is_empty()).then_some((*target, contribution))
-            });
-
-            let transition = match (left_contribution, right_contribution) {
-                (None, None) if FALLBACK && label != DEFAULT_LABEL =>
-                    Some((dead_output, Weight::all())),
-                (None, None) => None,
-                (Some((target, weight)), None) => {
-                    let out_target = if normalize_singletons { target } else {
-                        intern_pair(target, ABSENT, weight.clone(), Weight::empty(),
-                            source_state_count, &mut pair_states, &mut pairs, &mut worklist)
-                    };
-                    Some((out_target, weight))
-                }
-                (None, Some((target, weight))) => {
-                    let out_target = if normalize_singletons { right_offset + target } else {
-                        intern_pair(ABSENT, target, Weight::empty(), weight.clone(),
-                            source_state_count, &mut pair_states, &mut pairs, &mut worklist)
-                    };
-                    Some((out_target, weight))
-                }
-                (Some((left_target, left_weight)), Some((right_target, right_weight))) => {
-                    let edge_weight = weight_ops.union(&left_weight, &right_weight);
-                    let target = intern_pair(
-                        left_target,
-                        right_target,
-                        left_weight,
-                        right_weight,
-                        source_state_count,
-                        &mut pair_states,
-                        &mut pairs,
-                        &mut worklist,
-                    );
-                    Some((target, edge_weight))
-                }
-            };
-            if let Some((target, weight)) = transition {
-                output.transitions.insert(label, (target, weight));
+                pair_states[(state - source_state_count) as usize]
+                    .transitions
+                    .values()
+                    .for_each(|(target, _)| reach(*target));
             }
         }
-        pair_states[(out_state - source_state_count) as usize] = output;
-    }
 
-    // Move source rows into the union with stable singleton IDs. Only right-side
-    // source targets need the fixed offset; left-side IDs already match.
-    for state in &mut right_states {
-        for (target, _) in state.transitions.values_mut() {
-            *target += right_offset;
-        }
-    }
-    let mut states = left_states;
-    states.reserve(right_states.len() + pair_states.len());
-    states.extend(right_states);
-    states.extend(pair_states);
-
-    // Not every copied singleton row is reachable from the paired start. Compact
-    // by moving the live rows; no BTreeMap/Weight cloning is needed.
-    let mut reachable = vec![false; states.len()];
-    let mut reachable_queue = VecDeque::new();
-    reachable[start as usize] = true;
-    reachable_queue.push_back(start);
-    while let Some(state_id) = reachable_queue.pop_front() {
-        for (target, _) in states[state_id as usize].transitions.values() {
-            let target_idx = *target as usize;
-            if !reachable[target_idx] {
-                reachable[target_idx] = true;
-                reachable_queue.push_back(*target);
-            }
-        }
-    }
-
-    let mut remap = vec![u32::MAX; states.len()];
-    let mut next_state = 0u32;
-    for (state_id, &is_reachable) in reachable.iter().enumerate() {
-        if is_reachable {
-            remap[state_id] = next_state;
+        let mut remap = vec![u32::MAX; state_count];
+        let mut next_state = 0u32;
+        for (state, _) in reachable.iter().enumerate().filter(|(_, live)| **live) {
+            remap[state] = next_state;
             next_state += 1;
         }
-    }
-    let new_start = remap[start as usize];
-    let mut compact = Vec::with_capacity(next_state as usize);
-    for (state_id, mut state) in states.into_iter().enumerate() {
-        if !reachable[state_id] {
-            continue;
-        }
-        for (target, _) in state.transitions.values_mut() {
-            let mapped = remap[*target as usize];
-            debug_assert_ne!(mapped, u32::MAX);
-            *target = mapped;
-        }
-        compact.push(state);
-    }
 
-    DWA::from_parts(compact, new_start)
+        // Move the live rows; no row or weight is cloned. `first` is the number of
+        // the first row in the union, `offset` what its targets lack.
+        let mut compact = Vec::with_capacity(next_state as usize);
+        for (mut rows, first, offset) in [
+            (left_states, 0, 0),
+            (right_states, right_offset, right_offset),
+            (pair_states, source_state_count, 0),
+        ] {
+            map_rows(&mut rows, |index, row| {
+                if !reachable[first as usize + index] {
+                    *row = DWAState::default();
+                    return;
+                }
+                for (target, _) in row.transitions.values_mut() {
+                    let mapped = remap[(offset + *target) as usize];
+                    debug_assert_ne!(mapped, u32::MAX);
+                    *target = mapped;
+                }
+            });
+            compact.extend(
+                rows.into_iter()
+                    .enumerate()
+                    .filter(|(index, _)| reachable[first as usize + index])
+                    .map(|(_, row)| row),
+            );
+        }
+        let new_start = remap[start as usize];
+
+        DWA::from_parts(compact, new_start)
+    };
+    free_meanwhile(finished, compact_rows)
 }
 
 /// Merge parser-family DWAs without paying for an unnecessary second global
@@ -2235,6 +2325,10 @@ fn merge_id_maps_and_terminal_dwas_impl(
     }
 }
 
+/// From this many TSID ranges on, depth-one terminal DWAs are merged on every
+/// thread.
+const PARALLEL_IMMEDIATE_RANGES: usize = 1 << 14;
+
 /// Merge a family of depth-one terminal DWAs directly.
 ///
 /// The generic global merge converts the inputs to an NWA, determinizes a
@@ -2247,13 +2341,15 @@ fn try_merge_immediate_terminal_dwas(
     max_token_id: u32,
     token_domains_proven_disjoint: bool,
 ) -> Option<LocalIdMapTerminalDwa> {
-    if inputs.len() < 2
-        || inputs
-            .iter()
-            .any(|input| immediate_dwa_accepting_edges(&input.dwa).is_none())
-    {
+    if inputs.len() < 2 {
         return None;
     }
+    let accepting = inputs
+        .iter()
+        .map(|input| immediate_dwa_accepting_edges(&input.dwa))
+        .collect::<Option<Vec<_>>>()?;
+    let ranges = accepting.iter().flatten().map(|(_, weight)| weight.outer_range_count());
+    let parallel = ranges.sum::<usize>() >= PARALLEL_IMMEDIATE_RANGES;
 
     let total_started_at = Instant::now();
     let id_map_started_at = Instant::now();
@@ -2272,9 +2368,7 @@ fn try_merge_immediate_terminal_dwas(
     let id_map_ms = id_map_started_at.elapsed().as_secs_f64() * 1000.0;
 
     let remap_started_at = Instant::now();
-    let mut weights_by_label = BTreeMap::<i32, Vec<Weight>>::new();
-    for (input_index, input) in inputs.iter().enumerate() {
-        let accepting = immediate_dwa_accepting_edges(&input.dwa)?;
+    let remap_input = |(input_index, accepting): (usize, Vec<(i32, Weight)>)| {
         let tsid_map = &local_to_global_tsid_maps[input_index];
         let tsid_runs = build_local_to_global_tsid_runs(tsid_map);
         let direct_token_map_storage;
@@ -2289,7 +2383,7 @@ fn try_merge_immediate_terminal_dwas(
         let token_remap = TokenRemap::Explicit(token_map);
         let mut weight_cache = RemapCache::<Weight>::default();
         let mut token_cache = RemapCache::<Arc<RangeSetBlaze<u32>>>::default();
-        for (label, weight) in accepting {
+        let remapped = accepting.into_iter().map(|(label, weight)| {
             let weight = remap_weight_cached_with_tsid_runs(
                 &weight,
                 tsid_map,
@@ -2299,10 +2393,14 @@ fn try_merge_immediate_terminal_dwas(
                 &mut weight_cache,
                 &mut token_cache,
             );
-            if !weight.is_empty() {
-                weights_by_label.entry(label).or_default().push(weight);
-            }
-        }
+            (label, weight)
+        });
+        remapped.filter(|(_, weight)| !weight.is_empty()).collect::<Vec<_>>()
+    };
+    let remapped = map_items(accepting.into_iter().enumerate().collect(), parallel, remap_input);
+    let mut weights_by_label = BTreeMap::<i32, Vec<Weight>>::new();
+    for (label, weight) in remapped.into_iter().flatten() {
+        weights_by_label.entry(label).or_default().push(weight);
     }
     let remap_ms = remap_started_at.elapsed().as_secs_f64() * 1000.0;
 
@@ -2310,8 +2408,9 @@ fn try_merge_immediate_terminal_dwas(
     let mut dwa = DWA::new(global_id_map.num_tsids(), global_id_map.max_internal_token_id());
     let final_state = dwa.add_state();
     dwa.set_final_weight(final_state, Weight::all());
-    for (label, weights) in weights_by_label {
-        let weight = Weight::union_all(weights.iter());
+    let union = |(label, weights): (i32, Vec<Weight>)| (label, Weight::union_all(weights.iter()));
+    let unions = map_items(weights_by_label.into_iter().collect(), parallel, union);
+    for (label, weight) in unions {
         if !weight.is_empty() {
             dwa.add_transition(dwa.start_state(), label, final_state, weight);
         }
@@ -3619,6 +3718,82 @@ mod tests {
         }
         nwa.set_start_states(body.start_states);
         determinize(&nwa).expect("test NWA should determinize")
+    }
+
+    #[test]
+    fn immediate_automata_merge_the_same_on_every_thread() {
+        const STATES: u32 = 3_000;
+        const TOKENS: u32 = 30;
+        const LABELS: i32 = 12;
+        // Each input has ten tokens of its own and its own classes of states.
+        let state_classes = |input: u32| (0..STATES).map(move |state| (state * (input + 2)) % 997);
+        let inputs = || {
+            let input = |input: u32| {
+                let tokens = (0..TOKENS).map(|token| {
+                    if token / 10 == input { token % 10 } else { u32::MAX }
+                });
+                let id_map = InternalIdMap {
+                    tokenizer_states: ManyToOneIdMap::from_original_to_internal_allowing_unmapped(
+                        state_classes(input).collect(),
+                        997,
+                    ),
+                    vocab_tokens: ManyToOneIdMap::from_original_to_internal_allowing_unmapped(
+                        tokens.collect(),
+                        10,
+                    ),
+                    deferred_vocab_singleton_original_ids: None,
+                };
+                let mut dwa = DWA::new(997, 9);
+                let accept = dwa.add_state();
+                dwa.set_final_weight(accept, Weight::all());
+                for label in (0..LABELS).filter(|label| *label as u32 % 4 != input) {
+                    let weight = Weight::from_per_tsid_token_sets((0..997u32).map(|tsid| {
+                        let first = tsid.wrapping_mul(2_654_435_761).rotate_left(label as u32) % 7;
+                        (tsid, RangeSetBlaze::from_iter(std::iter::once(first..=first + 2)))
+                    }));
+                    dwa.add_transition(dwa.start_state(), label, accept, weight);
+                }
+                LocalIdMapTerminalDwa { id_map, dwa, profile: TerminalDwaPhaseProfile::default() }
+            };
+            (0..3).map(input).collect::<Vec<_>>()
+        };
+        let merge = |threads: usize| {
+            let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().unwrap();
+            pool.install(|| {
+                try_merge_immediate_terminal_dwas(&inputs(), STATES as usize, TOKENS - 1, true)
+                    .expect("immediate inputs")
+            })
+        };
+        let alone = merge(1);
+        let shared = merge(4);
+        let row = |merged: &LocalIdMapTerminalDwa| {
+            let states = merged.dwa.states();
+            let row = states[merged.dwa.start_state() as usize].transitions.iter();
+            row.map(|(&label, (_, weight))| (label, weight.clone())).collect::<Vec<_>>()
+        };
+        assert_eq!(row(&alone).len(), LABELS as usize);
+        assert!(row(&alone) == row(&shared));
+
+        let sources = inputs();
+        let has = |weight: &Weight, tsid: u32, token: u32| {
+            weight.token_set_for_tsid_ref(tsid).is_some_and(|tokens| tokens.contains(token))
+        };
+        for (label, weight) in row(&shared) {
+            for state in (0..STATES).step_by(7) {
+                for token in 0..TOKENS {
+                    let source = &sources[token as usize / 10];
+                    let start = &source.dwa.states()[source.dwa.start_state() as usize];
+                    let expected = start.transitions.iter().any(|(&other, (_, weight))| {
+                        let tsid = source.id_map.tokenizer_states.original_to_internal[state as usize];
+                        other == label && has(weight, tsid, token % 10)
+                    });
+                    let ids = &shared.id_map;
+                    let tsid = ids.tokenizer_states.original_to_internal[state as usize];
+                    let token = ids.internal_token_for_original(token).expect("a known token");
+                    assert_eq!(has(&weight, tsid, token), expected, "{label} {state} {token}");
+                }
+            }
+        }
     }
 
     #[test]

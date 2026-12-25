@@ -227,6 +227,7 @@ pub fn characterize_completion_domain(table: &GLRTable) -> Result<TerminalCharac
     projected.direct_regular_wide_frontiers.clear();
     projected.rebuild_advance_rows_from_actions();
     projected.unconditional_advance.clear();
+    projected.sole_reduction.clear();
 
     let index = build_characterization_index_for_terminal_count(&projected, 1);
     let mut output = CharacterizationOutput::default();
@@ -1389,6 +1390,7 @@ mod seed_index_tests {
             admission_policy: Default::default(),
             advance: Vec::new(),
             unconditional_advance: Vec::new(),
+            sole_reduction: Vec::new(),
             forwarded_shifts: FxHashSet::default(),
             control_terminals: BTreeSet::new(),
             skip_terminals: BTreeSet::new(),
@@ -1462,7 +1464,7 @@ mod seed_index_tests {
                 }).collect()).collect(),
                 num_states:13,num_terminals:1,num_rules:0,rules:Vec::new(),
                 nonterminal_display_names:Vec::new(),construction:Default::default(),
-                admission_policy:Default::default(),advance:Vec::new(),unconditional_advance:Vec::new(),
+                admission_policy:Default::default(),advance:Vec::new(),unconditional_advance:Vec::new(),sole_reduction:Vec::new(),
                 forwarded_shifts:FxHashSet::default(),control_terminals:BTreeSet::new(),
                 skip_terminals:BTreeSet::new(),guarded_shift_index:Vec::new(),
                 direct_regular_wide_frontiers:Vec::new(),
@@ -1507,7 +1509,7 @@ mod seed_index_tests {
                 }).collect(),
                 num_states:6,num_terminals:1,num_rules:0,rules:Vec::new(),
                 nonterminal_display_names:Vec::new(),construction:Default::default(),
-                admission_policy:Default::default(),advance:Vec::new(),unconditional_advance:Vec::new(),
+                admission_policy:Default::default(),advance:Vec::new(),unconditional_advance:Vec::new(),sole_reduction:Vec::new(),
                 forwarded_shifts:FxHashSet::default(),control_terminals:BTreeSet::new(),
                 skip_terminals:BTreeSet::new(),guarded_shift_index:Vec::new(),
                 direct_regular_wide_frontiers:Vec::new(),
