@@ -2,13 +2,15 @@
 use crate::test_modes::MaskMode;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use glrmask_invariant::Instant;
+use glrmask_invariant::__private::leave_template_build_budget;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::automata::regex::Expr;
 use crate::compiler::glr::analysis::{
-    eliminate_right_recursion, has_indirect_left_recursion, merge_identical_nonterminals,
-    inline_null_productions, normalize_dynamic_glr_grammar, normalize_grammar,
+    RuleCopy, eliminate_right_recursion, has_indirect_left_recursion, has_indirect_recursion,
+    merge_identical_nonterminals, inline_null_productions, normalize_dynamic_glr_grammar,
+    normalize_grammar, with_right_recursion_in_order,
 };
 use crate::grammar::flat::{GrammarDef, NonterminalID, Terminal};
 use crate::grammar::flat::{Rule, Symbol, TerminalID};
@@ -1594,8 +1596,88 @@ fn prune_unreachable_rules(rules: &[Rule], start: NonterminalID) -> Vec<Rule> {
         .collect()
 }
 
+/// The work budget of a build that is only possible with right recursion
+/// eliminated in order. Of 61 random grammars like that, 59 need less.
+const IN_ORDER_WORK: u64 = 20_000_000;
+const IN_ORDER_WORK_PER_SYMBOL: u64 = 20_000;
+/// With more symbols left than this, shortening the rules takes long. In 300
+/// random grammars it then never removed a recursion that was still there. A
+/// grammar that is large itself may have four times its own symbols instead.
+const MAX_SYMBOLS_TO_RETRY: u64 = 10_000;
+/// Rules from substitution alone stay up to this many times the symbols of the new
+/// ones. In a model of these steps, 663 random grammars had more symbols that way:
+/// at most ten times as many where substitution ended, and 230 to 16,000 times as
+/// many where it stopped after its 200 rounds, all but one. Shortening so many can
+/// take minutes.
+const MAX_TIMES_THE_SYMBOLS: u64 = 100;
+
 /// The shared grammar transform steps (without tokenizer build).
 fn prepare_grammar_transforms_impl(
+    normalized: &mut GrammarDef,
+    nullable_terminals: &BTreeSet<TerminalID>,
+    profiling: bool,
+) {
+    let given = RuleCopy::new(&normalized.rules);
+    let nonterminals = normalized.num_nonterminals();
+    let in_order = with_right_recursion_in_order(true, || {
+        normalize_rules(normalized, nullable_terminals, profiling);
+        shorten_rules(normalized, profiling);
+    });
+    if in_order.used || in_order.gave_up {
+        let reachable = |grammar: &GrammarDef| prune_unreachable_rules(&grammar.rules, grammar.start);
+        let symbols = |rules: &[Rule]| rules.iter().map(|rule| rule.rhs.len() as u64).sum::<u64>();
+        let own_symbols = given.symbol_count() as u64;
+        let new_rules = reachable(normalized);
+        let stuck = has_indirect_recursion(&new_rules);
+        let to_retry = MAX_SYMBOLS_TO_RETRY.max(4 * own_symbols);
+        let to_keep = to_retry.max(MAX_TIMES_THE_SYMBOLS * symbols(&new_rules));
+        if stuck || in_order.used {
+            let names = normalized.nonterminal_names.range(..nonterminals);
+            let mut without = GrammarDef {
+                rules: given.rules(),
+                start: normalized.start,
+                nonterminal_names: names.map(|(&id, name)| (id, name.clone())).collect(),
+                ..GrammarDef::default()
+            };
+            with_right_recursion_in_order(false, || {
+                normalize_rules(&mut without, nullable_terminals, profiling);
+                let size = symbols(&without.rules);
+                let ended = || !has_indirect_recursion(&reachable(&without));
+                if stuck || size <= to_retry || (size <= to_keep && ended()) {
+                    shorten_rules(&mut without, profiling);
+                }
+            });
+            let old_rules = reachable(&without);
+            let refused_before = has_indirect_recursion(&old_rules);
+            if !refused_before && (stuck || symbols(&old_rules) <= to_keep) {
+                // The new order may only add grammars. Its rules can have half the
+                // symbols and still give a parser automaton of 58 times the states.
+                normalized.rules = without.rules;
+                normalized.nonterminal_names = without.nonterminal_names;
+            } else if !stuck && refused_before {
+                // The rules are fine now, but the automata made from them can still
+                // explode. Where the table build would have refused the grammar at
+                // once, that must not take minutes until the ordinary limit stops it.
+                leave_template_build_budget(IN_ORDER_WORK + IN_ORDER_WORK_PER_SYMBOL * own_symbols);
+            }
+        }
+    }
+
+    let compact_rules_before = normalized.rules.len();
+    let compact_started_at = profiling.then(Instant::now);
+    compact_unused_terminals(normalized);
+    if let Some(started_at) = compact_started_at {
+        emit_grammar_transform_profile(
+            "compact_unused_terminals",
+            elapsed_ms(started_at),
+            compact_rules_before,
+            normalized.rules.len(),
+            "",
+        );
+    }
+}
+
+fn normalize_rules(
     normalized: &mut GrammarDef,
     nullable_terminals: &BTreeSet<TerminalID>,
     profiling: bool,
@@ -1625,7 +1707,10 @@ fn prepare_grammar_transforms_impl(
             "",
         );
     }
+}
 
+/// Inlines, merges and splits rules, and removes the right recursion that this makes.
+fn shorten_rules(normalized: &mut GrammarDef, profiling: bool) {
     let protected_rules_before = normalized.rules.len();
     let protected_started_at = profiling.then(Instant::now);
     let protected_nonterminals = collect_protected_nonterminals(normalized);
@@ -1770,19 +1855,6 @@ fn prepare_grammar_transforms_impl(
             " pass=post_merge",
         );
     }
-
-    let compact_rules_before = normalized.rules.len();
-    let compact_started_at = profiling.then(Instant::now);
-    compact_unused_terminals(normalized);
-    if let Some(started_at) = compact_started_at {
-        emit_grammar_transform_profile(
-            "compact_unused_terminals",
-            elapsed_ms(started_at),
-            compact_rules_before,
-            normalized.rules.len(),
-            "",
-        );
-    }
 }
 
 #[cfg(test)]
@@ -1821,6 +1893,145 @@ mod tests {
         let expected = rules.clone();
         discard_reflexive_unit_rules(&mut rules);
         assert_eq!(rules, expected);
+    }
+
+    /// The automata of such a grammar can explode where it was refused at once
+    /// before, so its build may not work as long as others.
+    #[test]
+    fn only_what_was_refused_before_gets_less_work() {
+        use glrmask_invariant::{TemplateBuildBudget, __private as budget};
+        let limit_after = |rules: &[(u32, &[Symbol])]| {
+            let terminals = (0..5u8).map(|id| Terminal::Literal { id: id.into(), bytes: vec![b'a' + id] });
+            let grammar = GrammarDef {
+                rules: rules.iter().map(|&(lhs, rhs)| Rule { lhs, rhs: rhs.to_vec() }).collect(),
+                start: 0,
+                terminals: terminals.collect(),
+                ..GrammarDef::default()
+            };
+            let handle = TemplateBuildBudget::new(1_000_000_000);
+            budget::set_template_build_budget_handle(std::sync::Arc::clone(&handle));
+            prepare_grammar_transforms_only(grammar);
+            budget::clear_template_build_budget_handle();
+            handle.limit()
+        };
+        let list: &[(u32, &[Symbol])] = &[(0, &[t(0)]), (0, &[t(0), t(1), nt(0)])];
+        assert_eq!(limit_after(list), 1_000_000_000);
+        let refused: &[(u32, &[Symbol])] = &[
+            (0, &[t(0)]), (0, &[t(0), t(0), nt(1)]),
+            (1, &[t(0)]), (1, &[t(0), nt(1)]), (1, &[nt(0)]), (1, &[nt(1), nt(0), t(0), nt(1)]),
+        ];
+        let limit = limit_after(refused);
+        assert!((20_000_000..30_000_000).contains(&limit), "{limit}");
+        // Too much for the first round before as well, but not for the later ones.
+        let later: &[(u32, &[Symbol])] = &[
+            (0, &[t(1)]), (0, &[nt(2), nt(3)]),
+            (1, &[t(0)]), (1, &[nt(4)]), (1, &[t(1), t(0), nt(3)]), (1, &[t(0), nt(2)]), (1, &[t(1), t(1), t(1), nt(0)]),
+            (2, &[t(1)]), (2, &[nt(2), nt(0), nt(2)]), (2, &[nt(2), t(1), nt(2)]), (2, &[t(0), nt(1), nt(0)]),
+            (3, &[t(0)]), (3, &[nt(4), nt(0)]), (3, &[]),
+            (4, &[t(0)]), (4, &[t(0), t(0)]), (4, &[nt(0)]), (4, &[]),
+        ];
+        assert_eq!(limit_after(later), 1_000_000_000);
+    }
+
+    /// Three lists of commands that end in different words. Only `a` repeats itself:
+    /// `r: "1" a | "2" b | "3" c`, `a: … | "-" a | "!" a | "," r`, `b: … | "," r` and
+    /// `c: … | "," r`. Substitution alone goes over its limit at first, and ends
+    /// after the rules are shortened.
+    fn lists(commands: u32, words: usize) -> GrammarDef {
+        let mut rules = vec![
+            Rule { lhs: 0, rhs: vec![t(0), nt(1)] },
+            Rule { lhs: 0, rhs: vec![t(1), nt(2)] },
+            Rule { lhs: 0, rhs: vec![t(2), nt(3)] },
+            Rule { lhs: 1, rhs: vec![t(3), nt(1)] },
+            Rule { lhs: 1, rhs: vec![t(4), nt(1)] },
+        ];
+        for list in 0..3 {
+            for command in 0..commands {
+                let mut rhs = vec![t(6); words - 1];
+                rhs.push(t(7 + list * commands + command));
+                rules.push(Rule { lhs: 1 + list, rhs });
+            }
+            rules.push(Rule { lhs: 1 + list, rhs: vec![t(5), nt(0)] });
+        }
+        let terminals = (0..7 + 3 * commands).map(|id| Terminal::Literal { id, bytes: format!("{id};").into_bytes() });
+        GrammarDef { rules, terminals: terminals.collect(), ..GrammarDef::default() }
+    }
+
+    /// `r0: "a" | "b" r0 | "c" r0 | "d" r1`, `r1: "a" | "b" r1 | "c" r1 | "d" r2` and
+    /// so on. The last one ends in `r0` again.
+    fn ring_with_two_prefixes(members: u32) -> GrammarDef {
+        let rules = (0..members).flat_map(|member| {
+            let next = (member + 1) % members;
+            [vec![t(0)], vec![t(1), nt(member)], vec![t(2), nt(member)], vec![t(3), nt(next)]]
+                .map(|rhs| Rule { lhs: member, rhs })
+        });
+        let terminals = (0..4u8).map(|id| Terminal::Literal { id: id.into(), bytes: vec![b'a' + id] });
+        GrammarDef { rules: rules.collect(), terminals: terminals.collect(), ..GrammarDef::default() }
+    }
+
+    fn symbol_count(grammar: &GrammarDef) -> usize {
+        let rules = prune_unreachable_rules(&grammar.rules, grammar.start);
+        rules.iter().map(|rule| rule.rhs.len()).sum()
+    }
+
+    fn prepared(grammar: GrammarDef) -> GrammarDef {
+        with_epsfree_prepass_override(Some(false), || prepare_grammar_transforms_only(grammar))
+    }
+
+    #[test]
+    fn where_substitution_ends_too_its_rules_stay() {
+        let symbols = |grammar: GrammarDef| {
+            let [old, new] = [false, true].map(|allowed| {
+                let mut grammar = grammar.clone();
+                let in_order = with_right_recursion_in_order(allowed, || {
+                    normalize_rules(&mut grammar, &BTreeSet::new(), false);
+                    shorten_rules(&mut grammar, false);
+                });
+                assert_eq!(in_order.used, allowed);
+                symbol_count(&grammar)
+            });
+            [old, new, symbol_count(&prepared(grammar))]
+        };
+        let [old, new, taken] = symbols(lists(9, 2));
+        assert!(new > 2 * old, "{old} and {new} symbols");
+        assert_eq!(taken, old);
+        // The new rules have fewer symbols here. But the parser automaton had 30,039
+        // states with them, and 521 without.
+        let [old, new, taken] = symbols(ring_with_two_prefixes(8));
+        assert!(new < old, "{old} and {new} symbols");
+        assert_eq!(taken, old);
+    }
+
+    /// `u: "a" | "b" c` and `c: u | "c" "d" "e" c`: substitution stops after 200
+    /// rounds, with rules of hundreds of symbols. No recursion is left in them.
+    #[test]
+    fn where_substitution_was_cut_off_the_new_rules_stay() {
+        let rules: [(u32, &[Symbol]); 4] =
+            [(0, &[t(0)]), (0, &[t(1), nt(1)]), (1, &[nt(0)]), (1, &[t(2), t(3), t(4), nt(1)])];
+        let terminals = (0..5u8).map(|id| Terminal::Literal { id: id.into(), bytes: vec![b'a' + id] });
+        let grammar = GrammarDef {
+            rules: rules.into_iter().map(|(lhs, rhs)| Rule { lhs, rhs: rhs.to_vec() }).collect(),
+            terminals: terminals.collect(),
+            ..GrammarDef::default()
+        };
+        let mut old = grammar.clone();
+        with_right_recursion_in_order(false, || normalize_rules(&mut old, &BTreeSet::new(), false));
+        assert!(!has_indirect_recursion(&prune_unreachable_rules(&old.rules, old.start)));
+        assert!(symbol_count(&old) as u64 > MAX_SYMBOLS_TO_RETRY, "{}", symbol_count(&old));
+        let taken = symbol_count(&prepared(grammar));
+        assert!(taken < 100, "{taken}");
+    }
+
+    /// The rules of this grammar have more than `MAX_SYMBOLS_TO_RETRY` symbols
+    /// from the start. It could be built before, so its limit must stay.
+    #[test]
+    fn a_large_grammar_that_was_built_before_keeps_its_limit() {
+        use glrmask_invariant::{TemplateBuildBudget, __private as budget};
+        let handle = TemplateBuildBudget::new(1_000_000_000);
+        budget::set_template_build_budget_handle(std::sync::Arc::clone(&handle));
+        with_epsfree_prepass_override(Some(false), || prepare_grammar_transforms_only(lists(100, 40)));
+        budget::clear_template_build_budget_handle();
+        assert_eq!(handle.limit(), 1_000_000_000);
     }
 
     #[test]

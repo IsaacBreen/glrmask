@@ -89,14 +89,14 @@ fn catch_internal_invariant_message<T>(f: impl FnOnce() -> T) -> Result<T, Strin
 #[derive(Debug)]
 pub struct TemplateBuildBudget {
     units: std::sync::atomic::AtomicU64,
-    limit: u64,
+    limit: std::sync::atomic::AtomicU64,
 }
 
 impl TemplateBuildBudget {
     pub fn new(limit: u64) -> std::sync::Arc<Self> {
         std::sync::Arc::new(Self {
             units: std::sync::atomic::AtomicU64::new(0),
-            limit,
+            limit: std::sync::atomic::AtomicU64::new(limit),
         })
     }
 
@@ -105,7 +105,12 @@ impl TemplateBuildBudget {
     }
 
     pub fn limit(&self) -> u64 {
+        self.limit.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn leave(&self, units: u64) {
         self.limit
+            .fetch_min(self.units().saturating_add(units), std::sync::atomic::Ordering::Relaxed);
     }
 
     fn charge(&self, stage: &'static str, units: u64) {
@@ -113,7 +118,7 @@ impl TemplateBuildBudget {
             .units
             .fetch_add(units, std::sync::atomic::Ordering::Relaxed)
             .saturating_add(units);
-        if total > self.limit {
+        if total > self.limit() {
             fail_compilation_resource_limit(format!("{stage} build budget exhausted"));
         }
     }
@@ -163,6 +168,17 @@ pub fn charge_template_build_budget(stage: &'static str, units: u64) {
     });
 }
 
+/// Lowers the limit of the current budget so that at most `units` are left.
+/// They count from the work done so far. Where parts of a linked grammar build at
+/// the same time, what is left for the others depends on their order.
+pub fn leave_template_build_budget(units: u64) {
+    TEMPLATE_BUILD_BUDGET_HANDLE.with(|slot| {
+        if let Some(handle) = slot.borrow().as_ref() {
+            handle.leave(units);
+        }
+    });
+}
+
 // Expected resource exhaustion is distinct from an internal invariant failure.
 // This payload crosses the existing compiler unwind boundary without catching
 // unrelated application panics or returning a partial artifact.
@@ -208,6 +224,10 @@ pub mod __private {
 
     pub fn charge_template_build_budget(stage: &'static str, units: u64) {
         super::charge_template_build_budget(stage, units)
+    }
+
+    pub fn leave_template_build_budget(units: u64) {
+        super::leave_template_build_budget(units)
     }
 
     pub fn set_template_build_budget_handle(handle: std::sync::Arc<super::TemplateBuildBudget>) {
