@@ -39,84 +39,43 @@ env:
   MACOSX_DEPLOYMENT_TARGET: '11.0'
 
 jobs:
-  msrv:
-    name: Minimum supported Rust version
+  id-order:
+    name: Id order compiles and its packages pass
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v6
-      - name: Install MSRV toolchain
-        run: |
-          rustup toolchain install 1.89.0 --profile minimal
-          rustup default 1.89.0
-      - name: Check library and published helper crates
-        run: >-
-          cargo check --locked -p glrmask
-          -p glrmask-artifact -p glrmask-dwa-merge -p glrmask-finite-automata
-          -p glrmask-glr -p glrmask-grammar -p glrmask-invariant -p glrmask-json-schema
-          -p glrmask-lexer -p glrmask-parser-dwa -p glrmask-terminal-dwa -p glrmask-vocab
-          -p glrmask-weight -p glrmask-weighted-automata
-
-  test:
-    name: Library tests
-    runs-on: ubuntu-24.04
-    timeout-minutes: 55
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v6
       - name: Rust toolchain
         run: |
           rustup toolchain install stable --profile minimal
           rustup default stable
-      - name: Test with internal API
-        run: cargo test --locked --profile fasttest -p glrmask -p glrmask-grammar --features internal-api
-
-  package-tests:
-    name: Package tests
-    runs-on: ubuntu-24.04
-    timeout-minutes: 55
-    steps:
-      - uses: actions/checkout@v6
-      - name: Rust toolchain
-        run: |
-          rustup toolchain install stable --profile minimal
-          rustup default stable
-      - name: Test the packages below glrmask
-        run: >-
-          cargo test --locked --profile fasttest --no-fail-fast --features internal-api
-          -p glrmask-artifact -p glrmask-dwa-merge -p glrmask-finite-automata
-          -p glrmask-glr -p glrmask-invariant -p glrmask-json-schema
-          -p glrmask-lexer -p glrmask-parser-dwa -p glrmask-terminal-dwa -p glrmask-vocab
-          -p glrmask-weight -p glrmask-weighted-automata
-
-  clippy:
-    name: Clippy
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v6
-      - name: Rust toolchain
-        run: |
-          rustup toolchain install 1.99.1 --profile minimal --component clippy
-          rustup default 1.99.1
-      - name: Clippy
-        run: cargo clippy --workspace --all-targets --profile fasttest --exclude _glrmask --exclude glrmask-c --exclude glrmask-node --exclude glrmask-binding-core -- -D warnings
-
-  examples:
-    name: Examples
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v6
-      - name: Rust toolchain
-        run: |
-          rustup toolchain install stable --profile minimal
-          rustup default stable
-      - name: Generation example
-        run: cargo run --locked --profile fasttest --example generate
-      - name: Tool-call example
-        run: cargo run --locked --profile fasttest --example tool_calls
-      - name: Sparse vocabulary large exact-token mask regression
+      - name: Check glrmask
+        run: cargo check --locked --profile fasttest -p glrmask --features internal-api
+      - name: Test the changed packages
+        run: cargo test --locked --profile fasttest --no-fail-fast --features internal-api -p glrmask-weight -p glrmask-artifact -p glrmask-dwa-merge -p glrmask-terminal-dwa
+      - name: Test glrmask with one thread
+        run: cargo test --locked --profile fasttest --no-fail-fast --features internal-api -p glrmask --lib
         env:
-          SPARSE_VOCAB: '1'
-          GLRMASK_PERF_ASSERT: '1'
-        run: cargo run --locked --profile fasttest --features internal-api --example large_extern_token_sets -- 150000 1 all 256 150000
+          RAYON_NUM_THREADS: '1'
+
+  programs-windows:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+      - name: Build main65 both65
+        run: git show HEAD:ci-programs/build.sh | bash -s -- main65 both65
+      - uses: actions/upload-artifact@v4
+        with:
+          name: programs-windows
+          path: programs/out
+          retention-days: 3

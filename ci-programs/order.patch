@@ -1,0 +1,604 @@
+diff --git a/crates/glrmask-artifact/src/mapped_artifact/compaction/mod.rs b/crates/glrmask-artifact/src/mapped_artifact/compaction/mod.rs
+index a625da4ba..111e72419 100644
+--- a/crates/glrmask-artifact/src/mapped_artifact/compaction/mod.rs
++++ b/crates/glrmask-artifact/src/mapped_artifact/compaction/mod.rs
+@@ -23,6 +23,7 @@ use crate::ds::weight::{SharedTokenSet, Weight, finalize_weight_map, shared_rang
+ mod almost_optimal_layout;
+ mod default_layout;
+ mod exact_layout;
++mod walk_order;
+ 
+ use default_layout::{
+     order_token_groups_exact_profile, order_token_groups_sketch,
+@@ -506,6 +507,20 @@ pub(super) fn count_interned_ranges_for_weight_refs(weights: &[&Weight]) -> Inte
+     }
+ }
+ 
++/// Renumbers both id spaces so that the ids of `weights` form fewer ranges.
++pub(super) fn order_ids_of_weight_refs(weights: &mut [&mut Weight], id_map: &mut InternalIdMap) {
++    let (num_tsids, num_tokens) = (id_map.num_tsids() as usize, id_map.num_internal_tokens() as usize);
++    let (tsid_perm, token_perm) = walk_order::walk_orders(&collect_unique_weights_from_refs(weights), num_tsids, num_tokens);
++    let plan = CompactPlan {
++        tsid_perm,
++        ordered_num_tsids: num_tsids,
++        token_perm,
++        ordered_num_tokens: num_tokens,
++        precomputed_token_compaction: Arc::default(),
++    };
++    apply_compaction_plan_to_weight_refs(weights, id_map, false, &plan);
++}
++
+ fn build_dimension_compaction(
+     unique_weights: &[Weight],
+     weight_ref_count: usize,
+diff --git a/crates/glrmask-artifact/src/mapped_artifact/compaction/walk_order.rs b/crates/glrmask-artifact/src/mapped_artifact/compaction/walk_order.rs
+new file mode 100644
+index 000000000..4ce26a2a0
+--- /dev/null
++++ b/crates/glrmask-artifact/src/mapped_artifact/compaction/walk_order.rs
+@@ -0,0 +1,155 @@
++//! A cheap order for both id spaces of a weight collection. No ids are merged.
++//!
++//! Every id gets one entry per token set or weight that is looked at: for a token
++//! whether the set holds it, for a state a byte that names its token set. The order
++//! then walks from each id to the one that differs in the fewest entries.
++use super::*;
++
++/// Token sets that tokens are compared by, in words of 64.
++const TOKEN_WORDS: usize = 16;
++/// Weights that states are compared by, a multiple of 32.
++const STATE_ROWS: usize = 256;
++/// Spaces with more ids keep their order: the walk looks at all pairs.
++const MAX_IDS: usize = 4_608;
++
++fn differing_bits(left: &[u64; TOKEN_WORDS], right: &[u64; TOKEN_WORDS]) -> u32 {
++    left.iter().zip(right).map(|(left, right)| (left ^ right).count_ones()).sum()
++}
++
++fn differing_bytes(left: &[u8; STATE_ROWS], right: &[u8; STATE_ROWS]) -> u32 {
++    let mut total = 0;
++    for (left, right) in left.as_chunks::<32>().0.iter().zip(right.as_chunks::<32>().0) {
++        let mut count = 0u8;
++        for index in 0..32 { count += u8::from(left[index] != right[index]); }
++        total += u32::from(count);
++    }
++    total
++}
++
++/// The new id of each column. Of equally near ids the smallest comes first.
++fn walk<C>(columns: &[C], distance: impl Fn(&C, &C) -> u32) -> Vec<u32> {
++    let mut left: Vec<u32> = (1..columns.len() as u32).collect();
++    let mut perm = vec![0u32; columns.len()];
++    let mut at = 0;
++    for new in 1..columns.len() {
++        let (_, id, slot) = left.iter().enumerate()
++            .map(|(slot, &id)| (distance(&columns[at], &columns[id as usize]), id, slot))
++            .min().expect("an id is left");
++        left.swap_remove(slot);
++        at = id as usize;
++        perm[at] = new as u32;
++    }
++    perm
++}
++
++/// At most `count` items, evenly from the half with the most boxes.
++fn sample<T>(mut items: Vec<(usize, T)>, count: usize) -> impl Iterator<Item = (usize, T)> {
++    items.sort_by_key(|(boxes, _)| std::cmp::Reverse(*boxes));
++    items.truncate(items.len().div_ceil(2));
++    let step = items.len().div_ceil(count).max(1);
++    items.into_iter().step_by(step).map(|(_, item)| item).enumerate()
++}
++
++fn walkable(ids: usize) -> bool {
++    (3..=MAX_IDS).contains(&ids)
++}
++
++/// The columns that the range `start..=end` covers.
++fn covered<C>(columns: &mut [C], start: u32, end: u32) -> &mut [C] {
++    let end = (end as usize).saturating_add(1).min(columns.len());
++    columns.get_mut(start as usize..end).unwrap_or_default()
++}
++
++/// State and token permutations under which the ids of `weights` form fewer ranges.
++/// Equal weights and token sets count once, so that the order only depends on their values.
++pub(super) fn walk_orders(weights: &[Weight], num_tsids: usize, num_tokens: usize) -> (Vec<u32>, Vec<u32>) {
++    let mut set_ids = HashMap::<usize, u32>::new();
++    let mut set_values = HashMap::<&RangeSetBlaze<u32>, u32>::new();
++    let mut sets = Vec::new();
++    let mut partial = Vec::new();
++    let mut weight_values = HashSet::new();
++    for weight in weights.iter().filter(|weight| !weight.is_empty() && !weight.is_full()) {
++        let mut boxes = 0;
++        let mut value = Vec::new();
++        for (tsids, tokens) in weight.raw_range_values() {
++            boxes += tokens.ranges_len();
++            let id = *set_ids.entry(Arc::as_ptr(tokens) as usize).or_insert_with(|| {
++                *set_values.entry(tokens.as_ref()).or_insert_with(|| {
++                    sets.push((tokens.ranges_len(), tokens));
++                    sets.len() as u32
++                })
++            });
++            value.push((*tsids.start(), *tsids.end(), id));
++        }
++        if weight_values.insert(value) {
++            partial.push((boxes, weight));
++        }
++    }
++    let tsid_perm = if walkable(num_tsids) {
++        let mut columns = vec![[0u8; STATE_ROWS]; num_tsids];
++        for (row, weight) in sample(partial, STATE_ROWS) {
++            for (tsids, tokens) in weight.raw_range_values() {
++                let byte = set_ids[&(Arc::as_ptr(tokens) as usize)].wrapping_mul(0x9e37_79b1) >> 24;
++                for column in covered(&mut columns, *tsids.start(), *tsids.end()) { column[row] = byte as u8; }
++            }
++        }
++        walk(&columns, differing_bytes)
++    } else {
++        identity_perm(num_tsids)
++    };
++    let token_perm = if walkable(num_tokens) {
++        let mut columns = vec![[0u64; TOKEN_WORDS]; num_tokens];
++        for (row, tokens) in sample(sets, TOKEN_WORDS * 64) {
++            for range in tokens.ranges() {
++                for column in covered(&mut columns, *range.start(), *range.end()) { column[row / 64] |= 1 << (row % 64); }
++            }
++        }
++        walk(&columns, differing_bits)
++    } else {
++        identity_perm(num_tokens)
++    };
++    (tsid_perm, token_perm)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    /// Two interleaved groups of states and tokens come apart.
++    #[test]
++    fn interleaved_ids_become_ranges() {
++        let set = |odd: u32| (0..20).filter(|id| id % 2 == odd).collect::<RangeSetBlaze<u32>>();
++        let weights: Vec<Weight> = (0..2)
++            .map(|odd| Weight::from_per_tsid_token_sets((0..10).filter(|id| id % 2 == odd).map(|id| (id, set(odd)))))
++            .collect();
++        let (tsid_perm, token_perm) = walk_orders(&weights, 10, 20);
++        let context = PermutationContext::new(&tsid_perm, &token_perm);
++        assert!(context.tsid_perm_is_bijection);
++        for weight in &weights {
++            let moved = permute_weight_with_caches(weight, &context, &TokenRemapCache::new(), &TokenRemapCache::new());
++            assert_eq!(moved.num_ranges(), 1);
++            assert_eq!(moved.raw_range_values().next().unwrap().1.ranges_len(), 1);
++        }
++    }
++
++    /// A second object for a token set doesn't change the order.
++    #[test]
++    fn equal_token_sets_count_once() {
++        let sets: Vec<RangeSetBlaze<u32>> = (0..40u32)
++            .map(|row| (0..60).filter(|id| (id * 7 + row * 5) % 11 < 4 + row % 3).collect())
++            .collect();
++        let weights = |own_objects: bool| -> Vec<Weight> {
++            sets.iter().chain(&sets).enumerate().map(|(index, set)| {
++                let tokens = if own_objects { Arc::new(set.clone()) } else { shared_rangeset(set.clone()) };
++                Weight::from_tsid_ranges_shared([(index as u32 % 40, index as u32 % 40 + 3, tokens)])
++            }).collect()
++        };
++        assert_eq!(walk_orders(&weights(true), 50, 60), walk_orders(&weights(false), 50, 60));
++        assert_eq!(walk_orders(&weights(true), 50, 60), walk_orders(&weights(true)[..40], 50, 60));
++    }
++
++    #[test]
++    fn small_and_empty_spaces_keep_their_ids() {
++        assert_eq!(walk_orders(&[Weight::all(), Weight::empty()], 2, 0), (vec![0, 1], vec![]));
++    }
++}
+diff --git a/crates/glrmask-artifact/src/mapped_artifact/mod.rs b/crates/glrmask-artifact/src/mapped_artifact/mod.rs
+index a0d1e066d..a2550ba2c 100644
+--- a/crates/glrmask-artifact/src/mapped_artifact/mod.rs
++++ b/crates/glrmask-artifact/src/mapped_artifact/mod.rs
+@@ -314,6 +314,13 @@ impl<T: WeightRefs> MappedArtifact<T> {
+         self.apply_compaction_plan(&plan)
+     }
+ 
++    /// Renumbers both id spaces so that the ids of the weights form fewer ranges.
++    /// Merges no ids.
++    pub fn order_ids(&mut self) {
++        let (artifact, id_map) = self.parts_mut();
++        compaction::order_ids_of_weight_refs(&mut artifact.weight_refs_mut(), id_map);
++    }
++
+     pub fn plan_dimensions_compaction(
+         &self,
+         allow_expensive_layout: bool,
+@@ -383,6 +390,9 @@ impl<T: WeightRefs> MappedArtifact<T> {
+     where
+         U: WeightRefs,
+     {
++        if same_internal_id_maps(self.id_map(), other.id_map()) {
++            return self.id_map().clone();
++        }
+         let (left_artifact, left_id_map) = self.parts_mut();
+         let (right_artifact, right_id_map) = other.parts_mut();
+         let mut left_weights = left_artifact.weight_refs_mut();
+diff --git a/crates/glrmask-terminal-dwa/src/terminal_dwa/token_groups.rs b/crates/glrmask-terminal-dwa/src/terminal_dwa/token_groups.rs
+index 5c06ad2a3..2ff9c22bd 100644
+--- a/crates/glrmask-terminal-dwa/src/terminal_dwa/token_groups.rs
++++ b/crates/glrmask-terminal-dwa/src/terminal_dwa/token_groups.rs
+@@ -22,6 +22,8 @@ const MIN_TOKENS: usize = 512;
+ const MIN_STATES: u32 = 700;
+ /// The most lexer states that all sets together may list, 64 MB.
+ const MAX_LISTED: usize = 16 << 20;
++/// The same for the first eighth of the tokens: lexers past this one reach the other in the end.
++const MAX_LISTED_EARLY: usize = 1 << 20;
+ 
+ /// The tokens of a vocabulary in byte order, with the number of bytes each shares with the one before.
+ struct TokensInByteOrder {
+@@ -304,7 +306,8 @@ impl TokenGroups {
+             let seen = index + 1;
+             // Tokens in byte order show early that they stay apart.
+             let useless = groups * 2 > vocab.len() || seen * 4 > vocab.len() && groups * 20 > seen * 11;
+-            if useless || walker.listed > MAX_LISTED {
++            let max_listed = if seen * 8 < vocab.len() { MAX_LISTED_EARLY } else { MAX_LISTED };
++            if useless || walker.listed > max_listed {
+                 return None;
+             }
+         }
+diff --git a/crates/glrmask-weight/src/implementation.rs b/crates/glrmask-weight/src/implementation.rs
+index 241da83a2..11769b91c 100644
+--- a/crates/glrmask-weight/src/implementation.rs
++++ b/crates/glrmask-weight/src/implementation.rs
+@@ -1061,6 +1061,13 @@ impl PublicWeightIntersectionMemo {
+     }
+ }
+ 
++/// Says whether a memo should drop its dead entries now. A sweep walks every entry, so it waits
++/// until the inserts since the last one are half of them.
++#[inline]
++fn sweep_is_due(inserts: usize, entries: usize) -> bool {
++    inserts >= INTERNER_CLEANUP_INTERVAL.max(entries / 2)
++}
++
+ #[derive(Default)]
+ struct WeightOpMemo {
+     results: FxHashMap<WeightOpKey, WeightOpMemoEntry>,
+@@ -1072,7 +1079,7 @@ struct WeightOpMemo {
+ 
+ impl WeightOpMemo {
+     fn maybe_cleanup(&mut self) {
+-        if self.inserts_since_cleanup < INTERNER_CLEANUP_INTERVAL {
++        if !sweep_is_due(self.inserts_since_cleanup, self.results.len() + self.token_set_results.len()) {
+             return;
+         }
+         self.results.retain(|_, entry| entry.result.strong_count() > 0);
+@@ -1198,7 +1205,7 @@ struct WeightHashMemo {
+ 
+ impl WeightHashMemo {
+     fn maybe_cleanup(&mut self) {
+-        if self.inserts_since_cleanup < INTERNER_CLEANUP_INTERVAL {
++        if !sweep_is_due(self.inserts_since_cleanup, self.results.len()) {
+             return;
+         }
+         self.results.retain(|_, entry| entry.weight.strong_count() > 0);
+@@ -4028,6 +4035,35 @@ mod tests {
+         assert_eq!(INTERNER_CLEANUP_DEFERRAL_DEPTH.load(Ordering::Acquire), initial);
+     }
+ 
++    #[test]
++    fn memo_sweeps_cost_no_more_than_the_inserts() {
++        let total = 200_000;
++        let (mut inserts, mut walked) = (0, 0);
++        for entries in 0..total {
++            if sweep_is_due(inserts, entries) {
++                walked += entries;
++                inserts = 0;
++            }
++            inserts += 1;
++        }
++        assert!(walked > 0 && walked <= 3 * total, "walked {walked} entries for {total} inserts");
++    }
++
++    #[test]
++    fn memo_sweeps_drop_dead_entries() {
++        let mut memo = WeightOpMemo::default();
++        for i in 0..3 * INTERNER_CLEANUP_INTERVAL as u32 {
++            let set = Arc::new(RangeSetBlaze::from_iter([i]));
++            memo.store_token_set(
++                TokenSetOpKey::new(TokenSetOpKind::Union, i as usize, i as usize),
++                &set,
++                &set,
++                &set,
++            );
++            assert!(memo.token_set_results.len() <= INTERNER_CLEANUP_INTERVAL);
++        }
++    }
++
+     #[test]
+     fn interner_cleanup_threshold_has_one_concurrent_claimant() {
+         use std::sync::{Arc, Barrier};
+diff --git a/src/compiler/pipeline.rs b/src/compiler/pipeline.rs
+index 30d63fb6d..88b152566 100644
+--- a/src/compiler/pipeline.rs
++++ b/src/compiler/pipeline.rs
+@@ -3972,7 +3972,7 @@ fn build_and_merge_parser_dwa_families(
+     templates: &Templates,
+     tokenizer: &Tokenizer,
+     vocab: &Vocab,
+-    final_id_map: Option<&std::sync::OnceLock<InternalIdMap>>,
++    final_id_map: Option<&InternalIdMap>,
+ ) -> MappedParserDwa {
+     let total_started_at = Instant::now();
+     let collapse_immediate_acceptance = !tokenizer.has_epsilon_transitions();
+@@ -4124,7 +4124,7 @@ fn build_and_merge_parser_dwa_families(
+         .max(vocab.max_token_id());
+ 
+     let parser_dwas = if direct_parts.is_none() {
+-        if let Some(final_id_map) = final_id_map.and_then(std::sync::OnceLock::get) {
++        if let Some(final_id_map) = final_id_map {
+             if parser_dwas.len() == 2 {
+                 let mut parser_dwas = parser_dwas.into_iter();
+                 let left = parser_dwas.next().expect("two parser families have a left member");
+@@ -4423,6 +4423,48 @@ fn terminal_family_joint_interned_range_count<T: WeightRefs>(
+     count_interned_ranges_for_weights(weights).total_ranges()
+ }
+ 
++/// States of the parser NWA from which on a single thread builds the parser DWA after the
++/// possible matches. Smaller ones are rewritten so fast that waiting costs more than it saves.
++/// Unit tests wait from the first one on.
++const WAIT_FOR_ID_MAP_FROM_STATES: usize = if cfg!(test) { 1 } else { 1 << 17 };
++
++/// An upper bound for the states of the parser NWA of the l2p family: one template per edge.
++fn parser_nwa_states(families: &TerminalDwaFamilies, templates: &Templates) -> usize {
++    let states = |terminal: TerminalID| {
++        templates.by_terminal_nwa.get(&terminal).map_or(0, |template| template.states().len())
++    };
++    match families.l2p.as_ref().map(MappedArtifact::artifact) {
++        None => 0,
++        Some(TerminalAutomaton::Dwa(dwa)) => dwa.states().iter()
++            .flat_map(|state| state.transitions.iter())
++            .map(|(&label, _)| states(label as TerminalID))
++            .sum(),
++        Some(TerminalAutomaton::TokenDeterministicNwa(nwa) | TerminalAutomaton::EpsilonNwa(nwa)) => {
++            nwa.states().iter()
++                .flat_map(|state| state.transitions.iter())
++                .map(|(&label, branches)| states(label as TerminalID) * branches.len())
++                .sum()
++        }
++    }
++}
++
++/// Ranges in the weights of the l2p family from which on ordering its ids pays. Unit tests
++/// order from the first one on.
++const ORDER_IDS_FROM_RANGES: usize = if cfg!(test) { 1 } else { 1 << 14 };
++
++/// Renumbers the ids of the l2p family before the parser DWA is built from it, so that every
++/// weight operation there reads fewer ranges. The common map keeps the order: l2p comes first.
++fn order_l2p_ids(families: &mut TerminalDwaFamilies) {
++    let Some(l2p) = &mut families.l2p else { return };
++    let ranges = l2p.artifact().weight_refs().iter()
++        .flat_map(|weight| weight.raw_range_values())
++        .map(|(_, tokens)| tokens.ranges_len())
++        .sum::<usize>();
++    if ranges >= ORDER_IDS_FROM_RANGES {
++        l2p.order_ids();
++    }
++}
++
+ fn launch_parser_dag_if_ready<'scope>(
+     scope: &rayon::Scope<'scope>,
+     parser_state: &'scope Mutex<ParserDagJoinState>,
+@@ -4433,7 +4475,24 @@ fn launch_parser_dag_if_ready<'scope>(
+ ) {
+     let ready = {
+         let mut state = parser_state.lock().expect("parser DAG join state poisoned");
+-        if state.launched || state.terminal.is_none() || state.templates.is_none() {
++        // One thread would otherwise build the parser DWA first and learn the common map too late.
++        let waits_for_id_map = state.possible_matches_id_map.is_none()
++            && rayon::current_num_threads() == 1
++            && env_flag_enabled_by_default("GLRMASK_EARLY_TOKEN_CACHE_PREBUILD")
++            && state.terminal.as_ref().zip(state.templates.as_ref()).is_some_and(
++                |(terminal, templates)| {
++                    let states = parser_nwa_states(&terminal.terminal_dwas, &templates.templates);
++                    if compile_profile_enabled() {
++                        eprintln!("[glrmask/profile][parser_waits_for_id_map] states={states}");
++                    }
++                    states >= WAIT_FOR_ID_MAP_FROM_STATES
++                },
++            );
++        if state.launched
++            || state.terminal.is_none()
++            || state.templates.is_none()
++            || waits_for_id_map
++        {
+             None
+         } else {
+             state.launched = true;
+@@ -4496,6 +4555,8 @@ fn launch_parser_dag_if_ready<'scope>(
+                     + terminal_run_collapse_profile.rewrite_ms
+         );
+ 
++        order_l2p_ids(&mut terminal_dwas);
++
+         let (templates, prebuilt_parser_dwa, prebuilt_token_mask_caches) =
+             if dwa_pm_mode.does_terminal_reconcile() {
+                 (Some(templates), None, None)
+@@ -4503,20 +4564,30 @@ fn launch_parser_dag_if_ready<'scope>(
+                 let parser_dwa_started_at = Instant::now();
+                 let parser_dwa_started_ms = elapsed_ms(compile_started_at);
+                 let early_cache_enabled = env_flag_enabled_by_default("GLRMASK_EARLY_TOKEN_CACHE_PREBUILD");
+-                let parser_final_id_map = std::sync::OnceLock::new();
+                 let parser_final_coordinate_merge_max_states = crate::env::var(
+                     "GLRMASK_PARSER_FINAL_COORDINATE_MERGE_MAX_TOKENIZER_STATES",
+                 )
+                 .ok()
+                 .and_then(|value| value.trim().parse::<u32>().ok())
+-                .unwrap_or(512);
++                // With one thread the map is always there in time, and larger lexers gain most.
++                .unwrap_or(if rayon::current_num_threads() == 1 { u32::MAX } else { 512 });
+                 let parser_final_coordinate_merge = env_flag_enabled_by_default("GLRMASK_PARSER_FINAL_COORDINATE_MERGE")
+                     && early_cache_enabled
+                     && possible_matches_id_map.is_some()
+                     && !dwa_pm_mode.does_parser_compact()
+                     && tokenizer.tokenizer.num_states() <= parser_final_coordinate_merge_max_states;
+-                let parser_final_id_map_target =
+-                    parser_final_coordinate_merge.then_some(&parser_final_id_map);
++                let common_id_map = || {
++                    let possible_matches_id_map = possible_matches_id_map.as_ref()?;
++                    let parser_id_map = common_terminal_family_id_map(&terminal_dwas);
++                    Some(crate::compiler::stages::mapped_artifact::common_internal_id_map(&[
++                        &parser_id_map,
++                        possible_matches_id_map,
++                    ]))
++                };
++                // Made before the join: with one thread the token caches come after the parser
++                // DWA, which would then be rewritten twice.
++                let parser_final_id_map =
++                    parser_final_coordinate_merge.then(common_id_map).flatten();
+                 let (parser_dwa, prebuilt_token_mask_caches) = macro_join(
+                     "parser_dwa_and_token_cache",
+                     || {
+@@ -4528,25 +4599,17 @@ fn launch_parser_dag_if_ready<'scope>(
+                             &templates,
+                             &tokenizer.tokenizer,
+                             vocab,
+-                            parser_final_id_map_target,
++                            parser_final_id_map.as_ref(),
+                         )
+                     },
+                     || {
+                         if !early_cache_enabled {
+                             return None;
+                         }
+-                        let possible_matches_id_map = possible_matches_id_map.as_ref()?;
+-                        let parser_id_map = common_terminal_family_id_map(&terminal_dwas);
+-                        let final_id_map =
+-                            crate::compiler::stages::mapped_artifact::common_internal_id_map(&[
+-                                &parser_id_map,
+-                                possible_matches_id_map,
+-                            ]);
+-                        if parser_final_coordinate_merge {
+-                            parser_final_id_map
+-                                .set(final_id_map.clone())
+-                                .expect("parser final ID map is published once");
+-                        }
++                        let final_id_map = match &parser_final_id_map {
++                            Some(id_map) => id_map.clone(),
++                            None => common_id_map()?,
++                        };
+                         let internal_to_tokens =
+                             final_id_map.vocab_tokens.internal_to_originals_vecs();
+                         let mask_words = final_id_map
+@@ -5192,7 +5255,7 @@ fn compile_prepared_with_profile_and_table_construction(
+                 if !eager_possible_matches {
+                     let possible_matches_tokenizer = Arc::clone(&tokenizer_lane.tokenizer);
+                     let compile_started_for_cpm = compile_started_for_tokenizer;
+-                    macro_scope_spawn(scope, move |_| {
++                    macro_scope_spawn(scope, move |scope| {
+                         let possible_matches_started_ms = elapsed_ms(compile_started_for_cpm);
+                         let result = cpm::compute_constraint_possible_matches_for_vocab(
+                             &possible_matches_tokenizer,
+@@ -5214,6 +5277,14 @@ fn compile_prepared_with_profile_and_table_construction(
+                             possible_matches_started_ms,
+                             possible_matches_finished_ms,
+                         ));
++                        launch_parser_dag_if_ready(
++                            scope,
++                            parser_state_ref,
++                            compile_dag_result_ref,
++                            vocab,
++                            dwa_pm_mode,
++                            compile_started_for_cpm,
++                        );
+                     });
+                 }
+ 
+@@ -5248,7 +5319,7 @@ fn compile_prepared_with_profile_and_table_construction(
+                         let possible_matches_flat_trans = Arc::clone(&flat_trans);
+                         let possible_matches_transition_cache = Arc::clone(&shared_transition_cache);
+                         let compile_started_for_cpm = compile_started_for_terminal;
+-                        macro_scope_spawn(scope, move |_| {
++                        macro_scope_spawn(scope, move |scope| {
+                             let possible_matches_started_ms =
+                                 elapsed_ms(compile_started_for_cpm);
+                             let raw_byte_to_class = possible_matches_transition_cache
+@@ -5281,6 +5352,14 @@ fn compile_prepared_with_profile_and_table_construction(
+                                 possible_matches_started_ms,
+                                 possible_matches_finished_ms,
+                             ));
++                            launch_parser_dag_if_ready(
++                                scope,
++                                parser_state_ref,
++                                compile_dag_result_ref,
++                                vocab,
++                                dwa_pm_mode,
++                                compile_started_for_cpm,
++                            );
+                         });
+                     }
+ 
+diff --git a/src/lib.rs b/src/lib.rs
+index 05acb7294..5dcc02ba0 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -236,6 +236,8 @@ mod grammar_cross_tests;
+ #[cfg(test)]
+ mod right_recursion_regression;
+ #[cfg(test)]
++mod saved_file_tests;
++#[cfg(test)]
+ mod terminal_dwa_cross_tests;
+ #[cfg(test)]
+ mod tokentrie_nullable_ambiguity_tests;
+diff --git a/src/saved_file_tests.rs b/src/saved_file_tests.rs
+new file mode 100644
+index 000000000..5bf517f98
+--- /dev/null
++++ b/src/saved_file_tests.rs
+@@ -0,0 +1,48 @@
++//! One grammar and vocabulary give one saved file, with any number of threads.
++//!
++//! In unit tests every build with an l2p family orders its ids, and with one thread the parser DWA waits
++//! for the common id map. Other builds do that only when it pays.
++
++use std::collections::BTreeSet;
++
++use crate::{CompileOptions, Grammar, MaskStrategy, Vocab};
++
++const SCHEMA: &str = r#"{"type": "object", "properties": {
++    "name": {"type": "string", "maxLength": 12},
++    "size": {"type": "integer"},
++    "kind": {"enum": ["small", "smaller", "large", "larger"]},
++    "tags": {"type": "array", "items": {"type": "string", "pattern": "^[a-z]{2,6}(-[0-9]+)?$"}},
++    "place": {"type": "object", "properties": {
++        "street": {"type": "string", "maxLength": 9},
++        "number": {"type": "number"},
++        "open": {"type": "boolean"}
++    }, "required": ["street"], "additionalProperties": false}
++}, "required": ["name", "kind"], "additionalProperties": false}"#;
++
++const TEXT: &str = r#"{"name": "Ada", "size": -120, "kind": "smaller", "tags": ["ab", "large-07", "cd-1"],
++"place": {"street": "Long St", "number": 3.5e2, "open": true}} {"name":"","kind":"larger","tags":[]}"#;
++
++/// All single bytes and all short pieces of the text.
++fn vocab() -> Vocab {
++    let mut words = (0..=255u8).map(|byte| vec![byte]).collect::<BTreeSet<_>>();
++    words.extend((2..=7).flat_map(|length| TEXT.as_bytes().windows(length).map(<[u8]>::to_vec)));
++    Vocab::new((0..).zip(words)).unwrap()
++}
++
++#[test]
++fn threads_dont_change_the_saved_file() {
++    let vocab = vocab();
++    let grammar = Grammar::from_json_schema(SCHEMA).unwrap();
++    let save = |threads| {
++        let pool = rayon::ThreadPoolBuilder::new()
++            .num_threads(threads)
++            .stack_size(crate::compiler::pipeline::COMPILE_WORKER_STACK_SIZE)
++            .build()
++            .unwrap();
++        let options = CompileOptions::default().mask_strategy(MaskStrategy::FAST_MASKS);
++        pool.install(|| grammar.compile_with(&vocab, options).unwrap().save())
++    };
++    let first = save(1);
++    let same = [1, 2, 2, 8, 8].map(|threads| (threads, save(threads) == first));
++    assert!(same.iter().all(|(_, same)| *same), "threads and whether the file is the same: {same:?}");
++}
