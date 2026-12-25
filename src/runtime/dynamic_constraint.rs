@@ -1030,6 +1030,7 @@ impl DynamicConstraint {
             tokenizer: payload.tokenizer.into(),
             boundary_completion_index: None,
             tokenizer_has_epsilon_transitions: false,
+            open_gaps: Default::default(),
             ignore_terminal: payload.ignore_terminal,
             special_token_terminals,
             dynamic_mask_vocab,

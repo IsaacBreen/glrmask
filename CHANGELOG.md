@@ -82,6 +82,7 @@ From 1.0, GLRMask follows semantic versioning. A 1.x release won't break the pub
 - A grammar, regular expression or JSON text that is nested too deep is a `resource_limit` error. It was `syntax`.
 - Lark: `\f` in a string is a form feed.
 - Python: using a module while another thread binds or precompiles it raises `GLRMaskError` with the kind `invalid_input`. It was a bare `RuntimeError`.
+- The ignored terminal takes its longest match also when a token ends in the middle of it. With `/#[^\n]*/` ignored, a comment counted as over at the end of each token, so `a(a#)` was a complete text and what followed the "#" could be read as more of the grammar. The usual ignored spaces, and comments that include their line break, were not affected. Versions 0.4.0 and 0.5.0 have this fault too.
 
 ## 0.5.0
 

@@ -201,6 +201,7 @@ struct Stored {
     phase: u8,
     ends_ignored: bool,
     ignored_ahead: bool,
+    open_gap: bool,
 }
 
 /// What a lexer state means to the parser.
@@ -212,6 +213,22 @@ pub(super) struct State<'a> {
     pub(super) ahead: Terminals<'a>,
     pub(super) ends_ignored: bool,
     pub(super) ignored_ahead: bool,
+    /// Once the ignored terminal has ended, it must not match on from here.
+    pub(super) open_gap: bool,
+}
+
+impl State<'_> {
+    /// Whether `terminal`, which can be the ignored one, ends here.
+    #[inline(always)]
+    pub(super) fn ends(&self, terminal: u32, ignored: u32) -> bool {
+        if terminal == ignored { self.ends_ignored } else { self.ended.contains(terminal) }
+    }
+
+    /// Whether it can still end after more bytes.
+    #[inline(always)]
+    pub(super) fn goes_on(&self, terminal: u32, ignored: u32) -> bool {
+        if terminal == ignored { self.ignored_ahead } else { self.ahead.contains(terminal) }
+    }
 }
 
 /// Where most ASCII bytes lead from a lexer state, and the groups that all do.
@@ -250,6 +267,8 @@ pub(crate) struct Plan {
     initial: u32,
     /// The terminal the parser never sees, or `NONE`.
     ignored: u32,
+    /// There are [gaps](`State::open_gap`) that must not go on once they ended.
+    gaps: bool,
     /// The length of the longest token.
     reach: usize,
     /// How many states the lexer has, without those of its counters.
@@ -530,7 +549,8 @@ struct Part {
 
 impl Part {
     fn read(
-        tokenizer: &Tokenizer, counters: &Counters, ignored: u32, numbers: std::ops::Range<u32>,
+        tokenizer: &Tokenizer, counters: &Counters, ignored: u32, open_gap: impl Fn(u32) -> bool,
+        numbers: std::ops::Range<u32>,
     ) -> Self {
         let initial = tokenizer.initial_state();
         let count = tokenizer.num_states();
@@ -571,6 +591,7 @@ impl Part {
                 phase: 0,
                 ends_ignored,
                 ignored_ahead,
+                open_gap: ignored_ahead && open_gap(state),
             });
         }
         Self { rows, sets, states, scalar, fits }
@@ -649,7 +670,11 @@ impl Plan {
         let ignored = constraint.ignore_terminal.unwrap_or(NONE);
         let initial = tokenizer.initial_state();
         let count = tokenizer.num_states();
-        let read = |numbers| Part::read(tokenizer, &counters, ignored, numbers);
+        // The gaps are known by the states of the constraint's own lexer.
+        let gaps = &constraint.open_gaps;
+        let own = vocab.mask_runtime_tokenizer().is_none();
+        let open_gap = |state| if own { gaps.goes_on(state) } else { gaps.any() };
+        let read = |numbers| Part::read(tokenizer, &counters, ignored, open_gap, numbers);
         let parts = (count / PART_STATES).min(rayon::current_num_threads() as u32).min(16);
         let Part { mut rows, sets, states: stored, scalar, fits } = if parts < 2 {
             read(0..count)
@@ -681,6 +706,7 @@ impl Plan {
             arrivals: Vec::new(),
             initial,
             ignored,
+            gaps: gaps.any(),
             reach: vocab.max_token_byte_len(),
             lexer_states: count,
             counters: Counters::default(),
@@ -903,12 +929,13 @@ impl<'a> Scanner<'a> {
     #[inline(always)]
     pub(super) fn state(&self, state: u32) -> State<'a> {
         let plan = self.plan;
-        let Stored { ended, ahead, ends_ignored, ignored_ahead, .. } = self.stored(state);
+        let Stored { ended, ahead, ends_ignored, ignored_ahead, open_gap, .. } = self.stored(state);
         State {
             ended: plan.terminals(ended),
             ahead: plan.terminals(ahead),
             ends_ignored,
             ignored_ahead,
+            open_gap,
         }
     }
 
@@ -968,7 +995,7 @@ impl<'a> Scanner<'a> {
 
     /// The number of a state of a counted lexer.
     fn counted(&mut self, lexer: u32, state: CountedState) -> u32 {
-        let Plan { counters, states, reach, ignored, .. } = self.plan;
+        let Plan { counters, states, reach, ignored, gaps, .. } = self.plan;
         let state = counters.settled(lexer, state, *reach);
         let key = u64::from(lexer) << 56 | state.key();
         if let Some(number) = self.memory.counted_ids.get(key) {
@@ -992,6 +1019,7 @@ impl<'a> Scanner<'a> {
             phase: 0,
             ends_ignored: ends && ignores,
             ignored_ahead: open && ignores,
+            open_gap: open && ignores && *gaps,
         });
         number
     }
@@ -1157,11 +1185,11 @@ impl<'a> Scanner<'a> {
             let bytes = *bytes;
             if to != NONE {
                 let state = self.state(to);
-                if state.ended.contains(terminal) {
+                if state.ends(terminal, self.plan.ignored) {
                     intersect(alike, &bytes);
                     return None;
                 }
-                if state.ahead.contains(terminal) {
+                if state.goes_on(terminal, self.plan.ignored) {
                     self.stuck |= to == RESET;
                     pending.push((to, terminal));
                 }
