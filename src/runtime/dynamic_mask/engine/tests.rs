@@ -331,8 +331,9 @@ fn strings_go_on_by_several_ways() {
         (r"t A = /[^:]*\.java:/; nt root = A+;", true),
         // Characters of other scripts lead elsewhere than letters.
         (r"t A = /[^:]*é[a-z.]*j:/; nt root = A+;", true),
-        // Every letter leads somewhere, but after `!` the parser takes no word.
-        (r#"t KEY = /[af]*java/; t WORD = /[a-z0-9.]+/; nt root = ("!" KEY | "?" WORD)+;"#, true),
+        // Every pattern has lexer states of its own. After `?` only the word's are left,
+        // where all letters lead to one, and after `!` most letters lead nowhere.
+        (r#"t KEY = /[af]*java/; t WORD = /[a-z0-9.]+/; nt root = ("!" KEY | "?" WORD)+;"#, false),
         // `j` cannot be followed by just any letter, and here the ways are too many.
         (r"t A = /([a-ik-z0-9.]|ja)*:/; nt root = A+;", false),
         (r"t A = /([a-ik-z0-9.]*j){60}:/; nt root = A+;", false),
