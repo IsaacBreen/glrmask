@@ -1,10 +1,13 @@
 #![recursion_limit = "256"]
 
 //! Native Node-API bindings. Public JS classes live in index.cjs.
+//!
+//! Node owns the memory of every array it gets. On Windows it can abort while it
+//! exits if memory lent to it is freed then (nodejs/node#67417).
 mod arrays;
 use module_api::NativeExpr;
 use glrmask_binding_core::{self as core, glrmask as g};
-use napi::{bindgen_prelude::*, Env, Task, Unknown};
+use napi::{bindgen_prelude::*, Env, ScopedTask, Task, Unknown};
 use napi_derive::napi;
 use std::{ops::{Deref, DerefMut}, sync::{Arc, Mutex, MutexGuard}};
 
@@ -207,8 +210,6 @@ impl NativeState {
     #[napi(getter)]
     pub fn mask_bit_len(&self) -> napi::Result<f64> { call(|| Ok(live(&self.inner)?.mask_bit_len() as f64)) }
     #[napi]
-    pub fn mask(&self) -> napi::Result<Uint32Array> { call(|| Ok(live(&self.inner)?.mask()?.into())) }
-    #[napi]
     pub fn fill_mask(&self, env: Env, output: Unknown<'_>) -> napi::Result<()> {
         call(|| arrays::with_words(&env, &output, |out| live(&self.inner)?.fill_mask(out)))
     }
@@ -235,8 +236,8 @@ impl NativeState {
     #[napi]
     pub fn is_terminated(&self) -> napi::Result<bool> { call(|| live(&self.inner)?.is_terminated()) }
     #[napi]
-    pub fn forced_bytes(&self) -> napi::Result<Uint8Array> {
-        call(|| Ok(live(&self.inner)?.forced_bytes()?.into()))
+    pub fn forced_bytes<'env>(&self, env: &'env Env) -> napi::Result<BufferSlice<'env>> {
+        BufferSlice::copy_from(env, call(|| live(&self.inner)?.forced_bytes())?)
     }
 }
 
@@ -252,16 +253,16 @@ impl Task for CompileTask {
 enum SaveObject { Module(g::Module), Constraint(Arc<g::Constraint>) }
 pub struct SaveTask { object: SaveObject }
 #[napi]
-impl Task for SaveTask {
+impl<'task> ScopedTask<'task> for SaveTask {
     type Output = Vec<u8>;
-    type JsValue = Buffer;
+    type JsValue = BufferSlice<'task>;
     fn compute(&mut self) -> napi::Result<Self::Output> {
         call(|| Ok(match &self.object {
             SaveObject::Constraint(c) => c.save(),
             SaveObject::Module(m) => m.save(),
         }))
     }
-    fn resolve(&mut self, _: Env, value: Self::Output) -> napi::Result<Self::JsValue> { Ok(value.into()) }
+    fn resolve(&mut self, env: &'task Env, value: Self::Output) -> napi::Result<Self::JsValue> { BufferSlice::copy_from(env, value) }
 }
 
 pub struct LoadConstraintTask { bytes: Vec<u8>, vocab: g::Vocab }

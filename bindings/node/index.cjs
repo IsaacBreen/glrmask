@@ -278,7 +278,14 @@ class ConstraintState extends Owned {
   [inspect.custom]() { return `<glrmask.ConstraintState accepting=${this.isAccepting()} terminated=${this.isTerminated()}>`; }
   get maskBitLength() { return invoke(() => handle(this, ConstraintState).maskBitLen); }
   clone() { return wrap(ConstraintState, invoke(() => handle(this, ConstraintState).clone())); }
-  mask() { return invoke(() => handle(this, ConstraintState).mask()); }
+  mask() {
+    return invoke(() => {
+      const state = handle(this, ConstraintState);
+      const words = new Uint32Array(Math.ceil(state.maskBitLen / 32));
+      state.fillMask(words);
+      return words;
+    });
+  }
   fillMask(output) {
     if (!types.isUint32Array(output)) throw new TypeError('fillMask needs a Uint32Array; for an Int32Array pass new Uint32Array(a.buffer, a.byteOffset, a.length)');
     invoke(() => handle(this, ConstraintState).fillMask(output));
@@ -292,7 +299,7 @@ class ConstraintState extends Owned {
   isAccepting() { return invoke(() => handle(this, ConstraintState).isAccepting()); }
   isTerminated() { return invoke(() => handle(this, ConstraintState).isTerminated()); }
   forcedBytes() {
-    return invoke(() => handle(this, ConstraintState).forcedBytes());
+    return invoke(() => new Uint8Array(handle(this, ConstraintState).forcedBytes()));
   }
 }
 
