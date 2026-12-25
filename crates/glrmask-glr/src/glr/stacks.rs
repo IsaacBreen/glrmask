@@ -1,33 +1,38 @@
-//! Sets of LR stacks, each kept once per walk.
+//! Sets of LR stacks, each kept once per use of the work space.
 //!
 //! A set is a number, and equal sets have equal numbers. So everything that
 //! follows from a set (the set after a terminal, the terminals it admits) is
 //! worked out once. A set is stored as its top states, in order, each with the
 //! set of stacks that continue below it.
+//!
+//! A dynamic mask walks the vocabulary with these sets. A commit uses them for
+//! the parser steps that branch.
 
 use std::hash::Hash;
 
 use rustc_hash::FxHashMap;
 use smallvec::{SmallVec, smallvec};
 
-use super::scanner::has;
-use super::table::{Table, list_key, pair};
-use crate::compiler::glr::table::{Action, GLRTable, StackShiftGuard};
-use crate::ds::leveled_gss::{LeveledGSS, Merge, StackFold};
+use super::table::{Action, GLRTable, StackShiftGuard};
+use crate::ds::leveled_gss::{LeveledGSS, Merge, Nodes, StackFold, StackSource};
+use crate::ds::stamped::{Table, list_key, pair};
 
-pub(super) type Set = u32;
+pub type Set = u32;
 /// No stack at all.
-pub(super) const NOTHING: Set = 0;
+pub const NOTHING: Set = 0;
 /// Only the stack without a state on it.
 const BOTTOM: Set = 1;
 
-/// More sets than this and the walk is given up.
-const MAX_SETS: usize = 1 << 20;
+/// Whether `bit` is in the set `words`. Words that are missing are empty.
+#[inline(always)]
+pub fn has(words: &[u64], bit: u32) -> bool {
+    words.get(bit as usize / 64).is_some_and(|word| word >> (bit % 64) & 1 != 0)
+}
 
 /// A top state and the stacks below it.
 type Cell = (u32, Set);
 /// One bit per terminal.
-type Row = SmallVec<[u64; 4]>;
+pub type Row = SmallVec<[u64; 4]>;
 
 #[derive(Clone, Copy)]
 struct Node {
@@ -99,7 +104,7 @@ impl Queue {
     }
 }
 
-pub(super) struct Stacks {
+pub struct Stacks {
     nodes: Vec<Node>,
     cells: Vec<Cell>,
     narrow: Table,
@@ -114,11 +119,13 @@ pub(super) struct Stacks {
     /// The terminals that each piece of work is asked about.
     asked: Vec<u64>,
     found: Vec<Cell>,
+    /// With this many sets the work is given up.
+    limit: usize,
     full: bool,
 }
 
 impl Stacks {
-    pub(super) fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             nodes: Vec::new(),
             cells: Vec::new(),
@@ -132,11 +139,13 @@ impl Stacks {
             queue: Queue { work: Vec::new(), done: 0, last: Vec::new(), round: 0 },
             asked: Vec::new(),
             found: Vec::new(),
+            limit: 0,
             full: false,
         }
     }
 
-    pub(super) fn clear(&mut self, table: &GLRTable) {
+    /// Forget everything. No more than `limit` sets will be made.
+    pub fn clear(&mut self, table: &GLRTable, limit: usize) {
         self.nodes.clear();
         self.cells.clear();
         for table in [
@@ -150,6 +159,7 @@ impl Stacks {
         if self.queue.last.len() < table.num_states as usize {
             self.queue.last.resize(table.num_states as usize, (0, 0));
         }
+        self.limit = limit;
         self.full = false;
         let empty = Node { cell: (0, NOTHING), len: 0, wide: true, empty: false, asked: 0, takes: 0 };
         self.nodes.extend([empty, Node { empty: true, ..empty }]);
@@ -157,11 +167,13 @@ impl Stacks {
 
     /// There were too many sets, and what was found since may be wrong.
     #[inline(always)]
-    pub(super) fn full(&self) -> bool {
+    pub fn full(&self) -> bool {
         self.full
     }
 
-    pub(super) fn len(&self) -> usize {
+    /// How many sets there are.
+    #[inline]
+    pub fn len(&self) -> usize {
         self.nodes.len()
     }
 
@@ -176,7 +188,7 @@ impl Stacks {
     }
 
     fn add(&mut self, node: Node) -> Set {
-        if self.nodes.len() >= MAX_SETS {
+        if self.nodes.len() >= self.limit {
             self.full = true;
             return BOTTOM;
         }
@@ -244,7 +256,7 @@ impl Stacks {
     }
 
     /// The stacks of either set.
-    pub(super) fn union(&mut self, left: Set, right: Set) -> Set {
+    pub fn union(&mut self, left: Set, right: Set) -> Set {
         if left == right || right == NOTHING {
             return left;
         }
@@ -399,7 +411,7 @@ impl Stacks {
     }
 
     /// The stacks after `terminal`.
-    pub(super) fn advance(&mut self, table: &GLRTable, set: Set, terminal: u32) -> Set {
+    pub fn advance(&mut self, table: &GLRTable, set: Set, terminal: u32) -> Set {
         let key = pair(set, terminal);
         if let Some(set) = self.advances.get(key) {
             return set;
@@ -415,6 +427,19 @@ impl Stacks {
         while let Some(cell) = self.queue.next() {
             if self.full {
                 break;
+            }
+            if let Some(reduction) = table.sole_reduction(cell.0)
+                && !table.unconditional_advance_row(cell.0).is_some_and(|row| has(row.words(), terminal))
+            {
+                let may = table.advance_row(cell.0).is_none_or(|row| has(row.words(), terminal));
+                if may {
+                    debug_assert_eq!(
+                        table.action(cell.0, terminal),
+                        Some(&Action::Reduce(reduction.0, reduction.1)),
+                    );
+                    self.reduce(table, cell, reduction, Self::queue);
+                }
+                continue;
             }
             match table.action(cell.0, terminal) {
                 None | Some(Action::Accept) => {}
@@ -473,13 +498,13 @@ impl Stacks {
 
     /// Whether some stack of a prepared set advances on `terminal`.
     #[inline]
-    pub(super) fn admits(&mut self, table: &GLRTable, set: Set, terminal: u32) -> bool {
+    pub fn admits(&mut self, table: &GLRTable, set: Set, terminal: u32) -> bool {
         has(self.may(table, set), terminal)
             && (has(self.surely(table, set), terminal) || self.admits_deeper(table, set, terminal))
     }
 
     /// Whether some stack of a prepared set advances on any of these terminals.
-    pub(super) fn admits_any(&mut self, table: &GLRTable, set: Set, terminals: &[u64]) -> bool {
+    pub fn admits_any(&mut self, table: &GLRTable, set: Set, terminals: &[u64]) -> bool {
         let common = |row: &[u64], index: usize| terminals[index] & row.get(index).unwrap_or(&0);
         if (0..terminals.len()).any(|index| common(self.surely(table, set), index) != 0) {
             return true;
@@ -510,18 +535,30 @@ impl Stacks {
         has(&self.rows[start..start + self.row_words], terminal)
     }
 
-    /// Find all terminals that a prepared set advances on, following them
-    /// through the parser's reductions together.
+    /// Find all terminals that a prepared set advances on.
     #[inline(never)]
     fn make_takes(&mut self, table: &GLRTable, set: Set) {
+        let all: Row = smallvec![u64::MAX; self.row_words];
+        let takes = self.takes(table, set, &all);
+        self.nodes[set as usize].takes = self.rows.len() as u32 + 1;
+        self.rows.extend_from_slice(&takes);
+    }
+
+    /// The ones of `wanted` that some stack of a set advances on, following them
+    /// through the parser's reductions together. Missing words are empty.
+    pub fn takes(&mut self, table: &GLRTable, set: Set, wanted: &[u64]) -> Row {
         let words = self.row_words;
         let mut takes: Row = smallvec![0; words];
+        let mut all: Row = smallvec![0; words];
+        all.iter_mut().zip(wanted).for_each(|(all, wanted)| *all = *wanted);
+        // The end of the text has a bit after the terminals, and is never asked for.
+        all[table.num_terminals as usize / 64] &= (1 << (table.num_terminals % 64)) - 1;
         self.queue.start();
         self.asked.clear();
         let node = self.node(set);
         for index in 0..node.len {
             self.queue.push(self.cell(&node, index));
-            self.asked.resize(self.asked.len() + words, u64::MAX);
+            self.asked.extend_from_slice(&all);
         }
         let mut reductions = SmallVec::<[((u32, u32), Row); 4]>::new();
         while let Some(cell) = self.queue.next() {
@@ -541,6 +578,10 @@ impl Stacks {
                 any |= *rest;
             }
             if any == 0 {
+                continue;
+            }
+            if let Some(reduction) = table.sole_reduction(cell.0) {
+                self.reduce(table, cell, reduction, |stacks, cell| stacks.ask(cell, &rest));
                 continue;
             }
             reductions.clear();
@@ -589,8 +630,7 @@ impl Stacks {
                 self.reduce(table, cell, *reduction, |stacks, cell| stacks.ask(cell, terminals));
             }
         }
-        self.nodes[set as usize].takes = self.rows.len() as u32 + 1;
-        self.rows.extend_from_slice(&takes);
+        takes
     }
 
     /// Whether any stack is left of a cell after taking `pop` states off.
@@ -629,7 +669,7 @@ impl Stacks {
 
     /// Make the rows of a set, so that [`Self::may`] and [`Self::surely`] know it.
     #[inline]
-    pub(super) fn prepare(&mut self, table: &GLRTable, set: Set) {
+    pub fn prepare(&mut self, table: &GLRTable, set: Set) {
         let node = self.node(set);
         if node.wide && node.cell.1 == 0 {
             self.prepare_wide(table, set);
@@ -658,7 +698,7 @@ impl Stacks {
 
     /// The terminals that some stack of a prepared set may advance on.
     #[inline(always)]
-    pub(super) fn may<'a>(&'a self, table: &'a GLRTable, set: Set) -> &'a [u64] {
+    pub fn may<'a>(&'a self, table: &'a GLRTable, set: Set) -> &'a [u64] {
         let node = self.node(set);
         if node.wide {
             let start = node.cell.1 as usize - 1;
@@ -681,16 +721,53 @@ impl Stacks {
     }
 
     /// The set of one stack, its top state first.
-    pub(super) fn one(&mut self, top_first: &[u32]) -> Set {
+    pub fn one(&mut self, top_first: &[u32]) -> Set {
         top_first.iter().rev().fold(BOTTOM, |set, &state| self.push(state, set))
     }
 
     /// The sets a parser state holds, one for each of its accumulators.
     /// `known` remembers shared parts by address.
-    pub(super) fn import<A: Merge + Clone + Eq + Hash>(
+    pub fn import<A: Merge + Clone + Eq + Hash>(
         &mut self, stacks: &LeveledGSS<u32, A>, known: &mut FxHashMap<usize, Set>,
     ) -> SmallVec<[(A, Set); 1]> {
         stacks.fold(known, self)
+    }
+
+    /// The set of a parser state with one accumulator, `None` if it has several.
+    /// `nodes` remembers what the sets were made from, for [`Self::export`].
+    pub fn import_keeping<A: Merge + Clone + Eq + Hash>(
+        &mut self, stacks: &LeveledGSS<u32, A>, nodes: &mut Nodes<u32, Set>,
+    ) -> Option<(A, Set)> {
+        stacks.fold_keeping(nodes, self)
+    }
+
+    /// A parser state with the stacks of `set`, all with one accumulator.
+    pub fn export<A: Merge + Clone + Eq + Hash>(
+        &self, set: Set, accumulator: A, nodes: &mut Nodes<u32, Set>,
+    ) -> LeveledGSS<u32, A> {
+        match set {
+            NOTHING => LeveledGSS::empty(),
+            _ => LeveledGSS::unfold(set, accumulator, nodes, self),
+        }
+    }
+}
+
+impl StackSource<u32, Set> for Stacks {
+    fn only(&self, set: Set) -> Option<Cell> {
+        let node = self.node(set);
+        (!node.wide).then_some(node.cell)
+    }
+
+    fn cells(&self, set: Set, mut f: impl FnMut(u32, Set)) {
+        let node = self.node(set);
+        for index in 0..node.len {
+            let (state, below) = self.cell(&node, index);
+            f(state, below);
+        }
+    }
+
+    fn has_empty(&self, set: Set) -> bool {
+        self.node(set).empty
     }
 }
 

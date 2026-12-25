@@ -10,6 +10,7 @@ pub(crate) mod ds {
     pub(crate) use glrmask_lexer::__private::ds::bitset;
     pub(crate) mod leveled_gss;
     pub(crate) mod stack_vecs;
+    pub(crate) mod stamped;
 }
 
 mod glr;
@@ -32,6 +33,9 @@ pub mod __private {
         pub mod stack_vecs {
             pub use crate::ds::stack_vecs::*;
         }
+        pub mod stamped {
+            pub use crate::ds::stamped::*;
+        }
     }
 
     pub mod glr {
@@ -51,6 +55,9 @@ pub mod __private {
         }
         pub mod parser {
             pub use crate::glr::parser::*;
+        }
+        pub mod stacks {
+            pub use crate::glr::stacks::*;
         }
         pub mod terminal_ended {
             pub use crate::glr::terminal_ended::*;

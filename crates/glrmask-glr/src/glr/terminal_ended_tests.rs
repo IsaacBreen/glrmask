@@ -679,3 +679,69 @@ fn unit_scc_linear_preprocessing_collapses_long_cycle_and_charges_budget() {
     assert!(matches!(collapse_unit_sccs(rules, 0, &limits, &mut budget),
         Err(CompileDecline::ResourceLimit { stage: Stage::Preprocess, .. })));
 }
+
+/// Nullable, productive and reachable, each by its definition: scan all rules
+/// until nothing changes.
+#[test]
+fn single_passes_find_the_same_sets_as_repeated_scans() {
+    let mut random = 0x2545_f491_4f6c_dd1du64;
+    let mut below = |bound: u64| {
+        random ^= random << 13;
+        random ^= random >> 7;
+        random ^= random << 17;
+        random % bound
+    };
+    for _ in 0..500 {
+        let num_nts = 1 + below(14);
+        let rules = (0..below(3 * num_nts))
+            .map(|_| Rule {
+                lhs: below(num_nts) as u32,
+                rhs: (0..below(4))
+                    .map(|_| match below(4) {
+                        0 => Symbol::Terminal(below(3) as u32),
+                        _ => Symbol::Nonterminal(below(num_nts) as u32),
+                    })
+                    .collect(),
+            })
+            .collect::<Vec<_>>();
+        let grow = |set: &mut Vec<bool>, step: &dyn Fn(&[bool], &Rule) -> Vec<u32>| loop {
+            let new = rules.iter().flat_map(|rule| step(set, rule)).collect::<Vec<_>>();
+            let before = set.iter().filter(|&&held| held).count();
+            new.into_iter().for_each(|nonterminal| set[nonterminal as usize] = true);
+            if set.iter().filter(|&&held| held).count() == before {
+                break;
+            }
+        };
+        let complete = |set: &[bool], rule: &Rule, terminals: bool| {
+            let whole = rule.rhs.iter().all(|symbol| match symbol {
+                Symbol::Terminal(_) => terminals,
+                Symbol::Nonterminal(nonterminal) => set[*nonterminal as usize],
+            });
+            whole.then_some(rule.lhs).into_iter().collect::<Vec<_>>()
+        };
+        let num_nts = num_nts as usize;
+
+        let mut nullable = vec![false; num_nts];
+        grow(&mut nullable, &|set, rule| complete(set, rule, false));
+        assert_eq!(compute_nullable(&rules, num_nts), nullable, "{rules:?}");
+
+        let mut productive = vec![false; num_nts];
+        grow(&mut productive, &|set, rule| complete(set, rule, true));
+        let mut kept = rules.clone();
+        prune_productive(&mut kept, num_nts);
+        let mut expected = rules.clone();
+        expected.retain(|rule| rhs_nonterminals(rule).all(|used| productive[used as usize]));
+        assert_eq!(kept, expected, "{rules:?}");
+
+        let mut reachable = vec![false; num_nts];
+        reachable[0] = true;
+        grow(&mut reachable, &|set, rule| {
+            if set[rule.lhs as usize] { rhs_nonterminals(rule).collect() } else { Vec::new() }
+        });
+        let mut kept = rules.clone();
+        prune_unreachable(&mut kept, 0, num_nts);
+        let mut expected = rules.clone();
+        expected.retain(|rule| reachable[rule.lhs as usize]);
+        assert_eq!(kept, expected, "{rules:?}");
+    }
+}

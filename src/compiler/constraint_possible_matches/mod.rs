@@ -3185,6 +3185,7 @@ fn prepared_runtime_dynamic_vocab(
         // layout only as a diagnostic escape hatch for regression comparison.
         if crate::env::var_os("GLRMASK_LEGACY_PARTITIONED_DYNAMIC_MASK_TRIE").is_none() {
             let runtime_trie = Arc::new(DynamicMaskTrie::from_vocab_prefix_tree(artifacts.trie()));
+            runtime_trie.prime_shapes();
             return Arc::new(DynamicMaskVocab::from_materialized_ordered(
                 runtime_trie,
                 Arc::clone(&artifacts.ordered_vocab.ordered_to_originals),
