@@ -31,9 +31,10 @@ struct Work {
 }
 
 thread_local! {
-    /// The memory of these steps. It is empty between them.
-    static WORK: RefCell<Work> =
-        RefCell::new(Work { stacks: Stacks::new(), nodes: Nodes::default() });
+    /// The memory of these steps. It is empty between them. Only a pointer is
+    /// kept here: a library that is loaded late, as Python does it, gets little
+    /// more than a kilobyte for all its thread-locals on some systems.
+    static WORK: RefCell<Option<Box<Work>>> = const { RefCell::new(None) };
 }
 
 /// Call `f` with the set of `gss`. `None` if it has several accumulators, is too
@@ -46,6 +47,9 @@ fn with_set<R>(
         return None;
     }
     WORK.with_borrow_mut(|work| {
+        let work: &mut Work = work.get_or_insert_with(|| {
+            Box::new(Work { stacks: Stacks::new(), nodes: Nodes::default() })
+        });
         work.stacks.clear(table, MAX_SETS);
         let result = work
             .stacks
