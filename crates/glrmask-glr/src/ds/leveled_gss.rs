@@ -9,12 +9,14 @@ use std::sync::{Arc, OnceLock};
 mod fold;
 mod join;
 mod keep_once;
+mod place;
 mod prefix_projection;
 
 pub use fold::{Nodes, StackFold, StackSource};
+pub use place::{Place, PlaceId};
 #[cfg(feature = "count-work")]
 pub use keep_once::take_work;
-use join::{change_once, merge_lower, merge_upper, put_back};
+use join::{change_once, for_each_below, merge_lower, merge_upper, put_back};
 
 /// Type alias for segment values. Set `STACKVEC` before process startup:
 ///   normal builds: `vec` (default), `arc`
@@ -4773,22 +4775,12 @@ impl<T: Clone + Eq + Hash, A: Merge + Clone + Eq + Hash> LeveledGSS<T, A> {
                     return;
                 }
                 if let Lower::General { children, .. } = &*i.inner {
-                    for (val, kids) in children.iter() {
-                        let lower = if kids.len() == 1 {
-                            kids.values().next().unwrap().clone()
-                        } else {
-                            let mut it = kids.values();
-                            let mut acc = it.next().unwrap().clone();
-                            for child in it {
-                                acc = merge_lower(&acc, child);
-                            }
-                            acc
-                        };
+                    for_each_below(&i.inner, children, |val, lower| {
                         if !lower.children_is_empty() || lower.empty() {
                             let upper = new_interface(lower, i.acc.clone());
                             f(val.clone(), LeveledGSS { inner: upper });
                         }
-                    }
+                    });
                 }
             }
         }

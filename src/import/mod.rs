@@ -1153,7 +1153,7 @@ pub(crate) fn parse_json_schema_to_named(schema_json: &str) -> crate::Result<ast
     let parse_top_started = profile_top.then(glrmask_invariant::Instant::now);
     let json_parse_started_at = emit_import_phase_start("serde_json_from_str");
     let schema: serde_json::Value = serde_json::from_str(schema_json)
-        .map_err(|e| crate::Error::Syntax(format!("invalid JSON: {e}")))?;
+        .map_err(crate::error::from_json)?;
     emit_import_phase_end("serde_json_from_str", json_parse_started_at);
     let parse_top_ms = parse_top_started
         .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
@@ -1175,7 +1175,7 @@ pub(crate) fn parse_json_schema_to_named(schema_json: &str) -> crate::Result<ast
 pub(crate) fn parse_json_schema_to_named_dynamic(schema_json: &str) -> crate::Result<ast::NamedGrammar> {
     let json_parse_started_at = emit_import_phase_start("serde_json_from_str");
     let schema: serde_json::Value = serde_json::from_str(schema_json)
-        .map_err(|e| crate::Error::Syntax(format!("invalid JSON: {e}")))?;
+        .map_err(crate::error::from_json)?;
     emit_import_phase_end("serde_json_from_str", json_parse_started_at);
 
     let schema_to_named_started_at = emit_import_phase_start("schema_to_named_grammar");
@@ -1199,7 +1199,7 @@ impl ValidatedJsonSchema {
     pub(crate) fn validate(schema_json: &str) -> crate::Result<Self> {
         let json_parse_started_at = emit_import_phase_start("serde_json_from_str");
         let schema: serde_json::Value = serde_json::from_str(schema_json)
-            .map_err(|e| crate::Error::Syntax(format!("invalid JSON: {e}")))?;
+            .map_err(crate::error::from_json)?;
         emit_import_phase_end("serde_json_from_str", json_parse_started_at);
 
         let schema_to_named_started_at = emit_import_phase_start("schema_to_named_grammar");
@@ -1252,7 +1252,7 @@ fn parse_json_schema_to_named_dynamic_vocab_partition(
 ) -> crate::Result<ast::NamedGrammar> {
     let json_parse_started_at = emit_import_phase_start("serde_json_from_str");
     let schema: serde_json::Value = serde_json::from_str(schema_json)
-        .map_err(|e| crate::Error::Syntax(format!("invalid JSON: {e}")))?;
+        .map_err(crate::error::from_json)?;
     emit_import_phase_end("serde_json_from_str", json_parse_started_at);
 
     let schema_to_named_started_at = emit_import_phase_start("schema_to_named_grammar");
@@ -1406,9 +1406,7 @@ impl Constraint {
                         .map(|special| special.token_id),
                 ),
             )?;
-            let schema_value: serde_json::Value = serde_json::from_str(schema).map_err(|error| {
-                crate::Error::Syntax(format!("invalid JSON: {error}"))
-            })?;
+            let schema_value: serde_json::Value = serde_json::from_str(schema).map_err(crate::error::from_json)?;
             let mut named =
                 json_schema::schema_to_named_grammar_with_dynamic_value_token(
                     &schema_value,
@@ -1477,9 +1475,7 @@ impl Constraint {
                 vocab,
                 child_reserved.iter().copied().chain(std::iter::once(value_token_id)),
             )?;
-            let schema_value: serde_json::Value = serde_json::from_str(schema).map_err(|error| {
-                crate::Error::Syntax(format!("invalid JSON: {error}"))
-            })?;
+            let schema_value: serde_json::Value = serde_json::from_str(schema).map_err(crate::error::from_json)?;
             let mut named = json_schema::schema_to_named_grammar_with_programmatic_value_tokens(
                 &schema_value,
                 value_token_id,
@@ -1573,9 +1569,7 @@ impl Constraint {
                 vocab,
                 child_reserved.iter().copied().chain(std::iter::once(value_token_id)),
             )?;
-            let schema_value: serde_json::Value = serde_json::from_str(schema).map_err(|error| {
-                crate::Error::Syntax(format!("invalid JSON: {error}"))
-            })?;
+            let schema_value: serde_json::Value = serde_json::from_str(schema).map_err(crate::error::from_json)?;
             let mut named = json_schema::schema_to_named_grammar_with_programmatic_value_tokens(
                 &schema_value,
                 value_token_id,
