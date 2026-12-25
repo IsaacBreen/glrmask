@@ -350,6 +350,14 @@ fn strings_go_on_by_several_ways() {
     }
     tokens.sort();
     tokens.dedup();
+    // Each of the letters in turn leads to the next state, and the others stay. No two
+    // states of a round are alike, so none are taken for one.
+    let round = LETTERS.map(|letter| {
+        format!("[{}]*[{letter}]", "abcdefghijklmnopqrstuvwxyz0123456789.".replace(letter, ""))
+    });
+    let round = round.concat();
+    let eight_ways = format!("t A = /[a-z0-9.]({round})*:/; nt root = A+;");
+    let too_many_ways = format!("t A = /[a-z0-9.]({})*:/; nt root = A+;", round.repeat(3));
     for (terminals, closed) in [
         (r"t A = /[a-z0-9.]*\.java:/; nt root = A+;", true),
         (r"t A = /[^:]*\.java:/; nt root = A+;", true),
@@ -358,9 +366,13 @@ fn strings_go_on_by_several_ways() {
         // Every pattern has lexer states of its own. After `?` only the word's are left,
         // where all letters lead to one, and after `!` most letters lead nowhere.
         (r#"t KEY = /[af]*java/; t WORD = /[a-z0-9.]+/; nt root = ("!" KEY | "?" WORD)+;"#, false),
-        // `j` cannot be followed by just any letter, and here the ways are too many.
+        // `j` cannot be followed by just any letter.
         (r"t A = /([a-ik-z0-9.]|ja)*:/; nt root = A+;", false),
-        (r"t A = /([a-ik-z0-9.]*j){60}:/; nt root = A+;", false),
+        // No token is long enough to tell the counts far from the end apart. They are one
+        // state, which `j` and the other letters lead to in two ways.
+        (r"t A = /([a-ik-z0-9.]*j){60}:/; nt root = A+;", true),
+        (eight_ways.as_str(), true),
+        (too_many_ways.as_str(), false),
     ] {
         let source = format!("glrm 1; start root; {terminals}");
         let constraint = compile_for(&source, tokens.clone());
