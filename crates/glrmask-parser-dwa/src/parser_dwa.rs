@@ -11918,7 +11918,7 @@ mod checked_topology_reuse_tests {
     #[test]
     fn moved_fallback_rows_match_copied_ones() {
         const STATES: u32 = 17_000;
-        let some = Weight::from_uniform(0..=3, range_set_blaze::RangeSetBlaze::from_iter([2..=9u32]));
+        let some = Weight::from_uniform(0..=3, range_set_blaze::RangeSetBlaze::from_iter(2..=9u32));
         let mut input = DWA::from_parts(vec![DWAState::default(); STATES as usize + 8], 0);
         for state in 0..STATES {
             let block = (state / 4 + 1) * 4;
