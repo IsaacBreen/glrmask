@@ -113,14 +113,17 @@ pub(super) fn grouped_vocab_id_map(
     }
 }
 
+/// Whether to gather the tokens of each class from the part's own tokens. The other way goes over
+/// every token id, which takes as long for twenty tokens as for all, but it needs no sorting.
 fn direct_vocab_map_enabled(input: &BuildInput<'_>) -> bool {
+    let few = input.vocab.len().saturating_mul(16) <= input.vocab.max_token_id() as usize;
     glrmask_invariant::env::var("GLRMASK_L1_DIRECT_VOCAB_MAP")
         .map(|value| {
             let value = value.trim();
             value.is_empty() || (value != "0" && !value.eq_ignore_ascii_case("false"))
         })
         .unwrap_or(
-            matches!(input.partition_label, "p1" | "p2") && input.subset_parent_order.is_none(),
+            few || matches!(input.partition_label, "p1" | "p2") && input.subset_parent_order.is_none(),
         )
 }
 
@@ -553,7 +556,7 @@ pub(super) fn finish_sparse_terminal_rows(
 
 #[cfg(test)]
 mod direct_vocab_map_tests {
-    use super::direct_vocab_id_map;
+    use super::{ManyToOneIdMap, direct_vocab_id_map};
 
     #[test]
     fn preordered_originals_match_sorted_alias_path() {
@@ -579,6 +582,14 @@ mod direct_vocab_map_tests {
         assert_eq!(
             reference.representative_original_ids,
             preordered_map.representative_original_ids
+        );
+
+        let ids = reference.original_to_internal.clone();
+        let over_all_ids = ManyToOneIdMap::from_original_to_internal_allowing_unmapped(ids, 3);
+        assert_eq!(reference.internal_to_originals, over_all_ids.internal_to_originals);
+        assert_eq!(
+            reference.representative_original_ids,
+            over_all_ids.representative_original_ids
         );
     }
 }
