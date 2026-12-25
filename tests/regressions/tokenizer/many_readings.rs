@@ -8,7 +8,7 @@
 //! Everything is compared with a small reader: each terminal ends at its longest match
 //! in the whole text, and nothing else decides.
 use glrmask::test_modes::MaskMode;
-use glrmask::{CompileOptions, Constraint, ConstraintState, Grammar, MaskStrategy, Vocab};
+use glrmask::{CompileOptions, ConstraintInner as Constraint, ConstraintState, Grammar, MaskStrategy, Vocab};
 use std::collections::HashMap;
 
 /// The letters come first.
