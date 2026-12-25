@@ -2,12 +2,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
+use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
 use crate::ds::leveled_gss::Merge;
 
 const INLINE_PAIR_CAPACITY: usize = 4;
 type InlinePairs = SmallVec<[(u32, u32); INLINE_PAIR_CAPACITY]>;
+type RowPairs = SmallVec<[(u32, u32); 16]>;
 
 /// Terminal exclusions carried by one parser path.
 ///
@@ -27,6 +29,9 @@ enum Repr {
     One { state: u32, terminal: u32 },
     Few(InlinePairs),
     Many(Arc<BTreeMap<u32, BTreeSet<u32>>>),
+    /// The same as `Many` in one sorted block. There can be thousands of readings,
+    /// and a map for each takes much more memory.
+    Row(Arc<[(u32, u32)]>),
     Either(Arc<Alternatives>),
 }
 
@@ -39,9 +44,51 @@ struct Alternatives {
     all: TerminalsDisallowed,
 }
 
-/// The smallest sets are kept if there are more. The path can then be refused too
-/// early, but never allowed too much.
-const MAX_ALTERNATIVES: usize = 64;
+/// Up to this many sets are compared each with each. More go through a [`Tree`].
+const FEW: usize = 16;
+
+/// Sets as paths of exclusions in rising order, to find those that another set
+/// includes without looking at each of them.
+struct Tree {
+    /// From a place and an exclusion to the next place. The first place is 0.
+    next: FxHashMap<(u32, (u32, u32)), u32>,
+    /// Whether a set ends at a place.
+    ends: Vec<bool>,
+}
+
+impl Tree {
+    fn new() -> Self {
+        Self { next: FxHashMap::default(), ends: vec![false] }
+    }
+
+    fn insert(&mut self, set: impl IntoIterator<Item = (u32, u32)>) {
+        let mut place = 0;
+        for pair in set {
+            let new = self.ends.len() as u32;
+            place = *self.next.entry((place, pair)).or_insert(new);
+            if place == new {
+                self.ends.push(false);
+            }
+        }
+        self.ends[place as usize] = true;
+    }
+
+    /// Whether `set`, in rising order, includes a set of the tree.
+    fn has_subset_of(&self, set: &[(u32, u32)]) -> bool {
+        let mut open = SmallVec::<[(u32, usize); 32]>::from_slice(&[(0, 0)]);
+        while let Some((place, from)) = open.pop() {
+            if self.ends[place as usize] {
+                return true;
+            }
+            for (at, &pair) in set.iter().enumerate().skip(from) {
+                if let Some(&next) = self.next.get(&(place, pair)) {
+                    open.push((next, at + 1));
+                }
+            }
+        }
+        false
+    }
+}
 
 #[derive(Clone, Copy)]
 pub enum TerminalSetRef<'a> {
@@ -181,8 +228,18 @@ impl TerminalsDisallowed {
                 Some(pairs)
             }
             Repr::Few(pairs) => Some(pairs.clone()),
-            Repr::Many(_) | Repr::Either(_) => None,
+            Repr::Many(_) | Repr::Row(_) | Repr::Either(_) => None,
         }
+    }
+
+    /// The set of one of several readings.
+    fn from_row(mut pairs: RowPairs) -> Self {
+        pairs.sort_unstable();
+        pairs.dedup();
+        if pairs.len() <= INLINE_PAIR_CAPACITY {
+            return Self::from_inline_pairs(InlinePairs::from_slice(&pairs));
+        }
+        Self(Repr::Row(Arc::from(&pairs[..])))
     }
 
     pub fn from_map(map: BTreeMap<u32, BTreeSet<u32>>) -> Self {
@@ -204,7 +261,7 @@ impl TerminalsDisallowed {
     }
 
     pub fn is_inline(&self) -> bool {
-        !matches!(self.0, Repr::Many(_) | Repr::Either(_))
+        !matches!(self.0, Repr::Many(_) | Repr::Row(_) | Repr::Either(_))
     }
 
     /// The sets of exclusions, one for each reading. The path stays possible while
@@ -225,7 +282,9 @@ impl TerminalsDisallowed {
         let mut kept = Vec::<Self>::new();
         for value in sets {
             for set in value.alternatives() {
-                if !kept.iter().any(|other| other.is_subset_of(set)) {
+                if kept.len() >= FEW {
+                    kept.push(set.clone());
+                } else if !kept.iter().any(|other| other.is_subset_of(set)) {
                     kept.retain(|other| !set.is_subset_of(other));
                     kept.push(set.clone());
                 }
@@ -234,29 +293,94 @@ impl TerminalsDisallowed {
         if kept.len() < 2 {
             return kept.pop();
         }
-        kept.sort_by(|left, right| {
-            let by_size = left.pairs().count().cmp(&right.pairs().count());
-            by_size.then_with(|| left.pairs().cmp(right.pairs()))
-        });
-        kept.truncate(MAX_ALTERNATIVES);
         let mut all = BTreeMap::<u32, BTreeSet<u32>>::new();
-        for (state, terminal) in kept.iter().flat_map(Self::pairs) {
+        let mut add = |(state, terminal)| {
             all.entry(state).or_default().insert(terminal);
+        };
+        if kept.len() > FEW {
+            kept = Self::without_supersets(kept);
+            if kept.len() < 2 {
+                return kept.pop();
+            }
+            kept.iter().flat_map(Self::pairs).collect::<FxHashSet<_>>().into_iter().for_each(&mut add);
+        } else {
+            kept.sort_by(|left, right| {
+                let by_size = left.pairs().count().cmp(&right.pairs().count());
+                by_size.then_with(|| left.pairs().cmp(right.pairs()))
+            });
+            kept.iter().flat_map(Self::pairs).for_each(&mut add);
         }
         let all = Self::from_map(all);
         Some(Self(Repr::Either(Arc::new(Alternatives { sets: kept, all }))))
     }
 
-    /// Change the set of every reading; `None` from `change` ends a reading, and
-    /// `None` is the answer when no reading is left.
-    pub fn filter_map(&self, mut change: impl FnMut(&Self) -> Option<Self>) -> Option<Self> {
-        match &self.0 {
-            Repr::Either(either) => Self::any_of(either.sets.iter().filter_map(change)),
-            _ => change(self),
+    /// The sets that include no other, each once, the smallest first.
+    fn without_supersets(sets: Vec<Self>) -> Vec<Self> {
+        let mut pairs = Vec::<(u32, u32)>::new();
+        let mut rows = Vec::with_capacity(sets.len());
+        for set in sets {
+            let start = pairs.len();
+            pairs.extend(set.pairs());
+            rows.push((start..pairs.len(), set));
         }
+        rows.sort_unstable_by(|(left, _), (right, _)| {
+            left.len().cmp(&right.len()).then_with(|| pairs[left.clone()].cmp(&pairs[right.clone()]))
+        });
+        rows.dedup_by(|(left, _), (right, _)| pairs[left.clone()] == pairs[right.clone()]);
+        // Different sets of one size don't include each other, so the tree only
+        // needs the smaller ones.
+        let mut smaller = Tree::new();
+        let mut size = 0;
+        let mut same_size = Vec::<&[(u32, u32)]>::new();
+        let mut kept = Vec::with_capacity(rows.len());
+        for (row, set) in rows {
+            let row = &pairs[row];
+            if row.len() > size {
+                size = row.len();
+                for row in same_size.drain(..) {
+                    smaller.insert(row.iter().copied());
+                }
+            }
+            if !smaller.has_subset_of(row) {
+                same_size.push(row);
+                kept.push(set);
+            }
+        }
+        kept
     }
 
-    fn pairs(&self) -> impl Iterator<Item = (u32, u32)> + '_ {
+    /// Change the exclusions of every reading. `change` gets one set and says what
+    /// becomes of it; `None` ends the reading. It must treat every exclusion for
+    /// itself: of many readings it only sees the exclusions, each once and alone.
+    /// The answer is `None` when no reading is left.
+    pub fn change_each(&self, mut change: impl FnMut(&Self) -> Option<Self>) -> Option<Self> {
+        let Repr::Either(either) = &self.0 else {
+            return change(self);
+        };
+        // The work is mostly to follow each tokenizer state of a set over some bytes.
+        let states = either.sets.iter().map(Self::len).sum::<usize>();
+        if states <= either.all.pairs().count() {
+            return Self::any_of(either.sets.iter().filter_map(change));
+        }
+        // In rising order, as `pairs` gives them.
+        let changed = either
+            .all
+            .pairs()
+            .map(|(state, terminal)| ((state, terminal), change(&Self(Repr::One { state, terminal }))))
+            .collect::<Vec<_>>();
+        Self::any_of(either.sets.iter().filter_map(|set| {
+            let mut pairs = RowPairs::new();
+            for pair in set.pairs() {
+                let at = changed.partition_point(|(other, _)| *other < pair);
+                pairs.extend(changed[at].1.as_ref()?.pairs());
+            }
+            Some(Self::from_row(pairs))
+        }))
+    }
+
+    /// The exclusions, by tokenizer state and terminal. Of several readings, those
+    /// of all together.
+    pub fn pairs(&self) -> impl Iterator<Item = (u32, u32)> + '_ {
         self.iter().flat_map(|(&state, terminals)| {
             terminals.into_iter().map(move |&terminal| (state, terminal))
         })
@@ -277,6 +401,9 @@ impl TerminalsDisallowed {
 
     /// [`Merge::merge`], if the result is one inline set.
     pub fn try_merge_inline(&self, other: &Self) -> Option<Self> {
+        if !self.is_inline() && !other.is_inline() {
+            return None;
+        }
         let kept = if self.subsumes(other) { self } else { other };
         (kept.is_inline() && kept.subsumes(self) && kept.subsumes(other)).then(|| kept.clone())
     }
@@ -327,6 +454,7 @@ impl TerminalsDisallowed {
                 count
             }
             Repr::Many(values) => values.len(),
+            Repr::Row(pairs) => pairs.chunk_by(|left, right| left.0 == right.0).count(),
             Repr::Either(either) => either.all.len(),
         }
     }
@@ -347,6 +475,11 @@ impl TerminalsDisallowed {
                 Some(TerminalSetRef::Few(&pairs[start..end]))
             }
             Repr::Many(values) => values.get(state).map(TerminalSetRef::Many),
+            Repr::Row(pairs) => {
+                let start = pairs.partition_point(|(candidate, _)| candidate < state);
+                let count = pairs[start..].iter().take_while(|(candidate, _)| candidate == state).count();
+                (count > 0).then(|| TerminalSetRef::Few(&pairs[start..start + count]))
+            }
             Repr::Either(either) => either.all.get(state),
         }
     }
@@ -363,6 +496,7 @@ impl TerminalsDisallowed {
                 index: 0,
             },
             Repr::Many(values) => TerminalsDisallowedIter::Many(values.iter()),
+            Repr::Row(pairs) => TerminalsDisallowedIter::Few { pairs, index: 0 },
             Repr::Either(either) => either.all.iter(),
         }
     }
@@ -385,8 +519,10 @@ impl TerminalsDisallowed {
     /// Return a new value with an additional exclusion inserted.
     pub fn with_insert(&self, state: u32, terminal: u32) -> Self {
         if let Repr::Either(either) = &self.0 {
-            return Self::any_of(either.sets.iter().map(|set| set.with_insert(state, terminal)))
-                .unwrap_or_default();
+            return Self::any_of(either.sets.iter().map(|set| {
+                Self::from_row(set.pairs().chain([(state, terminal)]).collect())
+            }))
+            .unwrap_or_default();
         }
         if let Some(updated) = self.try_with_insert_inline(state, terminal) {
             return updated;
@@ -402,9 +538,9 @@ impl TerminalsDisallowed {
             Repr::One { state, terminal } => {
                 BTreeMap::from([(*state, BTreeSet::from([*terminal]))])
             }
-            Repr::Few(pairs) => {
+            Repr::Few(_) | Repr::Row(_) => {
                 let mut map = BTreeMap::<u32, BTreeSet<u32>>::new();
-                for &(state, terminal) in pairs {
+                for (state, terminal) in self.pairs() {
                     map.entry(state).or_default().insert(terminal);
                 }
                 map
@@ -423,10 +559,16 @@ impl Default for TerminalsDisallowed {
 
 impl PartialEq for TerminalsDisallowed {
     fn eq(&self, other: &Self) -> bool {
-        if let (Repr::Many(left), Repr::Many(right)) = (&self.0, &other.0)
-            && Arc::ptr_eq(left, right) {
-                return true;
+        match (&self.0, &other.0) {
+            (Repr::Many(left), Repr::Many(right)) if Arc::ptr_eq(left, right) => return true,
+            (Repr::Either(left), Repr::Either(right)) => {
+                let (ours, theirs) = (&left.sets, &right.sets);
+                return Arc::ptr_eq(left, right)
+                    || ours.len() == theirs.len()
+                        && ours.iter().zip(theirs).all(|(left, right)| left.pairs().eq(right.pairs()));
             }
+            _ => {}
+        }
         let (ours, theirs) = (self.alternatives(), other.alternatives());
         ours.len() == theirs.len()
             && ours.iter().zip(theirs).all(|(left, right)| {
@@ -475,9 +617,18 @@ impl Merge for TerminalsDisallowed {
     }
 
     fn subsumes(&self, other: &Self) -> bool {
-        other.alternatives().iter().all(|theirs| {
-            self.alternatives().iter().any(|ours| ours.is_subset_of(theirs))
-        })
+        let (ours, theirs) = (self.alternatives(), other.alternatives());
+        let has_subset_of = |theirs: &Self| ours.iter().any(|ours| ours.is_subset_of(theirs));
+        if ours.len().min(theirs.len()) <= FEW {
+            return theirs.iter().all(has_subset_of);
+        }
+        // If the answer is no, the first set mostly says so.
+        if self == other || !has_subset_of(&theirs[0]) {
+            return self == other;
+        }
+        let mut tree = Tree::new();
+        ours.iter().for_each(|set| tree.insert(set.pairs()));
+        theirs.iter().all(|set| tree.has_subset_of(&set.pairs().collect::<RowPairs>()))
     }
 }
 
@@ -520,21 +671,104 @@ mod tests {
         }
     }
 
-    /// Past the limit, a reading that comes again changes nothing, so repeated
-    /// joins come to an end.
+    /// 256 readings: each of eight parts excludes one thing, or two others.
     #[test]
-    fn more_readings_than_the_limit_settle() {
-        let sets = (0..=MAX_ALTERNATIVES as u32)
-            .map(|state| if state % 7 == 0 { set(&[(state, 1), (state, 2)]) } else { set(&[(state, 1)]) })
+    fn many_readings_are_all_kept() {
+        let sets = (0..256u32)
+            .map(|choices| {
+                let parts = (0..8).flat_map(|part| match choices >> part & 1 {
+                    0 => vec![(part, 1)],
+                    _ => vec![(part, 2), (part, 3)],
+                });
+                set(&parts.collect::<Vec<_>>())
+            })
             .collect::<Vec<_>>();
-        let forward = sets.iter().fold(sets[0].clone(), |joined, set| joined.merge(set));
-        let backward = sets.iter().rev().fold(sets[64].clone(), |joined, set| joined.merge(set));
-        assert_eq!(forward.alternatives().len(), MAX_ALTERNATIVES);
-        assert_eq!(forward, backward);
-        assert_eq!(forward.merge(&forward), forward);
+        let any_of = |sets: &[TerminalsDisallowed]| TerminalsDisallowed::any_of(sets.iter().cloned()).unwrap();
+        let joined = any_of(&sets);
+        assert_eq!(joined.alternatives().len(), 256);
+        assert_eq!(sets.iter().rev().fold(sets[7].clone(), |joined, set| joined.merge(set)), joined);
+        assert_eq!(any_of(&sets[..100]).merge(&any_of(&sets[90..])), joined);
+        assert_eq!(joined.merge(&joined), joined);
         for set in &sets {
-            assert_eq!(forward.merge(set), forward);
-            assert_eq!(set.merge(&forward), forward);
+            assert!(joined.subsumes(set) && !set.subsumes(&joined));
+            assert_eq!(joined.merge(set), joined);
+            assert_eq!(set.merge(&joined), joined);
+        }
+        // One exclusion more in every set adds nothing.
+        let larger = joined.with_insert(9, 9);
+        assert_eq!(larger.alternatives().len(), 256);
+        assert!(joined.subsumes(&larger) && !larger.subsumes(&joined));
+        assert_eq!(joined.merge(&larger), joined);
+        assert_eq!(larger.merge(&joined), joined);
+        // Fewer exclusions replace the 64 sets that include them.
+        let fewer = set(&[(0, 1), (1, 1)]);
+        let replaced = joined.merge(&fewer);
+        assert_eq!(replaced.alternatives().len(), 256 - 64 + 1);
+        assert_eq!(replaced.alternatives()[0], fewer);
+        assert_eq!(joined.merge(&TerminalsDisallowed::new()), TerminalsDisallowed::new());
+    }
+
+    /// Few and many sets, against comparing each with each.
+    #[test]
+    fn the_search_for_included_sets_misses_none() {
+        let mut random = 7u64;
+        let mut below = |limit: u64| {
+            random ^= random << 13;
+            random ^= random >> 7;
+            random ^= random << 17;
+            random % limit
+        };
+        for round in 0..400 {
+            let mut some = || {
+                let count = below(60);
+                (0..count)
+                    .map(|_| {
+                        let size = 1 + below(7);
+                        let pairs = (0..size).map(|_| (below(3) as u32, below(5) as u32));
+                        set(&pairs.collect::<Vec<_>>())
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let (ours, theirs) = (some(), some());
+            let included = |left: &TerminalsDisallowed, right: &TerminalsDisallowed| {
+                left.pairs().all(|pair| right.pairs().any(|other| other == pair))
+            };
+            let mut expected = ours
+                .iter()
+                .filter(|set| !ours.iter().any(|other| included(other, set) && !included(set, other)))
+                .map(|set| set.pairs().collect::<Vec<_>>())
+                .collect::<Vec<_>>();
+            expected.sort_by_key(|pairs| (pairs.len(), pairs.clone()));
+            expected.dedup();
+            let joined = TerminalsDisallowed::any_of(ours.iter().cloned());
+            let kept = joined.iter().flat_map(|joined| joined.alternatives());
+            assert_eq!(kept.map(|set| set.pairs().collect::<Vec<_>>()).collect::<Vec<_>>(), expected, "{round}");
+
+            let (Some(joined), Some(other)) = (joined, TerminalsDisallowed::any_of(theirs.iter().cloned())) else {
+                continue;
+            };
+            let subsumed = theirs.iter().all(|theirs| ours.iter().any(|ours| included(ours, theirs)));
+            assert_eq!(joined.subsumes(&other), subsumed, "{round}");
+            let both = TerminalsDisallowed::any_of(ours.iter().chain(&theirs).cloned()).unwrap();
+            assert_eq!(joined.merge(&other), both, "{round}");
+            assert!(both.subsumes(&joined) && both.subsumes(&other), "{round}");
+
+            // Terminal 0 is forgotten, 1 goes on in two states, 2 ends the reading in
+            // state 1, and the others stay.
+            let change = |set: &TerminalsDisallowed| {
+                let mut changed = TerminalsDisallowed::new();
+                for (state, terminal) in set.pairs() {
+                    match terminal {
+                        0 => {}
+                        1 => changed = changed.with_insert(state, 1).with_insert(state + 1, 1),
+                        2 if state == 1 => return None,
+                        _ => changed = changed.with_insert(state, terminal),
+                    }
+                }
+                Some(changed)
+            };
+            let one_by_one = TerminalsDisallowed::any_of(ours.iter().filter_map(change));
+            assert_eq!(joined.change_each(change), one_by_one, "{round}");
         }
     }
 
@@ -547,7 +781,7 @@ mod tests {
         assert_eq!(both.merge(&TerminalsDisallowed::new()), TerminalsDisallowed::new());
         assert_ne!(both, set(&[(1, 1), (2, 1)]));
         assert_eq!(both.with_insert(1, 1), left);
-        assert_eq!(both.filter_map(|set| (set == &right).then(|| set.clone())), Some(right));
-        assert_eq!(both.filter_map(|_| None), None);
+        assert_eq!(both.change_each(|set| (set == &right).then(|| set.clone())), Some(right));
+        assert_eq!(both.change_each(|_| None), None);
     }
 }

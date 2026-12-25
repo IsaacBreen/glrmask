@@ -2595,7 +2595,7 @@ fn advance_uniform_disallowed_interest_only(
     }
     if terminals_disallowed.has_alternatives() {
         return terminals_disallowed
-            .filter_map(|set| advance_uniform_disallowed_interest_only(constraint, set, bytes));
+            .change_each(|set| advance_uniform_disallowed_interest_only(constraint, set, bytes));
     }
 
     let mut remapped = BTreeMap::<u32, BTreeSet<u32>>::new();
@@ -2749,7 +2749,7 @@ fn advance_terminals_disallowed_over_bytes(
         return Some(TerminalsDisallowed::new());
     }
     if terminals_disallowed.has_alternatives() {
-        return terminals_disallowed.filter_map(|set| {
+        return terminals_disallowed.change_each(|set| {
             advance_terminals_disallowed_over_bytes(constraint, set, bytes, reusable_execution)
         });
     }
@@ -2916,7 +2916,7 @@ fn prune_single_initial_state_for_terminal(
     }
 
     gss.apply_and_prune_no_promote(|terminals_disallowed: &TerminalsDisallowed| {
-        terminals_disallowed.filter_map(|set| {
+        terminals_disallowed.change_each(|set| {
             let Some(disallowed) = set.get(&tokenizer_state) else {
                 return Some(TerminalsDisallowed::new());
             };
@@ -3824,7 +3824,7 @@ fn prune_uniform_accumulator_for_parts(
         return Some(TerminalsDisallowed::new());
     }
     if accumulator.has_alternatives() {
-        return accumulator.filter_map(|set| {
+        return accumulator.change_each(|set| {
             prune_uniform_accumulator_for_parts(
                 constraint,
                 actionable_terminals,
