@@ -300,16 +300,10 @@ fn readings_that_share_an_exclusion_of_the_host_are_the_same() {
             ),
             ("c", format!("start i\nnt i = T \" \" | U \" \" | V \"b\"\n{T}{U}{V}")),
         ],
-        // The first items stay on the stack as p or q. So there are many stacks, most of
-        // them with several readings.
+        // All items in the child.
         vec![
             ("", format!("start s\nextern grammar c\nnt s = W \" \" c\n{W}")),
-            (
-                "c",
-                format!(
-                    "start r\nnt r = m | p r | q r\nnt p = T \" \"\nnt q = U \" \"\nnt m = i | m i\nnt i = {items}\n{T}{U}{V}"
-                ),
-            ),
+            ("c", format!("start r\nnt r = i | r i\nnt i = {items}\n{T}{U}{V}")),
         ],
     ];
     let texts = [
@@ -320,6 +314,29 @@ fn readings_that_share_an_exclusion_of_the_host_are_the_same() {
         // V takes the last "c", as above.
         ("c a a a aba a a a cacacacba ", true),
         ("c a a a aba a a a cacacaca", false),
+    ];
+    compare_along_texts(&one, &linked, &texts);
+}
+
+/// The same with up to 63 stacks at once that have several readings. The first items can
+/// stay on the stack as p or q, and each of those takes a "bb" at the end.
+#[test]
+fn many_stacks_that_share_an_exclusion_of_the_host_are_the_same() {
+    let child = format!(
+        "nt r = m | p r \"bb\" | q r \"bb\"\nnt p = T \" \"\nnt q = U \" \"\nnt m = i | m i\n\
+         nt i = T \" \" | U \" \" | V \"b\" | \"ba\" | \"ca\"\n{T}{U}{V}"
+    );
+    let one = format!("start s\nnt s = W \" \" r\n{child}{W}");
+    let linked = [vec![
+        ("", format!("start s\nextern grammar c\nnt s = W \" \" c\n{W}")),
+        ("c", format!("start r\n{child}")),
+    ]];
+    let texts = [
+        ("c a a a a a a cabbbbbbbb", true),
+        ("c a a a a a a cacabbbbbb", true),
+        // The seventh "b" stands after eleven items, so W takes it.
+        ("c a a a a a a cacabbbbbbbb", false),
+        ("c a a a aba a cacabbbbbb", true),
     ];
     compare_along_texts(&one, &linked, &texts);
 }
