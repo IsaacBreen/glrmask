@@ -342,6 +342,8 @@ fn build_remapped_transitions(nfa: &Nfa, class_map: &[u8]) -> RemappedTransition
     }
 }
 
+/// Without recursion: a run of optional parts is a chain of epsilon moves, as
+/// long as the run.
 fn dfs_selective_post_order(
     state: usize,
     compact_nfa: &CompactNFA,
@@ -350,26 +352,25 @@ fn dfs_selective_post_order(
     visited: &mut [bool],
     post_order: &mut Vec<usize>,
 ) {
-    if visited[state] {
+    let edges = |state: usize| {
+        compact_nfa.epsilon_offsets[state] as usize..compact_nfa.epsilon_offsets[state + 1] as usize
+    };
+    if std::mem::replace(&mut visited[state], true) {
         return;
     }
-    visited[state] = true;
-
-    let start = compact_nfa.epsilon_offsets[state] as usize;
-    let end = compact_nfa.epsilon_offsets[state + 1] as usize;
-    for &target in &compact_nfa.epsilon_targets[start..end] {
-        dfs_selective_post_order(
-            target as usize,
-            compact_nfa,
-            out_degree,
-            threshold,
-            visited,
-            post_order,
-        );
-    }
-
-    if out_degree[state] >= threshold {
-        post_order.push(state);
+    let mut path = vec![(state, edges(state))];
+    while let Some((state, left)) = path.last_mut() {
+        if let Some(edge) = left.next() {
+            let target = compact_nfa.epsilon_targets[edge] as usize;
+            if !std::mem::replace(&mut visited[target], true) {
+                path.push((target, edges(target)));
+            }
+        } else {
+            if out_degree[*state] >= threshold {
+                post_order.push(*state);
+            }
+            path.pop();
+        }
     }
 }
 
@@ -967,5 +968,19 @@ mod class_minimization_tests {
                 "input={input:?}",
             );
         }
+    }
+
+    /// A run of optional parts makes such a chain. It took a level of the call
+    /// stack for each move.
+    #[test]
+    fn a_long_chain_of_epsilon_moves_needs_no_recursion() {
+        const LENGTH: u32 = 200_000;
+        let mut nfa = Nfa::new(LENGTH as usize + 1);
+        for state in 0..LENGTH - 1 {
+            nfa.add_epsilon(state, state + 1);
+        }
+        nfa.add_transition(LENGTH - 1, b'a', LENGTH);
+        nfa.add_finalizer(LENGTH, 0);
+        assert_eq!(nfa.to_minimized_dfa().num_states(), 2);
     }
 }
