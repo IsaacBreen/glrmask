@@ -83,6 +83,7 @@ From 1.0, GLRMask follows semantic versioning. A 1.x release won't break the pub
 - A grammar, regular expression or JSON text that is nested too deep is a `resource_limit` error. It was `syntax`.
 - Lark: `\f` in a string is a form feed.
 - Python: using a module while another thread binds or precompiles it raises `GLRMaskError` with the kind `invalid_input`. It was a bare `RuntimeError`.
+- FastMasks: equal sets of tokens are saved once. With more than one thread, two builds of the same grammar could save such a set once or twice. Saved files can still differ with the number of threads, and those of large grammars from build to build. The masks are the same.
 
 ## 0.5.0
 

@@ -1063,7 +1063,7 @@ fn remap_token_set_with_injective_map(
     }
     // The injective path is already cheap, so retain its local cache and avoid
     // paying for a global prepass on small one-to-one maps.
-    let mapped = Arc::new(mapped);
+    let mapped = shared_rangeset(mapped);
     cache.insert(key, Arc::clone(&mapped));
     mapped
 }
@@ -1085,7 +1085,7 @@ fn remap_token_set_with_general_map(
             }
         }
     }
-    let mapped = Arc::new(mapped);
+    let mapped = shared_rangeset(mapped);
     cache.insert(key, Arc::clone(&mapped));
     mapped
 }
@@ -1118,7 +1118,7 @@ fn remap_token_set_with_disjoint_runs_uncached(
         // consume that ordered stream directly instead of paying one balanced
         // tree insertion per source range (millions of ranges in large parser
         // artifacts).
-        Arc::new(RangeSetBlaze::from_iter(tokens.ranges().filter_map(
+        shared_rangeset(RangeSetBlaze::from_iter(tokens.ranges().filter_map(
             |local_range| {
                 lookup
                     .remap(*local_range.start(), *local_range.end())
@@ -1134,7 +1134,7 @@ fn remap_token_set_with_disjoint_runs_uncached(
                 }
             }
         }
-        Arc::new(mapped)
+        shared_rangeset(mapped)
     }
 }
 
@@ -1174,7 +1174,7 @@ fn remap_token_set_with_precomputed_local_ranges(
             mapped.ranges_insert(*destination.start()..=*destination.end());
         }
     }
-    Arc::new(mapped)
+    shared_rangeset(mapped)
 }
 
 fn remap_weight_with_injective_maps(
@@ -1766,7 +1766,7 @@ fn remap_weight_general(
                         }
                     }
                 }
-                Arc::new(result)
+                shared_rangeset(result)
             })
             .clone();
 
@@ -2115,6 +2115,46 @@ mod tests {
             vec![(0, 2), (5, 9)],
             "identity TSID remapping must preserve source ranges",
         );
+    }
+
+    /// Every way to remap a token set gives the shared object for its value, so
+    /// the order of addresses can't choose between two equal sets later.
+    #[test]
+    fn remapped_token_sets_are_shared_with_equal_ones() {
+        let tokens = shared_rangeset(RangeSetBlaze::from_iter([0..=1, 3..=3]));
+
+        let injective = vec![vec![3], vec![1], vec![0], vec![2]];
+        let expected = shared_rangeset(RangeSetBlaze::from_iter(std::iter::once(1..=3)));
+        let map = InjectiveLocalMap::from_local_to_common(&injective, 4).unwrap();
+        let runs = DisjointRunLocalMap::from_local_to_common(&injective, 4).unwrap();
+        assert!(runs.contiguous_interval_lookup.is_none());
+        let pieces = tokens
+            .ranges()
+            .map(|range| {
+                let (start, end) = range.into_inner();
+                ((start, end), remap_local_token_range_with_disjoint_runs(start, end, &runs))
+            })
+            .collect::<FxHashMap<_, _>>();
+        for mapped in [
+            remap_token_set_with_injective_map(&tokens, &map, &mut HashMap::new()),
+            remap_token_set_with_general_map(&tokens, &injective, &mut HashMap::new()),
+            remap_token_set_with_disjoint_runs(&tokens, &runs, &mut HashMap::new()),
+            remap_token_set_with_precomputed_local_ranges(&tokens, &pieces),
+        ] {
+            assert!(Arc::ptr_eq(&mapped, &expected));
+        }
+
+        let in_order = vec![vec![0, 1], vec![2], vec![3], vec![4, 5]];
+        let expected = shared_rangeset(RangeSetBlaze::from_iter([0..=2, 4..=5]));
+        let runs = DisjointRunLocalMap::from_local_to_common(&in_order, 6).unwrap();
+        assert!(runs.contiguous_interval_lookup.is_some());
+        let mapped = remap_token_set_with_disjoint_runs(&tokens, &runs, &mut HashMap::new());
+        assert!(Arc::ptr_eq(&mapped, &expected));
+
+        let weight = Weight::from_tsid_ranges_shared([(0, 0, tokens)]);
+        let mapped = remap_weight_general(&weight, &[vec![0]], &in_order, 1);
+        let expected = Weight::from_tsid_ranges_shared([(0, 0, expected)]);
+        assert_eq!(mapped.ptr_key(), expected.ptr_key());
     }
 
     #[test]
