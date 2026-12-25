@@ -143,7 +143,7 @@ export declare class ConstraintState implements Disposable {
 
   /** The allowed tokens, as packed uint32 words: token i is bit i % 32 of word Math.floor(i / 32). */
   mask(): Uint32Array;
-  /** Like `mask()`, but writes the words into `output`. */
+  /** Like `mask()`, but writes the words into `output`. A longer one is fine: the extra words are set to 0. */
   fillMask(output: Uint32Array): void;
   /** The mask's length in bits (max token ID plus one). */
   readonly maskBitLength: number;

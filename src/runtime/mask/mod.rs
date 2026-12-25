@@ -8376,11 +8376,7 @@ impl ConstraintState {
         buf
     }
 
-    // Fill `buf` with the allowed-token mask.
-    //
-    // `buf` must contain at least `constraint.mask_bit_len().div_ceil(32)` words. Any extra
-    // words are cleared.
-    /// Like `mask()`, but writes the words into `bitmask`.
+    /// Like `mask()`, but writes the words into `bitmask`. A longer one is fine: the extra words are set to 0.
     ///
     /// # Panics
     ///

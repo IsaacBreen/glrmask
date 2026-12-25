@@ -237,6 +237,8 @@ mask_on_device = bitmask.to(device, non_blocking=True)
 # Apply the packed mask on the device. Wait for the transfer before reusing the CPU buffer.
 ```
 
+Token `i` is bit `i % 32` of word `i // 32`. The buffer may be longer than the mask: `fill_mask` sets the extra words to 0, so the logits past the vocabulary are masked out too.
+
 ### Forced bytes
 
 `forced_bytes()` gives the bytes that must come next, stopping before a choice, an accepting position or a token-set item. To feed these bytes to a token-based model, tokenize them and commit the resulting tokens. Long forced runs may be returned in parts.

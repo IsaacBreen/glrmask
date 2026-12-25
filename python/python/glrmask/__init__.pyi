@@ -284,7 +284,7 @@ class ConstraintState:
         """The allowed tokens, as packed uint32 words: token i is bit i % 32 of word i // 32."""
         ...
     def fill_mask(self, bitmask: NDArray[np.uint32], /) -> None:
-        """Like `mask()`, but writes the words into `bitmask`. May release the GIL."""
+        """Like `mask()`, but writes the words into `bitmask`. A longer one is fine: the extra words are set to 0. May release the GIL."""
         ...
     @property
     def mask_bit_len(self) -> int:

@@ -30,7 +30,7 @@
   "ConstraintState": "The state of one generated sequence.",
   "ConstraintState.__repr__": "",
   "ConstraintState.mask": "The allowed tokens, as packed uint32 words: token i is bit i % 32 of word i // 32.",
-  "ConstraintState.fill_mask": "Like `mask()`, but writes the words into `bitmask`. May release the GIL.",
+  "ConstraintState.fill_mask": "Like `mask()`, but writes the words into `bitmask`. A longer one is fine: the extra words are set to 0. May release the GIL.",
   "ConstraintState.mask_bit_len": "The mask's length in bits (max token ID plus one).",
   "ConstraintState.commit_token": "Advances the state by the token. If it isn't allowed, returns `False` and terminates the state.",
   "ConstraintState.commit_bytes": "Advances the state by the bytes. If they aren't allowed, returns `False` and terminates the state.",

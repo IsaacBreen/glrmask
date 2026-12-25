@@ -49,7 +49,7 @@
     "ConstraintState": "The state of one generated sequence.",
     "ConstraintState.__repr__": "",
     "ConstraintState.mask": "The allowed tokens, as packed uint32 words: token i is bit i % 32 of word i // 32.",
-    "ConstraintState.fill_mask": "Like `mask()`, but writes the words into `bitmask`. May release the GIL.",
+    "ConstraintState.fill_mask": "Like `mask()`, but writes the words into `bitmask`. A longer one is fine: the extra words are set to 0. May release the GIL.",
     "ConstraintState.mask_bit_len": "The mask's length in bits (max token ID plus one).",
     "ConstraintState.commit_token": "Advances the state by the token. If it isn't allowed, returns `False` and terminates the state.",
     "ConstraintState.commit_bytes": "Advances the state by the bytes. If they aren't allowed, returns `False` and terminates the state.",
@@ -271,8 +271,8 @@
     }
   },
   "native_guides": {
-    "bindings/cpp/README.md": "15852579a61e299b1430c3a79f85a812dd562c967b774c19ff41a9ed952ccff3",
-    "bindings/node/README.md": "64f156b10126051c915fb2785da7f11c549402758a3cc632b0519138519cdec3",
+    "bindings/cpp/README.md": "ba425b597d247f19689c65d377651bae62156e8eaa6582b97fc5872bf290da7d",
+    "bindings/node/README.md": "f5ab39f64b65fb2db2b3d182ddff3262fc6490e6e0a745732fdc7ad5613ce85c",
     "docs/content/releases/0.3/cpp.md": "be210c50b92906fe2a988af24d798b46585857275b1072d9ae874a918ec8be7c",
     "docs/content/releases/0.3/javascript.md": "4a8891a7013c9e1461b7818759705f1ca8d2a594838701f160aa556663c4cace"
   },
@@ -280,5 +280,5 @@
     "python": "https://glrmask.com/api/python/",
     "rust": "https://docs.rs/glrmask/latest/glrmask/"
   },
-  "content_sha256": "9c7d06dcf37656a08973c86c27b5d91f2dd4ee3c6f68500c3e2721da1c89d1a5"
+  "content_sha256": "39f4ce0411dd5d828de17d234c1185b63eab474512496f7ceef5e0d68aedf261"
 }

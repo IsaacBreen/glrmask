@@ -275,7 +275,7 @@ bool allowed = (mask[id / 32] >> (id % 32)) & 1;
 ```
 
 A mask contains packed uint32 words: token i is bit i % 32 of word i / 32. `fill_mask` writes it
-into a buffer you reuse; `mask()` returns a new one.
+into a buffer you reuse, and sets any extra words to 0; `mask()` returns a new one.
 
 `commit_token` and `commit_bytes` consume the input. If the input isn't allowed, they return false and terminate the state. Commit special tokens and token sets with `commit_token`;
 bytes never match them.

@@ -229,7 +229,7 @@ GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_state_mask_bit_len(const gl
 /// Whether the output so far could end here. Writes a boolean to `out`.
 GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_state_is_accepting(const glrmask_state* state,bool* out);
 /// The allowed tokens, as packed uint32 words: token i is bit i % 32 of word i / 32.
-/// Writes the words into `out`. Returns
+/// Writes the words into `out` and sets any extra words to 0. Returns
 /// `GLRMASK_ERROR_BUFFER_TOO_SMALL`, writing nothing, if `word_count` is below (N + 31) / 32,
 /// where N is the state mask bit length.
 GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_state_fill_mask(const glrmask_state* state,uint32_t* out,size_t word_count);
