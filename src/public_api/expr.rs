@@ -170,28 +170,44 @@ impl Expr {
     }
 }
 
-pub(crate) fn check_expr_unbound(expr: &Expr) -> Vec<String> {
-    let mut unbound = Vec::new();
-    fn walk(e: &Expr, out: &mut Vec<String>) {
-        match e.0.as_ref() {
-            ExprNode::Leaf(ExprLeaf::Grammar(g)) => {
-                for u in g.externs().unbound().iter() {
-                    out.push(u.name().to_string());
-                }
+impl Drop for ExprNode {
+    /// Without recursion, since a program can nest expressions as deep as it likes.
+    fn drop(&mut self) {
+        fn take_parts(node: &mut ExprNode) -> Vec<Expr> {
+            match node {
+                ExprNode::Choice(parts) | ExprNode::Sequence(parts) => std::mem::take(parts),
+                ExprNode::Leaf(_) | ExprNode::Literal(_) => Vec::new(),
             }
-            ExprNode::Leaf(ExprLeaf::Module(m)) => {
-                for u in m.externs().unbound().iter() {
-                    out.push(u.name().to_string());
-                }
+        }
+        let mut parts = take_parts(self);
+        while let Some(part) = parts.pop() {
+            if let Some(mut node) = Arc::into_inner(part.0) {
+                parts.append(&mut take_parts(&mut node));
             }
-            ExprNode::Choice(parts) | ExprNode::Sequence(parts) => {
-                for p in parts {
-                    walk(p, out);
-                }
-            }
-            _ => {}
         }
     }
-    walk(expr, &mut unbound);
+}
+
+/// The unbound externs of all parts. Each part once and without recursion: the
+/// limits of an expression are checked later.
+pub(crate) fn check_expr_unbound(expr: &Expr) -> Vec<String> {
+    let mut unbound = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut todo = vec![expr];
+    while let Some(expr) = todo.pop() {
+        if !seen.insert(Arc::as_ptr(&expr.0)) {
+            continue;
+        }
+        let externs = match expr.0.as_ref() {
+            ExprNode::Leaf(ExprLeaf::Grammar(grammar)) => grammar.externs(),
+            ExprNode::Leaf(ExprLeaf::Module(module)) => module.externs(),
+            ExprNode::Choice(parts) | ExprNode::Sequence(parts) => {
+                todo.extend(parts.iter().rev());
+                continue;
+            }
+            _ => continue,
+        };
+        unbound.extend(externs.unbound().iter().map(|unbound| unbound.name().to_string()));
+    }
     unbound
 }

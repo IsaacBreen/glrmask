@@ -946,7 +946,7 @@ fn bind_inline_subgrammars<F>(
 where F: Fn(&str) -> Result<ParsedGlrmScope, GlrMaskError> {
     if depth > max_depth {
         return Err(err(
-            "inline subgrammar nesting exceeded the maximum supported depth",
+            "inline subgrammar nesting exceeds the maximum supported depth",
         ));
     }
     for subgrammar in &mut scope.subgrammars {

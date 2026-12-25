@@ -26,6 +26,46 @@ fn nested_expression_is_a_resource_limit() {
 }
 
 #[test]
+fn an_expression_of_any_size_can_be_bound_and_dropped() {
+    let grammar = Grammar::from_glrm("start s extern grammar child nt s = child").unwrap();
+    let x = Expr::literal("x");
+    let deep = (0..200_000).fold(x.clone(), |inner, _| Expr::sequence([x.clone(), inner]));
+    // 2^60 literals, 61 parts.
+    let shared = (0..60).fold(x, |inner, _| Expr::choice([inner.clone(), inner]));
+    for expr in [deep, shared] {
+        assert_eq!(Grammar::from_expr(&expr).unwrap_err().kind(), ErrorKind::ResourceLimit);
+        assert_eq!(Module::new(&grammar).bind("child", expr).unwrap_err().kind(), ErrorKind::ResourceLimit);
+    }
+}
+
+#[test]
+fn a_source_that_is_nested_too_deep_is_a_resource_limit() {
+    let nested = |open: &str, inner: &str, close: &str, levels| open.repeat(levels) + inner + &close.repeat(levels);
+    let grammars = |levels| {
+        let (parens, regex) = (nested("(", "\"x\"", ")", levels), nested("(", "x", ")", levels));
+        let schema = nested(r#"{"items": "#, "{}", "}", levels);
+        [
+            Grammar::from_glrm(&format!("start s nt s = {parens}")),
+            Grammar::from_glrm(&format!("start s t s = {parens}")),
+            Grammar::from_glrm(&format!("start s t s = /{regex}/")),
+            Grammar::from_glrm(&nested("start s grammar g { ", "start s nt s = \"x\"", " } nt s = g", levels)),
+            Grammar::from_lark(&format!("start: {parens}")),
+            Grammar::from_lark(&format!("start: /{regex}/")),
+            Grammar::from_lark(&format!("start: %json {schema}")),
+            Grammar::from_json_schema(&schema),
+            Grammar::from_json_schema(&format!(r#"{{"pattern": "{regex}"}}"#)),
+        ]
+    };
+    for (i, grammar) in grammars(20).into_iter().enumerate() {
+        assert!(grammar.is_ok(), "source {i}: {}", grammar.unwrap_err());
+    }
+    for (i, grammar) in grammars(2000).into_iter().enumerate() {
+        let error = grammar.unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::ResourceLimit, "source {i}: {error}");
+    }
+}
+
+#[test]
 fn invalid_saved_bytes_are_serialization_error() {
     assert_eq!(Module::load(&[1, 2, 3]).unwrap_err().kind(), ErrorKind::Serialization);
 }

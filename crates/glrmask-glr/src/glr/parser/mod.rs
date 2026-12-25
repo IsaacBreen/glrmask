@@ -13,12 +13,12 @@ use super::table::{
 use super::table::row::{ActionRow, GotoRow};
 use crate::ds::bitset::BitSet;
 use crate::ds::leveled_gss::{
-    GssFrontierKey, GssFrontierKeyInterner, GssSemanticKeyInterner, LeveledGSS, Merge,
-    VirtualStack,
+    GssFrontierKey, GssFrontierKeyInterner, GssSemanticKeyInterner, LeveledGSS, Merge, Place,
+    PlaceId, VirtualStack,
 };
 use crate::grammar::flat::TerminalID;
 use rustc_hash::{FxHashMap, FxHashSet};
-use smallvec::SmallVec;
+use smallvec::{SmallVec, smallvec};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::OnceLock;
 
@@ -5916,35 +5916,73 @@ type ExactAdmissionSemanticKey = u32;
 
 type ExactAdmissionKeyInterner = GssSemanticKeyInterner<u32, TerminalsDisallowed>;
 
-/// What `exact_admission_may_advance_on` is asked to prove.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ExactAdmissionMode {
-    /// Ordinary admission: any action that can advance on the token counts,
-    /// including shifts, skips, replace-shifts and stack shifts.
-    MayAdvance,
-    /// Completion: only a genuine accepting action counts. A shift, skip,
-    /// replace-shift or stack shift is progress, not completion; a feasible
-    /// reduction chain that reaches an accept is still completion.
-    Completion,
+/// Completion on EOF: an accepting action, or a chain of reductions to one that
+/// the stacks allow. A shift, skip, replace-shift or stack shift is progress, not
+/// completion.
+///
+/// A reduction needs only the state below the ones that it pops. So the walk
+/// goes over states on top of places in the graph, each once. Reducing whole
+/// sets of stacks would build them again and again on an ambiguous text.
+fn exact_admission_completes_on_eof(table: &GLRTable, stack: &ParserGSS) -> bool {
+    /// States that reductions put on top of a place, the last one on top.
+    type Above = SmallVec<[u32; 2]>;
+    enum Step<'a> {
+        Act(Above, Place<'a, u32, TerminalsDisallowed>),
+        /// Pops this many more states, then goes on with the nonterminal.
+        Reduce(u32, usize, Place<'a, u32, TerminalsDisallowed>),
+    }
+    let mut acted = FxHashSet::<(Above, PlaceId)>::default();
+    let mut reduced = FxHashSet::<(u32, usize, PlaceId)>::default();
+    let mut todo = Vec::new();
+    stack.place().for_each(|&state, below| todo.push(Step::Act(smallvec![state], below)));
+    while let Some(step) = todo.pop() {
+        match step {
+            Step::Act(above, place) => {
+                if !acted.insert((above.clone(), place.id())) {
+                    continue;
+                }
+                let state = above[above.len() - 1];
+                if !table.advance_row_allows(state, EOF) {
+                    continue;
+                }
+                let mut reduce = |nt: u32, len: usize| match above.len().checked_sub(len) {
+                    None | Some(0) => todo.push(Step::Reduce(nt, len - above.len(), place)),
+                    Some(left) => {
+                        if let Some((target, is_replace)) = table.goto_target(above[left - 1], nt) {
+                            let mut above = Above::from(&above[..left - usize::from(is_replace)]);
+                            above.push(target);
+                            todo.push(Step::Act(above, place));
+                        }
+                    }
+                };
+                match table.action(state, EOF) {
+                    Some(Action::Accept | Action::Split { accept: true, .. }) => return true,
+                    Some(Action::Reduce(nt, len)) => reduce(*nt, *len as usize),
+                    Some(Action::Split { reduces, .. }) => {
+                        reduces.iter().for_each(|&(nt, len)| reduce(nt, len as usize));
+                    }
+                    _ => {}
+                }
+            }
+            Step::Reduce(nt, len, place) => {
+                if !reduced.insert((nt, len, place.id())) {
+                    continue;
+                }
+                place.for_each(|&state, below| {
+                    if len > 0 {
+                        todo.push(Step::Reduce(nt, len - 1, below));
+                    } else if let Some((target, is_replace)) = table.goto_target(state, nt) {
+                        let above = if is_replace { smallvec![target] } else { smallvec![state, target] };
+                        todo.push(Step::Act(above, below));
+                    }
+                });
+            }
+        }
+    }
+    false
 }
 
 fn exact_admission_may_advance_on(table: &GLRTable, stack: &ParserGSS, token: TerminalID) -> bool {
-    exact_admission_may_advance_on_mode(table, stack, token, ExactAdmissionMode::MayAdvance)
-}
-
-/// Completion on EOF: a genuine accepting action or a GSS-predecessor-feasible
-/// reduction chain to one. Never a bare shift/skip/replace.
-fn exact_admission_completes_on_eof(table: &GLRTable, stack: &ParserGSS) -> bool {
-    exact_admission_may_advance_on_mode(table, stack, EOF, ExactAdmissionMode::Completion)
-}
-
-fn exact_admission_may_advance_on_mode(
-    table: &GLRTable,
-    stack: &ParserGSS,
-    token: TerminalID,
-    mode: ExactAdmissionMode,
-) -> bool {
-    let may_advance = mode == ExactAdmissionMode::MayAdvance;
     let mut queue = VecDeque::<ParserGSS>::new();
     let mut visited = FxHashSet::<ExactAdmissionSemanticKey>::default();
     let mut key_interner = ExactAdmissionKeyInterner::new();
@@ -5969,17 +6007,15 @@ fn exact_admission_may_advance_on_mode(
             };
             match action {
                 Action::Shift(..) | Action::ReplaceShifts(_) | Action::Skip => {
-                    if may_advance {
-                        return true;
-                    }
+                    return true;
                 }
                 Action::StackShifts(shifts) => {
-                    if may_advance && !apply_stack_shifts(isolated.clone(), shifts).is_empty() {
+                    if !apply_stack_shifts(isolated.clone(), shifts).is_empty() {
                         return true;
                     }
                 }
                 Action::GuardedStackShifts(shifts) => {
-                    if may_advance && stack_may_apply_guarded_shifts(&isolated, shifts) {
+                    if stack_may_apply_guarded_shifts(&isolated, shifts) {
                         return true;
                     }
                 }
@@ -6002,7 +6038,7 @@ fn exact_admission_may_advance_on_mode(
                     if *accept && token == EOF {
                         return true;
                     }
-                    if may_advance && shift.is_some() {
+                    if shift.is_some() {
                         return true;
                     }
                     for &(nt, len) in reduces {
@@ -9804,6 +9840,81 @@ mod tests {
             stacks_finished(&table, &stack),
             "an EOF reduce chain that reaches an accepting state must complete",
         );
+    }
+
+    /// Random tables and graphs, against each stack of the graph on its own.
+    #[test]
+    fn eof_completion_is_that_of_each_stack() {
+        const STATES: u32 = 7;
+        fn completes(table: &GLRTable, stack: Vec<u32>) -> bool {
+            let (mut seen, mut todo) = (FxHashSet::default(), vec![stack]);
+            while let Some(stack) = todo.pop() {
+                if !seen.insert(stack.clone()) {
+                    continue;
+                }
+                let reduces = match table.action(stack[stack.len() - 1], EOF) {
+                    Some(Action::Accept | Action::Split { accept: true, .. }) => return true,
+                    Some(Action::Reduce(nt, len)) => vec![(*nt, *len)],
+                    Some(Action::Split { reduces, .. }) => reduces.clone(),
+                    _ => Vec::new(),
+                };
+                for (nt, len) in reduces {
+                    let mut base = stack.clone();
+                    base.truncate(stack.len().saturating_sub(len as usize));
+                    let goto = base.last().and_then(|&from| table.goto_target(from, nt));
+                    let Some((target, is_replace)) = goto else { continue };
+                    base.truncate(base.len() - usize::from(is_replace));
+                    base.push(target);
+                    todo.push(base);
+                }
+            }
+            false
+        }
+        let mut random = 1u64;
+        let mut below = |n: u32| {
+            random = random.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            ((random >> 33) % u64::from(n)) as u32
+        };
+        let mut counts = [0; 2];
+        for _ in 0..4_000 {
+            let (mut actions, mut gotos) = (Vec::new(), Vec::new());
+            for state in 0..STATES {
+                // A goto leads to state 3 or above, where every reduction pops something, so they end.
+                let mut reduce = || (below(3), if state < 3 { below(4) } else { 1 + below(3) });
+                let reduces = vec![reduce(), reduce()];
+                actions.push(match below(6) {
+                    0 => vec![],
+                    1 if below(3) == 0 => vec![(EOF, Action::Accept)],
+                    2 | 3 => vec![(EOF, Action::Split { shift: None, reduces, accept: false })],
+                    _ => vec![(EOF, Action::Reduce(reduces[0].0, reduces[0].1))],
+                });
+                let mut row = Vec::new();
+                for nt in 0..3 {
+                    if below(3) > 0 {
+                        row.push((nt, (3 + below(STATES - 3), below(4) == 0)));
+                    }
+                }
+                gotos.push(row);
+            }
+            let (action_rows, goto_rows): (Vec<_>, Vec<_>) =
+                (actions.iter().map(Vec::as_slice).collect(), gotos.iter().map(Vec::as_slice).collect());
+            let table = build_test_table(STATES, 1, &action_rows, &goto_rows);
+            let mut graph = ParserGSS::empty();
+            for _ in 0..1 + below(3) {
+                let limits = [(0, [below(2)].into())].into();
+                let mut part = ParserGSS::from_single_stack(vec![below(STATES)], TerminalsDisallowed::from_map(limits));
+                for _ in 0..below(6) {
+                    let pushed = part.push(below(STATES));
+                    part = if below(2) == 0 { pushed.merge(&part.push(below(STATES))) } else { pushed };
+                }
+                graph = graph.merge(&part);
+            }
+            let stacks = graph.to_stacks(1_000).expect("few stacks");
+            let right = stacks.iter().any(|(stack, _)| completes(&table, stack.clone()));
+            assert_eq!(stacks_finished(&table, &graph), right, "{stacks:?}\n{actions:?}\n{gotos:?}");
+            counts[usize::from(right)] += 1;
+        }
+        assert!(counts.iter().all(|&count| count > 400), "{counts:?}");
     }
 
     /// A nullable/empty root accepts EOF directly from the start state.

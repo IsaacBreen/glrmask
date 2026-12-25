@@ -797,6 +797,29 @@ fn schema_accepts_bytes(schema: &serde_json::Value, input: &[u8]) -> bool {
 }
 
 #[test]
+fn schemas_that_require_themselves_mean_their_other_conditions() {
+    let object = json!({"$ref": "#/$defs/a", "$defs": {
+        "a": {"allOf": [{"$ref": "#/$defs/b"}, {"type": "object", "properties": {"x": {"type": "integer"}}}]},
+        "b": {"allOf": [{"$ref": "#/$defs/a"}, {"type": "object", "required": ["x"]}]},
+    }});
+    for (schema, accepted, refused) in [
+        (json!({"allOf": [{"$ref": "#"}, {"type": "object"}]}), "{}", "1"),
+        (json!({"$ref": "#/$defs/a", "$defs": {"a": {"allOf": [{"$ref": "#/$defs/a"}, {"type": "null"}]}}}), "null", "1"),
+        (json!({"allOf": [{"$ref": "#"}, {"type": "string", "maxLength": 3}]}), "\"abc\"", "\"abcd\""),
+        (json!({"allOf": [{"allOf": [{"$ref": "#"}]}, {"type": "boolean"}]}), "true", "1"),
+        (json!({"$ref": "#", "$schema": "https://json-schema.org/draft/2020-12/schema", "type": "null"}), "null", "1"),
+        (object.clone(), "{\"x\": 1}", "{}"),
+        (object, "{\"x\": 1, \"y\": 2}", "{\"x\": true}"),
+    ] {
+        assert!(schema_accepts_bytes(&schema, accepted.as_bytes()), "{schema}: {accepted}");
+        assert!(!schema_accepts_bytes(&schema, refused.as_bytes()), "{schema}: {refused}");
+    }
+    for schema in [json!({"$ref": "#"}), json!({"allOf": [{"$ref": "#"}]})] {
+        assert!(schema_accepts_bytes(&schema, b"[1, null]"), "{schema}");
+    }
+}
+
+#[test]
 fn enum_literals_are_filtered_by_sibling_type_assertion() {
     let _lock = ENV_LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
     let _guard = EnvVarGuard::set(GLRMASK_LLGUIDANCE_COMPAT_ENV, "1");

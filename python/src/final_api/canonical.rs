@@ -189,8 +189,8 @@ pub(super) fn extract_expr_part(value: &Bound<'_, PyAny>) -> PyResult<glrmask::E
             "plain strings are not Expr parts; wrap them in a literal expression",
         ));
     }
-    if let Ok(m) = value.extract::<PyRef<'_, PyModule>>() {
-        let mod_inner = m.snapshot();
+    if let Ok(m) = value.cast::<PyModule>() {
+        let mod_inner = PyModule::read(m)?;
         let unbound = mod_inner.externs().unbound();
         if !unbound.is_empty() {
             let names: Vec<String> = unbound.iter().map(|e| e.name().to_string()).collect();
@@ -301,10 +301,19 @@ impl PyModule {
     fn snapshot(&self) -> glrmask::Module {
         self.inner.as_ref().expect("live Module").clone()
     }
+    fn read(module: &Bound<'_, Self>) -> PyResult<glrmask::Module> {
+        Ok(module.try_borrow().map_err(|_| in_use())?.snapshot())
+    }
     fn replace(&mut self, py: Python<'_>, next: glrmask::Module) {
         let previous = self.inner.replace(next);
         py.detach(move || drop(previous));
     }
+}
+
+/// `bind` and `precompile` keep the module to themselves, also while they let other threads run.
+fn in_use() -> PyErr {
+    let message = "another thread is binding or precompiling this Module; wait for it, or give each thread its own copy";
+    glrmask_error("invalid_input", message)
 }
 
 impl Drop for PyModule {
@@ -339,8 +348,8 @@ fn extract_binding(value: &Bound<'_, PyAny>) -> PyResult<ModuleBinding> {
     if let Ok(c) = value.extract::<PyRef<'_, PyConstraint>>() {
         return Ok(ModuleBinding::Constraint(c.inner.as_ref().clone()));
     }
-    if let Ok(m) = value.extract::<PyRef<'_, PyModule>>() {
-        return Ok(ModuleBinding::Module(m.snapshot()));
+    if let Ok(m) = value.cast::<PyModule>() {
+        return Ok(ModuleBinding::Module(PyModule::read(m)?));
     }
     if let Ok(g) = value.extract::<PyRef<'_, PyGrammar>>() {
         return Ok(ModuleBinding::Grammar(g.inner.clone()));
@@ -376,7 +385,7 @@ impl PyModule {
     #[pyo3(signature = (name, value, /))]
     fn bind(slf: &Bound<'_, Self>, py: Python<'_>, name: String, value: &Bound<'_, PyAny>) -> PyResult<()> {
         let binding = extract_binding(value)?;
-        let mut target = slf.try_borrow_mut()?;
+        let mut target = slf.try_borrow_mut().map_err(|_| in_use())?;
         let mut next = target.snapshot();
         let next = super::super::catch_python_panic(|| py.detach(move || {
             binding.bind(&mut next, &name)?;
@@ -396,7 +405,7 @@ impl PyModule {
     ) -> PyResult<()> {
         let vocab = vocab.inner.clone();
         let options = compile_options(mask_strategy);
-        let mut target = slf.try_borrow_mut()?;
+        let mut target = slf.try_borrow_mut().map_err(|_| in_use())?;
         let mut next = target.snapshot();
         let next = super::super::catch_python_panic(|| py
             .detach(move || {
@@ -416,7 +425,7 @@ impl PyModule {
         vocab: &PyVocab,
         mask_strategy: super::PyMaskStrategy,
     ) -> PyResult<PyConstraint> {
-        let snapshot = slf.try_borrow()?.snapshot();
+        let snapshot = Self::read(slf)?;
         let vocab = vocab.inner.clone();
         let options = compile_options(mask_strategy);
         let constraint = super::super::catch_python_panic(|| py
@@ -428,7 +437,7 @@ impl PyModule {
     /// All extern declarations, including bound externs.
     #[getter]
     fn externs(slf: &Bound<'_, Self>) -> PyResult<PyExterns> {
-        let snapshot = slf.try_borrow()?.snapshot();
+        let snapshot = Self::read(slf)?;
         let all_externs: Vec<PyExtern> = snapshot.externs().iter().map(PyExtern::from).collect();
         let unbound_externs: Vec<PyExtern> = snapshot
             .externs()
@@ -443,23 +452,23 @@ impl PyModule {
     }
 
     /// Creates a snapshot with independent bindings.
-    fn copy(&self) -> Self {
-        Self::from_inner(self.snapshot())
+    fn copy(slf: &Bound<'_, Self>) -> PyResult<Self> {
+        Ok(Self::from_inner(Self::read(slf)?))
     }
 
-    fn __copy__(&self) -> Self {
-        self.copy()
+    fn __copy__(slf: &Bound<'_, Self>) -> PyResult<Self> {
+        Self::copy(slf)
     }
 
     fn __deepcopy__(slf: &Bound<'_, Self>, memo: &Bound<'_, PyDict>) -> PyResult<Py<Self>> {
-        let copy = Py::new(slf.py(), slf.try_borrow()?.copy())?;
+        let copy = Py::new(slf.py(), Self::copy(slf)?)?;
         memo.set_item(slf.as_ptr() as usize, &copy)?;
         Ok(copy)
     }
 
     /// Serializes the module, including any precompiled work.
     fn save<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyBytes>> {
-        let snapshot = slf.try_borrow()?.snapshot();
+        let snapshot = Self::read(slf)?;
         let bytes = super::super::catch_python_panic(|| slf.py().detach(move || snapshot.save()))?;
         Ok(PyBytes::new(slf.py(), &bytes))
     }
