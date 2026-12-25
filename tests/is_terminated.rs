@@ -170,7 +170,7 @@ fn special_token_on_the_normal_path_keeps_the_state_live() {
             "glrm 1; start root; extern token eos; nt root = \"a\" eos;",
         ).unwrap();
         let mut module = Module::new(&grammar);
-        module.bind("eos", TokenSet::new([99])).unwrap();
+        module = module.bind("eos", TokenSet::new([99])).unwrap();
         let constraint = module
             .compile_with(&vocab, strategy.compile_options())
             .unwrap();
@@ -204,7 +204,7 @@ fn ignored_root_with_a_special_token_stays_live() {
             "#,
         ).unwrap();
         let mut module = Module::new(&grammar);
-        module.bind("eos", TokenSet::new([99])).unwrap();
+        module = module.bind("eos", TokenSet::new([99])).unwrap();
         let constraint = module
             .compile_with(&vocab, strategy.compile_options())
             .unwrap();
@@ -362,7 +362,7 @@ fn empty_commits_preserve_state() {
 fn module_expr(value: impl Into<glrmask::Expr>) -> glrmask::Result<glrmask::Module> {
     let grammar = glrmask::Grammar::from_glrm("extern grammar VALUE start root nt root = VALUE")?;
     let mut module = glrmask::Module::new(&grammar);
-    module.bind("VALUE", value)?;
+    module = module.bind("VALUE", value)?;
     Ok(module)
 }
 
@@ -440,7 +440,7 @@ fn commit_outcome_reports_post_state_viability() {
         (2, b"z".to_vec()), (3, Vec::new())]).unwrap();
     let ordinary = Module::new(&Grammar::from_lark(r#"start: "a" "b""#).unwrap());
     let mut empty = Module::new(&Grammar::from_glrm("extern token T start root nt root=T").unwrap());
-    empty.bind("T", TokenSet::new([])).unwrap();
+    empty = empty.bind("T", TokenSet::new([])).unwrap();
     for strategy in [MaskStrategy::AUTO, MaskStrategy::FAST_COMPILE, MaskStrategy::FAST_MASKS] {
         for (module, is_empty) in [(&ordinary, false), (&empty, true)] {
             let c = module.compile_with(&vocab, CompileOptions::default().mask_strategy(strategy.clone())).unwrap();

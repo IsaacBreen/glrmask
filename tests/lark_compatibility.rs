@@ -18,7 +18,7 @@ fn explicit_module_sets_use_actual_id_domain() {
     for expected in [vec![1],vec![0,1],vec![3],vec![7],vec![]] {
         for mode in MODES {
             let mut m=Module::new(&lark("start: <|event|>"));
-            m.bind("event",TokenSet::new(expected.clone())).unwrap();
+            m = m.bind("event",TokenSet::new(expected.clone())).unwrap();
             let c=m.compile_with(&v,mode.compile_options()).unwrap().__into_inner();
             assert_eq!((0..=10).filter(|&id|allowed(&c.start().mask(),id)).collect::<Vec<_>>(),expected,"{mode:?}");
             for &id in &expected {assert!(accepts(&c,&[id]));}
@@ -34,7 +34,7 @@ fn empty_event_set_is_not_epsilon() {
     let v=words(&["x","xx"]);
     for mode in MODES {
         let mut m=Module::new(&lark("start: <|event|> | \"x\""));
-        m.bind("event",TokenSet::new([])).unwrap();
+        m = m.bind("event",TokenSet::new([])).unwrap();
         let c=m.compile_with(&v,mode.compile_options()).unwrap().__into_inner();
         assert!(!c.start().is_accepting());assert!(accepts(&c,&[0]));assert!(!accepts(&c,&[1]));
     }
@@ -49,7 +49,7 @@ fn named_tokens_are_token_externs_and_preserve_alias_identity() {
     assert_eq!(externs.get("end").unwrap().kind(),glrmask::ExternKind::Token);
     for mode in MODES {
         let mut m=Module::new(&g);
-        m.bind("end",TokenSet::new([1,4])).unwrap();
+        m = m.bind("end",TokenSet::new([1,4])).unwrap();
         let c=m.compile_with(&v,mode.compile_options()).unwrap().__into_inner();
         assert!(!allowed(&c.start().mask(),0));assert!(allowed(&c.start().mask(),1));assert!(allowed(&c.start().mask(),4));
     }
@@ -178,9 +178,9 @@ fn a_token_extern_beside_a_grammar_extern_compiles_as_in_glrm() {
     let v = call_vocab();
     let bind = |source: &Grammar, token_first: bool| {
         let mut call = Module::new(source);
-        if token_first { call.bind("begin_call", TokenSet::new([BEGIN_CALL])).unwrap(); }
-        call.bind("payload", null_schema()).unwrap();
-        if !token_first { call.bind("begin_call", TokenSet::new([BEGIN_CALL])).unwrap(); }
+        if token_first { call = call.bind("begin_call", TokenSet::new([BEGIN_CALL])).unwrap(); }
+        call = call.bind("payload", null_schema()).unwrap();
+        if !token_first { call = call.bind("begin_call", TokenSet::new([BEGIN_CALL])).unwrap(); }
         call
     };
     let glrm = Grammar::from_glrm(GLRM_CALL).unwrap();
@@ -202,13 +202,13 @@ fn a_token_extern_beside_a_grammar_extern_compiles_as_in_glrm() {
 #[test]
 fn both_kinds_of_extern_can_be_bound_around_precompiling_and_saving() {
     let v = call_vocab();
-    let bind = |call: &mut Module, name: &str| match name {
+    let bind = |call: &mut Module, name: &str| *call = match name {
         "begin_call" => call.bind(name, TokenSet::new([BEGIN_CALL])).unwrap(),
         _ => call.bind(name, null_schema()).unwrap(),
     };
     for options in strategies() {
         let mut expected = Module::new(&lark(CALL));
-        expected.precompile(&v).unwrap();
+        expected = expected.precompile(&v).unwrap();
         for name in ["begin_call", "payload"] { bind(&mut expected, name); }
         let expected = transcript(&expected.compile(&v).unwrap().__into_inner(), &CALLS);
         // How many of the externs are bound before the module is precompiled.
@@ -216,7 +216,7 @@ fn both_kinds_of_extern_can_be_bound_around_precompiling_and_saving() {
             for before in 0..=2 {
                 let mut call = Module::new(&lark(CALL));
                 for name in &names[..before] { bind(&mut call, name); }
-                call.precompile_with(&v, options.clone()).unwrap();
+                call = call.precompile_with(&v, options.clone()).unwrap();
                 let mut loaded = Module::load(&call.save(), Some(&v))
                     .unwrap_or_else(|error| panic!("{names:?}, {before} bound first: {error}"));
                 for call in [&mut call, &mut loaded] {
@@ -234,17 +234,17 @@ fn both_kinds_of_extern_can_be_bound_around_precompiling_and_saving() {
 fn a_precompiled_lark_module_can_bind_different_tokens() {
     let v = call_vocab();
     let mut open = Module::new(&lark(CALL));
-    open.precompile(&v).unwrap();
+    open = open.precompile(&v).unwrap();
     // Two bindings of one precompiled module must not see each other's tokens.
     let compiled = [BEGIN_CALL, 7].map(|id| {
         let mut call = open.clone();
-        call.bind("begin_call", TokenSet::new([id])).unwrap();
-        call.bind("payload", null_schema()).unwrap();
+        call = call.bind("begin_call", TokenSet::new([id])).unwrap();
+        call = call.bind("payload", null_schema()).unwrap();
         call
     });
     let mut both = Module::new(&lark("start: @first | @second"));
-    both.bind("first", &compiled[0]).unwrap();
-    both.bind("second", &compiled[1]).unwrap();
+    both = both.bind("first", &compiled[0]).unwrap();
+    both = both.bind("second", &compiled[1]).unwrap();
     for options in strategies() {
         for (index, id) in [BEGIN_CALL, 7].into_iter().enumerate() {
             let c = compiled[index].compile_with(&v, options.clone()).unwrap().__into_inner();
@@ -262,8 +262,8 @@ fn lark_externs_compose_with_inline_schemas_and_compiled_constraints() {
     let v = call_vocab();
     let expected = {
         let mut call = Module::new(&Grammar::from_glrm(GLRM_CALL).unwrap());
-        call.bind("begin_call", TokenSet::new([BEGIN_CALL])).unwrap();
-        call.bind("payload", null_schema()).unwrap();
+        call = call.bind("begin_call", TokenSet::new([BEGIN_CALL])).unwrap();
+        call = call.bind("payload", null_schema()).unwrap();
         transcript(&call.compile(&v).unwrap().__into_inner(), &CALLS)
     };
     let check = |module: &Module, what: &str| {
@@ -272,7 +272,7 @@ fn lark_externs_compose_with_inline_schemas_and_compiled_constraints() {
                 .unwrap_or_else(|error| panic!("{what}, strategy {index}: {error}")).__into_inner();
             assert_eq!(transcript(&c, &CALLS), expected, "{what}, strategy {index}");
             let mut early = module.clone();
-            early.precompile_with(&v, options.clone()).unwrap();
+            early = early.precompile_with(&v, options.clone()).unwrap();
             let loaded = Module::load(&early.save(), Some(&v)).unwrap_or_else(|error| panic!("{what}, strategy {index}: {error}"));
             for module in [early, loaded] {
                 let c = module.compile_with(&v, options.clone())
@@ -284,37 +284,37 @@ fn lark_externs_compose_with_inline_schemas_and_compiled_constraints() {
     // A compiled constraint in the grammar extern.
     for options in strategies() {
         let mut call = Module::new(&lark(CALL));
-        call.bind("begin_call", TokenSet::new([BEGIN_CALL])).unwrap();
-        call.bind("payload", null_schema().compile_with(&v, options).unwrap()).unwrap();
+        call = call.bind("begin_call", TokenSet::new([BEGIN_CALL])).unwrap();
+        call = call.bind("payload", null_schema().compile_with(&v, options).unwrap()).unwrap();
         check(&call, "compiled payload");
     }
     // An inline schema beside externs of either kind, and beside both.
     let mut call = Module::new(&lark(r#"start: <|begin_call|> "<" %json {"type": "null"} ">""#));
-    call.bind("begin_call", TokenSet::new([BEGIN_CALL])).unwrap();
+    call = call.bind("begin_call", TokenSet::new([BEGIN_CALL])).unwrap();
     check(&call, "inline schema and a token");
     let mut call = Module::new(&lark(r#"start: @begin "<" %json {"type": "null"} ">""#));
-    call.bind("begin", TokenSet::new([BEGIN_CALL])).unwrap();
+    call = call.bind("begin", TokenSet::new([BEGIN_CALL])).unwrap();
     check(&call, "inline schema and a token in a grammar extern");
     let mut call = Module::new(&lark("start: <|begin_call|> \"<\" (%json {\"type\": \"null\"} | @payload) \">\""));
-    call.bind("begin_call", TokenSet::new([BEGIN_CALL])).unwrap();
+    call = call.bind("begin_call", TokenSet::new([BEGIN_CALL])).unwrap();
     let mut with_compiled = call.clone();
     let nu_ll = Grammar::from_glrm("start s; nt s = \"nu\" \"ll\";").unwrap();
-    with_compiled.bind("payload", nu_ll.compile(&v).unwrap()).unwrap();
+    with_compiled = with_compiled.bind("payload", nu_ll.compile(&v).unwrap()).unwrap();
     check(&with_compiled, "inline schema, a token and a compiled payload");
-    call.bind("payload", nu_ll).unwrap();
+    call = call.bind("payload", nu_ll).unwrap();
     check(&call, "inline schema and both externs");
     // The whole call as a part of another grammar.
     let mut inner = Module::new(&lark(CALL));
-    inner.bind("begin_call", TokenSet::new([BEGIN_CALL])).unwrap();
-    inner.bind("payload", null_schema()).unwrap();
+    inner = inner.bind("begin_call", TokenSet::new([BEGIN_CALL])).unwrap();
+    inner = inner.bind("payload", null_schema()).unwrap();
     let mut outer = Module::new(&lark("start: @call"));
-    outer.bind("call", &inner).unwrap();
+    outer = outer.bind("call", &inner).unwrap();
     check(&outer, "nested");
 }
 
 fn module_expr(value: impl Into<glrmask::Expr>) -> glrmask::Result<glrmask::Module> {
     let grammar = glrmask::Grammar::from_glrm("extern grammar VALUE start root nt root = VALUE")?;
     let mut module = glrmask::Module::new(&grammar);
-    module.bind("VALUE", value)?;
+    module = module.bind("VALUE", value)?;
     Ok(module)
 }

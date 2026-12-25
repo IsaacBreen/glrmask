@@ -102,7 +102,7 @@ export declare class TokenSet implements Disposable {
   [Symbol.dispose](): void;
 }
 
-/** A partially compiled grammar. */
+/** A partially compiled grammar. It never changes: `bind` and `precompile` return a new module. */
 export declare class Module implements Disposable {
   private readonly __moduleBrand: void;
 
@@ -111,10 +111,10 @@ export declare class Module implements Disposable {
   /** All extern declarations, including bound externs. */
   readonly externs: Externs;
 
-  /** Binds an extern by name. */
-  bind(name: string, value: ExprPart): void;
-  /** Compiles as much of the module as possible and ties it to `vocab`. Later `precompile` and `compile` calls must use the same `vocab`. */
-  precompile(vocab: Vocab, options?: CompileOptions): Promise<void>;
+  /** Returns a new module with an extern bound by name. */
+  bind(name: string, value: ExprPart): Module;
+  /** Returns a new module, compiled as far as possible and tied to `vocab`. Its `precompile` and `compile` calls must use the same `vocab`. */
+  precompile(vocab: Vocab, options?: CompileOptions): Promise<Module>;
   /** Finishes compiling the module and returns the constraint. A module that isn't tied to a vocabulary stays untied. */
   compile(vocab: Vocab, options?: CompileOptions): Promise<Constraint>;
   /** Serializes the module, including any precompiled work. */
@@ -122,7 +122,6 @@ export declare class Module implements Disposable {
   /** Loads a saved module. A module with compiled work needs the `vocab` it was compiled with. May fail if saved by a different GLRMask version. */
   static load(data: Uint8Array, vocab?: Vocab): Promise<Module>;
 
-  /** Creates a snapshot with independent bindings. */
   clone(): Module;
   /** Frees the WebAssembly handle now instead of at garbage collection. */
   dispose(): void;

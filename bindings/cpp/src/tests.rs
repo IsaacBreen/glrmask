@@ -76,21 +76,24 @@ fn module_ffi_snapshots_expressions_storage_and_invalid_binds() {
         let (mut grammar, mut child) = (ptr::null_mut(), ptr::null_mut());
         assert_eq!(glrmask_grammar_from_glrm(host.as_ptr().cast(), host.len(), &mut grammar), 0);
         assert_eq!(glrmask_grammar_from_lark(leaf.as_ptr().cast(), leaf.len(), &mut child), 0);
-        let (mut parent, mut clone, mut prepared) = (ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
-        assert_eq!(glrmask_module_new(grammar, &mut parent), 0);
-        assert_eq!(glrmask_module_precompile(parent, vocab, ptr::null()), 0);
+        let (mut open, mut parent, mut clone) = (ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
+        assert_eq!(glrmask_module_new(grammar, &mut open), 0);
+        assert_eq!(glrmask_module_precompile(open, vocab, ptr::null(), &mut parent), 0);
         assert_eq!(glrmask_module_clone(parent, &mut clone), 0);
 
-        assert_eq!(glrmask_module_new(child, &mut prepared), 0);
+        let (mut child_module, mut prepared) = (ptr::null_mut(), ptr::null_mut());
+        assert_eq!(glrmask_module_new(child, &mut child_module), 0);
         let parse_options = glrmask_compile_options {
             struct_size: size_of::<glrmask_compile_options>(),
             mask_strategy: 2,
             reserved: [0,0,0],
         };
-        assert_eq!(glrmask_module_precompile(prepared, vocab, &parse_options), 0);
+        assert_eq!(glrmask_module_precompile(child_module, vocab, &parse_options, &mut prepared), 0);
 
         // Unknown extern
-        assert_ne!(glrmask_module_bind_grammar(parent, c"missing".as_ptr(), 7, child), 0);
+        let mut bound = ptr::null_mut();
+        assert_ne!(glrmask_module_bind_grammar(parent, c"missing".as_ptr(), 7, child, &mut bound), 0);
+        assert!(bound.is_null());
 
         // Check unbound externs
         let mut slots = ptr::null_mut(); assert_eq!(glrmask_module_unbound_externs(parent, &mut slots), 0);
@@ -103,15 +106,18 @@ fn module_ffi_snapshots_expressions_storage_and_invalid_binds() {
         glrmask_externs_free(slots);
 
         // Bind prepared child
-        assert_eq!(glrmask_module_bind_module(parent, c"child".as_ptr(), 5, prepared), 0);
+        assert_eq!(glrmask_module_bind_module(parent, c"child".as_ptr(), 5, prepared, &mut bound), 0);
         // Rebinding error
-        assert_ne!(glrmask_module_bind_module(parent, c"child".as_ptr(), 5, prepared), 0);
+        let mut again = ptr::null_mut();
+        assert_ne!(glrmask_module_bind_module(bound, c"child".as_ptr(), 5, prepared, &mut again), 0);
+        assert!(again.is_null());
 
         // Save & Load
-        let mut artifact = ptr::null_mut(); assert_eq!(glrmask_module_save(parent, &mut artifact), 0);
+        let mut artifact = ptr::null_mut(); assert_eq!(glrmask_module_save(bound, &mut artifact), 0);
         let (mut data, mut len) = (ptr::null(), 0); assert_eq!(glrmask_bytes_data(artifact, &mut data, &mut len), 0);
         let mut loaded = ptr::null_mut(); assert_eq!(glrmask_module_load(data, len, vocab, &mut loaded), 0);
-        glrmask_bytes_free(artifact); glrmask_module_free(parent); glrmask_module_free(prepared);
+        glrmask_bytes_free(artifact); glrmask_module_free(open); glrmask_module_free(parent); glrmask_module_free(bound);
+        glrmask_module_free(child_module); glrmask_module_free(prepared);
         glrmask_grammar_free(grammar); glrmask_grammar_free(child);
 
         let mut constraint = ptr::null_mut(); assert_eq!(glrmask_module_compile(loaded, vocab, ptr::null(), &mut constraint), 0);

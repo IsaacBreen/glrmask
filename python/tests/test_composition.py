@@ -1,10 +1,7 @@
 
 
 def _bound_snapshot(module, name, value):
-    """Preserve fixture snapshots while exercising public single-item mutation."""
-    result = module.copy()
-    assert result.bind(name, value) is None
-    return result
+    return module.bind(name, value)
 
 import glrmask
 import pytest
@@ -15,8 +12,8 @@ from mask_helpers import token_allowed, unpack_mask
 def _prepare_glrm(source, vocab, *, subgrammars=None):
     parent = glrmask.Module(glrmask.Grammar.from_glrm(source))
     for name, child in (subgrammars or {}).items():
-        parent.bind(name, child)
-    parent.precompile(vocab)
+        parent = parent.bind(name, child)
+    parent = parent.precompile(vocab)
     return parent
 
 
@@ -25,8 +22,8 @@ def _glrm(source, vocab, *, subgrammars=None, end_tokens=None, mask_strategy=Non
     m = _prepare_glrm(source, vocab, subgrammars=subgrammars)
     if end_tokens is not None:
         root = glrmask.Module(glrmask.Grammar.from_glrm("start s extern grammar BODY extern token END nt s = BODY END"))
-        root.bind('BODY', m)
-        root.bind('END', glrmask.TokenSet(end_tokens))
+        root = root.bind('BODY', m)
+        root = root.bind('END', glrmask.TokenSet(end_tokens))
         m = root
     if mask_strategy is not None:
         kwargs["mask_strategy"] = mask_strategy
@@ -390,7 +387,7 @@ def test_compiled_parent_can_be_cached_and_rebound() -> None:
         nt document = "x" | "<" payload ">";
         """
     ))
-    parent.precompile(vocab)
+    parent = parent.precompile(vocab)
     child_a = _prepare_glrm(
         'glrm 1; start value; nt value = "a";',
         vocab,

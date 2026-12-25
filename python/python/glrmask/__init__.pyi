@@ -103,8 +103,7 @@ parent = Grammar.from_glrm('''
     start call
     nt call = "<weather>" ARGS "</weather>"
 ''')
-call = Module(parent)
-call.bind("ARGS", weather)
+call = Module(parent).bind("ARGS", weather)
 constraint = call.compile(vocab)
 ```
 
@@ -215,7 +214,7 @@ class TokenSet:
 
 @final
 class Module:
-    """A partially compiled grammar."""
+    """A partially compiled grammar. It never changes: `bind` and `precompile` return a new module."""
     def __init__(self, source: Grammar, /) -> None:
         """Creates a module from a grammar, with all its externs unbound."""
         ...
@@ -223,16 +222,16 @@ class Module:
     def externs(self) -> Externs:
         """All extern declarations, including bound externs."""
         ...
-    def bind(self, name: str, value: Grammar | Module | Constraint | Expr | TokenSet, /) -> None:
-        """Binds an extern by name."""
+    def bind(self, name: str, value: Grammar | Module | Constraint | Expr | TokenSet, /) -> Module:
+        """Returns a new module with an extern bound by name."""
         ...
     def precompile(
         self,
         vocab: Vocab,
         *,
         mask_strategy: MaskStrategy = MaskStrategy.AUTO,
-    ) -> None:
-        """Compiles as much of the module as possible and ties it to `vocab`. Later `precompile` and `compile` calls must use the same `vocab`."""
+    ) -> Module:
+        """Returns a new module, compiled as far as possible and tied to `vocab`. Its `precompile` and `compile` calls must use the same `vocab`."""
         ...
     def compile(
         self,
@@ -248,9 +247,6 @@ class Module:
     @staticmethod
     def load(data: bytes, /, vocab: Vocab | None = None) -> Module:
         """Loads a saved module. A module with compiled work needs the `vocab` it was compiled with. May fail if saved by a different GLRMask version."""
-        ...
-    def copy(self) -> Module:
-        """Creates a snapshot with independent bindings."""
         ...
     def __copy__(self) -> Module:
         ...

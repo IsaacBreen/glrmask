@@ -190,7 +190,7 @@ pub(super) fn extract_expr_part(value: &Bound<'_, PyAny>) -> PyResult<glrmask::E
         ));
     }
     if let Ok(m) = value.cast::<PyModule>() {
-        let mod_inner = PyModule::read(m)?;
+        let mod_inner = m.get().module().clone();
         let unbound = mod_inner.externs().unbound();
         if !unbound.is_empty() {
             let names: Vec<String> = unbound.iter().map(|e| e.name().to_string()).collect();
@@ -287,8 +287,8 @@ impl PyExpr {
     }
 }
 
-/// A grammar you can compose with others and partly compile before its externs are bound.
-#[pyclass(name = "Module", module = "glrmask", from_py_object)]
+/// A partially compiled grammar. It never changes: `bind` and `precompile` return a new module.
+#[pyclass(name = "Module", module = "glrmask", frozen, from_py_object)]
 #[derive(Clone)]
 pub(super) struct PyModule {
     pub(super) inner: Option<glrmask::Module>,
@@ -298,22 +298,9 @@ impl PyModule {
     pub(super) fn from_inner(inner: glrmask::Module) -> Self {
         Self { inner: Some(inner) }
     }
-    fn snapshot(&self) -> glrmask::Module {
-        self.inner.as_ref().expect("live Module").clone()
+    fn module(&self) -> &glrmask::Module {
+        self.inner.as_ref().expect("live Module")
     }
-    fn read(module: &Bound<'_, Self>) -> PyResult<glrmask::Module> {
-        Ok(module.try_borrow().map_err(|_| in_use())?.snapshot())
-    }
-    fn replace(&mut self, py: Python<'_>, next: glrmask::Module) {
-        let previous = self.inner.replace(next);
-        py.detach(move || drop(previous));
-    }
-}
-
-/// `bind` and `precompile` keep the module to themselves, also while they let other threads run.
-fn in_use() -> PyErr {
-    let message = "another thread is binding or precompiling this Module; wait for it, or give each thread its own copy";
-    glrmask_error("invalid_input", message)
 }
 
 impl Drop for PyModule {
@@ -333,7 +320,7 @@ enum ModuleBinding {
 }
 
 impl ModuleBinding {
-    fn bind(self, module: &mut glrmask::Module, name: &str) -> glrmask::Result<()> {
+    fn bind(self, module: &glrmask::Module, name: &str) -> glrmask::Result<glrmask::Module> {
         match self {
             Self::Module(value) => module.bind(name, value),
             Self::Constraint(value) => module.bind(name, value),
@@ -349,7 +336,7 @@ fn extract_binding(value: &Bound<'_, PyAny>) -> PyResult<ModuleBinding> {
         return Ok(ModuleBinding::Constraint(c.inner.as_ref().clone()));
     }
     if let Ok(m) = value.cast::<PyModule>() {
-        return Ok(ModuleBinding::Module(PyModule::read(m)?));
+        return Ok(ModuleBinding::Module(m.get().module().clone()));
     }
     if let Ok(g) = value.extract::<PyRef<'_, PyGrammar>>() {
         return Ok(ModuleBinding::Grammar(g.inner.clone()));
@@ -381,65 +368,45 @@ impl PyModule {
         Ok(Self::from_inner(glrmask::Module::new(&grammar.inner)))
     }
 
-    /// Binds an extern by name.
+    /// Returns a new module with an extern bound by name.
     #[pyo3(signature = (name, value, /))]
-    fn bind(slf: &Bound<'_, Self>, py: Python<'_>, name: String, value: &Bound<'_, PyAny>) -> PyResult<()> {
+    fn bind(&self, py: Python<'_>, name: String, value: &Bound<'_, PyAny>) -> PyResult<Self> {
         let binding = extract_binding(value)?;
-        let mut target = slf.try_borrow_mut().map_err(|_| in_use())?;
-        let mut next = target.snapshot();
-        let next = super::super::catch_python_panic(|| py.detach(move || {
-            binding.bind(&mut next, &name)?;
-            Ok::<_, glrmask::Error>(next)
-        }))?.map_err(api_error)?;
-        target.replace(py, next);
-        Ok(())
+        let module = self.module();
+        super::super::catch_python_panic(|| py.detach(move || binding.bind(module, &name)))?
+            .map(Self::from_inner)
+            .map_err(api_error)
     }
 
-    /// Compiles as much of the module as possible and ties it to `vocab`. Later `precompile` and `compile` calls must use the same `vocab`.
+    /// Returns a new module, compiled as far as possible and tied to `vocab`. Its `precompile` and `compile` calls must use the same `vocab`.
     #[pyo3(signature = (vocab, *, mask_strategy = super::PyMaskStrategy::AUTO), text_signature = "($self, vocab, *, mask_strategy=...)")]
-    fn precompile(
-        slf: &Bound<'_, Self>,
-        py: Python<'_>,
-        vocab: &PyVocab,
-        mask_strategy: super::PyMaskStrategy,
-    ) -> PyResult<()> {
+    fn precompile(&self, py: Python<'_>, vocab: &PyVocab, mask_strategy: super::PyMaskStrategy) -> PyResult<Self> {
         let vocab = vocab.inner.clone();
         let options = compile_options(mask_strategy);
-        let mut target = slf.try_borrow_mut().map_err(|_| in_use())?;
-        let mut next = target.snapshot();
-        let next = super::super::catch_python_panic(|| py
-            .detach(move || {
-                next.precompile_with(&vocab, options)?;
-                Ok::<_, glrmask::Error>(next)
-            }))?
-            .map_err(api_error)?;
-        target.replace(slf.py(), next);
-        Ok(())
+        let module = self.module();
+        super::super::catch_python_panic(|| py.detach(move || module.precompile_with(&vocab, options)))?
+            .map(Self::from_inner)
+            .map_err(api_error)
     }
 
     /// Finishes compiling the module and returns the constraint. A module that isn't tied to a vocabulary stays untied.
     #[pyo3(signature = (vocab, *, mask_strategy = super::PyMaskStrategy::AUTO), text_signature = "($self, vocab, *, mask_strategy=...)")]
-    fn compile(
-        slf: &Bound<'_, Self>,
-        py: Python<'_>,
-        vocab: &PyVocab,
-        mask_strategy: super::PyMaskStrategy,
-    ) -> PyResult<PyConstraint> {
-        let snapshot = Self::read(slf)?;
+    fn compile(&self, py: Python<'_>, vocab: &PyVocab, mask_strategy: super::PyMaskStrategy) -> PyResult<PyConstraint> {
+        let module = self.module();
         let vocab = vocab.inner.clone();
         let options = compile_options(mask_strategy);
         let constraint = super::super::catch_python_panic(|| py
-            .detach(move || snapshot.compile_with(&vocab, options)))?
+            .detach(move || module.compile_with(&vocab, options)))?
             .map_err(api_error)?;
         Ok(super::constraint(constraint))
     }
 
     /// All extern declarations, including bound externs.
     #[getter]
-    fn externs(slf: &Bound<'_, Self>) -> PyResult<PyExterns> {
-        let snapshot = Self::read(slf)?;
-        let all_externs: Vec<PyExtern> = snapshot.externs().iter().map(PyExtern::from).collect();
-        let unbound_externs: Vec<PyExtern> = snapshot
+    fn externs(&self) -> PyResult<PyExterns> {
+        let module = self.module();
+        let all_externs: Vec<PyExtern> = module.externs().iter().map(PyExtern::from).collect();
+        let unbound_externs: Vec<PyExtern> = module
             .externs()
             .unbound()
             .iter()
@@ -451,26 +418,19 @@ impl PyModule {
         })
     }
 
-    /// Creates a snapshot with independent bindings.
-    fn copy(slf: &Bound<'_, Self>) -> PyResult<Self> {
-        Ok(Self::from_inner(Self::read(slf)?))
+    fn __copy__(slf: Py<Self>) -> Py<Self> {
+        slf
     }
 
-    fn __copy__(slf: &Bound<'_, Self>) -> PyResult<Self> {
-        Self::copy(slf)
-    }
-
-    fn __deepcopy__(slf: &Bound<'_, Self>, memo: &Bound<'_, PyDict>) -> PyResult<Py<Self>> {
-        let copy = Py::new(slf.py(), Self::copy(slf)?)?;
-        memo.set_item(slf.as_ptr() as usize, &copy)?;
-        Ok(copy)
+    fn __deepcopy__(slf: Py<Self>, _memo: &Bound<'_, PyDict>) -> Py<Self> {
+        slf
     }
 
     /// Serializes the module, including any precompiled work.
-    fn save<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyBytes>> {
-        let snapshot = Self::read(slf)?;
-        let bytes = super::super::catch_python_panic(|| slf.py().detach(move || snapshot.save()))?;
-        Ok(PyBytes::new(slf.py(), &bytes))
+    fn save<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
+        let module = self.module();
+        let bytes = super::super::catch_python_panic(|| py.detach(move || module.save()))?;
+        Ok(PyBytes::new(py, &bytes))
     }
 
     /// Loads a saved module. A module with compiled work needs the `vocab` it was compiled with. May fail if saved by a different GLRMask version.

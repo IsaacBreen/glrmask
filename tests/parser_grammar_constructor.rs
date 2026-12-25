@@ -253,11 +253,11 @@ fn exact_token_extern_mask_cache_agrees_with_commit_and_forcing() {
     for strategy in [InternalMaskStrategy::ParserDwa, InternalMaskStrategy::FAST_COMPILE] {
         let options = CompileOptions::default().internal_mask_strategy(strategy);
         let mut bound = Module::new(&g);
-        bound.bind("mark", TokenSet::new([70])).unwrap();
+        bound = bound.bind("mark", TokenSet::new([70])).unwrap();
         let direct = bound.compile_with(&v, options.clone()).unwrap().__into_inner();
         let mut m = Module::new(&g);
-        m.precompile_with(&v, options.clone()).unwrap();
-        m.bind("mark", TokenSet::new([70])).unwrap();
+        m = m.precompile_with(&v, options.clone()).unwrap();
+        m = m.bind("mark", TokenSet::new([70])).unwrap();
         let loaded = Module::load(&m.save(), Some(&v)).unwrap().compile_with(&v, options).unwrap().__into_inner();
         for c in [&direct, &loaded, &Constraint::load(direct.save(), &v).unwrap()] {
             let mut state = c.start();

@@ -26,8 +26,7 @@ auto parent = Grammar::from_glrm(R"(
     start call
     nt call = "<weather>" ARGS "</weather>"
 )");
-Module call(parent);
-call.bind("ARGS", weather);
+auto call = Module(parent).bind("ARGS", weather);
 auto constraint = call.compile(vocab);
 // [hidden]
 auto state = constraint.start();

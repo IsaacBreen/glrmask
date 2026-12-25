@@ -93,7 +93,7 @@ def test_cached_mask_bit_len_survives_load_and_state_copy(n):
 def test_cached_mask_bit_len_includes_exact_token():
     v = glrmask.Vocab({0: b"a", 63: b""})
     module = glrmask.Module(glrmask.Grammar.from_glrm("extern token T start r nt r=T"))
-    module.bind("T", glrmask.TokenSet([63]))
+    module = module.bind("T", glrmask.TokenSet([63]))
     c = module.compile(v)
     for constraint in [c, glrmask.Constraint.load(c.save(), v)]:
         state = constraint.start()

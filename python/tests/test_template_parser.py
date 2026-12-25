@@ -6,8 +6,8 @@ def _bound_snapshot(source, name, value):
     inner_val = value.grammar if isinstance(value, GrammarCalls) else value
     if isinstance(source, GrammarCalls):
         source = source.grammar
-    m = glrmask.Module(source) if isinstance(source, glrmask.Grammar) else source.copy()
-    assert m.bind(name, inner_val) is None
+    m = glrmask.Module(source) if isinstance(source, glrmask.Grammar) else source
+    m = m.bind(name, inner_val)
     return GrammarCalls(m)
 
 import copy
@@ -27,7 +27,7 @@ class GrammarCalls:
     def compile(self, vocab, **options): return compile_grammar(self.grammar, vocab, **options)
     def prepare(self, vocab):
         m = self.grammar if isinstance(self.grammar, glrmask.Module) else glrmask.Module(self.grammar)
-        m.precompile(vocab)
+        m = m.precompile(vocab)
         return GrammarCalls(m)
     def save(self): return self.grammar.save()
 
@@ -46,8 +46,8 @@ def link_module(module, vocab, **options):
     end = options.pop("end_tokens", None)
     if end is not None:
         root = glrmask.Module(glrmask.Grammar.from_glrm("start s extern grammar BODY extern token END nt s = BODY END"))
-        root.bind('BODY', module)
-        root.bind('END', glrmask.TokenSet(end))
+        root = root.bind('BODY', module)
+        root = root.bind('END', glrmask.TokenSet(end))
         module = root
     return module.compile(vocab, **options)
 

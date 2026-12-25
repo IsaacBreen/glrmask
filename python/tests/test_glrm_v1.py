@@ -2,8 +2,8 @@
 
 def _bound_snapshot(source, name, value):
     """Preserve fixture snapshots while exercising public single-item mutation."""
-    m = glrmask.Module(source) if isinstance(source, glrmask.Grammar) else source.copy()
-    assert m.bind(name, value) is None
+    m = glrmask.Module(source) if isinstance(source, glrmask.Grammar) else source
+    m = m.bind(name, value)
     return m
 
 import pytest

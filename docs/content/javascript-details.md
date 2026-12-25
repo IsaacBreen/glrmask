@@ -31,8 +31,8 @@ sets](https://github.com/IsaacBreen/glrmask/blob/main/docs/token-sets.md).
 
 {{composition}}
 
-On a Module, `bind(name, value)` takes a `Grammar`, `Module`, `Constraint`, `Expr`, or `TokenSet`. `bind` changes the module in place, so `clone()` it first to bind the
-same one in different ways. `externs.unbound` lists the unbound names.
+On a Module, `bind(name, value)` takes a `Grammar`, `Module`, `Constraint`, `Expr`, or `TokenSet`. It returns a new
+module and leaves the old one as it was, so you can bind the same module in different ways. `externs.unbound` lists the unbound names.
 
 `Expr.choice(...parts)`, `Expr.sequence(...parts)` and `Expr.literal(text)` combine grammars without writing a new one:
 
@@ -43,7 +43,7 @@ const grammar = Grammar.fromExpr(Expr.sequence(Expr.literal('Answer: '), reply))
 
 Grammar expressions must not contain modules, constraints or token sets, even indirectly. Bind model-specific values on a Module.
 
-`precompile(vocab)` compiles as much of a module as possible with its current bindings and ties the module to `vocab`, whatever the mask strategy. Binding a constraint, or a module that is already tied, ties the module the same way. After that, every `precompile` and `compile` must use the same vocabulary. `compile(vocab)` on a module that isn't tied leaves it untied, so one neutral module can compile for several vocabularies. `clone()` it before you precompile it for one of them.
+`precompile(vocab)` returns a module that is compiled as far as its current bindings allow and tied to `vocab`, whatever the mask strategy. Binding a constraint, or a module that is already tied, gives a tied module in the same way. Every `precompile` and `compile` of a tied module must use the same vocabulary. `compile(vocab)` on a module that isn't tied leaves it untied, so one neutral module can compile for several vocabularies.
 
 A bound token set holds token IDs only. Its IDs must mean the same tokens in every vocabulary you compile the module for.
 
@@ -87,8 +87,7 @@ complete generation loop.
 
 `compile`, `precompile`, `save` and `load` return promises and run off the main thread. Everything else is synchronous.
 
-An async call works on a snapshot of its inputs, so changing or disposing them afterwards doesn't affect it. If a module
-is bound while its `precompile` is running, the promise rejects; precompile it again.
+An async call works on a snapshot of its inputs, so changing or disposing them afterwards doesn't affect it.
 
 ## Saving
 
@@ -125,7 +124,7 @@ Arguments of the wrong type throw `TypeError`. Native GLRMask errors throw a
 | `'buffer_too_small'` | The supplied output buffer is too small. |
 | `'internal'` | A bug in GLRMask. |
 
-Using a disposed object throws `'invalid_input'`. If the module changes during asynchronous precompile, it rejects with `'invalid_input'`. Async methods reject with the same errors. Out-of-u32 commit arguments raise RangeError without changing the state.
+Using a disposed object throws `'invalid_input'`. Async methods reject with the same errors. Out-of-u32 commit arguments raise RangeError without changing the state.
 
 ## Freeing memory
 

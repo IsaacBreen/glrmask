@@ -45,7 +45,7 @@ llama_vocab = glrmask.Vocab({0: b"a", 4: b"d"})
 control_module = glrmask.Module(glrmask.Grammar.from_glrm(
     'glrm 1; start start; extern token CONTROL; nt start = CONTROL;'
 ))
-assert control_module.bind("CONTROL", glrmask.TokenSet([2])) is None
+control_module = control_module.bind("CONTROL", glrmask.TokenSet([2]))
 control_constraint = control_module.compile(llama_vocab)
 assert control_constraint.start().mask().tolist() == [4]
 
@@ -53,7 +53,7 @@ assert control_constraint.start().mask().tolist() == [4]
 llama_module = glrmask.Module(glrmask.Grammar.from_glrm(
     'glrm 1; start start; extern grammar VALUE; nt start = VALUE;'
 ))
-llama_module.bind("VALUE", glrmask.Expr.sequence(
+llama_module = llama_module.bind("VALUE", glrmask.Expr.sequence(
     glrmask.Grammar.from_lark('start: "a"'),
     glrmask.TokenSet([3, 5]),
 ))

@@ -3,8 +3,8 @@
 
 def _bound_snapshot(source, name, value):
     """Preserve fixture snapshots while exercising public single-item mutation."""
-    m = glrmask.Module(source) if isinstance(source, glrmask.Grammar) else source.copy()
-    assert m.bind(name, value) is None
+    m = glrmask.Module(source) if isinstance(source, glrmask.Grammar) else source
+    m = m.bind(name, value)
     return m
 
 import numpy as np
@@ -118,7 +118,7 @@ def test_dual_byte_event_id_keeps_accepting_and_nonaccepting_successors(mode):
         'extern token MARK; start root; nt root = "ab" | "a" MARK "c";'
     )
     grammar = glrmask.Module(grammar)
-    grammar.bind("MARK", glrmask.TokenSet([1]))
+    grammar = grammar.bind("MARK", glrmask.TokenSet([1]))
     compiled = _module_expr(glrmask.Expr.sequence(grammar, glrmask.TokenSet([9]))).compile(vocab, **mode)
     for constraint in [compiled, glrmask.Constraint.load(compiled.save(), vocab)]:
         state = constraint.start()
@@ -151,5 +151,5 @@ def test_forced_bytes_long_run_and_commit_replay():
 
 def _module_expr(value):
     module = glrmask.Module(glrmask.Grammar.from_glrm("extern grammar VALUE start root nt root = VALUE"))
-    module.bind("VALUE", value)
+    module = module.bind("VALUE", value)
     return module

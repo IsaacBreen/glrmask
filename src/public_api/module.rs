@@ -177,8 +177,9 @@ impl CompiledPart {
     }
 }
 
-/// A partially compiled grammar.
+/// A partially compiled grammar. It never changes: `bind` and `precompile` return a new module.
 #[derive(Debug, Clone)]
+#[must_use = "`bind` and `precompile` return a new module"]
 pub struct Module {
     pub(crate) node: Arc<Node>,
 }
@@ -437,8 +438,8 @@ impl Module {
         convert(grammar, &mut HashMap::new())
     }
 
-    /// Binds an extern by name.
-    pub fn bind(&mut self, name: &str, value: impl Into<Expr>) -> Result<()> {
+    /// Returns a new module with an extern bound by name.
+    pub fn bind(&self, name: &str, value: impl Into<Expr>) -> Result<Self> {
         let expr = value.into();
         let mut leaf = &expr;
         while let ExprNode::Sequence(parts) = leaf.0.as_ref() {
@@ -452,9 +453,7 @@ impl Module {
             ExprNode::Leaf(ExprLeaf::TokenSet(t)) => Binding::TokenSet(t.clone()),
             _ => Binding::Expr(expr),
         };
-        let next = self.bound(name, binding)?;
-        *self = next;
-        Ok(())
+        self.bound(name, binding)
     }
 
     // Lets bindings surface a parse error where the Rust view must stay infallible.
@@ -660,13 +659,13 @@ impl Module {
         Ok(())
     }
 
-    /// Compiles as much of the module as possible and ties it to `vocab`. Later `precompile` and `compile` calls must use the same `vocab`.
-    pub fn precompile(&mut self, vocab: &Vocab) -> Result<()> {
+    /// Returns a new module, compiled as far as possible and tied to `vocab`. Its `precompile` and `compile` calls must use the same `vocab`.
+    pub fn precompile(&self, vocab: &Vocab) -> Result<Self> {
         self.precompile_with(vocab, CompileOptions::default())
     }
 
     /// Like `precompile()`, with `options`.
-    pub fn precompile_with(&mut self, vocab: &Vocab, options: CompileOptions) -> Result<()> {
+    pub fn precompile_with(&self, vocab: &Vocab, options: CompileOptions) -> Result<Self> {
         self.check_finishable(vocab)?;
         with_deep_stack(|| {
             let run = |opts: &CompileOptions| -> Result<Module> {
@@ -683,9 +682,7 @@ impl Module {
                 }
                 Ok(candidate)
             };
-            let result = run(&options).map_err(|error| options.hint(error))?;
-            *self = result;
-            Ok(())
+            run(&options).map_err(|error| options.hint(error))
         })
     }
 
@@ -1488,9 +1485,9 @@ mod precompile_boundary_tests {
         let child = Grammar::from_glrm(r#"start root; nt root = "x";"#).unwrap().compile(&vocab).unwrap();
         let open = Module::new(&Grammar::from_glrm("extern grammar child start root nt root = child").unwrap());
         let mut precompiled = open.clone();
-        precompiled.precompile(&vocab).unwrap();
+        precompiled = precompiled.precompile(&vocab).unwrap();
         let mut bound = open.clone();
-        bound.bind("child", Expr::from(&child)).unwrap();
+        bound = bound.bind("child", Expr::from(&child)).unwrap();
         for module in [&precompiled, &bound] {
             let bytes = module.save();
             let error = Module::load(&bytes, None).expect_err("compiled work without a vocabulary");
@@ -1498,13 +1495,13 @@ mod precompile_boundary_tests {
             assert!(error.to_string().contains("pass the vocabulary"), "{error}");
             let error = Module::load(&bytes, Some(&other)).expect_err("another vocabulary");
             assert_eq!(error.kind(), crate::ErrorKind::VocabMismatch, "{error}");
-            Module::load(&bytes, Some(&vocab)).unwrap();
+            let _ = Module::load(&bytes, Some(&vocab)).unwrap();
         }
         // The vocabulary doesn't tie a module that wasn't tied when it was saved.
         let bytes = open.save();
         for supplied in [None, Some(&vocab)] {
             let mut loaded = Module::load(&bytes, supplied).unwrap();
-            loaded.precompile(&other).unwrap();
+            loaded = loaded.precompile(&other).unwrap();
         }
     }
 
@@ -1512,7 +1509,7 @@ mod precompile_boundary_tests {
     fn a_loaded_module_keeps_its_compiled_work() {
         let vocab = vocab();
         let mut module = Module::new(&Grammar::from_ebnf(r#"start ::= "x""#).unwrap());
-        module.precompile(&vocab).unwrap();
+        module = module.precompile(&vocab).unwrap();
         let loaded = Module::load(&module.save(), Some(&vocab)).unwrap();
         for _ in 0..3 {
             let mut state = loaded.compile(&vocab).unwrap().start();
@@ -1529,7 +1526,7 @@ mod precompile_boundary_tests {
         other.prepare_for_compile();
         let foreign = Grammar::from_glrm(r#"start root; nt root = "x";"#).unwrap().compile(&other).unwrap();
         let mut parent = Module::new(&Grammar::from_glrm("extern grammar child start root nt root = child").unwrap());
-        parent.precompile(&vocab).unwrap();
+        parent = parent.precompile(&vocab).unwrap();
         let error = parent.clone().bind("child", Expr::from(&foreign)).expect_err("a constraint for another vocabulary");
         assert_eq!(error.kind(), crate::ErrorKind::VocabMismatch);
         let message = error.to_string();
@@ -1544,11 +1541,11 @@ mod precompile_boundary_tests {
         let vocab = vocab();
         let child = Grammar::from_glrm(r#"start root; nt root = "x";"#).unwrap().compile(&vocab).unwrap();
         let mut parent = Module::new(&Grammar::from_glrm("extern grammar child start root nt root = child").unwrap());
-        parent.precompile(&vocab).unwrap();
+        parent = parent.precompile(&vocab).unwrap();
         let before = static_build_probe::builds(&parent);
         for expr in [Expr::from(&child), Expr::sequence([Expr::from(&child)])] {
             let mut request = parent.clone();
-            request.bind("child", expr).unwrap();
+            request = request.bind("child", expr).unwrap();
             assert!(matches!(request.node.bindings.get("child"), Some(BoundValue::Compiled(_))));
             // The preparation traversal sees only the already-prepared parent.
             assert_eq!(request.index().unwrap().len(), 1);
@@ -1566,7 +1563,7 @@ mod precompile_boundary_tests {
         let grammar = Grammar::from_ebnf(r#"start ::= "x" "y" | "xy""#).unwrap();
 
         let mut module = Module::new(&grammar);
-        module.precompile(&vocab).expect("precompile");
+        module = module.precompile(&vocab).expect("precompile");
         let prepared_trigger = module
             .node
             .prepared
@@ -1619,7 +1616,7 @@ mod precompile_boundary_tests {
         let vocab = vocab();
         let grammar = Grammar::from_ebnf(r#"start ::= "x" "y" | "xy""#).unwrap();
         let mut module = Module::new(&grammar);
-        module
+        module = module
             .precompile_with(
                 &vocab,
                 CompileOptions::default().internal_mask_strategy(InternalMaskStrategy::ParserDwa),
@@ -1678,17 +1675,17 @@ mod precompile_boundary_tests {
         let mut merged = Module::new(&source);
         let fast = CompileOptions::default().mask_strategy(MaskStrategy::FAST_COMPILE);
         let masks = CompileOptions::default().mask_strategy(MaskStrategy::FAST_MASKS);
-        strong.precompile_with(&vocab, masks.clone()).unwrap();
-        merged.precompile_with(&vocab, MaskMode::C.compile_options()).unwrap();
+        strong = strong.precompile_with(&vocab, masks.clone()).unwrap();
+        merged = merged.precompile_with(&vocab, MaskMode::C.compile_options()).unwrap();
         let strong_artifact = strong.node.prepared[&Engine::ParserDwa.key()].clone();
         let merged_artifact = merged.node.prepared[&Engine::MergedTokenTrie.key()].clone();
         let nstrong = static_build_probe::builds_for(&strong, Engine::ParserDwa);
         let nmerged = static_build_probe::builds_for(&merged, Engine::MergedTokenTrie);
         let host = Grammar::from_glrm("extern grammar A extern grammar B start s nt s = A B").unwrap();
         let mut parent = Module::new(&host);
-        parent.bind("A", strong.clone()).unwrap();
-        parent.bind("B", merged.clone()).unwrap();
-        parent.precompile_with(&vocab, fast.clone()).unwrap();
+        parent = parent.bind("A", strong.clone()).unwrap();
+        parent = parent.bind("B", merged.clone()).unwrap();
+        parent = parent.precompile_with(&vocab, fast.clone()).unwrap();
         let BoundValue::Module(a) = parent.node.bindings.get("A").unwrap() else { panic!("A"); };
         let BoundValue::Module(b) = parent.node.bindings.get("B").unwrap() else { panic!("B"); };
         assert!(Arc::ptr_eq(&a.node.prepared[&Engine::ParserDwa.key()], &strong_artifact));
@@ -1698,8 +1695,8 @@ mod precompile_boundary_tests {
         assert_eq!(static_build_probe::builds_for(&merged, Engine::MergedTokenTrie), nmerged);
         let actual = parent.compile_inner_with(&vocab, fast).unwrap();
         let mut fresh = Module::new(&host);
-        fresh.bind("A", Module::new(&source)).unwrap();
-        fresh.bind("B", Module::new(&source)).unwrap();
+        fresh = fresh.bind("A", Module::new(&source)).unwrap();
+        fresh = fresh.bind("B", Module::new(&source)).unwrap();
         let expected = fresh.compile_inner_with(&vocab, masks).unwrap();
         same_language(&actual.start(), &expected.start(), 4);
     }
@@ -1709,14 +1706,14 @@ mod precompile_boundary_tests {
         let vocab = vocab();
         let source = Grammar::from_ebnf(r#"start ::= "x" | "xy""#).unwrap();
         let mut child = Module::new(&source);
-        child.precompile_with(&vocab, MaskMode::C.compile_options()).unwrap();
+        child = child.precompile_with(&vocab, MaskMode::C.compile_options()).unwrap();
         let artifact = child.node.prepared[&Engine::MergedTokenTrie.key()].clone();
         let host = Grammar::from_glrm("extern grammar A extern grammar B start s nt s = A B").unwrap();
         let mut parent = Module::new(&host);
-        parent.bind("A", child.clone()).unwrap();
-        parent.bind("B", Module::new(&source)).unwrap();
+        parent = parent.bind("A", child.clone()).unwrap();
+        parent = parent.bind("B", Module::new(&source)).unwrap();
         let before = static_build_probe::builds_for(&child, Engine::ParserDwa);
-        parent.precompile_with(&vocab, CompileOptions::default()).unwrap();
+        parent = parent.precompile_with(&vocab, CompileOptions::default()).unwrap();
         let BoundValue::Module(a) = parent.node.bindings.get("A").unwrap() else { panic!("A"); };
         let BoundValue::Module(b) = parent.node.bindings.get("B").unwrap() else { panic!("B"); };
         assert!(Arc::ptr_eq(&a.node.prepared[&Engine::MergedTokenTrie.key()], &artifact));
@@ -1749,14 +1746,14 @@ mod precompile_boundary_tests {
         let static_options = CompileOptions::default().internal_mask_strategy(InternalMaskStrategy::ParserDwa);
         let mut child = Module::new(&Grammar::from_ebnf(CHILD).unwrap());
         if precompile_child {
-            child.precompile_with(&vocab, static_options.clone()).expect("precompile child");
+            child = child.precompile_with(&vocab, static_options.clone()).expect("precompile child");
         }
         let mut parent = Module::new(&Grammar::from_glrm(PARENT).unwrap());
         if precompile_parent {
-            parent.precompile_with(&vocab, static_options).expect("precompile unbound parent");
+            parent = parent.precompile_with(&vocab, static_options).expect("precompile unbound parent");
         }
         let mut assembly = parent.clone();
-        assembly.bind("child", child.clone()).expect("bind child");
+        assembly = assembly.bind("child", child.clone()).expect("bind child");
         if precompile_parent { (assembly, child, parent) } else { (assembly, parent, child) }
     }
 
@@ -1818,7 +1815,7 @@ mod b_shell_tests {
         let vocab = vocab();
         let grammar = Grammar::from_ebnf(r#"start ::= "x" ("a" | "b") "y" | "xay""#).unwrap();
         let mut module = Module::new(&grammar);
-        module
+        module = module
             .precompile_with(&vocab, MaskMode::B.compile_options())
             .expect("precompile the B shell");
         assert!(module.node.prepared.contains_key(&Engine::TokenTrie.key()));
@@ -1872,7 +1869,7 @@ mod module_precompile_tests {
         let child = Grammar::from_ebnf(r#"start ::= "a""#).unwrap();
 
         let mut module = Module::new(&child);
-        module.precompile_with(&vocab, options).expect("module precompile");
+        module = module.precompile_with(&vocab, options).expect("module precompile");
         let builds = static_build_probe::builds(&module);
         assert_eq!(builds, 1, "precompiling the grammar must build and retain one static preparation");
 
@@ -1886,16 +1883,16 @@ mod module_precompile_tests {
         // Composing through the returned Module still matches the explicit
         // Module::new + bind + precompile path.
         let mut parent = Module::new(&Grammar::from_glrm(HOST).unwrap());
-        parent.precompile(&vocab).expect("open parent precompile");
-        parent.bind("child", module).expect("bind child");
+        parent = parent.precompile(&vocab).expect("open parent precompile");
+        parent = parent.bind("child", module).expect("bind child");
         let composed = parent.compile_inner(&vocab).expect("compile composed modules");
         let mut state = composed.start();
         assert!(state.commit_token(4));
         assert!(state.is_accepting());
 
         let mut reference_parent = Module::new(&Grammar::from_glrm(HOST).unwrap());
-        reference_parent.bind("child", Module::new(&child)).expect("bind reference child");
-        reference_parent.precompile(&vocab).expect("precompile reference parent");
+        reference_parent = reference_parent.bind("child", Module::new(&child)).expect("bind reference child");
+        reference_parent = reference_parent.precompile(&vocab).expect("precompile reference parent");
         let reference = reference_parent.compile_inner(&vocab).expect("compile reference");
         assert_eq!(composed.start().mask(), reference.start().mask());
         assert_eq!(composed.start().is_accepting(), reference.start().is_accepting());
@@ -1921,7 +1918,7 @@ mod boundary_gate_tests {
 
     fn compile_linked(parent: &str, child: Module, vocab: &Vocab) -> RuntimeConstraint {
         let mut module = Module::new(&Grammar::from_glrm(parent).unwrap());
-        module.bind("child", child).expect("bind child");
+        module = module.bind("child", child).expect("bind child");
         module
             .compile_inner_with(vocab, CompileOptions::default())
             .expect("compile linked")
@@ -2010,7 +2007,7 @@ mod boundary_gate_tests {
             let mut middle = Module::new(&Grammar::from_glrm(
                 r#"glrm 1; start start; extern grammar child; nt start = "x" child;"#,
             ).unwrap());
-            middle.bind("child", child).unwrap();
+            middle = middle.bind("child", child).unwrap();
             middle
         };
         let nested = compile_linked(
@@ -2054,7 +2051,7 @@ mod boundary_strategy_tests {
             let mut parent = Module::new(&Grammar::from_glrm(
                 r#"glrm 1; start start; extern grammar child; nt start = "x" child;"#,
             ).unwrap());
-            parent.bind("child", child.clone()).unwrap();
+            parent = parent.bind("child", child.clone()).unwrap();
             parent
                 .compile_inner_with(
                     &vocab,
@@ -2092,7 +2089,7 @@ mod boundary_error_tests {
             let mut parent = Module::new(&Grammar::from_glrm(
                 r#"glrm 1; start start; extern grammar child; nt start = "x" child;"#,
             ).unwrap());
-            parent
+            parent = parent
                 .bind("child", Module::new(&Grammar::from_ebnf(r#"start ::= "y""#).unwrap()))
                 .unwrap();
             parent.force_boundary_dwa_decline();
@@ -2123,7 +2120,7 @@ mod boundary_error_tests {
             let mut parent = Module::new(&Grammar::from_glrm(
                 r#"glrm 1; start start; extern grammar child; nt start = "x" child;"#,
             ).unwrap());
-            parent
+            parent = parent
                 .bind("child", Module::new(&Grammar::from_ebnf(r#"start ::= "y""#).unwrap()))
                 .unwrap();
             parent.force_boundary_dwa_decline();
@@ -2168,7 +2165,7 @@ mod public_preference_tests {
         let host = Grammar::from_glrm("extern grammar CHILD start root nt root = 'x' CHILD 'y'").unwrap();
         let child = Grammar::from_glrm("start item t A = 'a'+ nt item = A").unwrap();
         let mut parent = Module::new(&host);
-        parent.bind("CHILD", Module::new(&child)).unwrap();
+        parent = parent.bind("CHILD", Module::new(&child)).unwrap();
         let static_opts = CompileOptions::default().mask_strategy(MaskStrategy::FAST_MASKS);
         let dynamic_opts = CompileOptions::default().mask_strategy(MaskStrategy::FAST_COMPILE);
         let compiled = parent.compile_inner_with(&vocab, static_opts).unwrap();
@@ -2198,7 +2195,7 @@ mod public_preference_tests {
         let mut parent = Module::new(&Grammar::from_glrm(
             "extern grammar CHILD start root nt root = 'x' CHILD",
         ).unwrap());
-        parent.bind("CHILD", Module::new(&Grammar::from_glrm(
+        parent = parent.bind("CHILD", Module::new(&Grammar::from_glrm(
             "start child nt child = 'y'",
         ).unwrap())).unwrap();
         parent.force_boundary_dwa_decline();
@@ -2218,11 +2215,11 @@ mod public_preference_tests {
             (3, b"xay".to_vec()),
         ]).unwrap();
         let mut child = Module::new(&Grammar::from_glrm("start child nt child = 'a'").unwrap());
-        child.precompile_with(&vocab, CompileOptions::default().mask_strategy(MaskStrategy::FAST_MASKS)).unwrap();
+        child = child.precompile_with(&vocab, CompileOptions::default().mask_strategy(MaskStrategy::FAST_MASKS)).unwrap();
         let mut parent = Module::new(&Grammar::from_glrm(
             "extern grammar CHILD start root nt root = 'x' CHILD 'y'",
         ).unwrap());
-        parent.bind("CHILD", child).unwrap();
+        parent = parent.bind("CHILD", child).unwrap();
         let compiled = parent.compile_inner_with(&vocab,
             CompileOptions::default().mask_strategy(MaskStrategy::FAST_COMPILE)).unwrap();
         assert!(compiled.uses_dynamic_runtime());
@@ -2252,7 +2249,7 @@ mod public_preference_tests {
         let mut parent = Module::new(&Grammar::from_glrm(
             "extern grammar CHILD start root nt root = 'x' CHILD 'y'",
         ).unwrap());
-        parent.bind("CHILD", child).unwrap();
+        parent = parent.bind("CHILD", child).unwrap();
         let compiled = parent.compile_inner_with(&vocab, static_options).unwrap();
         assert!(compiled.has_local_static_mask_plan());
         assert!(!compiled.dynamic_mask_vocab.is_initialized());

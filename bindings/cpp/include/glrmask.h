@@ -89,7 +89,7 @@ typedef struct glrmask_token_set glrmask_token_set;
 
 /// A grammar, written as source text or built from an expression.
 typedef struct glrmask_grammar glrmask_grammar;
-/// A partially compiled grammar.
+/// A partially compiled grammar. It never changes: the bind functions and `glrmask_module_precompile` return a new module.
 typedef struct glrmask_module glrmask_module;
 /// A grammar expression.
 typedef struct glrmask_expr glrmask_expr;
@@ -175,18 +175,18 @@ GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_grammar_compile(const glrma
 GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_module_new(const glrmask_grammar* grammar,glrmask_module** out);
 GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_module_clone(const glrmask_module* module,glrmask_module** out);
 GLRMASK_API void glrmask_module_free(glrmask_module* module);
-/// Binds an extern by name.
-GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_module_bind_grammar(glrmask_module* module,const char* name,size_t name_len,const glrmask_grammar* value);
-/// Binds an extern by name.
-GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_module_bind_module(glrmask_module* module,const char* name,size_t name_len,const glrmask_module* value);
-/// Binds an extern by name.
-GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_module_bind_constraint(glrmask_module* module,const char* name,size_t name_len,const glrmask_constraint* value);
-/// Binds an extern by name.
-GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_module_bind_expr(glrmask_module* module,const char* name,size_t name_len,const glrmask_expr* value);
-/// Binds an extern by name.
-GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_module_bind_token_set(glrmask_module* module,const char* name,size_t name_len,const glrmask_token_set* value);
-/// Compiles as much of the module as possible and ties it to `vocab`. Later `precompile` and `compile` calls must use the same `vocab`.
-GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_module_precompile(glrmask_module* module,const glrmask_vocab* vocab,const glrmask_compile_options* options);
+/// Returns a new module with an extern bound by name.
+GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_module_bind_grammar(const glrmask_module* module,const char* name,size_t name_len,const glrmask_grammar* value,glrmask_module** out);
+/// Returns a new module with an extern bound by name.
+GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_module_bind_module(const glrmask_module* module,const char* name,size_t name_len,const glrmask_module* value,glrmask_module** out);
+/// Returns a new module with an extern bound by name.
+GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_module_bind_constraint(const glrmask_module* module,const char* name,size_t name_len,const glrmask_constraint* value,glrmask_module** out);
+/// Returns a new module with an extern bound by name.
+GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_module_bind_expr(const glrmask_module* module,const char* name,size_t name_len,const glrmask_expr* value,glrmask_module** out);
+/// Returns a new module with an extern bound by name.
+GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_module_bind_token_set(const glrmask_module* module,const char* name,size_t name_len,const glrmask_token_set* value,glrmask_module** out);
+/// Returns a new module, compiled as far as possible and tied to `vocab`. Its `precompile` and `compile` calls must use the same `vocab`.
+GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_module_precompile(const glrmask_module* module,const glrmask_vocab* vocab,const glrmask_compile_options* options,glrmask_module** out);
 /// Finishes compiling the module and returns the constraint. A module that isn't tied to a vocabulary stays untied.
 GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_module_compile(const glrmask_module* module,const glrmask_vocab* vocab,const glrmask_compile_options* options,glrmask_constraint** out);
 /// All extern declarations, including bound externs.

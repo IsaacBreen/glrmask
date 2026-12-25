@@ -256,7 +256,7 @@ fn build_assembly(
         let node = &spec.nodes[index];
         let mut module = node.kind.module();
         if let Some(options) = modes[index].options() {
-            module.precompile_with(vocab, options).unwrap_or_else(|error| {
+            module = module.precompile_with(vocab, options).unwrap_or_else(|error| {
                 panic!("{}: precompile node {index} as {:?}: {error}", spec.name, modes[index])
             });
         }
@@ -264,12 +264,12 @@ fn build_assembly(
             let child = built[child]
                 .clone()
                 .unwrap_or_else(|| panic!("{}: child {child} is not built", spec.name));
-            module
+            module = module
                 .bind(slot, child)
                 .unwrap_or_else(|error| panic!("{}: bind {slot:?}: {error}", spec.name));
         }
         for &(slot, id) in node.tokens {
-            module
+            module = module
                 .bind(slot, TokenSet::new([id]))
                 .unwrap_or_else(|error| panic!("{}: bind token {slot:?}: {error}", spec.name));
         }

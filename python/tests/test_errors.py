@@ -16,9 +16,9 @@ def test_invalid_input():
         g.compile(glrmask.Vocab({0: b"a"}))
     assert exc.value.kind == "invalid_input"
     g = glrmask.Module(g)
-    g.bind("E", glrmask.TokenSet([0]))
+    g = g.bind("E", glrmask.TokenSet([0]))
     with pytest.raises(glrmask.GLRMaskError) as exc:
-        g.bind("E", glrmask.TokenSet([0]))
+        g = g.bind("E", glrmask.TokenSet([0]))
     assert exc.value.kind == "invalid_input"
 
 def test_wrong_type_and_missing_key():
@@ -41,8 +41,7 @@ def test_resource_limit():
         glrmask.Grammar.from_expr(expr)
     assert exc.value.kind == "resource_limit"
 
-def test_module_in_use_by_another_thread():
-    import copy
+def test_module_can_be_used_while_another_thread_precompiles_it():
     import json
     import threading
     properties = {f"name{i}": {"type": "string", "pattern": f"^[a-z]{{{i % 9 + 1}}}[0-9]*$"} for i in range(400)}
@@ -52,39 +51,25 @@ def test_module_in_use_by_another_thread():
     uses = [
         lambda: module.externs,
         lambda: module.save(),
-        lambda: module.copy(),
-        lambda: copy.copy(module),
-        lambda: copy.deepcopy(module),
-        lambda: module.compile(vocab),
-        lambda: module.precompile(vocab),
-        lambda: module.bind("child", glrmask.Expr.literal("a")),
         lambda: host.bind("child", module),
         lambda: glrmask.Expr.sequence(module),
     ]
-    thread = threading.Thread(target=module.precompile, args=(vocab,))
+    before = module.save()
+    finished = []
+    thread = threading.Thread(target=lambda: finished.append(module.precompile(vocab)))
     thread.start()
-    refused = None
-    while refused is None and thread.is_alive():
-        try:
-            uses[0]()
-        except glrmask.GLRMaskError as error:
-            refused = error
-    assert refused is not None
     for use in uses:
-        with pytest.raises(glrmask.GLRMaskError, match="another thread") as exc:
-            use()
-        assert exc.value.kind == "invalid_input"
-    assert thread.is_alive()
-    thread.join()
-    for use in uses[:7]:
         use()
+    thread.join()
+    assert module.save() == before
+    assert len(finished[0].save()) > len(before)
 
 def test_vocab_mismatch_and_buffer_too_small():
     import numpy as np
     v1 = glrmask.Vocab({0: b"a"})
     v2 = glrmask.Vocab({0: b"z"})
     m = glrmask.Module(glrmask.Grammar.from_lark('start: "a"'))
-    m.precompile(v1)
+    m = m.precompile(v1)
     with pytest.raises(glrmask.GLRMaskError) as exc:
         m.compile(v2)
     assert exc.value.kind == "vocab_mismatch"

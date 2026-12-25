@@ -3,8 +3,8 @@
 
 def _bound_snapshot(source, name, value):
     """Preserve fixture snapshots while exercising public single-item mutation."""
-    m = glrmask.Module(source) if isinstance(source, glrmask.Grammar) else source.copy()
-    assert m.bind(name, value) is None
+    m = glrmask.Module(source) if isinstance(source, glrmask.Grammar) else source
+    m = m.bind(name, value)
     return m
 
 import numpy as np
@@ -63,7 +63,7 @@ def test_typed_source_bindings_and_precompiled_links_share_masks(mode):
     configured = _bound_snapshot(glrmask.Module(parent), "child", configured_child)
     compiled = configured.compile(vocab, **mode)
     module = _bound_snapshot(glrmask.Module(parent), "child", configured_child)
-    module.precompile(vocab, **mode)
+    module = module.precompile(vocab, **mode)
     linked = module.compile(vocab, **mode)
     for constraint in [compiled, linked, glrmask.Constraint.load(compiled.save(), vocab),
                        glrmask.Constraint.load(compiled.save(), vocab)]:
@@ -148,5 +148,5 @@ def test_whole_token_is_suggested_by_compressed_static_mask(mode, n):
 
 def _module_expr(value):
     module = glrmask.Module(glrmask.Grammar.from_glrm("extern grammar VALUE start root nt root = VALUE"))
-    module.bind("VALUE", value)
+    module = module.bind("VALUE", value)
     return module

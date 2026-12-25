@@ -48,8 +48,8 @@ split text differently in Lark.
 
 ```python
 call = glrmask.Module(glrmask.Grammar.from_lark('start: <|begin_call|> "<" @payload ">"'))
-call.bind("begin_call", glrmask.TokenSet([begin_call_id]))  # your tokenizer's ID for <|begin_call|>
-call.bind("payload", glrmask.Grammar.from_json_schema({"type": "null"}))
+call = call.bind("begin_call", glrmask.TokenSet([begin_call_id]))  # your tokenizer's ID for <|begin_call|>
+call = call.bind("payload", glrmask.Grammar.from_json_schema({"type": "null"}))
 ```
 
 `@payload` is an extern even if the grammar also has a rule called `payload`. Externs bind the same way as in any other

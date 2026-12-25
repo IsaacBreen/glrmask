@@ -15491,7 +15491,7 @@ WS: /[ \t]+/
         let mut host = crate::Module::new(&Grammar::from_glrm(
             r#"glrm 1; start start; extern grammar child; nt start = "a" child "b";"#,
         ).unwrap());
-        host.bind("child", Grammar::from_ebnf(r#"start ::= "ab""#).unwrap())
+        host = host.bind("child", Grammar::from_ebnf(r#"start ::= "ab""#).unwrap())
             .unwrap();
         let mut composed = host.compile_inner(&vocab).expect("composed child compile");
         assert_matches_reference(&mut composed, "composed child");
@@ -15502,7 +15502,7 @@ WS: /[ \t]+/
         let mut host = crate::Module::new(&Grammar::from_glrm(
             r#"glrm 1; start root; extern token T; nt root = T;"#,
         ).unwrap());
-        host.bind("T", crate::TokenSet::new([1])).unwrap();
+        host = host.bind("T", crate::TokenSet::new([1])).unwrap();
         let mut composed = host.compile_inner(&vocab).expect("composed token-set compile");
         assert_matches_reference(&mut composed, "composed token set");
     }

@@ -171,7 +171,7 @@ fn link(case: &Case, vocab: &Vocab, outer: &MaskStrategy, inner: Option<&MaskStr
     for (name, source) in case.linked.iter().rev() {
         let mut module = Module::new(&Grammar::from_glrm(source).unwrap());
         for (child, linked) in modules.extract_if(.., |(child, _)| source.contains(&format!("extern grammar {child}\n"))) {
-            match inner {
+            module = match inner {
                 Some(strategy) => module.bind(child, linked.compile_with(vocab, options(strategy)).unwrap()),
                 None => module.bind(child, &linked),
             }

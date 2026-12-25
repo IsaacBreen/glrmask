@@ -23,8 +23,8 @@ npm(['install','--ignore-scripts','--no-audit','--no-fund','--no-save','./'+pack
 const entries=Array.from({length:256},(_,i)=>[i,Uint8Array.of(i)]);
 const schema={type:'object',properties:{ok:{type:'boolean'}},required:['ok'],additionalProperties:false};
 const vocab=new native.Vocab(entries),grammar=native.Grammar.fromJsonSchema(schema),constraint=await grammar.compile(vocab);
-const nativeModule=new native.Module(native.Grammar.fromGlrm('extern token T start s nt s = T'));
-nativeModule.bind('T',new native.TokenSet([97]));
+let nativeModule=new native.Module(native.Grammar.fromGlrm('extern token T start s nt s = T'));
+nativeModule = nativeModule.bind('T',new native.TokenSet([97]));
 await put('native.constraint',await constraint.save());await put('native.module',await nativeModule.save());
 const b=new TextEncoder().encode('{"ok": true}'),state=constraint.start(),expected=[];
 for(const id of b){expected.push(Array.from(state.mask()));assert(state.commitToken(id));}assert(state.isAccepting());
@@ -36,12 +36,12 @@ function smoke(w){
  const c=await g.compile(v),s=c.start();
  for(const id of enc.encode('{"ok": true}'))check(s.commitToken(id),'commit');
  check(s.isAccepting(),'accept');
- const xm=new w.Module(w.Grammar.fromGlrm('extern grammar E start s nt s = E'));xm.bind('E',w.Expr.sequence(new w.TokenSet([97]),w.Expr.literal('b')));
+ const xm=new w.Module(w.Grammar.fromGlrm('extern grammar E start s nt s = E')).bind('E',w.Expr.sequence(new w.TokenSet([97]),w.Expr.literal('b')));
  const xs=(await xm.compile(v)).start();check(xs.commitToken(97)&&xs.commitToken(98)&&xs.isAccepting(),'token set in an expression');
  const clone=s.clone();clone.dispose();clone.dispose();
  try{clone.mask();throw Error('disposed did not throw')}catch(e){check(e.kind==='invalid_input','disposed kind '+e)}
  const a=w.Expr.literal('a'),z=w.Expr.literal('b'),e=w.Expr.choice(a,z),cg=w.Grammar.fromExpr(e),cc=await cg.compile(v),cs=cc.start();check(cs.commitToken(97),'choice');
- const mg=w.Grammar.fromGlrm('extern token T start s nt s = T'),m=new w.Module(mg),t=new w.TokenSet([97]);m.bind('T',t);
+ let mg=w.Grammar.fromGlrm('extern token T start s nt s = T'),m=new w.Module(mg),t=new w.TokenSet([97]);m=m.bind('T',t);
  const mc=await m.compile(v),ms=mc.start();check(ms.commitToken(97),'module');
  for(const x of [ms,mc,t,m,mg,cs,cc,cg,e,a,z,s,c,g,v])x.dispose();
  return w.version;
@@ -85,7 +85,7 @@ try{
  const nm=await w.Module.load(new Uint8Array(await(await fetch('/native.module')).arrayBuffer()),v);
  if(!(await nm.compile(v)).start().commitToken(97))throw Error('native module');
  const fresh=await w.Grammar.fromJsonSchema(schema).compile(v);
- const mod=new w.Module(w.Grammar.fromGlrm('extern token T start s nt s = T'));mod.bind('T',new w.TokenSet([97]));
+ let mod=new w.Module(w.Grammar.fromGlrm('extern token T start s nt s = T'));mod=mod.bind('T',new w.TokenSet([97]));
  const worker=await new Promise((resolve,reject)=>{const worker=new Worker('/worker.js',{type:'module'});worker.onmessage=e=>{worker.terminate();resolve(e.data)};worker.onerror=reject});
  const large=new w.Module(w.Grammar.fromExpr(w.Expr.literal(new Uint8Array(150000).fill(97)))); return {constraint:Array.from(await fresh.save()),module:Array.from(await mod.save()),large:Array.from(await large.save()),worker};
  },{expected,b:Array.from(b),schema});

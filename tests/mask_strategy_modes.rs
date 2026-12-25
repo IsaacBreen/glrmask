@@ -136,7 +136,7 @@ fn lr_precompile_retains_only_the_vocab_fingerprint() {
         for mode in [MaskMode::A, MaskMode::D] {
             let plain = Module::new(&case.grammar);
             let mut precompiled = Module::new(&case.grammar);
-            precompiled
+            precompiled = precompiled
                 .precompile_with(&case.vocab, mode.compile_options())
                 .unwrap_or_else(|error| panic!("{} {mode:?} precompile: {error}", case.name));
             assert_eq!(
@@ -179,7 +179,7 @@ fn template_dfas_is_table_free_and_the_default_token_trie_keeps_its_table() {
             )
             .unwrap(),
         );
-        host.bind("child", child.clone()).unwrap();
+        host = host.bind("child", child.clone()).unwrap();
         host
     };
     let a = host()

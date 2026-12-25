@@ -221,21 +221,21 @@ class Module extends Owned {
   bind(name, value) {
     string(name, 'binding name');
     if (name.includes('::')) throw new GLRMaskError('invalid_input', `there is no extern named ${JSON.stringify(name)}`);
-    invoke(() => {
+    return wrap(Module, invoke(() => {
       const target = handle(this, Module);
-      if (value instanceof Grammar) target.bindGrammar(name, handle(value, Grammar));
+      if (value instanceof Grammar) return target.bindGrammar(name, handle(value, Grammar));
       else if (value instanceof Module) {
         if (value.externs.unbound.size > 0) {
           const names = Array.from(value.externs.unbound.keys()).map(n => `"${n}"`).join(', ');
           throw new GLRMaskError('invalid_input', `cannot bind "${name}": the value has unbound externs [${names}]`);
         }
-        target.bindModule(name, handle(value, Module));
+        return target.bindModule(name, handle(value, Module));
       }
-      else if (value instanceof Constraint) target.bindConstraint(name, handle(value, Constraint));
-      else if (value instanceof Expr) target.bindExpr(name, handle(value, Expr));
-      else if (value instanceof TokenSet) target.bindTokens(name, handle(value, TokenSet));
+      else if (value instanceof Constraint) return target.bindConstraint(name, handle(value, Constraint));
+      else if (value instanceof Expr) return target.bindExpr(name, handle(value, Expr));
+      else if (value instanceof TokenSet) return target.bindTokens(name, handle(value, TokenSet));
       else throw new TypeError('Module.bind requires a Grammar, Module, Constraint, Expr, or TokenSet');
-    });
+    }));
   }
 
 
@@ -247,7 +247,7 @@ class Module extends Owned {
 
   async precompile(vocab, options) {
     const s = compileSettings(options);
-    await invokeAsync(() => handle(this, Module).precompile(handle(vocab, Vocab), s.mode));
+    return wrap(Module, await invokeAsync(() => handle(this, Module).precompile(handle(vocab, Vocab), s.mode)));
   }
 
   async compile(vocab, options) {

@@ -379,7 +379,7 @@ fn code_bound_token_set_with_unregistered_id_is_allowed_after_literal() {
     let vocab = Vocab::new(vec![(0, b"hello ".to_vec())]).unwrap();
     assert!(!vocab.contains_token_id(99));
     let mut module = glrmask::Module::new(&Grammar::from_glrm("glrm 1; start root; extern token SPECIAL; nt root = \"hello \" SPECIAL;").unwrap());
-    module.bind("SPECIAL", TokenSet::new([99])).unwrap();
+    module = module.bind("SPECIAL", TokenSet::new([99])).unwrap();
     let constraint = module.compile(&vocab).unwrap();
     assert!(constraint.mask_bit_len().div_ceil(32) * 32 > 99);
     let mut state = constraint.start();
@@ -412,8 +412,8 @@ fn acceptance_is_a_stop_choice_but_required_end_is_an_event() {
             (&finite, vec![9,10], vec![0]),
         ] {
             let mut root = glrmask::Module::new(&Grammar::from_glrm("extern grammar BODY extern token END start root nt root = BODY END").unwrap());
-            root.bind("BODY", body.clone()).unwrap();
-            root.bind("END", TokenSet::new(ends.clone())).unwrap();
+            root = root.bind("BODY", body.clone()).unwrap();
+            root = root.bind("END", TokenSet::new(ends.clone())).unwrap();
             let c = root.compile_with(&vocab, mode.compile_options()).unwrap().__into_inner();
             for c in [c.clone(), Constraint::load(c.save(), &vocab).unwrap()] {
                 let forced = checked_force(&c);
@@ -441,8 +441,8 @@ fn acceptance_is_a_stop_choice_but_required_end_is_an_event() {
 
 fn with_end(body: &Grammar, ends: &[u32]) -> glrmask::Module {
     let mut root = glrmask::Module::new(&Grammar::from_glrm("extern grammar BODY extern token END start root nt root = BODY END").unwrap());
-    root.bind("BODY", body.clone()).unwrap();
-    root.bind("END", TokenSet::new(ends.iter().copied())).unwrap();
+    root = root.bind("BODY", body.clone()).unwrap();
+    root = root.bind("END", TokenSet::new(ends.iter().copied())).unwrap();
     root
 }
 

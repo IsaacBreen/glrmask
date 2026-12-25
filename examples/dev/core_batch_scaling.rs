@@ -20,7 +20,8 @@ fn source(slots: usize) -> Grammar {
 }
 
 fn bind_source(g: &mut Module, name: &str, id: u32) -> glrmask::Result<()> {
-    g.bind(name, TokenSet::new([id]))
+    *g = g.bind(name, TokenSet::new([id]))?;
+    Ok(())
 }
 fn bind_prepared(g: &mut PreparedGrammar, name: &str, id: u32) -> glrmask::Result<()> {
     g.bind(name, TokenSet::new([id]))?.apply(g);
@@ -68,7 +69,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         let names = (0..slots).map(|i|format!("E{i}")).collect::<Vec<_>>();
         for &threads in &workers {
             rows.push(measure("source_clone_one_bind", slots, threads, jobs, || {
-                let mut request = g.clone(); bind_source(&mut request,"E0",2)?;black_box(request);Ok(())
+                let mut request = g.clone(); bind_source(&mut request,"E0",2)?;let _ = black_box(request);Ok(())
             })?);
             rows.push(measure("prepared_clone_one_bind", slots, threads, jobs, || {
                 let mut request = p.clone();bind_prepared(&mut request,"E0",2)?;black_box(request);Ok(())
@@ -80,7 +81,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         rows.push(measure("source_bind_all", slots, 1, (jobs/8).max(1), || {
             let mut request = g.clone();
             for name in &names {bind_source(&mut request,name,2)?;}
-            assert!(request.externs().unbound().is_empty());black_box(request);Ok(())
+            assert!(request.externs().unbound().is_empty());let _ = black_box(request);Ok(())
         })?);
     }
     let tiny=Grammar::from_glrm("start root nt root=\"ab\"")?;

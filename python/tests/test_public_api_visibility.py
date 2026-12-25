@@ -3,8 +3,8 @@
 
 def _bound_snapshot(source, name, value):
     """Preserve fixture snapshots while exercising public single-item mutation."""
-    m = glrmask.Module(source) if isinstance(source, glrmask.Grammar) else source.copy()
-    assert m.bind(name, value) is None
+    m = glrmask.Module(source) if isinstance(source, glrmask.Grammar) else source
+    m = m.bind(name, value)
     return m
 
 import inspect
@@ -88,7 +88,7 @@ def test_composed_grammar_with_automatic_boundaries(mode):
     with pytest.raises(TypeError):
         module.compile(vocab, boundary_mask_strategy="EXACT")
     restored = glrmask.Module.load(module.save(), vocab)
-    restored.bind("child", child)
+    restored = restored.bind("child", child)
     requested = restored.compile(vocab, **mode)
     assert token_allowed(requested.start().mask(), 3)
 
@@ -129,7 +129,7 @@ def test_acceptance_allows_continuation_and_caller_tracks_eos(mode):
 
 def _module_expr(value):
     module = glrmask.Module(glrmask.Grammar.from_glrm("extern grammar VALUE start root nt root = VALUE"))
-    module.bind("VALUE", value)
+    module = module.bind("VALUE", value)
     return module
 
 
@@ -143,5 +143,5 @@ def test_mask_strategy_signature_default_matches_native_default():
         assert "mask_strategy=MaskStrategy.AUTO" in render_doc(method)
     assert np.array_equal(grammar.compile(vocab).start().mask(),
                           grammar.compile(vocab, mask_strategy=glrmask.MaskStrategy.AUTO).start().mask())
-    assert module.precompile(vocab) is None
+    module = module.precompile(vocab)
     assert module.compile(vocab=vocab).start().commit_token(0)

@@ -65,7 +65,7 @@ def test_commit_outcome_reports_post_state_viability():
     v = glrmask.Vocab({0: b"a", 1: b"b", 2: b"z", 3: b""})
     ordinary = glrmask.Module(glrmask.Grammar.from_lark('start: "a" "b"'))
     empty = glrmask.Module(glrmask.Grammar.from_glrm("extern token T start root nt root=T"))
-    empty.bind("T", glrmask.TokenSet([]))
+    empty = empty.bind("T", glrmask.TokenSet([]))
     for mode in (glrmask.MaskStrategy.AUTO, glrmask.MaskStrategy.FAST_COMPILE, glrmask.MaskStrategy.FAST_MASKS):
         for module, is_empty in ((ordinary, False), (empty, True)):
             c = module.compile(v, mask_strategy=mode)

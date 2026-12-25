@@ -21,21 +21,21 @@ def vocab():
     return glrmask.Vocab({0: b"a", 1: b"b", 2: b"ab", 17: b"", 29: b""})
 
 
-def test_bind_is_single_item_mutation_and_each_failure_is_atomic():
+def test_bind_returns_a_new_module_and_leaves_the_old_one():
     v = vocab()
     grammar = glrmask.Module(glrmask.Grammar.from_glrm('extern token M start r nt r=M'))
-    alias = grammar
-    untouched = grammar.copy()
-    assert grammar.bind("M", glrmask.TokenSet([17])) is None
-    assert list(alias.externs.unbound) == []
+    untouched = grammar
+    grammar = grammar.bind("M", glrmask.TokenSet([17]))
+    assert list(grammar.externs.unbound) == []
     assert list(untouched.externs.unbound) == ["M"]
     for name, value in [("M", glrmask.TokenSet([29])), ("absent", glrmask.TokenSet([17]))]:
         with pytest.raises(glrmask.GLRMaskError):
             grammar.bind(name, value)
         assert list(grammar.externs.unbound) == []
-    for method in [lambda x: x.copy(), copy.copy, copy.deepcopy]:
-        fork = method(untouched)
-        assert fork.bind("M", glrmask.TokenSet([29])) is None
+    assert not hasattr(untouched, "copy")
+    for method in [copy.copy, copy.deepcopy]:
+        assert method(untouched) is untouched
+        fork = method(untouched).bind("M", glrmask.TokenSet([29]))
         assert list(untouched.externs.unbound) == ["M"]
         assert np.flatnonzero(unpack_mask(fork.compile(v).start().mask())).tolist() == [29]
 
@@ -43,14 +43,14 @@ def test_bind_is_single_item_mutation_and_each_failure_is_atomic():
 def test_child_and_sibling_snapshots_survive_later_edits():
     v = vocab()
     child_17 = glrmask.Module(glrmask.Grammar.from_glrm('extern token M start r nt r=M'))
-    child_17.bind("M", glrmask.TokenSet([17]))
+    child_17 = child_17.bind("M", glrmask.TokenSet([17]))
     child_29 = glrmask.Module(glrmask.Grammar.from_glrm('extern token M start r nt r=M'))
-    child_29.bind("M", glrmask.TokenSet([29]))
+    child_29 = child_29.bind("M", glrmask.TokenSet([29]))
 
     parent = glrmask.Module(glrmask.Grammar.from_glrm('extern grammar L extern grammar R start r nt r=L R'))
-    parent.precompile(v)
-    assert parent.bind("L", child_17) is None
-    assert parent.bind("R", child_29) is None
+    parent = parent.precompile(v)
+    parent = parent.bind("L", child_17)
+    parent = parent.bind("R", child_29)
 
     constraint = parent.compile(v)
     state = constraint.start()
@@ -72,9 +72,9 @@ def test_exact_values_widen_to_grammar_without_becoming_printed_bytes(mode):
     for value in [glrmask.TokenSet([17]), glrmask.TokenSet([17, 29])]:
         m1 = glrmask.Module(glrmask.Grammar.from_glrm('extern grammar X start r nt r=X'))
         m2 = glrmask.Module(glrmask.Grammar.from_glrm('extern grammar X start r nt r=X'))
-        m2.precompile(v, **mode)
-        m1.bind("X", value)
-        m2.bind("X", value)
+        m2 = m2.precompile(v, **mode)
+        m1 = m1.bind("X", value)
+        m2 = m2.bind("X", value)
         a = m1.compile(v, **mode)
         b = m2.compile(v, **mode)
         assert np.array_equal(a.start().mask(), b.start().mask())
@@ -101,15 +101,14 @@ def test_canonical_forcing_is_read_only_and_stops_at_acceptance(mode):
     assert state.is_accepting() and state.forced_bytes() == b""
 
 
-def test_independent_parallel_mutation_keeps_shared_template_open():
+def test_parallel_binds_keep_the_shared_template_open():
     v = vocab()
     template = glrmask.Module(glrmask.Grammar.from_glrm('extern token M start r nt r=M'))
-    template.precompile(v)
+    template = template.precompile(v)
 
     def specialize(index):
-        request = template.copy()
         token = 17 if index % 2 == 0 else 29
-        request.bind("M", glrmask.TokenSet([token]))
+        request = template.bind("M", glrmask.TokenSet([token]))
         compiled = request.compile(v)
         state = compiled.start()
         assert state.forced_bytes() == b""
@@ -125,9 +124,9 @@ def test_incremental_many_bindings_and_requirements_preserve_all_snapshots():
     size = 512
     text = "\n".join(f"extern token E{i}" for i in range(size)) + "\nstart r nt r=E0"
     g = glrmask.Module(glrmask.Grammar.from_glrm(text))
-    original = g.copy()
+    original = g
     assert len(g.externs.unbound) == size
     for i in range(size):
-        assert g.bind(f"E{i}", glrmask.TokenSet([17])) is None
+        g = g.bind(f"E{i}", glrmask.TokenSet([17]))
     assert len(g.externs.unbound) == 0
     assert len(original.externs.unbound) == size

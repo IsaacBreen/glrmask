@@ -64,26 +64,25 @@ clone_handle!(glrmask_expr_clone, glrmask_expr);
 }
 
 macro_rules! bind_handle {($name:ident,$child:ty)=>{
-    #[unsafe(no_mangle)] pub unsafe extern "C" fn $name(p:*mut glrmask_module,name:*const c_char,n:usize,child:*const $child)->i32 {
-        ffi(||unsafe{let child=read(child)?.0.clone();let name=text(name,n)?;write(p)?.0.bind(name,child)?;Ok(())})
+    #[unsafe(no_mangle)] pub unsafe extern "C" fn $name(p:*const glrmask_module,name:*const c_char,n:usize,child:*const $child,out:*mut *mut glrmask_module)->i32 {
+        ffi(||unsafe{produce(out,||{let child=read(child)?.0.clone();let name=text(name,n)?;Ok(glrmask_module(read(p)?.0.bind(name,child)?))})})
     }
 };}
 bind_handle!(glrmask_module_bind_grammar, glrmask_grammar);
 bind_handle!(glrmask_module_bind_module, glrmask_module);
 bind_handle!(glrmask_module_bind_expr, glrmask_expr);
 bind_handle!(glrmask_module_bind_token_set, glrmask_token_set);
-#[unsafe(no_mangle)] pub unsafe extern "C" fn glrmask_module_bind_constraint(p:*mut glrmask_module,name:*const c_char,n:usize,child:*const glrmask_constraint)->i32 {
-    ffi(||unsafe{let child=read(child)?.0.as_ref().clone();let name=text(name,n)?;write(p)?.0.bind(name,child)?;Ok(())})
+#[unsafe(no_mangle)] pub unsafe extern "C" fn glrmask_module_bind_constraint(p:*const glrmask_module,name:*const c_char,n:usize,child:*const glrmask_constraint,out:*mut *mut glrmask_module)->i32 {
+    ffi(||unsafe{produce(out,||{let child=read(child)?.0.as_ref().clone();let name=text(name,n)?;Ok(glrmask_module(read(p)?.0.bind(name,child)?))})})
 }
 
 
-#[unsafe(no_mangle)] pub unsafe extern "C" fn glrmask_module_precompile(p: *mut glrmask_module, v: *const glrmask_vocab, o: *const glrmask_compile_options) -> i32 {
-    ffi(|| unsafe {
-        let vocab = read(v)?.0.clone();
+#[unsafe(no_mangle)] pub unsafe extern "C" fn glrmask_module_precompile(p: *const glrmask_module, v: *const glrmask_vocab, o: *const glrmask_compile_options, out: *mut *mut glrmask_module) -> i32 {
+    ffi(|| unsafe { produce(out, || {
+        let vocab = &read(v)?.0;
         let options = root_options(o)?;
-        write(p)?.0.precompile_with(&vocab, options)?;
-        Ok(())
-    })
+        Ok(glrmask_module(read(p)?.0.precompile_with(vocab, options)?))
+    }) })
 }
 
 #[unsafe(no_mangle)] pub unsafe extern "C" fn glrmask_module_compile(p: *const glrmask_module, v: *const glrmask_vocab, o: *const glrmask_compile_options, out: *mut *mut glrmask_constraint) -> i32 {

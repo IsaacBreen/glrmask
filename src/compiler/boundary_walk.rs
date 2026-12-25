@@ -4395,14 +4395,13 @@ mod tests {
         let mut dispatch =
             crate::Module::new(&crate::Grammar::from_glrm(&selected10_dispatcher_source(tools))?);
         for (index, (_, file)) in SELECTED10_TOOLS.iter().take(tools).enumerate() {
-            dispatch.bind(
+            dispatch = dispatch.bind(
                 &format!("TOOL_ARGS_SLOT_{index}"),
                 crate::Module::new(&crate::Grammar::json_schema(&selected10_schema_source(file))),
             )?;
         }
-        let mut core = crate::Module::new(&crate::Grammar::from_glrm(SELECTED10_MODULE_CORE)?);
-        core.bind("PROGRAMMATIC_TOOL_SUFFIX", dispatch)?;
-        Ok(core)
+        crate::Module::new(&crate::Grammar::from_glrm(SELECTED10_MODULE_CORE)?)
+            .bind("PROGRAMMATIC_TOOL_SUFFIX", dispatch)
     }
 
     fn selected10_prepared(tools: usize, vocab: &Vocab) -> crate::Result<Constraint> {

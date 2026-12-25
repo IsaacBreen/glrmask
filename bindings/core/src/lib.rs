@@ -190,7 +190,7 @@ mod tests {
         let v2 = glrmask::Vocab::new(vec![(0, b"z".to_vec())]).unwrap();
         assert_eq!(glrmask::Grammar::from_glrm("start s nt s = )").unwrap_err().kind(), glrmask::ErrorKind::Syntax);
         let g = glrmask::Grammar::from_glrm("start s extern token E nt s = E").unwrap();
-        let mut m = glrmask::Module::new(&g);
+        let m = glrmask::Module::new(&g);
         assert_eq!(m.bind("missing", glrmask::TokenSet::new([0])).unwrap_err().kind(), glrmask::ErrorKind::InvalidInput);
         let mut expr = glrmask::Expr::literal(b"a");
         for _ in 0..70 {
@@ -198,8 +198,7 @@ mod tests {
         }
         assert_eq!(glrmask::Grammar::from_expr(&expr).unwrap_err().kind(), glrmask::ErrorKind::ResourceLimit);
         assert_eq!(glrmask::Module::load(b"bad", None).unwrap_err().kind(), glrmask::ErrorKind::Serialization);
-        let mut pm = glrmask::Module::new(&glrmask::Grammar::from_lark("start: \"a\"").unwrap());
-        pm.precompile(&v1).unwrap();
+        let pm = glrmask::Module::new(&glrmask::Grammar::from_lark("start: \"a\"").unwrap()).precompile(&v1).unwrap();
         assert_eq!(pm.compile(&v2).unwrap_err().kind(), glrmask::ErrorKind::VocabMismatch);
         let s = State::start(Arc::new(pm.compile(&v1).unwrap())).unwrap();
         assert_eq!(s.fill_mask(&mut []).unwrap_err().kind, ErrorKind::BufferTooSmall);

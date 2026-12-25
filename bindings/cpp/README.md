@@ -180,8 +180,7 @@ auto parent = Grammar::from_glrm(R"(
     start call
     nt call = "<weather>" ARGS "</weather>"
 )");
-Module call(parent);
-call.bind("ARGS", weather);
+auto call = Module(parent).bind("ARGS", weather);
 auto constraint = call.compile(vocab);
 ```
 
@@ -214,8 +213,7 @@ auto parent = Grammar::from_glrm(R"(
     start call
     nt call = "<weather>" ARGS "</weather>"
 )");
-Module call(parent);
-call.bind("ARGS", weather);
+auto call = Module(parent).bind("ARGS", weather);
 auto constraint = call.compile(vocab);
 auto state = constraint.start();
 if (!state.commit_bytes(R"(<weather>{"city": "Perth"}</weather>)") || !state.is_accepting()) return 1;
@@ -224,8 +222,8 @@ if (!state.commit_bytes(R"(<weather>{"city": "Perth"}</weather>)") || !state.is_
 
 </details>
 
-On a Module, `bind(name, value)` takes a `Grammar`, `Module`, `Constraint`, `Expr`, or `TokenSet`. It changes the module in
-place; if it fails, nothing changes. Copy a module first to bind the same one in different ways. `externs().unbound()` lists the unbound names.
+On a Module, `bind(name, value)` takes a `Grammar`, `Module`, `Constraint`, `Expr`, or `TokenSet`. It returns a new
+module and leaves the old one as it was, so you can bind the same module in different ways. `externs().unbound()` lists the unbound names.
 
 `Expr::choice`, `Expr::sequence` and `Expr::literal` combine grammars without writing a new one:
 
@@ -241,7 +239,7 @@ auto grammar = glrmask::Grammar::from_expr(glrmask::Expr::sequence({glrmask::Exp
 
 Grammar expressions must not contain modules, constraints or token sets, even indirectly. Bind model-specific values on a Module.
 
-`precompile(vocab)` compiles as much of a module as possible with its current bindings and ties the module to `vocab`, whatever the mask strategy. Binding a constraint, or a module that is already tied, ties the module the same way. After that, every `precompile` and `compile` must use the same vocabulary. `compile(vocab)` on a module that isn't tied leaves it untied, so one neutral module can compile for several vocabularies. `clone()` it before you precompile it for one of them.
+`precompile(vocab)` returns a module that is compiled as far as its current bindings allow and tied to `vocab`, whatever the mask strategy. Binding a constraint, or a module that is already tied, gives a tied module in the same way. Every `precompile` and `compile` of a tied module must use the same vocabulary. `compile(vocab)` on a module that isn't tied leaves it untied, so one neutral module can compile for several vocabularies.
 
 A bound token set holds token IDs only. Its IDs must mean the same tokens in every vocabulary you compile the module for.
 

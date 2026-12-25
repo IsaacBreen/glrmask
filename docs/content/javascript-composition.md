@@ -23,8 +23,7 @@ const parent = Grammar.fromGlrm(`
   start call
   nt call = "<weather>" ARGS "</weather>"
 `);
-const call = new Module(parent);
-call.bind('ARGS', weather);
+const call = new Module(parent).bind('ARGS', weather);
 const constraint = await call.compile(vocab);
 // [hidden]
 const state = constraint.start();

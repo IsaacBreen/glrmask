@@ -5,6 +5,7 @@
 ### API surface
 
 - A Module is built from a grammar alone. `precompile` and `compile` take the vocabulary.
+- A Module never changes. `bind` and `precompile` return a new module that shares the finished work: write `call = call.bind("ARGS", weather)`. Python's `Module.copy` is removed. Rust warns when the result is dropped.
 - `Module.load` takes the vocabulary as an optional second argument, `Module::load(bytes, Some(&vocab))` in Rust. A saved module with compiled work can't be loaded without it. The vocabulary is checked and all compiled work is read in `load`, so a file for another model fails there and the first compile no longer pays for the reading.
 - Expressions and bindings accept tokens only as a `TokenSet`. Grammar bindings and expressions reject model-specific TokenSets, including nested expressions. Bind them on a Module.
 - Python `Expr.sequence` and `Expr.choice` take their parts as separate arguments.
@@ -41,7 +42,7 @@
 
 ### C ABI and C++
 
-- C ABI revision 12. `glrmask_module_load` takes the vocabulary, or NULL. Batch token commitment is removed, the old hard-selector codes are rejected and the former tuning fields are reserved. C and C++ no longer expose direct Grammar token-set binding.
+- C ABI revision 12. `glrmask_module_load` takes the vocabulary, or NULL. The `glrmask_module_bind_*` functions and `glrmask_module_precompile` have an `out` argument for the new module. Batch token commitment is removed, the old hard-selector codes are rejected and the former tuning fields are reserved. C and C++ no longer expose direct Grammar token-set binding.
 - C single-token and byte commits return `bool`, batch commits return a count, and `GLRMASK_REJECTED` is removed.
 - C status codes are 0 (OK), 1 (Syntax), 2 (InvalidInput), 3 (Compilation), 4 (ResourceLimit), 5 (StrategyUnsupported), 6 (Serialization), 7 (VocabMismatch), 8 (BufferTooSmall) and 9 (Internal).
 

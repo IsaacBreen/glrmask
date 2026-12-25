@@ -40,7 +40,7 @@ fn prepared_parent_raw_child_and_atomic_snapshots() {
     let v = vocab();
     let g = Grammar::from_glrm(HOST).unwrap();
     let mut parent = Module::new(&g);
-    parent.precompile(&v).unwrap();
+    parent = parent.precompile(&v).unwrap();
     let empty = parent.clone();
     let mut child = Module::new(&Grammar::from_glrm(OPEN).unwrap());
 
@@ -53,8 +53,8 @@ fn prepared_parent_raw_child_and_atomic_snapshots() {
     assert!(err_qual.contains("there is no extern named"), "{err_qual}");
 
     // Close child first, then bind to parent
-    child.bind("item", a()).unwrap();
-    parent.bind("child", child).unwrap();
+    child = child.bind("item", a()).unwrap();
+    parent = parent.bind("child", child).unwrap();
     let bytes = parent.save();
 
     // Rebinding rejection: "child" is already bound
@@ -71,13 +71,13 @@ fn prepared_parent_raw_child_and_atomic_snapshots() {
 fn compile_options_apply_to_the_whole_compile_and_are_atomic() {
     let v = vocab();
     let mut child = Module::new(&a());
-    child
+    child = child
         .precompile_with(&v, glrmask::test_modes::MaskMode::C.compile_options())
         .unwrap();
     let _bytes = child.save();
 
     let mut parent = Module::new(&Grammar::from_glrm(HOST).unwrap());
-    parent.bind("child", &child).unwrap();
+    parent = parent.bind("child", &child).unwrap();
     let options = CompileOptions::default()
         .internal_mask_strategy(InternalMaskStrategy::ParserDwa)
         .internal_boundary_mask_strategy(glrmask::InternalBoundaryMaskStrategy::ParserDwa);
@@ -88,10 +88,10 @@ fn compile_options_apply_to_the_whole_compile_and_are_atomic() {
 fn mixed_roundtrip_retains_open_raw_and_prepared_nodes() {
     let v = vocab();
     let mut parent = Module::new(&Grammar::from_glrm(HOST).unwrap());
-    parent.precompile(&v).unwrap();
+    parent = parent.precompile(&v).unwrap();
     let mut child = Module::new(&Grammar::from_glrm(OPEN).unwrap());
-    child.bind("item", a()).unwrap();
-    parent.bind("child", child).unwrap();
+    child = child.bind("item", a()).unwrap();
+    parent = parent.bind("child", child).unwrap();
 
     let loaded = Module::load(&parent.save(), Some(&v)).unwrap();
     assert!(accepts(&loaded.compile(&v).unwrap(), &[4]));
@@ -100,7 +100,7 @@ fn mixed_roundtrip_retains_open_raw_and_prepared_nodes() {
     assert!(accepts(&raw.compile(&v).unwrap(), &[1]));
 
     let mut open = Module::load(&Module::new(&Grammar::from_glrm(OPEN).unwrap()).save(), Some(&v)).unwrap();
-    open.bind("item", a()).unwrap();
+    open = open.bind("item", a()).unwrap();
     assert!(accepts(&open.compile(&v).unwrap(), &[1]));
 }
 
@@ -109,7 +109,7 @@ fn expr_crosses_boundaries_and_parentheses_do_not_change_paths() {
     let v = vocab();
     let union = Expr::choice([Expr::from(a()), Expr::from(b())]);
     let mut host = Module::new(&Grammar::from_glrm(HOST).unwrap());
-    host.bind("child", &union).unwrap();
+    host = host.bind("child", &union).unwrap();
     let c = host.compile(&v).unwrap();
     assert!(accepts(&c, &[4]));
     assert!(accepts(&c, &[6]));
@@ -120,13 +120,13 @@ fn empty_operators_have_explicit_behavior() {
     let v = vocab();
     // Empty sequence matches epsilon
     let mut host_eps = Module::new(&Grammar::from_glrm("extern grammar E start s nt s = E;").unwrap());
-    host_eps.bind("E", Expr::sequence(Vec::<Expr>::new())).unwrap();
+    host_eps = host_eps.bind("E", Expr::sequence(Vec::<Expr>::new())).unwrap();
     let eps_constraint = host_eps.compile(&v).unwrap();
     assert!(eps_constraint.start().is_accepting());
 
     // Empty choice matches nothing: it compiles to a constraint that accepts nothing
     let mut host_choice = Module::new(&Grammar::from_glrm("extern grammar E start s nt s = E;").unwrap());
-    host_choice.bind("E", Expr::choice(Vec::<Expr>::new())).unwrap();
+    host_choice = host_choice.bind("E", Expr::choice(Vec::<Expr>::new())).unwrap();
     let state = host_choice.compile(&v).unwrap().start();
     assert!(state.mask().iter().all(|&word| word == 0));
     assert!(!state.is_accepting());
@@ -138,7 +138,7 @@ fn exact_events_identity_and_kind_widening_survive_storage() {
     let host = Grammar::from_glrm("glrm 1; start start; extern token mark; nt start = mark;").unwrap();
     let mut m = Module::new(&host);
     assert!(m.bind("mark", a()).is_err());
-    m.bind("mark", TokenSet::new([7, 99])).unwrap();
+    m = m.bind("mark", TokenSet::new([7, 99])).unwrap();
     let loaded = Module::load(&m.save(), Some(&v)).unwrap();
     let c = loaded.compile(&v).unwrap();
     let mask = c.start().mask();
@@ -154,7 +154,7 @@ fn exact_events_identity_and_kind_widening_survive_storage() {
     assert!(loaded.compile(&missing).is_ok());
 
     let mut wide = Module::new(&Grammar::from_glrm(OPEN).unwrap());
-    wide.bind("item", TokenSet::new([7])).unwrap();
+    wide = wide.bind("item", TokenSet::new([7])).unwrap();
     let c = wide.compile(&v).unwrap();
     assert!(accepts(&c, &[7]));
     assert!(!allowed(&c.start().mask(), 1));
@@ -164,13 +164,13 @@ fn exact_events_identity_and_kind_widening_survive_storage() {
 fn fastbuild_precompilation_retains_no_work_and_static_compiles_can_follow() {
     let v = vocab();
     let mut leaf = Module::new(&a());
-    leaf.precompile_with(&v, CompileOptions::default().internal_mask_strategy(InternalMaskStrategy::FAST_COMPILE))
+    leaf = leaf.precompile_with(&v, CompileOptions::default().internal_mask_strategy(InternalMaskStrategy::FAST_COMPILE))
         .unwrap();
     let leaf = Module::load(&leaf.save(), Some(&v)).unwrap();
     assert!(accepts(&leaf.compile_with(&v, CompileOptions::default().internal_mask_strategy(InternalMaskStrategy::FAST_COMPILE)).unwrap(), &[1]));
 
     let mut parent = Module::new(&Grammar::from_glrm(HOST).unwrap());
-    parent.bind("child", leaf).unwrap();
+    parent = parent.bind("child", leaf).unwrap();
     assert!(accepts(&parent.compile(&v).unwrap(), &[4]));
 }
 
@@ -208,7 +208,7 @@ fn malformed_storage_is_rejected() {
 fn open_precompilation_and_binding_mismatch_are_atomic() {
     let v = vocab();
     let mut parent = Module::new(&Grammar::from_glrm(HOST).unwrap());
-    parent.precompile(&v).unwrap();
+    parent = parent.precompile(&v).unwrap();
     let original = parent.save();
 
     let wrong = Vocab::new(vec![(0, b"other".to_vec())]).unwrap();
@@ -217,19 +217,17 @@ fn open_precompilation_and_binding_mismatch_are_atomic() {
 
     // A token set may contain an ID the parent's target vocabulary does not
     // define; it is accepted and simply never matches text.
-    let mut token_parent = parent.clone();
-    assert!(token_parent.bind("child", TokenSet::new([42])).is_ok());
+    assert!(parent.bind("child", TokenSet::new([42])).is_ok());
     assert_eq!(parent.save(), original);
 
     let mut child = Module::new(&a());
-    child.precompile(&wrong).unwrap();
+    child = child.precompile(&wrong).unwrap();
     assert!(parent.bind("child", child).is_err());
     assert_eq!(parent.save(), original);
 
     let mut child = Module::new(&Grammar::from_glrm(OPEN).unwrap());
-    child.bind("item", TokenSet::new([777])).unwrap();
-    let mut child_parent = parent.clone();
-    assert!(child_parent.bind("child", child).is_ok());
+    child = child.bind("item", TokenSet::new([777])).unwrap();
+    assert!(parent.bind("child", child).is_ok());
     assert_eq!(parent.save(), original);
 }
 
@@ -248,7 +246,7 @@ fn local_modes_retain_actual_native_or_lr_storage_across_load() {
     for mode in MaskMode::ALL {
         let v = vocab();
         let mut module = Module::new(&a());
-        module
+        module = module
             .precompile_with(&v, mode.compile_options())
             .unwrap();
         let loaded = Module::load(&module.save(), Some(&v)).unwrap();
@@ -266,12 +264,12 @@ fn homogeneous_fastbuild_open_preparation_and_exact_token_edges() {
     let v = vocab();
     let mut root = Module::new(&Grammar::from_glrm(HOST).unwrap());
     let trie = CompileOptions::default().internal_mask_strategy(InternalMaskStrategy::FAST_COMPILE);
-    root.precompile_with(&v, trie.clone()).unwrap();
+    root = root.precompile_with(&v, trie.clone()).unwrap();
     let open = root.save();
 
     let mut leaf = Module::new(&a());
-    leaf.precompile_with(&v, trie.clone()).unwrap();
-    root.bind("child", &leaf).unwrap();
+    leaf = leaf.precompile_with(&v, trie.clone()).unwrap();
+    root = root.bind("child", &leaf).unwrap();
 
     for m in [root.clone(), Module::load(&root.save(), Some(&v)).unwrap()] {
         let c = m.compile_with(&v, trie.clone()).unwrap();
@@ -280,14 +278,14 @@ fn homogeneous_fastbuild_open_preparation_and_exact_token_edges() {
     }
 
     let mut token = Module::load(&open, Some(&v)).unwrap();
-    token.bind("child", TokenSet::new([7, 99])).unwrap();
+    token = token.bind("child", TokenSet::new([7, 99])).unwrap();
     let c = token.compile_with(&v, trie.clone()).unwrap();
     assert!(accepts(&c, &[0, 7, 3]));
     assert!(!accepts(&c, &[0, 1, 3]));
 
     let mut terminal = Module::new(&Grammar::from_glrm("glrm 1; start s; extern token mark; nt s = mark;").unwrap());
-    terminal.precompile_with(&v, trie.clone()).unwrap();
-    terminal.bind("mark", TokenSet::new([99])).unwrap();
+    terminal = terminal.precompile_with(&v, trie.clone()).unwrap();
+    terminal = terminal.bind("mark", TokenSet::new([99])).unwrap();
     let c = Module::load(&terminal.save(), Some(&v)).unwrap().compile_with(&v, trie).unwrap();
     assert!(accepts(&c, &[99]));
 }
@@ -301,8 +299,8 @@ fn homogeneous_fastbuild_expression_and_nested_retained_graph() {
     let expr = Expr::sequence([Expr::from(a_mod), Expr::from(b_mod)]);
     let mut parent = Module::new(&Grammar::from_glrm(HOST).unwrap());
     let trie = CompileOptions::default().internal_mask_strategy(InternalMaskStrategy::FAST_COMPILE);
-    parent.precompile_with(&v, trie.clone()).unwrap();
-    parent.bind("child", expr).unwrap();
+    parent = parent.precompile_with(&v, trie.clone()).unwrap();
+    parent = parent.bind("child", expr).unwrap();
     let c = Module::load(&parent.save(), Some(&v)).unwrap().compile_with(&v, trie).unwrap();
     assert!(accepts(&c, &[0, 5, 3]));
 }
@@ -312,8 +310,8 @@ fn token_trie_nullable_child_compiles_as_one_grammar() {
     let v = vocab();
     let mut root = Module::new(&Grammar::from_glrm(HOST).unwrap());
     let mut child = Module::new(&Grammar::from_ebnf(r#"start ::= "" | "a""#).unwrap());
-    child.precompile_with(&v, CompileOptions::default().internal_mask_strategy(InternalMaskStrategy::FAST_COMPILE)).unwrap();
-    root.bind("child", child).unwrap();
+    child = child.precompile_with(&v, CompileOptions::default().internal_mask_strategy(InternalMaskStrategy::FAST_COMPILE)).unwrap();
+    root = root.bind("child", child).unwrap();
     let c = root
         .compile_with(&v, CompileOptions::default().internal_mask_strategy(InternalMaskStrategy::FAST_COMPILE))
         .unwrap();
@@ -329,9 +327,9 @@ fn compile_succeeds_on_threads_with_small_stacks() {
         .spawn(|| {
             let vocab = Vocab::new(vec![(17, b"m17".to_vec()), (29, b"m29".to_vec())]).unwrap();
             let mut template = Module::new(&Grammar::from_glrm("extern token M start r nt r=M").unwrap());
-            template.precompile(&vocab).unwrap();
+            template = template.precompile(&vocab).unwrap();
             let mut request = template.clone();
-            request.bind("M", TokenSet::new([17])).unwrap();
+            request = request.bind("M", TokenSet::new([17])).unwrap();
             request.compile(&vocab).unwrap()
         })
         .unwrap();
@@ -343,7 +341,7 @@ fn compile_succeeds_on_threads_with_small_stacks() {
 fn module_expr(value: impl Into<glrmask::Expr>) -> glrmask::Result<glrmask::Module> {
     let grammar = glrmask::Grammar::from_glrm("extern grammar VALUE start root nt root = VALUE")?;
     let mut module = glrmask::Module::new(&grammar);
-    module.bind("VALUE", value)?;
+    module = module.bind("VALUE", value)?;
     Ok(module)
 }
 
@@ -353,18 +351,18 @@ fn compiled_expr_preserves_explicit_trailing_event_across_strategies() {
     let v = vocab();
     let modes = [MaskStrategy::AUTO, MaskStrategy::FAST_COMPILE, MaskStrategy::FAST_MASKS];
     let mut body = Module::new(&Grammar::from_glrm(OPEN).unwrap());
-    body.bind("item", Expr::sequence([Expr::from(a()), Expr::from(TokenSet::new([99]))])).unwrap();
+    body = body.bind("item", Expr::sequence([Expr::from(a()), Expr::from(TokenSet::new([99]))])).unwrap();
     for child_mode in modes.iter().cloned() {
         let child = body.compile_with(&v, CompileOptions::default().mask_strategy(child_mode)).unwrap();
         assert!(accepts(&child, &[1, 99]));
         let loaded = Constraint::load(&child.save(), &v).unwrap();
         assert!(Grammar::from_expr(&Expr::from(&loaded)).is_err());
         let mut host = Module::new(&Grammar::from_glrm(HOST).unwrap());
-        host.bind("child", Expr::from(&loaded)).unwrap();
+        host = host.bind("child", Expr::from(&loaded)).unwrap();
         let mut direct = Module::new(&Grammar::from_glrm(HOST).unwrap());
-        direct.bind("child", &loaded).unwrap();
+        direct = direct.bind("child", &loaded).unwrap();
         let mut owned = Module::new(&Grammar::from_glrm(HOST).unwrap());
-        owned.bind("child", loaded).unwrap();
+        owned = owned.bind("child", loaded).unwrap();
         let saved = Module::load(&host.save(), Some(&v)).unwrap();
         let wrong = Vocab::new(vec![(0, b"z".to_vec())]).unwrap();
         assert_eq!(saved.compile(&wrong).unwrap_err().kind(), glrmask::ErrorKind::VocabMismatch);
@@ -392,10 +390,10 @@ fn singleton_expr_binding_matches_direct() {
     let v = vocab();
     fn parity(host: &Grammar, name: &str, value: impl Into<Expr> + Clone, v: &Vocab, ids: &[u32]) {
         let mut direct = Module::new(host);
-        direct.bind(name, value.clone()).unwrap();
+        direct = direct.bind(name, value.clone()).unwrap();
         for expr in [value.clone().into(), Expr::sequence([value.clone().into()])] {
             let mut wrapped = Module::new(host);
-            wrapped.bind(name, expr).unwrap();
+            wrapped = wrapped.bind(name, expr).unwrap();
             let ca = direct.compile(v).unwrap();
             let cb = wrapped.compile(v).unwrap();
             let (mut a, mut b) = (ca.start(), cb.start());
@@ -433,10 +431,10 @@ fn compiled_leaf_preserves_scoped_ignores_and_artifacts() {
         let child = source.compile_with(&v, options.clone()).unwrap();
         let loaded = Constraint::load(&child.save(), &v).unwrap();
         let mut reference = Module::new(&host);
-        reference.bind("child", &source).unwrap();
+        reference = reference.bind("child", &source).unwrap();
         let reference = reference.compile_with(&v, options.clone()).unwrap();
         let mut parent = Module::new(&host);
-        parent.bind("child", &loaded).unwrap();
+        parent = parent.bind("child", &loaded).unwrap();
         let restored = Module::load(&parent.save(), Some(&v)).unwrap();
         for m in [&parent, &restored] {
             let result = m.compile_with(&v, options.clone()).unwrap();

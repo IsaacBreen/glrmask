@@ -69,7 +69,7 @@ fn schema() -> Grammar {
 fn module(parts: impl IntoIterator<Item = Expr>) -> Module {
     let host = Grammar::from_glrm("extern grammar E start s nt s = E;").unwrap();
     let mut host = Module::new(&host);
-    host.bind("E", Expr::sequence(parts)).unwrap();
+    host = host.bind("E", Expr::sequence(parts)).unwrap();
     host
 }
 
@@ -79,7 +79,7 @@ fn loads_share_the_vocabulary_tables() {
     for strategy in [MaskStrategy::FAST_MASKS, MaskStrategy::FAST_COMPILE] {
         let options = || CompileOptions::default().mask_strategy(strategy.clone());
         let mut part = Module::new(&schema());
-        part.precompile_with(&shared, options()).unwrap();
+        part = part.precompile_with(&shared, options()).unwrap();
         let grammars = [
             ("schema", module([schema().into()])),
             ("end token", module([schema().into(), TokenSet::new([TOKENS - 1]).into()])),

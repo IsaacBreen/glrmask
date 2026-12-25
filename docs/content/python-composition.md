@@ -23,7 +23,6 @@ parent = Grammar.from_glrm('''
     start call
     nt call = "<weather>" ARGS "</weather>"
 ''')
-call = Module(parent)
-call.bind("ARGS", weather)
+call = Module(parent).bind("ARGS", weather)
 constraint = call.compile(vocab)
 ```

@@ -364,7 +364,7 @@ inline Grammar Grammar::from_expr(const Expr& value) {
     glrmask_grammar* p = nullptr; detail::check(glrmask_grammar_from_expr(value.native_handle(), &p)); return Grammar(p);
 }
 
-/// A partially compiled grammar.
+/// A partially compiled grammar. It never changes: `bind` and `precompile` return a new module.
 class Module : public detail::Owned<glrmask_module, glrmask_module_free, glrmask_module_clone> {
     using Base = detail::Owned<glrmask_module, glrmask_module_free, glrmask_module_clone>;
     explicit Module(glrmask_module* p) : Base(p) {}
@@ -389,29 +389,29 @@ public:
 
         return Externs(std::move(all_items), std::move(unbound_items));
     }
-    /// Binds an extern by name.
-    void bind(std::string_view name, const Module& value) {
-        detail::check(glrmask_module_bind_module(native_handle(), name.data(), name.size(), value.native_handle()));
+    /// Returns a new module with an extern bound by name.
+    [[nodiscard]] Module bind(std::string_view name, const Module& value) const {
+        glrmask_module* p = nullptr; detail::check(glrmask_module_bind_module(native_handle(), name.data(), name.size(), value.native_handle(), &p)); return Module(p);
     }
-    /// Binds an extern by name.
-    void bind(std::string_view name, const Grammar& value) {
-        detail::check(glrmask_module_bind_grammar(native_handle(), name.data(), name.size(), value.native_handle()));
+    /// Returns a new module with an extern bound by name.
+    [[nodiscard]] Module bind(std::string_view name, const Grammar& value) const {
+        glrmask_module* p = nullptr; detail::check(glrmask_module_bind_grammar(native_handle(), name.data(), name.size(), value.native_handle(), &p)); return Module(p);
     }
-    /// Binds an extern by name.
-    void bind(std::string_view name, const Constraint& value);
-    /// Binds an extern by name.
-    void bind(std::string_view name, const Expr& value) {
-        detail::check(glrmask_module_bind_expr(native_handle(), name.data(), name.size(), value.native_handle()));
+    /// Returns a new module with an extern bound by name.
+    [[nodiscard]] Module bind(std::string_view name, const Constraint& value) const;
+    /// Returns a new module with an extern bound by name.
+    [[nodiscard]] Module bind(std::string_view name, const Expr& value) const {
+        glrmask_module* p = nullptr; detail::check(glrmask_module_bind_expr(native_handle(), name.data(), name.size(), value.native_handle(), &p)); return Module(p);
     }
-    /// Binds an extern by name.
-    void bind(std::string_view name, const TokenSet& value) {
-        detail::check(glrmask_module_bind_token_set(native_handle(), name.data(), name.size(), value.native_handle()));
+    /// Returns a new module with an extern bound by name.
+    [[nodiscard]] Module bind(std::string_view name, const TokenSet& value) const {
+        glrmask_module* p = nullptr; detail::check(glrmask_module_bind_token_set(native_handle(), name.data(), name.size(), value.native_handle(), &p)); return Module(p);
     }
 
-    /// Compiles as much of the module as possible and ties it to `vocab`. Later `precompile` and `compile` calls must use the same `vocab`.
-    void precompile(const Vocab& vocab, const CompileOptions& options = {}) {
+    /// Returns a new module, compiled as far as possible and tied to `vocab`. Its `precompile` and `compile` calls must use the same `vocab`.
+    [[nodiscard]] Module precompile(const Vocab& vocab, const CompileOptions& options = {}) const {
         const glrmask_compile_options native = detail::native_compile_options(options);
-        detail::check(glrmask_module_precompile(native_handle(), vocab.native_handle(), &native));
+        glrmask_module* p = nullptr; detail::check(glrmask_module_precompile(native_handle(), vocab.native_handle(), &native, &p)); return Module(p);
     }
     /// Finishes compiling the module and returns the constraint. A module that isn't tied to a vocabulary stays untied.
     Constraint compile(const Vocab& vocab, const CompileOptions& options = {}) const;
@@ -475,8 +475,8 @@ inline glrmask_expr_part ExprPart::native() const {
     }
 }
 
-inline void Module::bind(std::string_view name, const Constraint& value) {
-    detail::check(glrmask_module_bind_constraint(native_handle(), name.data(), name.size(), value.native_handle()));
+inline Module Module::bind(std::string_view name, const Constraint& value) const {
+    glrmask_module* p = nullptr; detail::check(glrmask_module_bind_constraint(native_handle(), name.data(), name.size(), value.native_handle(), &p)); return Module(p);
 }
 
 /// The state of one generated sequence.

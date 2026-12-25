@@ -33,8 +33,8 @@ def accepting(state):
 
 def _bound_snapshot(source, name, value):
     """Preserve fixture snapshots while exercising public single-item mutation."""
-    m = glrmask.Module(source) if isinstance(source, glrmask.Grammar) else source.copy()
-    assert m.bind(name, value) is None
+    m = glrmask.Module(source) if isinstance(source, glrmask.Grammar) else source
+    m = m.bind(name, value)
     return m
 
 
@@ -71,7 +71,7 @@ def test_source_child_uses_immutable_bind_and_compiled_child_is_accepted():
 def test_module_save_load_remains_open_and_immutable():
     v = vocab()
     host = glrmask.Module(glrmask.Grammar.from_glrm(HOST))
-    host.precompile(v)
+    host = host.precompile(v)
     artifact = host.save()
     assert isinstance(artifact, bytes)
     loaded = glrmask.Module.load(artifact, v)
@@ -98,7 +98,7 @@ def test_exact_values_survive_original_vocab_lifetime_and_keep_ids():
     assert empty == glrmask.TokenSet([])
     for mode in MODES:
         m = glrmask.Module(glrmask.Grammar.from_glrm(MARK))
-        m.bind("MARK", empty)
+        m = m.bind("MARK", empty)
         impossible = _module_expr(glrmask.Expr.sequence(m, glrmask.TokenSet([127]))).compile(v, **mode)
         state = impossible.start()
         assert not accepting(state) and not state.mask().any()
@@ -111,11 +111,11 @@ def test_nested_path_and_open_child_are_rejected():
     child = glrmask.Module(glrmask.Grammar.from_glrm(MARK))
     parent = glrmask.Module(glrmask.Grammar.from_glrm(HOST))
     with pytest.raises(glrmask.GLRMaskError, match="unbound externs"):
-        parent.bind("child", child)
+        parent = parent.bind("child", child)
     with pytest.raises(glrmask.GLRMaskError, match="there is no extern named"):
-        parent.bind("child::MARK", glrmask.TokenSet([7]))
-    child.bind("MARK", glrmask.TokenSet([7]))
-    parent.bind("child", child)
+        parent = parent.bind("child::MARK", glrmask.TokenSet([7]))
+    child = child.bind("MARK", glrmask.TokenSet([7]))
+    parent = parent.bind("child", child)
     c = parent.compile(v)
     state = c.start()
     assert not token_allowed(state.mask(), 4)
@@ -129,11 +129,11 @@ def test_nested_path_and_open_child_are_rejected():
 def test_precompiled_module_with_precompiled_child():
     v = vocab()
     child = glrmask.Module(glrmask.Grammar.from_glrm(MARK))
-    child.bind("MARK", glrmask.TokenSet([7]))
-    child.precompile(v)
+    child = child.bind("MARK", glrmask.TokenSet([7]))
+    child = child.precompile(v)
     parent = glrmask.Module(glrmask.Grammar.from_glrm(HOST))
-    parent.precompile(v)
-    parent.bind("child", child)
+    parent = parent.precompile(v)
+    parent = parent.bind("child", child)
     state = parent.compile(v).start()
     for token in [0, 7, 3]:
         assert token_allowed(state.mask(), token)
@@ -192,10 +192,10 @@ def test_final_keyword_options_and_child_root_end_isolation(mode_name):
     assert own_state.commit_token(1)
     assert not accepting(own_state) and token_allowed(own_state.mask(), 127)
     parent_mod = glrmask.Module(glrmask.Grammar.from_glrm(HOST))
-    parent_mod.bind("child", child_mod)
+    parent_mod = parent_mod.bind("child", child_mod)
     root = glrmask.Module(glrmask.Grammar.from_glrm("start s extern grammar BODY extern token END nt s = BODY END"))
-    root.bind('BODY', parent_mod)
-    root.bind('END', glrmask.TokenSet([63]))
+    root = root.bind('BODY', parent_mod)
+    root = root.bind('END', glrmask.TokenSet([63]))
     c = root.compile(v, mask_strategy=mode)
     state = c.start()
     assert token_allowed(state.mask(), 4)
@@ -209,5 +209,5 @@ def test_final_keyword_options_and_child_root_end_isolation(mode_name):
 
 def _module_expr(value):
     module = glrmask.Module(glrmask.Grammar.from_glrm("extern grammar VALUE start root nt root = VALUE"))
-    module.bind("VALUE", value)
+    module = module.bind("VALUE", value)
     return module

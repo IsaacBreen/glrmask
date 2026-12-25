@@ -46,17 +46,13 @@ impl NativeExpr {
     pub fn dispose(&self) -> napi::Result<()> { call(|| self.inner.close()) }
 }
 
-struct ModuleSlot { module: g::Module, revision: u64 }
 #[napi]
-pub struct NativeModule { inner: Arc<Handle<ModuleSlot>> }
+pub struct NativeModule { inner: Handle<g::Module> }
 impl NativeModule {
-    pub(super) fn new(module: g::Module) -> Self { Self { inner: Arc::new(Handle::new(ModuleSlot { module, revision: 0 })) } }
-    pub(super) fn snapshot(&self) -> core::Result<g::Module> { Ok(live(&self.inner)?.module.clone()) }
-    fn bind_value(&self, name: &str, value: impl Into<g::Expr>) -> core::Result<()> {
-        let mut target = live(&self.inner)?;
-        target.module.bind(name, value)?;
-        target.revision += 1;
-        Ok(())
+    pub(super) fn new(module: g::Module) -> Self { Self { inner: Handle::new(module) } }
+    pub(super) fn snapshot(&self) -> core::Result<g::Module> { Ok(live(&self.inner)?.clone()) }
+    fn bind_value(&self, name: &str, value: impl Into<g::Expr>) -> core::Result<Self> {
+        Ok(Self::new(self.snapshot()?.bind(name, value)?))
     }
 }
 
@@ -72,35 +68,35 @@ impl NativeModule {
     pub fn dispose(&self) -> napi::Result<()> { call(|| self.inner.close()) }
 
     #[napi]
-    pub fn bind_grammar(&self, name: String, value: &NativeGrammar) -> napi::Result<()> {
+    pub fn bind_grammar(&self, name: String, value: &NativeGrammar) -> napi::Result<Self> {
         call(|| {
             let child = live(&value.inner)?.clone();
             self.bind_value(&name, child)
         })
     }
     #[napi]
-    pub fn bind_module(&self, name: String, value: &NativeModule) -> napi::Result<()> {
+    pub fn bind_module(&self, name: String, value: &NativeModule) -> napi::Result<Self> {
         call(|| {
             let child = value.snapshot()?;
             self.bind_value(&name, child)
         })
     }
     #[napi]
-    pub fn bind_constraint(&self, name: String, value: &NativeConstraint) -> napi::Result<()> {
+    pub fn bind_constraint(&self, name: String, value: &NativeConstraint) -> napi::Result<Self> {
         call(|| {
             let child = live(&value.inner)?.as_ref().clone();
             self.bind_value(&name, child)
         })
     }
     #[napi]
-    pub fn bind_expr(&self, name: String, value: &NativeExpr) -> napi::Result<()> {
+    pub fn bind_expr(&self, name: String, value: &NativeExpr) -> napi::Result<Self> {
         call(|| {
             let child = live(&value.inner)?.clone();
             self.bind_value(&name, child)
         })
     }
     #[napi]
-    pub fn bind_tokens(&self, name: String, value: &NativeTokenSet) -> napi::Result<()> {
+    pub fn bind_tokens(&self, name: String, value: &NativeTokenSet) -> napi::Result<Self> {
         call(|| {
             let child = live(&value.inner)?.clone();
             self.bind_value(&name, child)
@@ -124,16 +120,11 @@ impl NativeModule {
 
     #[napi]
     pub fn precompile(&self, vocab: &NativeVocab, mode: f64) -> napi::Result<AsyncTask<ModulePrecompileTask>> {
-        call(|| {
-            let target = live(&self.inner)?;
-            Ok(AsyncTask::new(ModulePrecompileTask {
-                module: target.module.clone(),
-                revision: target.revision,
-                owner: self.inner.clone(),
-                vocab: live(&vocab.inner)?.clone(),
-                options: Self::options(mode)?,
-            }))
-        })
+        call(|| Ok(AsyncTask::new(ModulePrecompileTask {
+            module: self.snapshot()?,
+            vocab: live(&vocab.inner)?.clone(),
+            options: Self::options(mode)?,
+        })))
     }
 
     #[napi]
@@ -160,21 +151,13 @@ impl Task for ModuleCompileTask {
     fn resolve(&mut self, _: Env, value: Self::Output) -> napi::Result<Self::JsValue> { Ok(NativeConstraint { inner: Handle::new(value) }) }
 }
 
-pub struct ModulePrecompileTask { module: g::Module, vocab: g::Vocab, owner: Arc<Handle<ModuleSlot>>, revision: u64, options: g::CompileOptions }
+pub struct ModulePrecompileTask { module: g::Module, vocab: g::Vocab, options: g::CompileOptions }
 #[napi]
 impl Task for ModulePrecompileTask {
     type Output = g::Module;
-    type JsValue = ();
-    fn compute(&mut self) -> napi::Result<Self::Output> { call(|| { self.module.precompile_with(&self.vocab, self.options.clone())?; Ok(self.module.clone()) }) }
-    fn resolve(&mut self, _: Env, value: Self::Output) -> napi::Result<()> {
-        call(|| {
-            let mut target = live(&self.owner)?;
-            if target.revision != self.revision { return Err(core::Error::invalid("Module changed during precompile; retry with its current snapshot")); }
-            target.module = value;
-            target.revision += 1;
-            Ok(())
-        })
-    }
+    type JsValue = NativeModule;
+    fn compute(&mut self) -> napi::Result<Self::Output> { call(|| Ok(self.module.precompile_with(&self.vocab, self.options.clone())?)) }
+    fn resolve(&mut self, _: Env, value: Self::Output) -> napi::Result<NativeModule> { Ok(NativeModule::new(value)) }
 }
 
 pub struct LoadModuleTask { bytes: Vec<u8>, vocab: Option<g::Vocab> }

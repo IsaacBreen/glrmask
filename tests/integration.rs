@@ -1506,7 +1506,7 @@ fn internal_ebnf_and_bound_lark_accept_special_tokens() {
     let lark = with_stable_ti_env(|| {
         let g = glrmask::Grammar::from_lark(r#"start: "a" <|event|> "b""#).unwrap();
         let mut module = glrmask::Module::new(&g);
-        module.bind("event", TokenSet::new([7])).unwrap();
+        module = module.bind("event", TokenSet::new([7])).unwrap();
         module.compile(&vocab).unwrap().__into_inner()
     });
     assert_special_token_sequence(&lark);
@@ -2543,7 +2543,7 @@ fn constraint_artifacts_require_the_exact_vocabulary() {
 fn module_retained_work_is_checked_against_the_compile_vocabulary() {
     let vocab = vocab(&["a", "b"]);
     let mut module = glrmask::Module::new(&glrmask::Grammar::ebnf(r#"start ::= "a" "b""#));
-    module.precompile(&vocab).unwrap();
+    module = module.precompile(&vocab).unwrap();
     let loaded = glrmask::Module::load(&module.save(), Some(&vocab)).unwrap();
     assert_eq!(
         loaded.compile(&vocab).unwrap().start().mask(),
@@ -2570,6 +2570,6 @@ fn rejection_preserves_original_clone() {
 fn module_expr(value: impl Into<glrmask::Expr>) -> glrmask::Result<glrmask::Module> {
     let grammar = glrmask::Grammar::from_glrm("extern grammar VALUE start root nt root = VALUE")?;
     let mut module = glrmask::Module::new(&grammar);
-    module.bind("VALUE", value)?;
+    module = module.bind("VALUE", value)?;
     Ok(module)
 }

@@ -49,17 +49,15 @@ fn token_sets_panic_at_construction_for_unsupported_ids() {
 
 #[test]
 fn the_maximum_token_id_itself_is_accepted() {
-    let mut grammar = Module::new(&token_extern());
-    grammar.bind("E", glrmask::TokenSet::new([MAX_TOKEN_ID])).unwrap();
-    let mut grammar = Module::new(&token_extern());
-    grammar.bind("E", TokenSet::from_ranges(std::iter::once(5..MAX_TOKEN_ID + 1))).unwrap();
-
+    let module = Module::new(&token_extern());
+    assert!(module.bind("E", TokenSet::new([MAX_TOKEN_ID])).is_ok());
+    assert!(module.bind("E", TokenSet::from_ranges(std::iter::once(5..MAX_TOKEN_ID + 1))).is_ok());
 }
 
 #[test]
 fn ordinary_token_bindings_still_compile() {
     let mut grammar = Module::new(&token_extern());
-    grammar.bind("E", glrmask::TokenSet::new([70_000u32])).unwrap();
+    grammar = grammar.bind("E", glrmask::TokenSet::new([70_000u32])).unwrap();
     let constraint = grammar.compile(&small_vocab()).unwrap();
     let mut state = constraint.start();
     assert!(state.commit_token(70_000));

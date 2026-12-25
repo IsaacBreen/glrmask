@@ -84,8 +84,8 @@ fn ignored_root_takes_the_normal_path_and_still_compiles() {
         "#,
     ).unwrap();
     let mut m = Module::new(&g);
-    m.bind("child", body()).unwrap();
-    m.bind("eos", TokenSet::new([99])).unwrap();
+    m = m.bind("child", body()).unwrap();
+    m = m.bind("eos", TokenSet::new([99])).unwrap();
     let c = m.compile(&v).unwrap();
     assert!(c.has_child_components());
 }
@@ -96,7 +96,7 @@ fn bound_expression_over_precompiled_body_uses_the_fast_path() {
     let g = Grammar::from_glrm("glrm 1; start root; extern grammar x; nt root = x;").unwrap();
     let mut m = Module::new(&g);
     let precompiled = Module::new(&body());
-    m.bind(
+    m = m.bind(
         "x",
         Expr::sequence([
             Expr::from(precompiled),
@@ -129,6 +129,6 @@ fn empty_end_token_set_is_the_empty_language() {
 fn module_expr(value: impl Into<glrmask::Expr>) -> glrmask::Result<glrmask::Module> {
     let grammar = glrmask::Grammar::from_glrm("extern grammar VALUE start root nt root = VALUE")?;
     let mut module = glrmask::Module::new(&grammar);
-    module.bind("VALUE", value)?;
+    module = module.bind("VALUE", value)?;
     Ok(module)
 }

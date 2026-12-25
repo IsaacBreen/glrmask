@@ -7,20 +7,18 @@ async function main() {
   // One token per byte.
   const vocab = new Vocab(Array.from({ length: 256 }, (_, id) => [id, Uint8Array.of(id)]));
 
-  const weather = new Module(Grammar.fromJsonSchema({
+  const weather = await new Module(Grammar.fromJsonSchema({
     type: 'object',
     properties: { city: { type: 'string' } },
     required: ['city'],
     additionalProperties: false,
-  }));
-  const search = new Module(Grammar.fromJsonSchema({
+  })).precompile(vocab);
+  const search = await new Module(Grammar.fromJsonSchema({
     type: 'object',
     properties: { query: { type: 'string' } },
     required: ['query'],
     additionalProperties: false,
-  }));
-  await weather.precompile(vocab);
-  await search.precompile(vocab);
+  })).precompile(vocab);
 
   const call = new Module(Grammar.fromGlrm(`
     extern grammar WEATHER_ARGS
@@ -28,9 +26,8 @@ async function main() {
     start call
     nt call = "<weather>" WEATHER_ARGS "</weather>" | "<search>" SEARCH_ARGS "</search>"
   `));
-  call.bind("WEATHER_ARGS", weather);
-  call.bind("SEARCH_ARGS", search);
-  const constraint = await call.compile(vocab);
+  const bound = call.bind("WEATHER_ARGS", weather).bind("SEARCH_ARGS", search);
+  const constraint = await bound.compile(vocab);
 
   const accepted = constraint.start();
   if (!accepted.commitBytes(Buffer.from('<weather>{"city": "Perth"}</weather>')) || !accepted.isAccepting()) {

@@ -180,5 +180,5 @@ An `Expr` choice can bind several alternatives to one grammar slot. Here `a` and
 ```python
 from glrmask import Expr
 
-module.bind("GRAMMAR_SLOT", Expr.choice(a, b))
+module = module.bind("GRAMMAR_SLOT", Expr.choice(a, b))
 ```

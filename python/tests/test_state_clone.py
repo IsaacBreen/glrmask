@@ -42,5 +42,5 @@ def test_clone_preserves_rejection_without_changing_saved_prefix():
 
 def _module_expr(value):
     module = glrmask.Module(glrmask.Grammar.from_glrm("extern grammar VALUE start root nt root = VALUE"))
-    module.bind("VALUE", value)
+    module = module.bind("VALUE", value)
     return module

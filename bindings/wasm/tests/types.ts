@@ -6,8 +6,8 @@ async function example() {
   using grammar = Grammar.fromGlrm('extern token T start s nt s = T');
   using module = new Module(grammar);
   using tokens = new TokenSet([0]);
-  module.bind('T', tokens);
-  using constraint: Constraint = await module.compile(vocab, { maskStrategy: MaskStrategy.FastMasks });
+  using bound = module.bind('T', tokens);
+  using constraint: Constraint = await bound.compile(vocab, { maskStrategy: MaskStrategy.FastMasks });
   using state = constraint.start();
   const mask: Uint32Array = state.mask();
   state.fillMask(mask);

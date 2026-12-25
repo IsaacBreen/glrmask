@@ -8,11 +8,11 @@ const exact: api.TokenSet = api.TokenSet.fromRanges([{start:0,end:2}]);
 const range: api.TokenRange = {start:0,end:2};
 const g: api.Grammar = api.Grammar.fromLark('start: "a"');
 const trie: api.MaskStrategy = api.MaskStrategy.FastCompile;
-const endModule = new api.Module(api.Grammar.fromGlrm('extern grammar VALUE start root nt root = VALUE'));
-endModule.bind('VALUE',api.Expr.sequence(g, new api.TokenSet([99])));
+let endModule = new api.Module(api.Grammar.fromGlrm('extern grammar VALUE start root nt root = VALUE'));
+endModule = endModule.bind('VALUE',api.Expr.sequence(g, new api.TokenSet([99])));
 const c = await endModule.compile(v, {maskStrategy: trie});
-const direct = new api.Module(api.Grammar.fromGlrm('extern grammar VALUE start root nt root = VALUE'));
-direct.bind('VALUE', c);
+let direct = new api.Module(api.Grammar.fromGlrm('extern grammar VALUE start root nt root = VALUE'));
+direct = direct.bind('VALUE', c);
 const s = c.start(); const words: Uint32Array = s.mask(); s.fillMask(words); s.commitToken(0);
 const accepted: boolean = s.isAccepting();
 const saved: Uint8Array = await c.save(); await api.Constraint.load(saved, v);
@@ -36,16 +36,16 @@ const kind: api.ErrorKind = err.kind;
 void err.code;
 void [range, accepted, kind];
 
-const precompiled = new api.Module(g); await precompiled.precompile(v, {maskStrategy: api.MaskStrategy.FastMasks});
-const precompiledAsync: Promise<void> = precompiled.precompile(v);
+let precompiled = new api.Module(g); precompiled = await precompiled.precompile(v, {maskStrategy: api.MaskStrategy.FastMasks});
+const precompiledAsync: Promise<api.Module> = precompiled.precompile(v);
 // @ts-expect-error Grammar no longer has precompile.
 g.precompile(v);
 void [precompiled, precompiledAsync];
 
-const module = new api.Module(g);
+let module = new api.Module(g);
 const expr = api.Expr.sequence(g, module, api.Expr.choice(g));
 const entry: api.Extern|undefined = module.externs.get('slot');
-await module.precompile(v, {maskStrategy: api.MaskStrategy.FastCompile});
+module = await module.precompile(v, {maskStrategy: api.MaskStrategy.FastCompile});
 const independent: api.Module = module.clone();
 const result: api.Constraint = await independent.compile(v, {maskStrategy: api.MaskStrategy.FastCompile});
 const savedModule: Uint8Array = await module.save(); await api.Module.load(savedModule, v);

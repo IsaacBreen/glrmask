@@ -124,8 +124,8 @@ fn documented_glrm_format_blocks_compile() {
     let vocab = bytes_vocab();
     let grammar = Grammar::from_glrm(sources[0]).expect("syntax showcase imports");
     let mut module = glrmask::Module::new(&grammar);
-    module.bind("GRAMMAR_SLOT", Grammar::from_glrm("start a; nt a = 'X';").unwrap()).unwrap();
-    module.bind("TOKEN_SLOT", glrmask::TokenSet::new([33])).unwrap();
+    module = module.bind("GRAMMAR_SLOT", Grammar::from_glrm("start a; nt a = 'X';").unwrap()).unwrap();
+    module = module.bind("TOKEN_SLOT", glrmask::TokenSet::new([33])).unwrap();
     module.compile(&vocab).expect("compile entire syntax showcase");
     for (snippet, yes, no) in [
         ("start rule_diff; nt branches = ('a' | 'b') 'c' | 'd' | eps; nt rule_diff = branches - 'd';", "ac", "d"),
@@ -215,7 +215,7 @@ fn shipped_example_sources_import() {
         assert!(found > 0, "{name}: example literal not found");
     }
     // Four generated README/guide full examples repeat their short literals.
-    assert_eq!(count, 21);
+    assert_eq!(count, 20);
 }
 
 #[test]

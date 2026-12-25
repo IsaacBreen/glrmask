@@ -1064,7 +1064,7 @@ mod clone_and_scratch_tests {
                 let mut module = Module::new(&Grammar::glrm("start s; nt s = 'a';"));
                 for _ in 1..levels {
                     let mut outer = Module::new(&Grammar::glrm("extern grammar C; start s; nt s = C 'b';"));
-                    outer.bind("C", module).unwrap();
+                    outer = outer.bind("C", module).unwrap();
                     module = outer;
                 }
                 let constraint = module.compile_with(&vocab, CompileOptions::default().mask_strategy(strategy.clone())).unwrap();

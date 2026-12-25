@@ -7423,7 +7423,7 @@ mod mask_strategy_configuration_tests {
             )
             .unwrap(),
         );
-        parent.bind("child", child).unwrap();
+        parent = parent.bind("child", child).unwrap();
         parent
     }
 
@@ -7517,7 +7517,7 @@ mod mask_strategy_configuration_tests {
             )
             .unwrap(),
         );
-        parent.bind("C", child).unwrap();
+        parent = parent.bind("C", child).unwrap();
         let unmerged = parent
             .compile_inner_with(&vocab, MaskMode::A.compile_options())
             .expect("unmerged TokenTrie compile");
@@ -7596,12 +7596,12 @@ mod mask_strategy_configuration_tests {
             &Grammar::from_glrm(r#"glrm 1; start root; extern grammar leaf; nt root = "(" leaf ")";"#)
                 .unwrap(),
         );
-        middle.bind("leaf", leaf).unwrap();
+        middle = middle.bind("leaf", leaf).unwrap();
         let mut top = Module::new(
             &Grammar::from_glrm(r#"glrm 1; start root; extern grammar middle; nt root = "x" middle "y";"#)
                 .unwrap(),
         );
-        top.bind("middle", middle).unwrap();
+        top = top.bind("middle", middle).unwrap();
         let unmerged = top
             .compile_inner_with(&nested_vocab, MaskMode::A.compile_options())
             .unwrap();
@@ -7624,7 +7624,7 @@ mod mask_strategy_configuration_tests {
         let vocab = merged_vocab();
         let child = Grammar::from_ebnf(r#"start ::= "a" | "b""#).unwrap();
         let mut parent = composed_module(&child);
-        parent
+        parent = parent
             .precompile_with(&vocab, MaskMode::ParserDwa.compile_options())
             .unwrap();
         let unmerged = parent
@@ -7656,8 +7656,8 @@ mod mask_strategy_configuration_tests {
                 )
                 .unwrap(),
             );
-            parent.bind("L", lark.clone()).unwrap();
-            parent.bind("J", json.clone()).unwrap();
+            parent = parent.bind("L", lark.clone()).unwrap();
+            parent = parent.bind("J", json.clone()).unwrap();
             parent
         };
         let unmerged = build()

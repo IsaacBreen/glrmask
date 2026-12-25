@@ -19,15 +19,15 @@ def vocab():
 
 def test_rebinding_error():
     m = glrmask.Module(glrmask.Grammar.from_glrm(TWO_EXTERNS))
-    m.bind("A", glrmask.TokenSet([1]))
+    m = m.bind("A", glrmask.TokenSet([1]))
     with pytest.raises(glrmask.GLRMaskError, match="already bound"):
-        m.bind("A", glrmask.TokenSet([1]))
+        m = m.bind("A", glrmask.TokenSet([1]))
 
 
 def test_qualified_paths_rejected():
     m = glrmask.Module(glrmask.Grammar.from_glrm(HOST))
     with pytest.raises(glrmask.GLRMaskError, match="there is no extern named"):
-        m.bind("child::sub", glrmask.Grammar.from_lark('start: "a"'))
+        m = m.bind("child::sub", glrmask.Grammar.from_lark('start: "a"'))
 
 
 def test_open_child_rejected():
@@ -35,7 +35,7 @@ def test_open_child_rejected():
     parent = glrmask.Module(glrmask.Grammar.from_glrm(HOST))
     # Binding open child to parent raises ValueError
     with pytest.raises(glrmask.GLRMaskError, match="unbound externs"):
-        parent.bind("child", open_child)
+        parent = parent.bind("child", open_child)
     # Expr.choice / sequence with open child raises ValueError immediately
     with pytest.raises(glrmask.GLRMaskError, match="unbound externs"):
         glrmask.Expr.choice(open_child, glrmask.Grammar.from_lark('start: "a"'))
@@ -86,29 +86,29 @@ def test_externs_mapping_semantics():
     assert externs.unbound.unbound == externs.unbound
 
     # After binding A, unbound only has B, but externs still has A and B
-    m.bind("A", glrmask.TokenSet([1]))
+    m = m.bind("A", glrmask.TokenSet([1]))
     assert list(m.externs.unbound) == ["B"]
     assert list(m.externs) == ["A", "B"]
 
 
-def test_copy_independence():
+def test_copies_are_the_same_module():
     m = glrmask.Module(glrmask.Grammar.from_glrm(TWO_EXTERNS))
     assert not hasattr(m, "clone")
 
-    copied = copy.copy(m)
-    method_copied = m.copy()
+    assert not hasattr(m, "copy")
+    assert copy.copy(m) is m
+    assert copy.deepcopy(m) is m
 
-    # Binding on copy does not affect original
-    copied.bind("A", glrmask.TokenSet([1]))
+    bound = m.bind("A", glrmask.TokenSet([1]))
     assert "A" in m.externs.unbound
-    assert "A" not in copied.externs.unbound
+    assert "A" not in bound.externs.unbound
 
 
 def test_compile_options_and_save_load_roundtrip():
     v = vocab()
     g = glrmask.Grammar.from_lark('start: "a"')
     m = glrmask.Module(g)
-    m.precompile(
+    m = m.precompile(
         v,
         mask_strategy=glrmask.MaskStrategy.FAST_MASKS,
     )
@@ -186,10 +186,10 @@ def test_singleton_expression_binding_matches_direct():
                                (glrmask.TokenSet([99]), "token", 99)]:
         host = glrmask.Grammar.from_glrm(f"extern {kind} T start root nt root=T")
         direct = glrmask.Module(host)
-        direct.bind("T", value)
+        direct = direct.bind("T", value)
         for expr in [glrmask.Expr.choice(value), glrmask.Expr.sequence(value)]:
             wrapped = glrmask.Module(host)
-            wrapped.bind("T", expr)
+            wrapped = wrapped.bind("T", expr)
             a = direct.compile(v).start()
             b = wrapped.compile(v).start()
             assert list(a.mask()) == list(b.mask())

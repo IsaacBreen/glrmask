@@ -495,7 +495,7 @@ fn auto_decline_with_a_retained_child_reports_the_decline() {
     };
     let vocab = fuzz_vocab();
     let mut child = Module::new(&Grammar::from_lark(&lark(CHILD)).unwrap());
-    child
+    child = child
         .precompile_with(&vocab, MaskMode::ParserDwa.compile_options())
         .expect("precompile the retained child");
     let child_builds = static_build_probe::builds(&child);
@@ -505,7 +505,7 @@ fn auto_decline_with_a_retained_child_reports_the_decline() {
     )
     .unwrap();
     let mut parent = Module::new(&parent_source);
-    parent.bind("child", child.clone()).unwrap();
+    parent = parent.bind("child", child.clone()).unwrap();
     parent.force_parser_dwa_decline();
     let error = parent
         .compile_inner_with(&vocab, MaskMode::Auto.compile_options())

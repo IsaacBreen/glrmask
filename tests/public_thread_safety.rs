@@ -23,14 +23,14 @@ fn scoped_threads_share_module_snapshots_without_mutating_the_source() {
     let vocab = Vocab::new(vec![(0, b"x".to_vec()), (1, b"y".to_vec())]).unwrap();
     let source = Grammar::from_glrm("extern grammar item start root nt root=item").unwrap();
     let mut module = Module::new(&source);
-    module.precompile(&vocab).unwrap();
+    module = module.precompile(&vocab).unwrap();
     std::thread::scope(|scope| {
         for (text, id) in [("x", 0), ("y", 1)] {
             let module = &module;
             let vocab = &vocab;
             scope.spawn(move || {
                 let mut local = module.clone();
-                local.bind("item", Grammar::from_ebnf(format!("start ::= {text:?}")).unwrap()).unwrap();
+                local = local.bind("item", Grammar::from_ebnf(format!("start ::= {text:?}")).unwrap()).unwrap();
                 let constraint = local.compile(vocab).unwrap();
                 let mut state = constraint.start();
                 assert!(state.commit_token(id));
@@ -48,7 +48,7 @@ fn externs_snapshot_outlives_grammar_and_records_binding_at_creation() {
         let grammar = Grammar::from_glrm("extern grammar item start root nt root=item").unwrap();
         let before = grammar.externs();
         let mut module = Module::new(&grammar);
-        module.bind("item", Grammar::from_lark("start: \"x\"").unwrap()).unwrap();
+        module = module.bind("item", Grammar::from_lark("start: \"x\"").unwrap()).unwrap();
         (before, module.externs())
     };
     assert_eq!(before.unbound().len(), 1);

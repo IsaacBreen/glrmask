@@ -4,10 +4,9 @@ fn options()->BuildOptions {BuildOptions::default().optimization(InternalMaskStr
 fn vocab()->Vocab {Vocab::new(vec![(0,b"x".to_vec()),(1,b"y".to_vec())]).unwrap()}
 
 #[test]
-fn single_binding_mutates_returns_unit_and_failure_is_atomic() {
-    let mut g=Module::new(&Grammar::from_glrm("extern token MARK start root nt root=MARK").unwrap());
-    let untouched=g.clone();
-    let result:()=g.bind("MARK",TokenSet::new([17])).unwrap();assert_eq!(result,());
+fn bind_returns_a_new_module_and_leaves_the_old_one() {
+    let untouched=Module::new(&Grammar::from_glrm("extern token MARK start root nt root=MARK").unwrap());
+    let g=untouched.bind("MARK",TokenSet::new([17])).unwrap();
     assert!(g.externs().unbound().is_empty());assert_eq!(untouched.externs().unbound().len(),1);
     assert!(g.bind("MARK",TokenSet::new([29])).is_err());
     let c=g.compile_with(&vocab(),glrmask::CompileOptions::default().internal_mask_strategy(InternalMaskStrategy::FAST_COMPILE)).unwrap();let mask=c.start().mask();
@@ -24,12 +23,12 @@ fn module_bind_accepts_every_binding_kind() {
         "extern grammar OWNED extern grammar BORROWED extern grammar EXPR extern token TOKENS extern token SET extern token ID start root nt root=OWNED BORROWED EXPR TOKENS SET ID"
     ).unwrap();
     let mut g=Module::new(&g);
-    g.bind("OWNED",owned).unwrap();
-    g.bind("BORROWED",&borrowed).unwrap();
-    g.bind("EXPR",Expr::literal("a")).unwrap();
-    g.bind("TOKENS",tokens).unwrap();
-    g.bind("SET",&borrowed_tokens).unwrap();
-    g.bind("ID",glrmask::TokenSet::new([9u32])).unwrap();
+    g = g.bind("OWNED",owned).unwrap();
+    g = g.bind("BORROWED",&borrowed).unwrap();
+    g = g.bind("EXPR",Expr::literal("a")).unwrap();
+    g = g.bind("TOKENS",tokens).unwrap();
+    g = g.bind("SET",&borrowed_tokens).unwrap();
+    g = g.bind("ID",glrmask::TokenSet::new([9u32])).unwrap();
     assert!(g.externs().unbound().is_empty());
     let c=g.compile_with(&v,glrmask::CompileOptions::default().internal_mask_strategy(InternalMaskStrategy::FAST_COMPILE)).unwrap();let mut s=c.start();
     for id in [0,1,0,7,8,9] {assert!(s.commit_token(id));}
@@ -62,7 +61,7 @@ fn event_values_widen_to_grammar_but_grammars_do_not_narrow_to_token_ports() {
     for mode in MaskMode::ALL {
         let opt=mode.build_options();
         let mut a=Module::new(&Grammar::from_glrm("extern grammar VALUE start root nt root=VALUE").unwrap());
-        a.bind("VALUE",TokenSet::new([17,29])).unwrap();
+        a = a.bind("VALUE",TokenSet::new([17,29])).unwrap();
         let mut b=Grammar::from_glrm("extern grammar VALUE start root nt root=VALUE").unwrap().prepare(&v).unwrap();
         b.bind("VALUE",TokenSet::new([17,29])).unwrap();
         let x=a.compile_with(&v,mode.compile_options()).unwrap().__into_inner();let y=b.link_with(opt).unwrap();

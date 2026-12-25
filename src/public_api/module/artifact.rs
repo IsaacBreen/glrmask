@@ -349,14 +349,14 @@ mod tests {
     }
     fn fixture() -> Module {
         let mut m = Module::new(&Grammar::from_glrm("glrm 1; start s; extern grammar child; nt s = child;").unwrap());
-        m.bind("child", Grammar::from_ebnf("start ::= \"a\"").unwrap()).unwrap();
+        m = m.bind("child", Grammar::from_ebnf("start ::= \"a\"").unwrap()).unwrap();
         m
     }
     #[test]
     fn corrupt_graphs_and_retained_option_claims_are_rejected_before_linking() {
         let mut module = fixture();
         let v = Vocab::from_entries_unchecked(vec![(0, b"a".to_vec())]);
-        module.precompile(&v).unwrap();
+        module = module.precompile(&v).unwrap();
         let bytes = module.save();
         let mut m = read(&bytes);
         m.instances.last_mut().unwrap().bindings[0].1 = Value::Module(1);
@@ -380,7 +380,7 @@ mod tests {
     fn token_set_ranges_are_validated() {
         let v = Vocab::from_entries_unchecked(vec![(0, b"a".to_vec())]);
         let mut module = Module::new(&Grammar::from_glrm("glrm 1; start s; extern token mark; nt s = mark;").unwrap());
-        module.bind("mark", TokenSet::new([7])).unwrap();
+        module = module.bind("mark", TokenSet::new([7])).unwrap();
         let bytes = module.save();
         let mut m = read(&bytes);
         if let Value::Exact(e) = &mut m.instances[0].bindings[0].1 { e.ranges = vec![(7, 7), (7, 7)]; }
@@ -410,7 +410,7 @@ mod tests {
     fn corrupt_key_2_body_is_rejected() {
         let v = Vocab::from_entries_unchecked(vec![(0, b"a".to_vec())]);
         let mut shell = Module::new(&Grammar::from_ebnf("start ::= \"a\"").unwrap());
-        shell
+        shell = shell
             .precompile_with(
                 &v,
                 CompileOptions::default()
@@ -420,7 +420,7 @@ mod tests {
             )
             .unwrap();
         let mut static_part = Module::new(&Grammar::from_ebnf("start ::= \"a\"").unwrap());
-        static_part
+        static_part = static_part
             .precompile_with(&v, CompileOptions::default().internal_mask_strategy(InternalMaskStrategy::ParserDwa))
             .unwrap();
         let static_bytes = read(&static_part.save()).prepared[0].bytes.clone();
@@ -438,7 +438,7 @@ mod tests {
     fn relabelled_lr_as_native_and_immutable_local_bindings_are_rejected() {
         let v = Vocab::from_entries_unchecked(vec![(0, b"a".to_vec())]);
         let mut module = Module::new(&Grammar::from_ebnf("start ::= \"a\"").unwrap());
-        module
+        module = module
             .precompile_with(&v, CompileOptions::default().internal_mask_strategy(InternalMaskStrategy::ParserDwa))
             .unwrap();
         let mut m = read(&module.save());

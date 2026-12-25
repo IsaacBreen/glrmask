@@ -320,8 +320,7 @@ parent = Grammar.from_glrm('''
     start call
     nt call = "<weather>" ARGS "</weather>"
 ''')
-call = Module(parent)
-call.bind("ARGS", weather)
+call = Module(parent).bind("ARGS", weather)
 constraint = call.compile(vocab)
 ```
 
@@ -351,8 +350,7 @@ parent = Grammar.from_glrm('''
     start call
     nt call = "<weather>" ARGS "</weather>"
 ''')
-call = Module(parent)
-call.bind("ARGS", weather)
+call = Module(parent).bind("ARGS", weather)
 constraint = call.compile(vocab)
 ```
 
@@ -378,8 +376,7 @@ let parent = Grammar::from_glrm(r#"
     start call
     nt call = "<weather>" ARGS "</weather>"
 "#)?;
-let mut call = Module::new(&parent);
-call.bind("ARGS", &weather)?;
+let call = Module::new(&parent).bind("ARGS", &weather)?;
 let constraint = call.compile(&vocab)?;
 ```
 
@@ -411,8 +408,7 @@ fn main() -> glrmask::Result<()> {
     start call
     nt call = "<weather>" ARGS "</weather>"
 "#)?;
-    let mut call = Module::new(&parent);
-    call.bind("ARGS", &weather)?;
+    let call = Module::new(&parent).bind("ARGS", &weather)?;
     let constraint = call.compile(&vocab)?;
     let mut state = constraint.start();
     assert!(state.commit_bytes(b"<weather>{\"city\": \"Perth\"}</weather>"));

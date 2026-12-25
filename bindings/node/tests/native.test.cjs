@@ -51,16 +51,16 @@ for(const {label:maskStrategy,options} of strategies) {
     assert.ok(!s.isAccepting());assert.ok(allowed(s.mask(),1));assert.ok(s.commitBytes(Buffer.from([0xa9])));assert.ok(s.isAccepting());
     const host=Grammar.fromGlrm('glrm 1; start root; extern token T; nt root = T;');
     for(const id of [31,40,99]) {
-      const m=new Module(host);
-      m.bind('T',new TokenSet([id]));
+      let m=new Module(host);
+      m = m.bind('T',new TokenSet([id]));
       const e=(await m.compile(v,{...options})).start();
       assert.ok(allowed(e.mask(),id));assert.ok(!allowed(e.mask(),32));assert.ok(e.commitToken(id));assert.ok(e.isAccepting());
     }
   });
   test(`${maskStrategy}: end-token policy is separate from acceptance`,async()=>{
     const v=new Vocab([[0,b('a')]]);
-    const m=new Module(Grammar.fromGlrm('extern grammar VALUE start root nt root = VALUE'));
-    m.bind('VALUE',Expr.sequence(Grammar.fromLark('start: "a"'),new TokenSet([99])));
+    let m=new Module(Grammar.fromGlrm('extern grammar VALUE start root nt root = VALUE'));
+    m = m.bind('VALUE',Expr.sequence(Grammar.fromLark('start: "a"'),new TokenSet([99])));
     const s=(await m.compile(v,{...options})).start();
     assert.ok(!allowed(s.mask(),99));assert.ok(s.commitToken(0));assert.ok(!s.isAccepting());assert.ok(allowed(s.mask(),99));
     assert.ok(s.commitToken(99));assert.ok(s.isAccepting());assert.ok(s.mask().every(w=>w===0));
@@ -216,8 +216,8 @@ test('named Lark special tokens use explicit mappings, not byte aliases',async()
   const v=new Vocab([[0,b('a')],[1,b('a')]]);
   for(const {label:maskStrategy,options} of strategies) {
     const g=Grammar.fromLark('start: <|begin|> <|body|>');
-    const m=new Module(g);
-    m.bind('begin',new TokenSet([99]));m.bind('body',new TokenSet([1]));
+    let m=new Module(g);
+    m = m.bind('begin',new TokenSet([99]));m=m.bind('body',new TokenSet([1]));
     const s=(await m.compile(v,{...options})).start();assert.ok(allowed(s.mask(),99));assert.ok(s.commitToken(99));
     assert.ok(allowed(s.mask(),1));assert.ok(!allowed(s.mask(),0));assert.ok(s.commitToken(1));assert.ok(s.isAccepting());
     assert.deepEqual(Array.from(g.externs.keys()),['begin','body']);
@@ -288,8 +288,8 @@ test('mask bit extent includes gaps, empty and non-word-aligned domains',async()
 
 test('forced byte query stops at choices, acceptance and exact events',async()=>{
   const v=new Vocab([[0,b('a')],[1,b('b')],[2,b('c')],[9,b('')]]);
-  const m=new Module(Grammar.fromGlrm('extern token MARK start r nt r="a" MARK ("b"|"c")'));
-  m.bind('MARK',new TokenSet([9]));
+  let m=new Module(Grammar.fromGlrm('extern token MARK start r nt r="a" MARK ("b"|"c")'));
+  m = m.bind('MARK',new TokenSet([9]));
   const s=(await m.compile(v)).start();
   const before=s.mask();
   assert.deepEqual(s.forcedBytes(),new Uint8Array([97]));
@@ -334,8 +334,8 @@ test('removed record bind and null mask strategy are rejected',async()=>{
 
 test('commit outcome reports post-state viability',async()=>{
   const v=new Vocab([[0,b('a')],[1,b('b')],[2,b('z')],[3,b('')]]);
-  const empty=new Module(Grammar.fromGlrm('extern token T start root nt root=T'));
-  empty.bind('T',new TokenSet([]));
+  let empty=new Module(Grammar.fromGlrm('extern token T start root nt root=T'));
+  empty = empty.bind('T',new TokenSet([]));
   for(const {options} of strategies){
     for(const [m,isEmpty] of [[new Module(simple()),false],[empty,true]]){
       const c=(await m.compile(v,options));
@@ -386,8 +386,8 @@ test('error categories match cross-binding table', async () => {
   }
   await assert.rejects(() => Module.load(b('bad')), isKind('serialization'));
   {
-    const m = new Module(Grammar.fromLark('start: "a"'));
-    await m.precompile(v1);
+    let m = new Module(Grammar.fromLark('start: "a"'));
+    m = await m.precompile(v1);
     await assert.rejects(() => m.compile(v2), isKind('vocab_mismatch'));
     const s = (await m.compile(v1)).start();
     assert.throws(() => s.fillMask(new Uint32Array(0)), isKind('buffer_too_small'));

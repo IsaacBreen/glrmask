@@ -29,14 +29,14 @@ fn prepared_parent_accepts_late_cold_children_and_preserves_snapshots() {
     let v = vocab();
     let source = Grammar::from_glrm("extern grammar LEFT extern grammar RIGHT start root nt root=LEFT RIGHT").unwrap();
     let mut prepared = Module::new(&source);
-    prepared.precompile(&v).unwrap();
+    prepared = prepared.precompile(&v).unwrap();
     let saved_open = prepared.save();
     let mut first = Module::load(&saved_open, Some(&v)).unwrap();
     let mut second = first.clone();
-    first.bind("LEFT", Grammar::from_ebnf("start ::= \"a\"").unwrap()).unwrap();
-    first.bind("RIGHT", Grammar::from_ebnf("start ::= \"b\"").unwrap()).unwrap();
-    second.bind("LEFT", Grammar::from_ebnf("start ::= \"b\"").unwrap()).unwrap();
-    second.bind("RIGHT", Grammar::from_ebnf("start ::= \"a\"").unwrap()).unwrap();
+    first = first.bind("LEFT", Grammar::from_ebnf("start ::= \"a\"").unwrap()).unwrap();
+    first = first.bind("RIGHT", Grammar::from_ebnf("start ::= \"b\"").unwrap()).unwrap();
+    second = second.bind("LEFT", Grammar::from_ebnf("start ::= \"b\"").unwrap()).unwrap();
+    second = second.bind("RIGHT", Grammar::from_ebnf("start ::= \"a\"").unwrap()).unwrap();
     assert_eq!(prepared.externs().unbound().len(), 2);
     assert_eq!(saved_open, prepared.save());
     assert_ne!(first.compile(&v).unwrap().start().mask(), second.compile(&v).unwrap().start().mask());
@@ -52,10 +52,10 @@ fn native_local_modes_survive_expression_grouping_and_persistence() {
     for mode in MaskMode::ALL {
         let a = Module::new(&Grammar::from_ebnf("start ::= \"a\"").unwrap());
         let mut b = Module::new(&Grammar::from_ebnf("start ::= \"b\"").unwrap());
-        b.precompile_with(&v, mode.compile_options()).unwrap();
+        b = b.precompile_with(&v, mode.compile_options()).unwrap();
         let expr = Expr::sequence([Expr::from(a), Expr::sequence([Expr::from(b)])]);
         let mut host = Module::new(&Grammar::from_glrm("extern grammar E start s nt s = E;").unwrap());
-        host.bind("E", expr).unwrap();
+        host = host.bind("E", expr).unwrap();
         let loaded = Module::load(&host.save(), Some(&v)).unwrap();
         let root = loaded
             .compile_with(&v, mode.compile_options())
@@ -70,7 +70,7 @@ fn native_local_modes_survive_expression_grouping_and_persistence() {
 #[test]
 fn open_child_and_qualified_paths_are_strictly_rejected() {
     let a = Grammar::from_glrm("extern grammar VALUE start s nt s=VALUE;").unwrap();
-    let mut parent = Module::new(&Grammar::from_glrm("extern grammar CHILD start s nt s=CHILD;").unwrap());
+    let parent = Module::new(&Grammar::from_glrm("extern grammar CHILD start s nt s=CHILD;").unwrap());
     let err = parent.bind("CHILD", Module::new(&a)).unwrap_err().to_string();
     assert!(err.contains("unbound externs"), "must reject open child: {err}");
     assert!(err.contains("VALUE"), "must list unbound externs: {err}");
@@ -83,13 +83,13 @@ fn open_child_and_qualified_paths_are_strictly_rejected() {
 fn compile_options_never_invalidate_retained_work() {
     let v = vocab();
     let mut leaf = Module::new(&Grammar::from_ebnf("start ::= \"a\"").unwrap());
-    leaf.precompile(&v).unwrap();
+    leaf = leaf.precompile(&v).unwrap();
     let _before_save = leaf.save();
 
     let mut parent = Module::new(&Grammar::from_glrm("extern grammar VALUE start s nt s=VALUE;").unwrap());
-    parent.bind("VALUE", &leaf).unwrap();
+    parent = parent.bind("VALUE", &leaf).unwrap();
     let mut root = Module::new(&Grammar::from_glrm("start s extern grammar item nt s = item").unwrap());
-    root.bind("item", Expr::sequence([
+    root = root.bind("item", Expr::sequence([
         Expr::from(parent),
         Expr::from(TokenSet::new([5])),
     ])).unwrap();

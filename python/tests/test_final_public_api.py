@@ -14,8 +14,8 @@ def vocab():
 
 def _bound_snapshot(source, name, value):
     """Preserve fixture snapshots while exercising public single-item mutation."""
-    m = glrmask.Module(source) if isinstance(source, glrmask.Grammar) else source.copy()
-    assert m.bind(name, value) is None
+    m = glrmask.Module(source) if isinstance(source, glrmask.Grammar) else source
+    m = m.bind(name, value)
     return m
 
 
@@ -220,7 +220,7 @@ def test_module_load_needs_the_vocabulary_of_compiled_work():
     assert glrmask.Module.load(data) is not None
     assert glrmask.Module.load(data, None) is not None
     assert glrmask.Module.load(data, vocab=v) is not None
-    module.precompile(v)
+    module = module.precompile(v)
     data = module.save()
     with pytest.raises(glrmask.GLRMaskError) as error:
         glrmask.Module.load(data)
@@ -232,7 +232,7 @@ def test_module_load_needs_the_vocabulary_of_compiled_work():
     assert list(loaded.compile(v).start().mask()) == list(module.compile(v).start().mask())
 
 
-def test_from_expr_builds_a_grammar():
+def test_token_extern_takes_a_token_set():
     v = vocab()
     grammar = _module_expr(glrmask.TokenSet([0]))
     assert token_allowed(grammar.compile(v).start().mask(), 0)
@@ -276,7 +276,7 @@ def test_bind_requires_a_token_set_for_a_token_extern():
     assert len(grammar.externs.unbound) == 1
 
     module = glrmask.Module(token_extern_grammar())
-    assert module.bind("T", glrmask.TokenSet([0])) is None
+    module = module.bind("T", glrmask.TokenSet([0]))
     assert len(module.externs.unbound) == 0
     state = module.compile(v).start()
     assert token_allowed(state.mask(), 0) and state.commit_token(0) and state.is_accepting()
@@ -286,11 +286,12 @@ def test_bind_requires_a_token_set_for_a_token_extern():
             glrmask.Module(token_extern_grammar()).bind("T", token_id)
 
 
-def test_module_copy_binds_independently():
+def test_bind_leaves_the_grammar_and_the_old_module_open():
     grammar = glrmask.Grammar.from_glrm("extern grammar T start root nt root = T")
-    copy = glrmask.Module(grammar).copy()
-    assert copy.bind("T", glrmask.Expr.literal("a")) is None
-    assert len(copy.externs.unbound) == 0
+    module = glrmask.Module(grammar)
+    bound = module.bind("T", glrmask.Expr.literal("a"))
+    assert len(bound.externs.unbound) == 0
+    assert len(module.externs.unbound) == 1
     assert len(grammar.externs.unbound) == 1
     assert "T" in grammar.externs.unbound
 
@@ -336,10 +337,10 @@ def test_precompile_requires_same_vocab(strategy):
     v = vocab()
     wrong = glrmask.Vocab({0: b"z"})
     module = glrmask.Module(glrmask.Grammar.from_glrm('start s extern grammar item nt s = item'))
-    module.precompile(v, mask_strategy=strategy)
+    module = module.precompile(v, mask_strategy=strategy)
     with pytest.raises(glrmask.GLRMaskError, match="vocabular"):
-        module.precompile(wrong, mask_strategy=strategy)
-    module.bind("item", glrmask.Grammar.from_lark('start: "a"'))
+        module = module.precompile(wrong, mask_strategy=strategy)
+    module = module.bind("item", glrmask.Grammar.from_lark('start: "a"'))
     with pytest.raises(glrmask.GLRMaskError, match="vocabular"):
         module.compile(wrong, mask_strategy=strategy)
     module.compile(v, mask_strategy=strategy)
@@ -351,19 +352,19 @@ def test_precompile_vocab_lock_survives_end_token_delegation_and_roundtrip(strat
     wrong = glrmask.Vocab({0: b"b", 1: b"", 2: b"a"})
     root = glrmask.Module(glrmask.Grammar.from_glrm(
         "start s extern grammar BODY extern token END nt s = BODY END"))
-    root.precompile(v, mask_strategy=strategy)
-    for module in (root.copy(), glrmask.Module.load(root.save(), v)):
+    root = root.precompile(v, mask_strategy=strategy)
+    for module in (root, glrmask.Module.load(root.save(), v)):
         with pytest.raises(glrmask.GLRMaskError, match="vocabular"):
-            module.precompile(wrong, mask_strategy=strategy)
-        module.bind("BODY", glrmask.Grammar.from_lark('start: "a"'))
-        module.bind("END", glrmask.TokenSet([1]))
+            module = module.precompile(wrong, mask_strategy=strategy)
+        module = module.bind("BODY", glrmask.Grammar.from_lark('start: "a"'))
+        module = module.bind("END", glrmask.TokenSet([1]))
         outer = glrmask.Module(glrmask.Grammar.from_glrm("start s extern grammar INNER nt s = INNER"))
-        outer.bind("INNER", module)
+        outer = outer.bind("INNER", module)
         for nested in (module, glrmask.Module.load(module.save(), v), outer, glrmask.Module.load(outer.save(), v)):
             with pytest.raises(glrmask.GLRMaskError, match="vocabular"):
                 nested.compile(wrong, mask_strategy=strategy)
             with pytest.raises(glrmask.GLRMaskError, match="vocabular"):
-                nested.precompile(wrong, mask_strategy=strategy)
+                nested = nested.precompile(wrong, mask_strategy=strategy)
             state = nested.compile(v, mask_strategy=strategy).start()
             assert state.commit_token(0)
             assert state.commit_token(1)
@@ -418,7 +419,7 @@ def test_grammar_rejects_modules_in_expressions_but_module_bind_accepts():
     def parent():
         return glrmask.Grammar.from_glrm('start s extern grammar item nt s = item')
     prepared = glrmask.Module(source)
-    prepared.precompile(v)
+    prepared = prepared.precompile(v)
     for m in (glrmask.Module(source), prepared):
         with pytest.raises(TypeError):
             glrmask.Grammar.from_expr(m)
@@ -431,14 +432,14 @@ def test_grammar_rejects_modules_in_expressions_but_module_bind_accepts():
             assert not hasattr(g, "bind")
             assert len(g.externs.unbound) == 1
             outer = glrmask.Module(parent())
-            outer.bind("item", expr)
+            outer = outer.bind("item", expr)
             state = outer.compile(v).start()
             assert state.commit_bytes(b"a") and state.is_accepting()
 
 
 def _module_expr(value):
     module = glrmask.Module(glrmask.Grammar.from_glrm("extern grammar VALUE start root nt root = VALUE"))
-    module.bind("VALUE", value)
+    module = module.bind("VALUE", value)
     return module
 
 
@@ -473,7 +474,7 @@ def test_removed_api_forms_and_explicit_strategy_default():
             op(v, mask_strategy=None)
     assert not hasattr(grammar, "bind")
     with pytest.raises(TypeError):
-        module.bind(T=glrmask.Expr.literal("a"))
+        module = module.bind(T=glrmask.Expr.literal("a"))
     assert not hasattr(grammar.compile(v).start(), "commit_tokens")
     assert not hasattr(glrmask.TokenSet, "from_ranges")
 

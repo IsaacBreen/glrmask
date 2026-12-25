@@ -451,47 +451,52 @@ impl WasmModule {
     }
 
     #[wasm_bindgen(js_name = bindGrammar)]
-    pub fn bind_grammar(&self, name: &str, value: &WasmGrammar) -> Result<(), JsValue> {
+    pub fn bind_grammar(&self, name: &str, value: &WasmGrammar) -> Result<WasmModule, JsValue> {
         call(|| {
             let child = value.inner.get()?.clone();
-            self.inner.get_mut()?.bind(name, child)?;
-            Ok(())
+            Ok(Self {
+                inner: Handle::new(self.inner.get()?.bind(name, child)?),
+            })
         })
     }
 
     #[wasm_bindgen(js_name = bindModule)]
-    pub fn bind_module(&self, name: &str, value: &WasmModule) -> Result<(), JsValue> {
+    pub fn bind_module(&self, name: &str, value: &WasmModule) -> Result<WasmModule, JsValue> {
         call(|| {
             let child = value.inner.get()?.clone();
-            self.inner.get_mut()?.bind(name, child)?;
-            Ok(())
+            Ok(Self {
+                inner: Handle::new(self.inner.get()?.bind(name, child)?),
+            })
         })
     }
 
     #[wasm_bindgen(js_name = bindConstraint)]
-    pub fn bind_constraint(&self, name: &str, value: &WasmConstraint) -> Result<(), JsValue> {
+    pub fn bind_constraint(&self, name: &str, value: &WasmConstraint) -> Result<WasmModule, JsValue> {
         call(|| {
             let child = value.inner.get()?.as_ref().clone();
-            self.inner.get_mut()?.bind(name, child)?;
-            Ok(())
+            Ok(Self {
+                inner: Handle::new(self.inner.get()?.bind(name, child)?),
+            })
         })
     }
 
     #[wasm_bindgen(js_name = bindExpr)]
-    pub fn bind_expr(&self, name: &str, value: &WasmExpr) -> Result<(), JsValue> {
+    pub fn bind_expr(&self, name: &str, value: &WasmExpr) -> Result<WasmModule, JsValue> {
         call(|| {
             let child = value.inner.get()?.clone();
-            self.inner.get_mut()?.bind(name, child)?;
-            Ok(())
+            Ok(Self {
+                inner: Handle::new(self.inner.get()?.bind(name, child)?),
+            })
         })
     }
 
     #[wasm_bindgen(js_name = bindTokens)]
-    pub fn bind_tokens(&self, name: &str, value: &WasmTokenSet) -> Result<(), JsValue> {
+    pub fn bind_tokens(&self, name: &str, value: &WasmTokenSet) -> Result<WasmModule, JsValue> {
         call(|| {
             let child = value.inner.get()?.clone();
-            self.inner.get_mut()?.bind(name, child)?;
-            Ok(())
+            Ok(Self {
+                inner: Handle::new(self.inner.get()?.bind(name, child)?),
+            })
         })
     }
 
@@ -504,12 +509,13 @@ impl WasmModule {
         call(|| Ok(externs_to_flat(self.inner.get()?.externs().unbound().iter())))
     }
 
-    pub fn precompile(&self, vocab: &WasmVocab, mode: f64) -> Result<(), JsValue> {
+    pub fn precompile(&self, vocab: &WasmVocab, mode: f64) -> Result<WasmModule, JsValue> {
         call(|| {
             let options = compile_options(mode)?;
             let vocab = vocab.inner.get()?;
-            self.inner.get_mut()?.precompile_with(&vocab, options)?;
-            Ok(())
+            Ok(Self {
+                inner: Handle::new(self.inner.get()?.precompile_with(&vocab, options)?),
+            })
         })
     }
 
