@@ -4548,7 +4548,9 @@ thread_local! {
     /// Weight serde with compact pool indices. The context is thread-local so
     /// normal serde users and legacy artifact versions retain the historical
     /// representation.
-    static POOLED_WEIGHT_SERDE_ENCODE: RefCell<Option<PooledWeightSerdeEncoder>> =
+    /// Boxed: Python gives the library little room for thread-locals. See
+    /// `scripts/check-python-wheel-tls.py`.
+    static POOLED_WEIGHT_SERDE_ENCODE: RefCell<Option<Box<PooledWeightSerdeEncoder>>> =
         const { RefCell::new(None) };
     static POOLED_WEIGHT_SERDE_DECODE: RefCell<Option<Vec<Weight>>> =
         const { RefCell::new(None) };
@@ -4565,7 +4567,8 @@ pub fn begin_pooled_weight_serde_encode(weights: &[Weight]) {
         by_ptr.insert(weight.ptr_key(), index as u32);
     }
     POOLED_WEIGHT_SERDE_ENCODE.with(|slot| {
-        let previous = slot.borrow_mut().replace(PooledWeightSerdeEncoder::ByPointer(by_ptr));
+        let encoder = Box::new(PooledWeightSerdeEncoder::ByPointer(by_ptr));
+        let previous = slot.borrow_mut().replace(encoder);
         assert!(previous.is_none(), "pooled Weight encode context must not nest");
     });
 }
@@ -4576,14 +4579,16 @@ pub fn begin_pooled_weight_serde_encode(weights: &[Weight]) {
 /// serialize_into, not a serializer which visits values twice for sizing.
 pub fn begin_pooled_weight_serde_encode_ids(ids: Vec<u32>) {
     POOLED_WEIGHT_SERDE_ENCODE.with(|slot| {
-        let previous = slot.borrow_mut().replace(PooledWeightSerdeEncoder::OrderedIds { ids, next: 0 });
+        let encoder = Box::new(PooledWeightSerdeEncoder::OrderedIds { ids, next: 0 });
+        let previous = slot.borrow_mut().replace(encoder);
         assert!(previous.is_none(), "pooled Weight encode context must not nest");
     });
 }
 
 pub fn end_pooled_weight_serde_encode() {
     POOLED_WEIGHT_SERDE_ENCODE.with(|slot| {
-        if let Some(PooledWeightSerdeEncoder::OrderedIds { ids, next }) = slot.borrow_mut().take() {
+        let encoder = slot.borrow_mut().take().map(|encoder| *encoder);
+        if let Some(PooledWeightSerdeEncoder::OrderedIds { ids, next }) = encoder {
             assert_eq!(next, ids.len(), "packed Weight encode visitation count mismatch");
         }
     });
@@ -4618,7 +4623,7 @@ pub fn take_pooled_weight_serde_deferred_ids() -> Vec<u32> {
 
 fn pooled_weight_serde_encode_index(weight: &Weight) -> Option<u32> {
     POOLED_WEIGHT_SERDE_ENCODE.with(|slot| {
-        match slot.borrow_mut().as_mut()? {
+        match slot.borrow_mut().as_deref_mut()? {
             PooledWeightSerdeEncoder::ByPointer(by_ptr) => by_ptr.get(&weight.ptr_key()).copied(),
             PooledWeightSerdeEncoder::OrderedIds { ids, next } => {
                 let id = ids.get(*next).copied()?;
