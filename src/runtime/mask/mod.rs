@@ -4621,9 +4621,13 @@ impl ConstraintState {
         loop {
             let own = stacks.apply_and_prune(|acc| {
                 if next > 0 && acc.has_alternatives() {
-                    // Those were split in the first round, and stayed whole if they
-                    // have a round of their own.
-                    return (*acc == wanted).then(TerminalsDisallowed::new);
+                    // Those that stayed whole in the first round have one of their own.
+                    if wanted.has_alternatives() {
+                        return (*acc == wanted).then(TerminalsDisallowed::new);
+                    }
+                    if !wanted.is_subset_of(&acc.alternatives()[0]) {
+                        return None;
+                    }
                 }
                 let (local, foreign) = self.segmented_split_disallowed(component_index, component, acc);
                 if foreign == wanted {
@@ -4646,29 +4650,42 @@ impl ConstraintState {
     /// The exclusions of one stack as `component` sees them: in its own numbers,
     /// and beside them those that it can't check.
     ///
-    /// Several readings stay together. If the component can't check every one, it
-    /// checks none, and all take one mask instead of one for each: the table of this
-    /// grammar has the terminals of all components. Without a complete table, the
-    /// walk reads them.
+    /// Several readings stay together. What the component can't check stands beside
+    /// the others only if every reading has it, because then it blocks the same tokens
+    /// for each. If not, the component checks no reading, and all take one mask instead
+    /// of one for each: the table of this grammar has the terminals of all components.
+    /// Without a complete table, the walk reads them.
     fn segmented_split_disallowed(
         &self,
         component_index: usize,
         component: &crate::runtime::SegmentedParserComponent,
         source: &TerminalsDisallowed,
     ) -> (TerminalsDisallowed, TerminalsDisallowed) {
-        let mut foreign = TerminalsDisallowed::new();
-        if !source.has_alternatives() {
-            let local = self.segmented_local_disallowed(component_index, component, source, &mut foreign);
-            return (local, foreign);
-        }
-        let local = source.change_each(|set| {
+        let split = |set: &TerminalsDisallowed| {
+            let mut foreign = TerminalsDisallowed::new();
             let local = self.segmented_local_disallowed(component_index, component, set, &mut foreign);
-            foreign.is_empty().then_some(local)
-        });
-        match local {
-            Some(local) if foreign.is_empty() => (local, foreign),
-            _ => (TerminalsDisallowed::new(), source.clone()),
+            (local, foreign)
+        };
+        if !source.has_alternatives() {
+            return split(source);
         }
+        let readings = source.alternatives();
+        let (_, foreign) = split(&readings[0]);
+        let mut shared = readings.iter().all(|reading| foreign.is_subset_of(reading));
+        if shared {
+            let local = source.change_each(|set| {
+                if !shared {
+                    return None;
+                }
+                let (local, other) = split(set);
+                shared = other.is_subset_of(&foreign);
+                shared.then_some(local)
+            });
+            if let (true, Some(local)) = (shared, local) {
+                return (local, foreign);
+            }
+        }
+        (TerminalsDisallowed::new(), source.clone())
     }
 
     /// One set of exclusions in the numbers of `component`. Those that it can't
