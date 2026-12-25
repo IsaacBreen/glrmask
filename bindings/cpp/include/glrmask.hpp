@@ -495,11 +495,11 @@ class ConstraintState : public detail::Owned<glrmask_state, glrmask_state_free, 
 public:
     /// The allowed tokens, as packed uint32 words: token i is bit i % 32 of word i / 32.
     std::vector<std::uint32_t> mask() const { std::vector<std::uint32_t> out((mask_bit_len() + 31) / 32); fill_mask(out); return out; }
-    /// Like `mask()`, but writes the words into `output`.
+    /// Like `mask()`, but writes the words into `output`. A longer one is fine: the extra words are set to 0.
     ///
     /// Throws `Error` if `word_count` is less than `(mask_bit_len() + 31) / 32`.
     void fill_mask(std::uint32_t* output, std::size_t word_count) const { detail::check(glrmask_state_fill_mask(native_handle(), output, word_count)); }
-    /// Like `mask()`, but writes the words into `output`.
+    /// Like `mask()`, but writes the words into `output`. A longer one is fine: the extra words are set to 0.
     void fill_mask(std::vector<std::uint32_t>& output) const { fill_mask(output.data(), output.size()); }
     /// The mask's length in bits (max token ID plus one).
     std::size_t mask_bit_len() const { std::size_t n = 0; detail::check(glrmask_state_mask_bit_len(native_handle(), &n)); return n; }

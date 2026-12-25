@@ -1056,7 +1056,7 @@ impl PyConstraintState {
         Ok(PyArray1::from_vec(py, words))
     }
 
-    /// Like `mask()`, but writes the words into `bitmask`. May release the GIL.
+    /// Like `mask()`, but writes the words into `bitmask`. A longer one is fine: the extra words are set to 0. May release the GIL.
     #[pyo3(signature = (bitmask, /))]
     fn fill_mask(&mut self, py: Python<'_>, bitmask: &Bound<'_, PyAny>) -> PyResult<()> {
         let required = self.mask_bit_len.div_ceil(32);

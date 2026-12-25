@@ -72,7 +72,7 @@ const allowed = (id) => ((mask[id >>> 5] >>> (id & 31)) & 1) === 1;
 ```
 
 A mask contains packed uint32 words: token i is bit i % 32 of word Math.floor(i / 32).
-`fillMask` writes it into an array you reuse; `mask()` returns a new one.
+`fillMask` writes it into an array you reuse, and sets any extra words to 0; `mask()` returns a new one.
 
 `commitToken` and `commitBytes` consume the input. If the input isn't allowed, they return false and terminate the state. Commit special tokens and token sets with `commitToken`;
 bytes never match them.
