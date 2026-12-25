@@ -352,7 +352,28 @@ pub(super) fn common_internal_id_map_in_order<const N: usize>(
     merged: &InternalIdMap,
     last: &InternalIdMap,
 ) -> InternalIdMap {
+    let maps = || order.iter().copied().flatten();
+    let has_all_classes = |merged: &InternalIdMap| {
+        let num_tokens = |map: &InternalIdMap| map.vocab_tokens.original_to_internal.len();
+        maps().all(|map| has_common_classes(merged, map))
+            && maps().any(|map| num_tokens(map) == num_tokens(merged))
+    };
+    // Two maps are always paired exactly. A merge of three can lose classes: it
+    // may compact them, or leave out those of an automaton without weights.
     let mut merged = Cow::Borrowed(merged);
+    if maps().count() > 2 && !has_all_classes(&merged) {
+        let common = maps().fold(None::<InternalIdMap>, |common, map| {
+            Some(match common {
+                Some(common) => build_common_internal_id_map(&[&common, map]),
+                None => map.clone(),
+            })
+        });
+        merged = Cow::Owned(common.expect("there are more than two maps"));
+    }
+    debug_assert!(
+        maps().all(|map| internal_id_map_refines(&merged, map)),
+        "the merged map must have all classes of the maps it was made from",
+    );
     number_classes_by(&mut merged, order);
     common_internal_id_map_of_pair(&merged, last)
 }
@@ -2000,6 +2021,9 @@ mod tests {
         let finer = id_map(vec![5, 4, 3, 2, 1, 0], 6, vec![5, 4, 3, 2, 1, 0], 6);
         let crossing = id_map(vec![1, 0, 1, 0, 1, 0], 2, vec![1, 0, 1, 0, 1, 0], 2);
         let longer = id_map(vec![0; 6], 1, vec![1, 1, 1, 1, 1, 1, NONE, 0], 2);
+        let without_special = in_order(&[&l2p, &l1]);
+        let mut padded = in_order(&[&l1, &l2p, &special]);
+        padded.vocab_tokens.original_to_internal.extend([NONE, NONE, NONE]);
         for last in [&coarser, &unmapped, &finer, &crossing, &longer] {
             let expected = build_common_internal_id_map(&[&expected_family_map, last]);
             assert_eq!(
@@ -2010,6 +2034,9 @@ mod tests {
                 in_order(&[&l2p, &l1, &special]),
                 in_order(&[&l1, &l2p, &special]),
                 in_order(&[&special, &l1, &l2p]),
+                coarser.clone(),
+                without_special.clone(),
+                padded.clone(),
             ] {
                 assert_eq!(
                     id_map_key(&common_internal_id_map_in_order(families, &merged, last)),

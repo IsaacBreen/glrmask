@@ -29,8 +29,9 @@ pub fn common_internal_id_map_of_pair(
 }
 
 /// Gives the common map of all maps in `order` and `last`, numbered in this
-/// order. `merged` must already have the common classes of the maps in `order`;
-/// its own numbers don't matter.
+/// order. `merged` is the map that merging the automata of `order` gave. It saves
+/// finding their common classes again; its own numbers don't matter. If it was
+/// made from more than two maps, classes may be missing: they are then built here.
 pub fn common_internal_id_map_in_order<const N: usize>(
     order: [Option<&InternalIdMap>; N],
     merged: &InternalIdMap,
