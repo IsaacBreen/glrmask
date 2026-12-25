@@ -149,7 +149,15 @@ impl CompiledPart {
         let mut child = self.0.constraint().runtime().clone();
         child.materialize_composition_link_metadata_for_compilation().map_err(Error::Compilation)?;
         if !child.has_template_parser() {
-            child.install_template_parser()?;
+            // Only a constraint compiled with FAST_COMPILE has no such parser yet.
+            child.install_template_parser().map_err(|error| if error.is_strategy_decline() {
+                Error::StrategyUnsupported(format!(
+                    "{}; this constraint was compiled with MaskStrategy::FAST_COMPILE: bind its grammar instead, or compile it with the default strategy",
+                    error.message(),
+                ))
+            } else {
+                error
+            })?;
         }
         // A top-level Dynamic compile defers its boundary token set to here.
         if child.boundary_trigger.is_none() {
