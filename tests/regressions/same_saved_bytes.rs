@@ -43,27 +43,17 @@ const SCHEMA: &str = r#"{"type": "object", "properties": {
     }, "required": ["lss", "yebpxiv", "yfdrhc"], "additionalProperties": false}}
 }, "required": ["afgeitdqy", "dkcc", "fouwevmf"], "additionalProperties": false}"#;
 
-/// All single bytes, some pieces of JSON, and 6,000 words in all.
+/// All single bytes, some pieces of JSON, and random words: 6,000 in all. The
+/// random words are kept in a file, because others didn't show the fault.
 fn vocab() -> Vocab {
     let pieces = [
         "\":", "\", ", "{\"", "\"}", "\": \"", "\":\"", "\",\"", "], \"", "\": [", "\": {\"",
         "\"}, \"", " \"", ", ",
     ];
     let mut words = (0..=255u8).map(|byte| vec![byte]).collect::<BTreeSet<_>>();
-    words.extend(pieces.map(|piece| piece.as_bytes().to_vec()));
-    let mut seed = 1u64;
-    let mut below = |limit: usize| {
-        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
-        (seed >> 33) as usize % limit
-    };
-    while words.len() < 6_000 {
-        let mut word = ["", " ", "\"", "_"][below(4)].as_bytes().to_vec();
-        for _ in 0..=below(6) {
-            word.push(b'a' + below(26) as u8);
-        }
-        word.extend(["", "", "\"", "\":", "\","][below(5)].as_bytes());
-        words.insert(word);
-    }
+    let random = include_str!("../fixtures/same_saved_bytes_words.txt").lines();
+    words.extend(pieces.into_iter().chain(random).map(|word| word.as_bytes().to_vec()));
+    assert_eq!(words.len(), 6_000);
     Vocab::new((0..).zip(words)).unwrap()
 }
 
