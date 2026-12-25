@@ -375,6 +375,35 @@ static ALL_WEIGHT: Lazy<Weight> = Lazy::new(|| {
     finalize_weight_map(map)
 });
 
+/// Check only: remembers what the weights behind an address key held, and panics
+/// when a hit finds others.
+#[derive(Default)]
+pub struct AddressAudit {
+    contents: FxHashMap<(u8, Vec<(u32, usize)>), Vec<u64>>,
+}
+
+impl AddressAudit {
+    fn parts<'a>(entries: impl IntoIterator<Item = (u32, &'a Weight)>) -> (Vec<(u32, usize)>, Vec<u64>) {
+        entries
+            .into_iter()
+            .map(|(state, weight)| ((state, weight.ptr_key()), structural_weight_hash_uncached(weight)))
+            .unzip()
+    }
+
+    pub fn note<'a>(&mut self, kind: u8, entries: impl IntoIterator<Item = (u32, &'a Weight)>) {
+        let (key, contents) = Self::parts(entries);
+        self.contents.insert((kind, key), contents);
+    }
+
+    pub fn hit<'a>(&self, kind: u8, entries: impl IntoIterator<Item = (u32, &'a Weight)>) {
+        let (key, now) = Self::parts(entries);
+        let Some(before) = self.contents.get(&(kind, key)) else {
+            panic!("address audit: kind {kind} was hit without a record");
+        };
+        assert!(*before == now, "address audit: kind {kind}, a stored address names another weight now");
+    }
+}
+
 /// Defers expensive global interner sweeps until the last active compiler
 /// exits. Fresh interning remains exact; only the timing of weak-entry removal
 /// changes.
@@ -2073,6 +2102,10 @@ fn union_active_token_sets(
                 .map(|tokens| Arc::as_ptr(tokens) as usize)
                 .collect();
             if let Some(cached) = token_union_cache.get(&key) {
+                assert!(
+                    shared_token_union_many(active_tokens).is_some_and(|now| *now == **cached),
+                    "address audit: a stored token set address names another set now",
+                );
                 Some(Arc::clone(cached))
             } else {
                 let tokens = shared_token_union_many(active_tokens);
@@ -4071,6 +4104,27 @@ mod tests {
         assert_eq!(second, expected);
         assert!(entries_after_first > 0);
         assert_eq!(cache.bulk_token_union_entry_count(), entries_after_first);
+    }
+
+    /// Every round frees its weights, so a later round can get their memory.
+    #[test]
+    fn scoped_bulk_union_cache_keeps_apart_token_sets_with_the_same_address() {
+        const SETS: u32 = 5;
+        let mut cache = ScopedWeightOpCache::default();
+        let wrong = (0..2_000u32)
+            .filter(|round| {
+                let first = 2 * SETS * round;
+                let weights = (0..SETS)
+                    .map(|set| Weight::from_uniform(0..=set + 1, RangeSetBlaze::from_iter([first + 2 * set])))
+                    .collect::<Vec<_>>();
+                let union = cache.union_all(&weights);
+                drop(weights);
+                clear_stale_weights();
+                let expected = (0..SETS).map(|set| first + 2 * set).collect::<RangeSetBlaze<u32>>();
+                union.tokens_for_tsid(0) != expected
+            })
+            .count();
+        assert_eq!(wrong, 0, "wrong unions in 2000 rounds");
     }
 
     #[test]

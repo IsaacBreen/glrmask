@@ -16,7 +16,7 @@ type QueryKey = (u32, i32);
 type CancellationTask = (u32, u32, i32);
 type QueryWeights = Vec<SmallQueryWeights>;
 type DerivedEpsilons = Vec<SmallTargetWeights>;
-type SubsetMemo = FxHashMap<(usize, usize), bool>;
+type SubsetMemo = (FxHashMap<(usize, usize), bool>, crate::ds::weight::AddressAudit);
 type SingleIntersectionMemo = FxHashMap<(usize, usize), (Weight, Weight, Weight)>;
 
 /// Wave scheduling pays two parallel-iterator setup costs per DAG layer.  This
@@ -288,9 +288,16 @@ fn intersect_or_clone_right_if_subset_cached(
     subset_memo: &mut SubsetMemo,
 ) -> Weight {
     let key = (left.ptr_key(), right.ptr_key());
-    let subset = *subset_memo
-        .entry(key)
-        .or_insert_with(|| right.is_subset(left));
+    let operands = [(0, left), (1, right)];
+    let subset = if let Some(&subset) = subset_memo.0.get(&key) {
+        subset_memo.1.hit(5, operands);
+        subset
+    } else {
+        let subset = right.is_subset(left);
+        subset_memo.1.note(5, operands);
+        subset_memo.0.insert(key, subset);
+        subset
+    };
     if subset {
         right.clone()
     } else {
