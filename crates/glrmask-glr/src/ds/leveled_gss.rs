@@ -11,7 +11,7 @@ mod join;
 mod keep_once;
 mod prefix_projection;
 
-pub use fold::StackFold;
+pub use fold::{Nodes, StackFold, StackSource};
 #[cfg(feature = "count-work")]
 pub use keep_once::take_work;
 use join::{change_once, merge_lower, merge_upper, put_back};

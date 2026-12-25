@@ -22,6 +22,7 @@ use smallvec::SmallVec;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::OnceLock;
 
+mod by_sets;
 mod profile;
 
 #[cfg(test)]
@@ -427,6 +428,7 @@ where
         admission_policy: AdmissionPolicy::RowPresenceExact,
         advance: Vec::new(),
         unconditional_advance: Vec::new(),
+        sole_reduction: Vec::new(),
         forwarded_shifts: FxHashSet::default(),
         control_terminals,
         skip_terminals,
@@ -1674,6 +1676,12 @@ fn advance_stacks_core(table: &GLRTable, mut gss: ParserGSS, token: TerminalID) 
         return shifted;
     }
 
+    if by_sets::pays(&gss)
+        && let Some(shifted) = by_sets::advance(table, &gss, token)
+    {
+        return shifted;
+    }
+
     if let Some(shifted) = try_advance_mixed_top_replace_wave(table, &gss, token) {
         return shifted;
     }
@@ -1701,6 +1709,10 @@ fn advance_stacks_core(table: &GLRTable, mut gss: ParserGSS, token: TerminalID) 
     }
 
     if let Some(shifted) = advance_pure_frontier_shifts(table, &gss, token) {
+        return shifted;
+    }
+
+    if let Some(shifted) = by_sets::advance(table, &gss, token) {
         return shifted;
     }
 
@@ -5949,16 +5961,25 @@ fn exact_admission_may_advance_on_mode(
     let mut visited = FxHashSet::<ExactAdmissionSemanticKey>::default();
     let mut key_interner = ExactAdmissionKeyInterner::new();
 
-    for state in stack.peek_values() {
-        exact_admission_enqueue_frontier(
-            stack.isolate(Some(state)),
-            &mut queue,
-            &mut visited,
-            &mut key_interner,
-        );
-    }
-
-    while let Some(frontier) = queue.pop_front() {
+    // One top state after another: most answers need only the first that can
+    // take the terminal, and there can be hundreds.
+    let mut tops = stack.peek_values().into_iter();
+    loop {
+        let frontier = match queue.pop_front() {
+            Some(frontier) => frontier,
+            None => {
+                let Some(state) = tops.find(|&state| table.advance_row_allows(state, token)) else {
+                    break;
+                };
+                exact_admission_enqueue_frontier(
+                    stack.isolate(Some(state)),
+                    &mut queue,
+                    &mut visited,
+                    &mut key_interner,
+                );
+                continue;
+            }
+        };
         for source_state in frontier.peek_values() {
             if !table.advance_row_allows(source_state, token) {
                 continue;
@@ -6042,17 +6063,26 @@ fn exact_admission_may_advance_on_any(
     let mut visited = FxHashMap::<ExactAdmissionSemanticKey, BitSet>::default();
     let mut key_interner = ExactAdmissionKeyInterner::new();
 
-    for state in stack.peek_values() {
-        exact_admission_enqueue_frontier_any(
-            stack.isolate(Some(state)),
-            terminals,
-            &mut queue,
-            &mut visited,
-            &mut key_interner,
-        );
-    }
-
-    while let Some((frontier, frontier_terminals)) = queue.pop_front() {
+    // One top state after another, as above.
+    let mut tops = stack.peek_values().into_iter();
+    loop {
+        let (frontier, frontier_terminals) = match queue.pop_front() {
+            Some(next) => next,
+            None => {
+                let Some(state) = tops.find(|&state| table.advance_row_intersects(state, terminals))
+                else {
+                    break;
+                };
+                exact_admission_enqueue_frontier_any(
+                    stack.isolate(Some(state)),
+                    terminals,
+                    &mut queue,
+                    &mut visited,
+                    &mut key_interner,
+                );
+                continue;
+            }
+        };
         for source_state in frontier.peek_values() {
             if !table.advance_row_intersects(source_state, &frontier_terminals) {
                 continue;
@@ -6106,12 +6136,21 @@ fn exact_admission_admissible_terminals(
     if terminals.is_empty() {
         return admitted;
     }
+    if by_sets::pays(stack)
+        && let Some(admitted) = by_sets::admissible(table, stack, terminals)
+    {
+        return admitted;
+    }
 
     let mut queue = VecDeque::<(ParserGSS, BitSet)>::new();
     let mut visited = FxHashMap::<ExactAdmissionSemanticKey, BitSet>::default();
     let mut key_interner = ExactAdmissionKeyInterner::new();
 
     for state in stack.peek_values() {
+        // There can be hundreds of top states. Most take none of these terminals.
+        if !table.advance_row_intersects(state, terminals) {
+            continue;
+        }
         exact_admission_enqueue_frontier_any(
             stack.isolate(Some(state)),
             terminals,

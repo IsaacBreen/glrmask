@@ -2046,22 +2046,38 @@ fn exact_simulation_prefiltered_admitted_terminals(
         return parser.admitted(gss, candidates);
     }
 
-    if constraint.parser_admission_policy() != AdmissionPolicy::ExactSimulation
+    let Some((mut guaranteed, unresolved)) = top_state_admission(constraint, gss, candidates) else {
+        return stack_admissible_terminals(&constraint.table, gss, candidates);
+    };
+    if unresolved.is_empty() {
+        return guaranteed;
+    }
+    let simulated = stack_admissible_terminals(&constraint.table, gss, &unresolved);
+    guaranteed.union_with(&simulated);
+    guaranteed
+}
+
+/// What the top states of the stacks alone say about these terminals: the ones
+/// that are surely admitted, and the ones that depend on the states below. The
+/// rest is not admitted. `None` when the table's rows can't be used for this.
+fn top_state_admission(
+    constraint: &Constraint,
+    gss: &ParserGSS,
+    candidates: &crate::ds::bitset::BitSet,
+) -> Option<(crate::ds::bitset::BitSet, crate::ds::bitset::BitSet)> {
+    if constraint.has_template_parser()
+        || constraint.parser_admission_policy() != AdmissionPolicy::ExactSimulation
         || constraint.parser_has_controls()
         || constraint.table.unconditional_advance.len() != constraint.parser_symbol_count() as usize
     {
-        return stack_admissible_terminals(&constraint.table, gss, candidates);
+        return None;
     }
 
     let mut guaranteed = crate::ds::bitset::BitSet::new(candidates.len());
     let mut unresolved = crate::ds::bitset::BitSet::new(candidates.len());
     for state in gss.peek_values() {
-        let Some(advance) = constraint.table.advance.get(state as usize) else {
-            return stack_admissible_terminals(&constraint.table, gss, candidates);
-        };
-        let Some(unconditional) = constraint.parser_unconditional_row(state) else {
-            return stack_admissible_terminals(&constraint.table, gss, candidates);
-        };
+        let advance = constraint.table.advance.get(state as usize)?;
+        let unconditional = constraint.parser_unconditional_row(state)?;
         bitset_union_intersection_prefix(&mut guaranteed, unconditional, candidates);
         bitset_union_intersection_prefix(&mut unresolved, advance, candidates);
     }
@@ -2072,12 +2088,7 @@ fn exact_simulation_prefiltered_admitted_terminals(
     {
         *unresolved_word &= !*guaranteed_word;
     }
-    if unresolved.is_empty() {
-        return guaranteed;
-    }
-    let simulated = stack_admissible_terminals(&constraint.table, gss, &unresolved);
-    guaranteed.union_with(&simulated);
-    guaranteed
+    Some((guaranteed, unresolved))
 }
 
 #[inline]
@@ -2211,10 +2222,20 @@ fn end_state_may_advance_from_row_words(
         || runtime_future_contains_ignore(constraint, future.as_ref())
 }
 
+fn first_common_terminal(
+    left: &crate::ds::bitset::BitSet,
+    right: &crate::ds::bitset::BitSet,
+) -> Option<usize> {
+    left.words().iter().zip(right.words()).enumerate().find_map(|(index, (left, right))| {
+        let both = left & right;
+        (both != 0).then(|| index * 64 + both.trailing_zeros() as usize)
+    })
+}
+
 /// Cached exact-set version of `batched_end_state_admitted_terminals`.
-/// Returns the cache entry containing exact admission facts for every terminal
-/// occurring in these end-state future sets. Single-end-state callers use the
-/// cheaper boolean cache instead.
+/// Returns the cache entry with admission facts that decide each of these end
+/// states: terminals that can't change an answer may be left untested.
+/// Single-end-state callers use the cheaper boolean cache instead.
 fn cached_batched_end_state_admission(
     constraint: &Constraint,
     gss: &ParserGSS,
@@ -2237,11 +2258,52 @@ fn cached_batched_end_state_admission(
     }
     let index = admission_cache_entry_index(cache, gss, candidates.len());
     let delta = candidates.difference(&cache[index].tested);
-    if !delta.is_empty() {
+    if delta.is_empty() {
+        return Some(index);
+    }
+    let by_top_states = if constraint.uses_compact_segmented_parser_runtime()
+        || constraint.uses_sparse_direct_regular_runtime()
+    {
+        None
+    } else {
+        top_state_admission(constraint, gss, &delta)
+    };
+    let Some((guaranteed, mut unresolved)) = by_top_states else {
         let newly_admitted = exact_admitted_terminals_for_candidates(constraint, gss, &delta);
         let entry = &mut cache[index];
         entry.tested.union_with(&delta);
         entry.admitted.union_with(&newly_admitted);
+        return Some(index);
+    };
+    cache[index].admitted.union_with(&guaranteed);
+    cache[index].tested.union_with(&delta.difference(&unresolved));
+    // One admitted terminal decides an end state. An end state often has many
+    // that depend on the stacks, nearly all admitted. So simulate one for each
+    // end state first, and all others only for those that it didn't decide.
+    for one_each in [true, false] {
+        if unresolved.is_empty() {
+            break;
+        }
+        let mut needed = crate::ds::bitset::BitSet::new(candidates.len());
+        for &end_state in end_states {
+            if end_state_may_advance_from_cache_entry(constraint, end_state, &cache[index]) {
+                continue;
+            }
+            let future = runtime_tokenizer_future_terminals(constraint, end_state)?;
+            let future = future.as_ref();
+            if !one_each {
+                bitset_union_intersection_prefix(&mut needed, future, &unresolved);
+            } else if let Some(terminal) = first_common_terminal(future, &unresolved) {
+                needed.set(terminal);
+            }
+        }
+        if needed.is_empty() {
+            break;
+        }
+        let simulated = stack_admissible_terminals(&constraint.table, gss, &needed);
+        cache[index].admitted.union_with(&simulated);
+        cache[index].tested.union_with(&needed);
+        unresolved = unresolved.difference(&needed);
     }
     Some(index)
 }
@@ -9835,6 +9897,29 @@ mod tests {
             let cache = state.mask_cache.lock().unwrap();
             assert_ne!(cache.as_ref().unwrap().generation, state.generation());
         }
+    }
+
+    #[test]
+    fn built_and_loaded_tables_know_their_sole_reductions() {
+        let vocab = Vocab::from_entries_unchecked(["a", "(", ")", "[", "]"]
+            .into_iter().enumerate().map(|(i, token)| (i as u32, token.as_bytes().to_vec())).collect());
+        let mut known = 0;
+        for source in [
+            // A sum that can be read in many ways, inside brackets.
+            r#"start s; nt s = "(" s ")" | e; nt e = e e | "a""#,
+            // A closing bracket ends any number of lists.
+            r#"start s; nt s = "[" l "]"; nt l = "(" l ")" l | "a""#,
+        ] {
+            let built = DynamicConstraint::compile(Grammar::glrm(source), &vocab).unwrap();
+            let loaded = DynamicConstraint::load(&built.save(), &vocab).unwrap();
+            let sole = |constraint: &DynamicConstraint| {
+                let table = &constraint.inner.table;
+                (0..table.num_states).map(|state| table.sole_reduction(state)).collect::<Vec<_>>()
+            };
+            assert_eq!(sole(&built), sole(&loaded), "{source}");
+            known += sole(&built).iter().flatten().count();
+        }
+        assert!(known > 0);
     }
 
     #[test]

@@ -2100,6 +2100,7 @@ impl Constraint {
         self.table.goto.clear();
         self.table.advance.clear();
         self.table.unconditional_advance.clear();
+        self.table.sole_reduction.clear();
         self.table.forwarded_shifts.clear();
         self.table.control_terminals.clear();
         self.table.skip_terminals.clear();

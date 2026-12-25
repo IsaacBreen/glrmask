@@ -19670,6 +19670,7 @@ fn compose_dynamic_recursive_shared_fast(
         admission_policy: parent.table.admission_policy,
         advance: Vec::new(),
         unconditional_advance: Vec::new(),
+        sole_reduction: Vec::new(),
         forwarded_shifts: FxHashSet::default(),
         control_terminals: BTreeSet::new(),
         skip_terminals: BTreeSet::new(),
