@@ -1,6 +1,7 @@
 //! Masks against the commit itself, on grammars small enough to try everything.
 
 use super::*;
+use crate::automata::lexer::tokenizer::CountedLexer;
 use crate::compiler::glr::parser::advance_stacks;
 use crate::{CompileOptions, Grammar, MaskStrategy, Vocab};
 
@@ -153,6 +154,25 @@ fn masks_allow_exactly_what_commits() {
     }
 }
 
+/// What a class does to a state is known from the state's model.
+fn states_step_like_their_models(lexer: &CountedLexer) {
+    let mut met = rustc_hash::FxHashSet::default();
+    let mut open = vec![lexer.start()];
+    while let Some(state) = open.pop() {
+        if !met.insert(state.key()) {
+            continue;
+        }
+        for state in [state, state.without_count()] {
+            let model = lexer.model(state);
+            for class in 0..lexer.classes().len() {
+                let like = lexer.step(model, class).map(|reached| lexer.step_like(state, reached));
+                assert_eq!(like, lexer.step(state, class), "class {class} from {state:?}");
+            }
+        }
+        open.extend((0..lexer.classes().len()).filter_map(|class| lexer.step(state, class)));
+    }
+}
+
 /// Strings with a pattern whose least length is more than one token can hold.
 /// Their lexer counts characters instead of having a state for each number of
 /// them.
@@ -180,7 +200,11 @@ fn counted_strings_end_at_their_limits() {
         assert_eq!(constraint.dynamic_engine_plan().err(), None, "{pattern}");
         let vocab = constraint.dynamic_mask_vocab_for_runtime();
         let lexer = vocab.mask_runtime_tokenizer().unwrap_or(&constraint.tokenizer);
-        assert!(lexer.counted_lexers().is_some_and(|lexers| !lexers.is_empty()), "{pattern}");
+        let counted = lexer.counted_lexers().unwrap();
+        assert!(!counted.is_empty(), "{pattern}");
+        for lexer in counted {
+            states_step_like_their_models(&lexer);
+        }
         for characters in [0, 2, min - 16, min - 2, min, max - 30, max - 16, max - 10, max - 4, max - 2, max] {
             let mut state = constraint.start_dynamic();
             assert!(state.commit_bytes(format!("{{\"s\": \"{}", block.repeat(characters / 2)).as_bytes()));

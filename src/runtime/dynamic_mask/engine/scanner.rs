@@ -29,6 +29,9 @@ pub(super) const NONE: u32 = u32::MAX;
 pub(super) const RESET: u32 = 0;
 /// The number of the empty set of pending guards.
 pub(super) const PASSED: u32 = 0;
+/// Not worked out yet: a target of a state of a counted lexer, or what is ahead
+/// of it. Most are never asked for.
+const LATER: u32 = u32::MAX - 1;
 /// The slack of a state that no number of characters matters to.
 pub(super) const NO_LIMIT: u8 = u8::MAX;
 /// In a [`Stored`] set of terminals: a place in [`Plan::several`].
@@ -798,11 +801,35 @@ struct Guard {
 /// state, the branch dies.
 pub(super) type Pending = SmallVec<[(u32, u32); 8]>;
 
+/// A state of a counted lexer.
+#[derive(Clone, Copy)]
+struct Counted {
+    lexer: u32,
+    state: CountedState,
+    /// Once something was read from it: its place in [`Memory::splits`].
+    split: u32,
+}
+
+/// How the states with one [model](`CountedLexer::model`) split the bytes. Close
+/// to a limit every number of characters is a state, and only the first pays.
+#[derive(Clone, Copy)]
+struct Split {
+    shape: u32,
+    /// Where each class from class 1 on leads from the model: a part of
+    /// [`Memory::split_targets`].
+    start: u32,
+    end: u32,
+}
+
 /// The scanner's arenas, kept between walks for their memory alone.
 pub(super) struct Memory {
-    /// States of counted lexers: which lexer, and the state there.
-    counted: Vec<(u32, CountedState)>,
+    /// States of counted lexers.
+    counted: Vec<Counted>,
     counted_ids: Table,
+    /// By lexer and model.
+    split_ids: Table,
+    splits: Vec<Split>,
+    split_targets: Vec<CountedState>,
     // The same as in the plan, numbered after it, for these states.
     states: Vec<Stored>,
     targets: Vec<u32>,
@@ -819,6 +846,9 @@ impl Memory {
         Self {
             counted: Vec::new(),
             counted_ids: Table::new(),
+            split_ids: Table::new(),
+            splits: Vec::new(),
+            split_targets: Vec::new(),
             states: Vec::new(),
             targets: Vec::new(),
             shapes: Shapes::default(),
@@ -832,6 +862,9 @@ impl Memory {
     fn clear(&mut self) {
         self.counted.clear();
         self.counted_ids.clear();
+        self.split_ids.clear();
+        self.splits.clear();
+        self.split_targets.clear();
         self.states.clear();
         self.targets.clear();
         self.shapes.shapes.clear();
@@ -899,9 +932,13 @@ impl<'a> Scanner<'a> {
     }
 
     #[inline(always)]
-    pub(super) fn state(&self, state: u32) -> State<'a> {
+    pub(super) fn state(&mut self, state: u32) -> State<'a> {
         let plan = self.plan;
-        let Stored { ended, ahead, ends_ignored, ignored_ahead, .. } = self.stored(state);
+        let mut stored = self.stored(state);
+        if stored.ahead == LATER {
+            stored = self.look_ahead(state);
+        }
+        let Stored { ended, ahead, ends_ignored, ignored_ahead, .. } = stored;
         State {
             ended: plan.terminals(ended),
             ahead: plan.terminals(ahead),
@@ -910,7 +947,21 @@ impl<'a> Scanner<'a> {
         }
     }
 
-    /// The state with its shape and targets known.
+    /// A state of a counted lexer with what is ahead of it known. That takes a
+    /// search in the middle of a character, and most of those are only passed.
+    #[inline(never)]
+    fn look_ahead(&mut self, state: u32) -> Stored {
+        let place = state as usize - self.plan.states.len();
+        let Counted { lexer, state, .. } = self.memory.counted[place];
+        let lexer = &self.plan.counters.lexers[lexer as usize];
+        let (open, ignores) = (lexer.is_open(state), lexer.terminal() == self.plan.ignored);
+        let stored = &mut self.memory.states[place];
+        stored.ahead = if open && !ignores { lexer.terminal() } else { NONE };
+        stored.ignored_ahead = open && ignores;
+        *stored
+    }
+
+    /// The state with its shape and the place of its targets known.
     #[inline(always)]
     fn opened(&mut self, state: u32) -> Stored {
         let stored = self.stored(state);
@@ -933,15 +984,31 @@ impl<'a> Scanner<'a> {
         (shape, targets)
     }
 
-    /// Where a class leads, given where the targets of its state start.
+    /// Where a class leads from `state`, given where its targets start.
     #[inline(always)]
-    pub(super) fn target(&self, targets: u32, class: usize) -> u32 {
+    pub(super) fn target(&mut self, state: u32, targets: u32, class: usize) -> u32 {
         let place = targets as usize + class;
-        let targets = &self.plan.targets;
-        match targets.get(place) {
-            Some(target) => *target,
-            None => self.memory.targets[place - targets.len()],
+        let known = &self.plan.targets;
+        if let Some(target) = known.get(place) {
+            return *target;
         }
+        let place = place - known.len();
+        match self.memory.targets[place] {
+            LATER => self.counted_target(state, place, class),
+            target => target,
+        }
+    }
+
+    #[inline(never)]
+    fn counted_target(&mut self, state: u32, place: usize, class: usize) -> u32 {
+        let Counted { lexer, state, split } =
+            self.memory.counted[state as usize - self.plan.states.len()];
+        let Split { start, .. } = self.memory.splits[split as usize];
+        let reached = self.memory.split_targets[start as usize + class - 1];
+        let next = self.plan.counters.lexers[lexer as usize].step_like(state, reached);
+        let target = self.counted(lexer, next);
+        self.memory.targets[place] = target;
+        target
     }
 
     /// The bytes of a class.
@@ -959,9 +1026,9 @@ impl<'a> Scanner<'a> {
     #[inline(always)]
     fn follow(&mut self, state: u32, byte: u8) -> (u32, &Bytes) {
         let (shape, targets) = self.row(state);
-        let shape = self.shape(shape);
-        let class = usize::from(shape.class[usize::from(byte)]);
-        (self.target(targets, class), self.bytes(shape, class))
+        let class = usize::from(self.shape(shape).class[usize::from(byte)]);
+        let target = self.target(state, targets, class);
+        (target, self.bytes(self.shape(shape), class))
     }
 
     /// The number of a state of a counted lexer.
@@ -973,23 +1040,21 @@ impl<'a> Scanner<'a> {
             return number;
         }
         let number = (states.len() + self.memory.states.len()) as u32;
-        self.memory.counted.push((lexer, state));
+        self.memory.counted.push(Counted { lexer, state, split: NONE });
         self.memory.counted_ids.insert(key, number);
         let lexer = &counters.lexers[lexer as usize];
-        let (ends, open) = (lexer.ends(state), lexer.is_open(state));
-        let ignores = lexer.terminal() == *ignored;
-        let only = |is: bool| if is && !ignores { lexer.terminal() } else { NONE };
+        let (ends, ignores) = (lexer.ends(state), lexer.terminal() == *ignored);
         self.memory.states.push(Stored {
             shape: NONE,
             targets: NONE,
-            ended: only(ends),
-            ahead: only(open),
+            ended: if ends && !ignores { lexer.terminal() } else { NONE },
+            ahead: LATER,
             settled: NONE,
             slack: lexer.slack(state).map_or(NO_LIMIT, |slack| slack.min(254) as u8),
             plain: 0,
             phase: 0,
             ends_ignored: ends && ignores,
-            ignored_ahead: open && ignores,
+            ignored_ahead: false,
         });
         number
     }
@@ -998,17 +1063,43 @@ impl<'a> Scanner<'a> {
     fn open_counted(&mut self, state: u32) -> Stored {
         let plan = self.plan;
         let place = state as usize - plan.states.len();
-        let (number, from) = self.memory.counted[place];
-        let lexer = &plan.counters.lexers[number as usize];
+        let Counted { lexer, state, .. } = self.memory.counted[place];
+        let model = plan.counters.lexers[lexer as usize].model(state);
+        let key = u64::from(lexer) << 56 | model.key();
+        let split = match self.memory.split_ids.get(key) {
+            Some(split) => split,
+            None => {
+                let split = self.split(lexer, model);
+                self.memory.split_ids.insert(key, split);
+                split
+            }
+        };
+        self.memory.counted[place].split = split;
+        let Split { shape, start, end } = self.memory.splits[split as usize];
+        let first = self.memory.targets.len();
+        self.memory.targets.push(NONE);
+        self.memory.targets.resize(first + 1 + (end - start) as usize, LATER);
+        let stored = &mut self.memory.states[place];
+        stored.shape = shape;
+        stored.targets = (plan.targets.len() + first) as u32;
+        *stored
+    }
+
+    /// The number of the split of a model.
+    #[inline(never)]
+    fn split(&mut self, lexer: u32, model: CountedState) -> u32 {
+        let plan = self.plan;
+        let lexer = &plan.counters.lexers[lexer as usize];
+        let start = self.memory.split_targets.len();
         let mut classes = SmallVec::<[Bytes; 16]>::new();
-        let mut reached = SmallVec::<[u32; 16]>::new();
         for (class, bytes) in lexer.classes().enumerate() {
-            let Some(next) = lexer.step(from, class) else { continue };
-            let to = self.counted(number, next);
-            let place = reached.iter().position(|&known| known == to).unwrap_or_else(|| {
-                reached.push(to);
+            let Some(next) = lexer.step(model, class) else { continue };
+            let reached = &mut self.memory.split_targets;
+            let place = reached[start..].iter().position(|&known| known == next);
+            let place = place.unwrap_or_else(|| {
+                reached.push(next);
                 classes.push([0; 4]);
-                reached.len() - 1
+                classes.len() - 1
             });
             for (all, bytes) in classes[place].iter_mut().zip(bytes) {
                 *all |= bytes;
@@ -1017,16 +1108,15 @@ impl<'a> Scanner<'a> {
         if classes.len() > MAX_CLASSES {
             self.stuck = true;
             classes.clear();
-            reached.clear();
+            self.memory.split_targets.truncate(start);
         }
         let shape = self.memory.shapes.add(&classes, plan.shapes.bytes.len() as u32);
-        let targets = (plan.targets.len() + self.memory.targets.len()) as u32;
-        self.memory.targets.push(NONE);
-        self.memory.targets.extend_from_slice(&reached);
-        let stored = &mut self.memory.states[place];
-        stored.shape = plan.shapes.shapes.len() as u32 + shape;
-        stored.targets = targets;
-        *stored
+        self.memory.splits.push(Split {
+            shape: plan.shapes.shapes.len() as u32 + shape,
+            start: start as u32,
+            end: self.memory.split_targets.len() as u32,
+        });
+        self.memory.splits.len() as u32 - 1
     }
 
     /// How many bytes can be read from `state` with `guard` pending before a
@@ -1053,8 +1143,9 @@ impl<'a> Scanner<'a> {
         if settled != NONE {
             return settled;
         }
-        let (lexer, counted) = self.memory.counted[state as usize - self.plan.states.len()];
-        self.counted(lexer, counted.without_count())
+        let Counted { lexer, state, .. } =
+            self.memory.counted[state as usize - self.plan.states.len()];
+        self.counted(lexer, state.without_count())
     }
 
     /// The state that takes this one's place for a whole mask, if no token is long
@@ -1189,7 +1280,7 @@ impl<'a> Scanner<'a> {
             if bytes.iter().zip(wanted).all(|(bytes, wanted)| bytes & wanted == 0) {
                 continue;
             }
-            let to = self.target(targets, class);
+            let to = self.target(state, targets, class);
             if to == NONE {
                 return None;
             }
@@ -1206,7 +1297,7 @@ impl<'a> Scanner<'a> {
     pub(super) fn level(&mut self, state: u32) -> Level {
         let (shape, targets) = self.row(state);
         let &Shape { most, groups, .. } = self.shape(shape);
-        match self.target(targets, usize::from(most)) {
+        match self.target(state, targets, usize::from(most)) {
             NONE | RESET => Level { groups: 0, next: state },
             next => Level { groups, next },
         }
@@ -1276,8 +1367,11 @@ impl<'a> Scanner<'a> {
         (0..self.shape(shape).classes as usize).all(|class| {
             let mut bytes = REST_BYTES[usize::from(phase)];
             intersect(&mut bytes, self.bytes(self.shape(shape), class));
-            let to = self.target(targets, class);
-            if bytes == [0; 4] || to != NONE && self.finish_character(to, rest) == Some(next) {
+            if bytes == [0; 4] {
+                return true;
+            }
+            let to = self.target(state, targets, class);
+            if to != NONE && self.finish_character(to, rest) == Some(next) {
                 return true;
             }
             let mut finish = true;

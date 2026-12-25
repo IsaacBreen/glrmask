@@ -419,7 +419,7 @@ impl Walk<'_> {
     ) -> bool {
         let Branch { parser, lexer, .. } = self.memory.branches[plain as usize];
         let (_, targets) = self.scanner.row(lexer);
-        let to = self.scanner.target(targets, class);
+        let to = self.scanner.target(lexer, targets, class);
         if to == NONE {
             return false;
         }
