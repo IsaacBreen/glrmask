@@ -2012,7 +2012,7 @@ mod tests {
     #[test]
     fn long_lists_of_weights_are_numbered_the_same_on_every_thread() {
         let pool = |threads| rayon::ThreadPoolBuilder::new().num_threads(threads).build().unwrap();
-        let token_set = |first: u32| Arc::new(RangeSetBlaze::from_iter([first..=first + 3]));
+        let token_set = |first: u32| Arc::new(RangeSetBlaze::from_iter(std::iter::once(first..=first + 3)));
         let mut weights = (0..3 * WEIGHTS_PER_JOB as u32 + 5)
             .map(|index| {
                 let which = index.wrapping_mul(2_654_435_761) >> 20;

@@ -3749,7 +3749,7 @@ mod tests {
                 for label in (0..LABELS).filter(|label| *label as u32 % 4 != input) {
                     let weight = Weight::from_per_tsid_token_sets((0..997u32).map(|tsid| {
                         let first = tsid.wrapping_mul(2_654_435_761).rotate_left(label as u32) % 7;
-                        (tsid, RangeSetBlaze::from_iter([first..=first + 2]))
+                        (tsid, RangeSetBlaze::from_iter(std::iter::once(first..=first + 2)))
                     }));
                     dwa.add_transition(dwa.start_state(), label, accept, weight);
                 }
