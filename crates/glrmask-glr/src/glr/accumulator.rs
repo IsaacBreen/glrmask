@@ -473,7 +473,7 @@ impl TerminalsDisallowed {
     }
 
     /// Whether `other`, one set, has all exclusions of this set.
-    fn is_subset_of(&self, other: &Self) -> bool {
+    pub fn is_subset_of(&self, other: &Self) -> bool {
         if self.is_empty() {
             return true;
         }
