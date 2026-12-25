@@ -408,35 +408,6 @@ impl TerminalsDisallowed {
         (kept.is_inline() && kept.subsumes(self) && kept.subsumes(other)).then(|| kept.clone())
     }
 
-    pub fn try_remap_single_state_inline(
-        &self,
-        source_state: u32,
-        end_states: &[u32],
-    ) -> Option<Self> {
-        let pairs = self.inline_pairs()?;
-        let terminals = pairs
-            .iter()
-            .filter_map(|(state, terminal)| (*state == source_state).then_some(*terminal))
-            .collect::<SmallVec<[u32; INLINE_PAIR_CAPACITY]>>();
-        if terminals.is_empty() || end_states.is_empty() {
-            return Some(Self::new());
-        }
-        let mut remapped = InlinePairs::new();
-        for &end_state in end_states {
-            for &terminal in &terminals {
-                let pair = (end_state, terminal);
-                if remapped.binary_search(&pair).is_err() {
-                    if remapped.len() == INLINE_PAIR_CAPACITY {
-                        return None;
-                    }
-                    let index = remapped.binary_search(&pair).unwrap_err();
-                    remapped.insert(index, pair);
-                }
-            }
-        }
-        Some(Self::from_inline_pairs(remapped))
-    }
-
     /// Number of tokenizer-state keys, matching `BTreeMap::len`.
     pub fn len(&self) -> usize {
         match &self.0 {
