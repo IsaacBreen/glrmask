@@ -984,7 +984,7 @@ mod tests {
     fn classes_are_those_of_a_plain_refinement() {
         let mut random = Random(0x9e37_79b9_7f4a_7c15);
         for _ in 0..20_000 {
-            let alphabet = [b'a', b'b', b'c'];
+            let alphabet = *b"abc";
             let transitions = random.automaton(alphabet.len());
             let least = minimize(&transitions, &alphabet);
             assert_eq!(
