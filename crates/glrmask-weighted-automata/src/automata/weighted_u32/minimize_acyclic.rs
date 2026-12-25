@@ -9,6 +9,7 @@ use std::sync::{Arc, OnceLock};
 use glrmask_invariant::Instant;
 
 use range_set_blaze::RangeSetBlaze;
+use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
@@ -1273,11 +1274,31 @@ struct TokenBehaviorRange {
     behavior: u32,
 }
 
-#[derive(Clone, Eq, PartialEq, Hash)]
+/// The addresses of the token sets of an interval. The sets are immutable and
+/// retained by the DWA/needed weights for the whole coloring pass, so their
+/// addresses form an exact local key.
+#[derive(Clone, Default, Eq, PartialEq, Hash)]
 struct PointwiseRegionBuildKey {
     domain_tokens: usize,
     final_tokens: usize,
     transitions: SmallVec<[(Label, u32, usize); 4]>,
+}
+
+impl PointwiseRegionBuildKey {
+    fn set(
+        &mut self,
+        domain_tokens: &RangeSetBlaze<u32>,
+        final_tokens: Option<&RangeSetBlaze<u32>>,
+        transitions: &[(Label, u32, &RangeSetBlaze<u32>)],
+    ) {
+        let address = |tokens: &RangeSetBlaze<u32>| std::ptr::from_ref(tokens) as usize;
+        self.domain_tokens = address(domain_tokens);
+        self.final_tokens = final_tokens.map_or(0, address);
+        self.transitions.clear();
+        self.transitions.extend(
+            transitions.iter().map(|(label, target, tokens)| (*label, *target, address(tokens))),
+        );
+    }
 }
 
 #[derive(Default)]
@@ -1793,20 +1814,8 @@ fn build_token_behavior_region(
     regions: &mut PointwiseRegionInterner,
     build_cache: &mut PointwiseRegionBuildCache,
 ) -> Option<Arc<Vec<TokenBehaviorRange>>> {
-    // Token sets are immutable and retained by the DWA/needed weights for this
-    // whole coloring pass, so their addresses form an exact local cache key.
-    let key = PointwiseRegionBuildKey {
-        domain_tokens: domain_tokens as *const RangeSetBlaze<u32> as usize,
-        final_tokens: final_tokens
-            .map(|tokens| tokens as *const RangeSetBlaze<u32> as usize)
-            .unwrap_or(0),
-        transitions: active_transitions
-            .iter()
-            .map(|(label, target, tokens)| {
-                (*label, *target, *tokens as *const RangeSetBlaze<u32> as usize)
-            })
-            .collect(),
-    };
+    let mut key = PointwiseRegionBuildKey::default();
+    key.set(domain_tokens, final_tokens, active_transitions);
     if let Some(existing) = build_cache.entries.get(&key) {
         build_cache.hits += 1;
         return existing.clone();
@@ -1897,13 +1906,11 @@ where
 /// Exact k-way monotone sweep over the sorted outer TSID ranges. Unlike the
 /// boundary-materializing path, this never copies source range lists, clips
 /// them into temporary vectors, or sorts/deduplicates change points.
-fn build_pointwise_profile_monotone(
-    domain: &Weight,
-    profile: &ClassProfile,
-    behaviors: &mut PointwiseBehaviorInterner,
-    regions: &mut PointwiseRegionInterner,
-    build_cache: &mut PointwiseRegionBuildCache,
-) -> Option<PointwiseProfile> {
+fn visit_pointwise_intervals_monotone<'a>(
+    domain: &'a Weight,
+    profile: &'a ClassProfile,
+    visit: &mut impl FnMut(u32, u32, PointwiseTokenSets<'a, '_>),
+) -> Option<()> {
     if domain.is_full()
         || profile.final_weight.as_ref().is_some_and(Weight::is_full)
         || profile.weights.iter().any(|(_, weight)| weight.is_full())
@@ -1911,7 +1918,7 @@ fn build_pointwise_profile_monotone(
         return None;
     }
 
-    let transitions: SmallVec<[(Label, u32, &Weight); 4]> = profile
+    let transitions: SmallVec<[(Label, u32, &'a Weight); 4]> = profile
         .weights
         .iter()
         .map(|(label, weight)| Some((*label, profile_target_for_label(profile, *label)?, weight)))
@@ -1925,7 +1932,7 @@ fn build_pointwise_profile_monotone(
         .map(|(_, _, weight)| weight.raw_range_values().peekable())
         .collect();
 
-    let mut by_tsid = Vec::new();
+    let mut active_transitions = Vec::<(Label, u32, &'a RangeSetBlaze<u32>)>::new();
     for (domain_start, domain_end, domain_tokens) in domain.range_entries() {
         let window_end_exclusive = u64::from(domain_end) + 1;
         let mut pos = domain_start;
@@ -1935,8 +1942,7 @@ fn build_pointwise_profile_monotone(
             } else {
                 (None, window_end_exclusive)
             };
-            let mut active_transitions: SmallVec<[(Label, u32, &RangeSetBlaze<u32>); 4]> =
-                SmallVec::new();
+            active_transitions.clear();
             for (index, iter) in transition_iters.iter_mut().enumerate() {
                 let (tokens, transition_change) =
                     pointwise_cursor_at(iter, pos, window_end_exclusive);
@@ -1951,41 +1957,43 @@ fn build_pointwise_profile_monotone(
                 return None;
             }
             let interval_end = (next_change - 1) as u32;
-            let region = build_token_behavior_region(
-                domain_tokens.as_ref(),
-                final_tokens,
-                active_transitions.as_slice(),
-                behaviors,
-                regions,
-                build_cache,
-            )?;
-            for tsid in pos..=interval_end {
-                by_tsid.push((tsid, Arc::clone(&region)));
-            }
+            visit(
+                pos,
+                interval_end,
+                PointwiseTokenSets {
+                    domain: domain_tokens.as_ref(),
+                    final_tokens,
+                    transitions: &active_transitions,
+                },
+            );
             if next_change >= window_end_exclusive {
                 break;
             }
             pos = next_change as u32;
         }
     }
-    Some(PointwiseProfile { by_tsid })
+    Some(())
 }
 
-/// Materialize a complete observable behavior function. A profile is constant
-/// over large TSID intervals, so build its token behavior once per interval
-/// then share that immutable region for every TSID in the interval.
-fn build_pointwise_profile(
-    domain: &Weight,
-    profile: &ClassProfile,
-    behaviors: &mut PointwiseBehaviorInterner,
-    regions: &mut PointwiseRegionInterner,
-    build_cache: &mut PointwiseRegionBuildCache,
+/// The token sets that decide the behavior of one TSID interval.
+#[derive(Clone, Copy)]
+struct PointwiseTokenSets<'a, 't> {
+    domain: &'a RangeSetBlaze<u32>,
+    final_tokens: Option<&'a RangeSetBlaze<u32>>,
+    transitions: &'t [(Label, u32, &'a RangeSetBlaze<u32>)],
+}
+
+/// Calls `visit` with each TSID interval of the domain, from left to right,
+/// and the token sets that hold in all of it. The complete observable
+/// behavior is constant there.
+fn visit_pointwise_intervals<'a>(
+    domain: &'a Weight,
+    profile: &'a ClassProfile,
     monotone_pointwise: bool,
-) -> Option<PointwiseProfile> {
+    visit: &mut impl FnMut(u32, u32, PointwiseTokenSets<'a, '_>),
+) -> Option<()> {
     if monotone_pointwise {
-        return build_pointwise_profile_monotone(
-            domain, profile, behaviors, regions, build_cache,
-        );
+        return visit_pointwise_intervals_monotone(domain, profile, visit);
     }
     if domain.is_full()
         || profile.final_weight.as_ref().is_some_and(Weight::is_full)
@@ -1994,7 +2002,7 @@ fn build_pointwise_profile(
         return None;
     }
 
-    let transitions: SmallVec<[(Label, u32, &Weight); 4]> = profile
+    let transitions: SmallVec<[(Label, u32, &'a Weight); 4]> = profile
         .weights
         .iter()
         .map(|(label, weight)| Some((*label, profile_target_for_label(profile, *label)?, weight)))
@@ -2005,7 +2013,7 @@ fn build_pointwise_profile(
     // transition's complete range list per window would be O(windows * ranges).
     // Monotone cursors below then advance forward as windows advance, making the
     // per-window range gathering O(ranges + overlaps) overall.
-    let final_full: SmallVec<[(u32, u32, &RangeSetBlaze<u32>); 8]> = profile
+    let final_full: SmallVec<[(u32, u32, &'a RangeSetBlaze<u32>); 8]> = profile
         .final_weight
         .as_ref()
         .map(|fw| {
@@ -2015,7 +2023,7 @@ fn build_pointwise_profile(
         })
         .unwrap_or_default();
     let transition_full: SmallVec<
-        [SmallVec<[(u32, u32, &RangeSetBlaze<u32>); 8]>; 4],
+        [SmallVec<[(u32, u32, &'a RangeSetBlaze<u32>); 8]>; 4],
     > = transitions
         .iter()
         .map(|(_, _, weight)| {
@@ -2026,7 +2034,7 @@ fn build_pointwise_profile(
         })
         .collect();
 
-    let mut by_tsid = Vec::new();
+    let mut active_transitions = Vec::<(Label, u32, &'a RangeSetBlaze<u32>)>::new();
     let mut final_scan = 0usize;
     let mut transition_scan: SmallVec<[usize; 4]> =
         std::iter::repeat_n(0usize, transitions.len()).collect();
@@ -2115,8 +2123,7 @@ fn build_pointwise_profile(
                 .get(final_cursor)
                 .filter(|(start, _, _)| *start <= tsid_start)
                 .map(|(_, _, tokens)| *tokens);
-            let mut active_transitions: SmallVec<[(Label, u32, &RangeSetBlaze<u32>); 4]> =
-                SmallVec::new();
+            active_transitions.clear();
             for &index in &active_indices {
                 let (label, target, _) = &transitions[index];
                 let ranges = &transition_ranges[index];
@@ -2129,23 +2136,142 @@ fn build_pointwise_profile(
                         active_transitions.push((*label, *target, *tokens));
                     }
             }
-            let region = build_token_behavior_region(
-                domain_tokens.as_ref(),
-                final_tokens,
-                active_transitions.as_slice(),
-                behaviors,
-                regions,
-                build_cache,
-            )?;
-            for tsid in tsid_start..=tsid_end {
-                by_tsid.push((tsid, Arc::clone(&region)));
-            }
+            visit(
+                tsid_start,
+                tsid_end,
+                PointwiseTokenSets {
+                    domain: domain_tokens.as_ref(),
+                    final_tokens,
+                    transitions: &active_transitions,
+                },
+            );
         }
     }
-    Some(PointwiseProfile { by_tsid })
+    Some(())
 }
 
-/// Range-compressed equivalent of [`build_pointwise_profile`].
+/// Combinations of token sets, numbered in the order they were first met.
+#[derive(Default)]
+struct PointwiseCombinations<'a> {
+    ids: FxHashMap<PointwiseRegionBuildKey, u32>,
+    transitions: Vec<Vec<(Label, u32, &'a RangeSetBlaze<u32>)>>,
+    others: Vec<(&'a RangeSetBlaze<u32>, Option<&'a RangeSetBlaze<u32>>)>,
+    scratch: PointwiseRegionBuildKey,
+}
+
+impl<'a> PointwiseCombinations<'a> {
+    fn number(&mut self, sets: PointwiseTokenSets<'a, '_>) -> u32 {
+        self.scratch.set(sets.domain, sets.final_tokens, sets.transitions);
+        if let Some(&id) = self.ids.get(&self.scratch) {
+            return id;
+        }
+        let id = self.others.len() as u32;
+        self.others.push((sets.domain, sets.final_tokens));
+        self.transitions.push(sets.transitions.to_vec());
+        self.ids.insert(self.scratch.clone(), id);
+        id
+    }
+}
+
+/// The TSID intervals of some classes, each with the number of its combination.
+struct PointwiseIntervals<'a> {
+    combinations: PointwiseCombinations<'a>,
+    by_class: Vec<Vec<(u32, u32, u32)>>,
+}
+
+fn collect_pointwise_intervals<'a>(
+    domains: &'a [Weight],
+    profiles: &'a [ClassProfile],
+    monotone_pointwise: bool,
+) -> Option<PointwiseIntervals<'a>> {
+    let mut combinations = PointwiseCombinations::default();
+    let by_class = domains
+        .iter()
+        .zip(profiles)
+        .map(|(domain, profile)| {
+            let mut intervals = Vec::new();
+            visit_pointwise_intervals(
+                domain,
+                profile,
+                monotone_pointwise,
+                &mut |start, end, sets| intervals.push((start, end, combinations.number(sets))),
+            )?;
+            Some(intervals)
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some(PointwiseIntervals { combinations, by_class })
+}
+
+/// From this many TSID ranges on, the profiles of a bucket are built on every
+/// thread.
+const PARALLEL_PROFILE_RANGES: usize = 1 << 17;
+
+/// Materialize the complete observable behavior function of each class. A
+/// profile is constant over large TSID intervals, so its token behavior is
+/// built once for each combination of token sets, and that immutable region is
+/// shared by every TSID where the combination holds.
+///
+/// Only the sweep over the ranges is shared between threads. The regions are
+/// built after it, in the order of the classes, so the result doesn't depend on
+/// the number of threads.
+fn build_pointwise_profiles(
+    domains: &[Weight],
+    profiles: &[ClassProfile],
+    behaviors: &mut PointwiseBehaviorInterner,
+    regions: &mut PointwiseRegionInterner,
+    build_cache: &mut PointwiseRegionBuildCache,
+    monotone_pointwise: bool,
+) -> Option<Vec<PointwiseProfile>> {
+    let ranges = profiles
+        .iter()
+        .flat_map(|profile| &profile.weights)
+        .map(|(_, weight)| weight.outer_range_count())
+        .sum::<usize>();
+    let parts = if ranges >= PARALLEL_PROFILE_RANGES && rayon::current_num_threads() > 1 {
+        let classes = profiles.len().div_ceil(4 * rayon::current_num_threads()).max(1);
+        domains
+            .par_chunks(classes)
+            .zip(profiles.par_chunks(classes))
+            .map(|(domains, profiles)| {
+                collect_pointwise_intervals(domains, profiles, monotone_pointwise)
+            })
+            .collect::<Option<Vec<_>>>()?
+    } else {
+        vec![collect_pointwise_intervals(domains, profiles, monotone_pointwise)?]
+    };
+
+    let mut result = Vec::with_capacity(profiles.len());
+    for part in &parts {
+        let combinations = &part.combinations;
+        let part_regions = combinations
+            .others
+            .iter()
+            .zip(&combinations.transitions)
+            .map(|(&(domain, final_tokens), transitions)| {
+                build_token_behavior_region(
+                    domain,
+                    final_tokens,
+                    transitions,
+                    behaviors,
+                    regions,
+                    build_cache,
+                )
+            })
+            .collect::<Option<Vec<_>>>()?;
+        for intervals in &part.by_class {
+            let tsids = intervals.iter().map(|&(start, end, _)| (end - start) as usize + 1).sum();
+            let mut by_tsid = Vec::with_capacity(tsids);
+            for &(start, end, combination) in intervals {
+                let region = &part_regions[combination as usize];
+                by_tsid.extend((start..=end).map(|tsid| (tsid, Arc::clone(region))));
+            }
+            result.push(PointwiseProfile { by_tsid });
+        }
+    }
+    Some(result)
+}
+
+/// Range-compressed equivalent of [`build_pointwise_profiles`].
 ///
 /// Every point in one emitted TSID interval observes the same final and
 /// transition token sets, so the token behavior region is constant throughout
@@ -2364,17 +2490,14 @@ fn try_build_and_color_pointwise(
     let mut regions = PointwiseRegionInterner::with_direct_overlay_slots(direct_overlay_slots);
     let mut region_build_cache = PointwiseRegionBuildCache::default();
     let profile_started_at = Instant::now();
-    let mut pointwise_profiles = Vec::with_capacity(class_profiles.len());
-    for (domain, profile) in class_needed_union.iter().zip(class_profiles) {
-        pointwise_profiles.push(build_pointwise_profile(
-            domain,
-            profile,
-            &mut interner,
-            &mut regions,
-            &mut region_build_cache,
-            monotone_pointwise,
-        )?);
-    }
+    let pointwise_profiles = build_pointwise_profiles(
+        class_needed_union,
+        class_profiles,
+        &mut interner,
+        &mut regions,
+        &mut region_build_cache,
+        monotone_pointwise,
+    )?;
     let profile_build_ms = profile_started_at.elapsed().as_secs_f64() * 1000.0;
 
     let profile_entries = pointwise_profiles
@@ -4923,7 +5046,7 @@ mod tests {
     use super::{
         ClassProfile, PointwiseBehaviorInterner, PointwiseBehaviorMap, PointwiseBehaviorMapLayout,
         PointwiseMergeGroup, PointwiseProfile, PointwiseRegionBuildCache, PointwiseRegionInterner,
-        TokenBehaviorRange, batch_build_weight, build_exact_group_summary, build_pointwise_profile,
+        TokenBehaviorRange, batch_build_weight, build_exact_group_summary, build_pointwise_profiles,
         build_token_behavior_region, final_weights_compatible_on_domain, find_difference,
         memberwise_group_compatible, minimize_acyclic, minimize_acyclic_owned_path_conditioned,
         overlay_compatible_token_behavior_ranges, pointwise_groups_to_builders,
@@ -5112,24 +5235,26 @@ mod tests {
 
         let mut behaviors = PointwiseBehaviorInterner::default();
         let mut regions = PointwiseRegionInterner::default();
-        let old = build_pointwise_profile(
-            &domain,
-            &profile,
+        let old = build_pointwise_profiles(
+            std::slice::from_ref(&domain),
+            std::slice::from_ref(&profile),
             &mut behaviors,
             &mut regions,
             &mut PointwiseRegionBuildCache::default(),
             false,
         )
-        .unwrap();
-        let monotone = build_pointwise_profile(
-            &domain,
-            &profile,
+        .unwrap()
+        .remove(0);
+        let monotone = build_pointwise_profiles(
+            std::slice::from_ref(&domain),
+            std::slice::from_ref(&profile),
             &mut behaviors,
             &mut regions,
             &mut PointwiseRegionBuildCache::default(),
             true,
         )
-        .unwrap();
+        .unwrap()
+        .remove(0);
 
         assert_eq!(old.by_tsid.len(), monotone.by_tsid.len());
         for ((old_tsid, old_region), (new_tsid, new_region)) in
@@ -5138,6 +5263,63 @@ mod tests {
             assert_eq!(old_tsid, new_tsid);
             assert_eq!(old_region.as_ref(), new_region.as_ref(), "tsid={old_tsid}");
         }
+    }
+
+    #[test]
+    fn profiles_of_many_classes_are_the_same_on_every_thread() {
+        // Weights with one range for each TSID, over a few token sets.
+        let sets = [(0, 3), (2, 3), (0, 1), (1, 6)].map(|range| token_set(&[range]));
+        let weight = |seed: u32, tsids: u32| {
+            Weight::from_per_tsid_token_sets((0..tsids).map(|tsid| {
+                let mixed = (tsid ^ seed).wrapping_mul(0x9E37_79B9) >> 13;
+                (tsid * 2, sets[mixed as usize % sets.len()].clone())
+            }))
+        };
+        let whole = token_set(&[(0, 6)]);
+        let mut domains = Vec::new();
+        let mut profiles = Vec::new();
+        for class in 0..200u32 {
+            let tsids = 600 + class % 7;
+            let domain = Weight::from_per_tsid_token_sets(
+                (0..tsids).map(|tsid| (tsid * 2, whole.clone())),
+            );
+            profiles.push(ClassProfile {
+                targets: vec![(7, class % 3), (8, 2)],
+                weights: vec![(7, weight(class % 5, tsids)), (8, domain.clone())],
+                final_weight: class.is_multiple_of(4).then(|| weight(class % 3, tsids)),
+            });
+            domains.push(domain);
+        }
+        let build = |threads: usize| {
+            let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().unwrap();
+            pool.install(|| {
+                [false, true].map(|monotone| {
+                    let mut behaviors = PointwiseBehaviorInterner::default();
+                    let profiles = build_pointwise_profiles(
+                        &domains,
+                        &profiles,
+                        &mut behaviors,
+                        &mut PointwiseRegionInterner::default(),
+                        &mut PointwiseRegionBuildCache::default(),
+                        monotone,
+                    )
+                    .unwrap();
+                    let transitions = behaviors.values.into_iter();
+                    let behaviors = transitions
+                        .map(|behavior| (behavior.final_active, behavior.transitions))
+                        .collect::<Vec<_>>();
+                    let profiles = profiles.into_iter().map(|profile| {
+                        let by_tsid = profile.by_tsid.into_iter();
+                        by_tsid.map(|(tsid, region)| (tsid, region.to_vec())).collect::<Vec<_>>()
+                    });
+                    (behaviors, profiles.collect::<Vec<_>>())
+                })
+            })
+        };
+        let alone = build(1);
+        assert!(alone[0].1.iter().map(Vec::len).sum::<usize>() > 100_000);
+        assert!(alone[0] == alone[1], "both sweeps");
+        assert!(alone == build(4), "one thread and four");
     }
 
     #[test]

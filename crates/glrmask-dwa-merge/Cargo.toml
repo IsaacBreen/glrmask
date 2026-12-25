@@ -21,5 +21,8 @@ range-set-blaze = "0.8.0"
 rustc-hash = "1"
 smallvec = { version = "1", features = ["serde"] }
 
+[dev-dependencies]
+rayon = "1"
+
 [lints]
 workspace = true

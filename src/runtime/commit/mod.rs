@@ -2022,22 +2022,38 @@ fn exact_simulation_prefiltered_admitted_terminals(
         return parser.admitted(gss, candidates);
     }
 
-    if constraint.parser_admission_policy() != AdmissionPolicy::ExactSimulation
+    let Some((mut guaranteed, unresolved)) = top_state_admission(constraint, gss, candidates) else {
+        return stack_admissible_terminals(&constraint.table, gss, candidates);
+    };
+    if unresolved.is_empty() {
+        return guaranteed;
+    }
+    let simulated = stack_admissible_terminals(&constraint.table, gss, &unresolved);
+    guaranteed.union_with(&simulated);
+    guaranteed
+}
+
+/// What the top states of the stacks alone say about these terminals: the ones
+/// that are surely admitted, and the ones that depend on the states below. The
+/// rest is not admitted. `None` when the table's rows can't be used for this.
+fn top_state_admission(
+    constraint: &Constraint,
+    gss: &ParserGSS,
+    candidates: &crate::ds::bitset::BitSet,
+) -> Option<(crate::ds::bitset::BitSet, crate::ds::bitset::BitSet)> {
+    if constraint.has_template_parser()
+        || constraint.parser_admission_policy() != AdmissionPolicy::ExactSimulation
         || constraint.parser_has_controls()
         || constraint.table.unconditional_advance.len() != constraint.parser_symbol_count() as usize
     {
-        return stack_admissible_terminals(&constraint.table, gss, candidates);
+        return None;
     }
 
     let mut guaranteed = crate::ds::bitset::BitSet::new(candidates.len());
     let mut unresolved = crate::ds::bitset::BitSet::new(candidates.len());
     for state in gss.peek_values() {
-        let Some(advance) = constraint.table.advance.get(state as usize) else {
-            return stack_admissible_terminals(&constraint.table, gss, candidates);
-        };
-        let Some(unconditional) = constraint.parser_unconditional_row(state) else {
-            return stack_admissible_terminals(&constraint.table, gss, candidates);
-        };
+        let advance = constraint.table.advance.get(state as usize)?;
+        let unconditional = constraint.parser_unconditional_row(state)?;
         bitset_union_intersection_prefix(&mut guaranteed, unconditional, candidates);
         bitset_union_intersection_prefix(&mut unresolved, advance, candidates);
     }
@@ -2048,12 +2064,7 @@ fn exact_simulation_prefiltered_admitted_terminals(
     {
         *unresolved_word &= !*guaranteed_word;
     }
-    if unresolved.is_empty() {
-        return guaranteed;
-    }
-    let simulated = stack_admissible_terminals(&constraint.table, gss, &unresolved);
-    guaranteed.union_with(&simulated);
-    guaranteed
+    Some((guaranteed, unresolved))
 }
 
 #[inline]
@@ -2187,10 +2198,20 @@ fn end_state_may_advance_from_row_words(
         || runtime_future_contains_ignore(constraint, future.as_ref())
 }
 
+fn first_common_terminal(
+    left: &crate::ds::bitset::BitSet,
+    right: &crate::ds::bitset::BitSet,
+) -> Option<usize> {
+    left.words().iter().zip(right.words()).enumerate().find_map(|(index, (left, right))| {
+        let both = left & right;
+        (both != 0).then(|| index * 64 + both.trailing_zeros() as usize)
+    })
+}
+
 /// Cached exact-set version of `batched_end_state_admitted_terminals`.
-/// Returns the cache entry containing exact admission facts for every terminal
-/// occurring in these end-state future sets. Single-end-state callers use the
-/// cheaper boolean cache instead.
+/// Returns the cache entry with admission facts that decide each of these end
+/// states: terminals that can't change an answer may be left untested.
+/// Single-end-state callers use the cheaper boolean cache instead.
 fn cached_batched_end_state_admission(
     constraint: &Constraint,
     gss: &ParserGSS,
@@ -2213,11 +2234,52 @@ fn cached_batched_end_state_admission(
     }
     let index = admission_cache_entry_index(cache, gss, candidates.len());
     let delta = candidates.difference(&cache[index].tested);
-    if !delta.is_empty() {
+    if delta.is_empty() {
+        return Some(index);
+    }
+    let by_top_states = if constraint.uses_compact_segmented_parser_runtime()
+        || constraint.uses_sparse_direct_regular_runtime()
+    {
+        None
+    } else {
+        top_state_admission(constraint, gss, &delta)
+    };
+    let Some((guaranteed, mut unresolved)) = by_top_states else {
         let newly_admitted = exact_admitted_terminals_for_candidates(constraint, gss, &delta);
         let entry = &mut cache[index];
         entry.tested.union_with(&delta);
         entry.admitted.union_with(&newly_admitted);
+        return Some(index);
+    };
+    cache[index].admitted.union_with(&guaranteed);
+    cache[index].tested.union_with(&delta.difference(&unresolved));
+    // One admitted terminal decides an end state. An end state often has many
+    // that depend on the stacks, nearly all admitted. So simulate one for each
+    // end state first, and all others only for those that it didn't decide.
+    for one_each in [true, false] {
+        if unresolved.is_empty() {
+            break;
+        }
+        let mut needed = crate::ds::bitset::BitSet::new(candidates.len());
+        for &end_state in end_states {
+            if end_state_may_advance_from_cache_entry(constraint, end_state, &cache[index]) {
+                continue;
+            }
+            let future = runtime_tokenizer_future_terminals(constraint, end_state)?;
+            let future = future.as_ref();
+            if !one_each {
+                bitset_union_intersection_prefix(&mut needed, future, &unresolved);
+            } else if let Some(terminal) = first_common_terminal(future, &unresolved) {
+                needed.set(terminal);
+            }
+        }
+        if needed.is_empty() {
+            break;
+        }
+        let simulated = stack_admissible_terminals(&constraint.table, gss, &needed);
+        cache[index].admitted.union_with(&simulated);
+        cache[index].tested.union_with(&needed);
+        unresolved = unresolved.difference(&needed);
     }
     Some(index)
 }
@@ -2948,13 +3010,65 @@ fn finalize_pending_state(
         }
         _ => {
             let mut new_state: ParserStateMap = pending_state.drain().collect();
+            // Lexer states that share a graph go on sharing it: the next mask
+            // and the next commit then read it once for all of them.
+            let mut fused = SmallVec::<[(ParserGSS, ParserGSS); 4]>::new();
             for parser_state in new_state.values_mut() {
-                *parser_state = parser_state.fuse(Some(1));
+                let known = fused
+                    .iter()
+                    .rev()
+                    .take(RECENT_GRAPHS)
+                    .find(|(source, _)| source.ptr_eq(parser_state))
+                    .map(|(_, result)| result.clone());
+                if let Some(result) = known {
+                    *parser_state = result;
+                } else {
+                    let result = parser_state.fuse(Some(1));
+                    let source = std::mem::replace(parser_state, result.clone());
+                    fused.push((source, result));
+                }
             }
             new_state.retain(|_, parser_state| !parser_state.is_empty());
             new_state
         }
     }
+}
+
+/// How many graphs back a commit looks for one that it has met before.
+const RECENT_GRAPHS: usize = 32;
+/// From this many lexer states on, the end states of all lexer states with one
+/// graph are asked about together.
+const MANY_LEXER_STATES: usize = 8;
+
+/// A graph of stacks at one offset of a commit, with the answers to what is
+/// asked about it. Many lexer states can share one graph: an object with many
+/// keys left has a lexer state or two for each key.
+struct GraphAtOffset {
+    gss: ParserGSS,
+    /// Whether no stack disallows a terminal.
+    unrestricted: Option<bool>,
+    actionable: Option<Option<ActionableTerminals>>,
+    lexer_states: usize,
+    end_states: SmallVec<[u32; 8]>,
+    /// The admitted terminals, enough of them to decide each of `end_states`.
+    admitted: Option<crate::ds::bitset::BitSet>,
+}
+
+/// The place of `gss` in `graphs`, where it is put if it isn't found.
+fn graph_at_offset(graphs: &mut SmallVec<[GraphAtOffset; 2]>, gss: ParserGSS) -> usize {
+    let recent = graphs.len().saturating_sub(RECENT_GRAPHS);
+    if let Some(index) = graphs[recent..].iter().rposition(|graph| graph.gss.ptr_eq(&gss)) {
+        return recent + index;
+    }
+    graphs.push(GraphAtOffset {
+        gss,
+        unrestricted: None,
+        actionable: None,
+        lexer_states: 0,
+        end_states: SmallVec::new(),
+        admitted: None,
+    });
+    graphs.len() - 1
 }
 
 fn apply_future_terminal_disallow(
@@ -7746,7 +7860,19 @@ fn commit_bytes_impl_inner_observed<O: CommitObserver>(
             bufs.exec_results.insert(tokenizer_state, exec_result);
         }
     }
+    commit_bytes_through_queue(constraint, state, bytes, bufs, observer)
+}
 
+/// The commit without a shortcut, for any lexer states and stacks.
+/// `bufs.exec_results` may already hold the lexer's answers for `state`.
+fn commit_bytes_through_queue<O: CommitObserver>(
+    constraint: &Constraint,
+    state: &mut ParserStateMap,
+    bytes: &[u8],
+    bufs: &mut CommitBuffers,
+    observer: &mut O,
+) -> Result<(), String> {
+    let ignore_terminal = constraint.ignore_terminal;
     let needed_queue_len = bytes.len() + 1;
     let mut processing_queue = std::mem::take(&mut bufs.processing_queue);
     if processing_queue.len() < needed_queue_len {
@@ -7765,7 +7891,9 @@ fn commit_bytes_impl_inner_observed<O: CommitObserver>(
         }
 
         let states_to_process = std::mem::take(&mut processing_queue[offset]);
-        for (tokenizer_state, mut gss_at_offset) in states_to_process {
+        let mut graphs = SmallVec::<[GraphAtOffset; 2]>::new();
+        let mut scanned = SmallVec::<[(usize, TokenizerExecResult); 4]>::new();
+        for (tokenizer_state, gss) in states_to_process {
             let exec_result = if offset == 0 {
                 bufs.exec_results.remove(&tokenizer_state).unwrap_or_else(|| {
                     execute_tokenizer_from_state_small(constraint, &bytes[offset..], tokenizer_state)
@@ -7773,40 +7901,72 @@ fn commit_bytes_impl_inner_observed<O: CommitObserver>(
             } else {
                 execute_tokenizer_from_state_small(constraint, &bytes[offset..], tokenizer_state)
             };
-
-            if offset == 0
-                && !gss_at_offset
-                    .all_accs_satisfy(|td: &TerminalsDisallowed| td.is_empty())
-            {
-                gss_at_offset = prune_single_initial_state_for_exec(
-                    constraint,
-                    gss_at_offset,
-                    tokenizer_state,
-                    &exec_result,
-                    bytes,
-                );
-                if gss_at_offset.is_empty() {
-                    continue;
-                }
+            if exec_result.matches.is_empty() && exec_result.end_state.is_empty() {
+                continue;
             }
 
-            let actionable_terminals = ActionableTerminals::from_gss(constraint, &gss_at_offset);
+            let mut index = graph_at_offset(&mut graphs, gss);
+            if offset == 0 {
+                let graph = &mut graphs[index];
+                let unrestricted = *graph.unrestricted.get_or_insert_with(|| {
+                    graph.gss.all_accs_satisfy(|td: &TerminalsDisallowed| td.is_empty())
+                });
+                if !unrestricted {
+                    let pruned = prune_single_initial_state_for_exec(
+                        constraint,
+                        graph.gss.clone(),
+                        tokenizer_state,
+                        &exec_result,
+                        bytes,
+                    );
+                    if pruned.is_empty() {
+                        continue;
+                    }
+                    index = graph_at_offset(&mut graphs, pruned);
+                }
+            }
+            graphs[index].lexer_states += 1;
+            graphs[index].end_states.extend_from_slice(&exec_result.end_state);
+            scanned.push((index, exec_result));
+        }
+        for graph in &mut graphs {
+            if graph.lexer_states >= MANY_LEXER_STATES {
+                graph.admitted = cached_batched_end_state_admission(
+                    constraint,
+                    &graph.gss,
+                    &graph.end_states,
+                    &mut bufs.admission_cache,
+                )
+                .map(|entry| bufs.admission_cache[entry].admitted.clone());
+            }
+        }
+
+        for (index, exec_result) in scanned {
+            let graph = &mut graphs[index];
+            let gss_at_offset = &graph.gss;
 
             bufs.terminal_result_cache.clear();
 
-            let normalized_matches = collect_unique_actionable_matches(
-                constraint,
-                actionable_terminals.as_ref(),
-                ignore_terminal,
-                &exec_result.matches,
-                Some(&mut bufs.seen_matches),
-            );
+            let normalized_matches = if exec_result.matches.is_empty() {
+                SmallVec::new()
+            } else {
+                let actionable_terminals = graph
+                    .actionable
+                    .get_or_insert_with(|| ActionableTerminals::from_gss(constraint, gss_at_offset));
+                collect_unique_actionable_matches(
+                    constraint,
+                    actionable_terminals.as_ref(),
+                    ignore_terminal,
+                    &exec_result.matches,
+                    Some(&mut bufs.seen_matches),
+                )
+            };
 
             for matched in normalized_matches {
                 let new_offset = offset + matched.width;
 
                 if matched.ignored {
-                    observer.stack(constraint, &gss_at_offset, new_offset);
+                    observer.stack(constraint, gss_at_offset, new_offset);
                     if !queue_parser_ignored_reset_state(
                         constraint,
                         &mut processing_queue,
@@ -7822,7 +7982,7 @@ fn commit_bytes_impl_inner_observed<O: CommitObserver>(
 
                 let Some(gss) = advance_terminal_match(
                     constraint,
-                    &gss_at_offset,
+                    gss_at_offset,
                     matched.terminal_id,
                     &exec_result,
                     &mut bufs.advance_result_cache,
@@ -7844,14 +8004,25 @@ fn commit_bytes_impl_inner_observed<O: CommitObserver>(
                 }
             }
 
-            let admission_cache_index = cached_batched_end_state_admission(
-                constraint,
-                &gss_at_offset,
-                &exec_result.end_state,
-                &mut bufs.admission_cache,
-            );
+            let admission_cache_index = if graph.admitted.is_some() {
+                None
+            } else {
+                cached_batched_end_state_admission(
+                    constraint,
+                    gss_at_offset,
+                    &exec_result.end_state,
+                    &mut bufs.admission_cache,
+                )
+            };
             for &end_state in &exec_result.end_state {
-                let may_advance = if let Some(index) = admission_cache_index {
+                let may_advance = if let Some(admitted) = &graph.admitted {
+                    end_state_may_advance_with_batch(
+                        constraint,
+                        gss_at_offset,
+                        end_state,
+                        Some(admitted),
+                    )
+                } else if let Some(index) = admission_cache_index {
                     end_state_may_advance_from_cache_entry(
                         constraint,
                         end_state,
@@ -7860,7 +8031,7 @@ fn commit_bytes_impl_inner_observed<O: CommitObserver>(
                 } else {
                     cached_single_end_state_may_advance(
                         constraint,
-                        &gss_at_offset,
+                        gss_at_offset,
                         end_state,
                         &mut bufs.admission_cache,
                     )
@@ -8963,6 +9134,83 @@ mod tests {
     }
 
     #[test]
+    fn lexer_states_with_one_graph_commit_as_if_each_had_its_own() {
+        fn check(constraint: &Constraint) {
+            let lexers = (0..constraint.tokenizer.num_states()).collect::<Vec<_>>();
+            assert!(lexers.len() >= 2 * MANY_LEXER_STATES);
+            let mut restricted = 0;
+            for prefix in ["", "{", "{\"key", "{\"key3\":1", "{\"key3\":1,"] {
+                let mut start = constraint.start();
+                assert!(start.commit_bytes(prefix.as_bytes()), "{prefix}");
+                let graphs = start.state.values().cloned().collect::<Vec<_>>();
+                for graph in graphs {
+                    restricted += usize::from(!graph.all_accs_satisfy(|td| td.is_empty()));
+                    let stacks = graph.to_stacks(4_096).expect("few stacks");
+                    let mut shared = ParserStateMap::default();
+                    let mut apart = ParserStateMap::default();
+                    for &lexer in &lexers {
+                        shared.insert(lexer, graph.clone());
+                        apart.insert(lexer, ParserGSS::from_stacks(&stacks));
+                    }
+                    expand_runtime_product_states(constraint, &mut shared);
+                    expand_runtime_product_states(constraint, &mut apart);
+                    for text in [
+                        "{", "}", "\"", "\"key", "y", "7\":", "\"key7\":", "1", "1,", "1}", ",",
+                        "1,\"key5\":2,", "\"key5\":2,\"key7\":1}", ",\"key", "x",
+                    ] {
+                        let mut reference = shared.clone();
+                        let expected = commit_bytes_impl_profiled(
+                            constraint,
+                            &mut reference,
+                            text.as_bytes(),
+                            &mut CommitBuffers::default(),
+                            None,
+                            false,
+                        )
+                        .is_ok();
+                        for before in [&shared, &apart] {
+                            let mut actual = before.clone();
+                            let committed = commit_bytes_through_queue(
+                                constraint,
+                                &mut actual,
+                                text.as_bytes(),
+                                &mut CommitBuffers::default(),
+                                &mut NoMarkers,
+                            )
+                            .is_ok();
+                            assert_eq!(committed, expected, "{prefix} then {text}");
+                            if expected {
+                                // The reference ends with these two steps.
+                                maybe_normalize_lookahead_invariant_reductions(constraint, &mut actual);
+                                coalesce_uniform_runtime_source_states(constraint, &mut actual);
+                                assert_eq!(
+                                    canonical_commit_state_for_equivalence_assert(&actual),
+                                    canonical_commit_state_for_equivalence_assert(&reference),
+                                    "{prefix} then {text}",
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            assert!(restricted > 0, "some stacks must disallow a terminal");
+        }
+
+        let mut source = String::from("start document;\nt NUMBER = /[0-9]+/;\n");
+        let mut members = String::new();
+        for key in 0..12 {
+            source += &format!("t KEY{key} = \"\\\"key{key}\\\":\";\n");
+            members += &format!(" (KEY{key} NUMBER \",\"?)?");
+        }
+        source += &format!("nt document = \"{{\"{members} \"}}\";\n");
+        let vocab = Vocab::from_entries_unchecked(
+            b"{}\":,keyx0123456789".iter().enumerate().map(|(id, &byte)| (id as u32, vec![byte])).collect(),
+        );
+        check(&Constraint::compile(Grammar::glrm(&source), &vocab).unwrap());
+        check(&DynamicConstraint::compile(Grammar::glrm(&source), &vocab).unwrap().inner);
+    }
+
+    #[test]
     fn unfinished_ignore_prefixes_survive_all_commit_paths() {
         let fragments: &[&[u8]] = &[
             b"a", b"+", b"b", b"//", b"/////", b"line", b"\n",
@@ -9108,6 +9356,29 @@ mod tests {
             let cache = state.mask_cache.lock().unwrap();
             assert_ne!(cache.as_ref().unwrap().generation, state.generation());
         }
+    }
+
+    #[test]
+    fn built_and_loaded_tables_know_their_sole_reductions() {
+        let vocab = Vocab::from_entries_unchecked(["a", "(", ")", "[", "]"]
+            .into_iter().enumerate().map(|(i, token)| (i as u32, token.as_bytes().to_vec())).collect());
+        let mut known = 0;
+        for source in [
+            // A sum that can be read in many ways, inside brackets.
+            r#"start s; nt s = "(" s ")" | e; nt e = e e | "a""#,
+            // A closing bracket ends any number of lists.
+            r#"start s; nt s = "[" l "]"; nt l = "(" l ")" l | "a""#,
+        ] {
+            let built = DynamicConstraint::compile(Grammar::glrm(source), &vocab).unwrap();
+            let loaded = DynamicConstraint::load(&built.save(), &vocab).unwrap();
+            let sole = |constraint: &DynamicConstraint| {
+                let table = &constraint.inner.table;
+                (0..table.num_states).map(|state| table.sole_reduction(state)).collect::<Vec<_>>()
+            };
+            assert_eq!(sole(&built), sole(&loaded), "{source}");
+            known += sole(&built).iter().flatten().count();
+        }
+        assert!(known > 0);
     }
 
     #[test]

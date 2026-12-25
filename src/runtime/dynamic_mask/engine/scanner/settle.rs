@@ -13,7 +13,7 @@
 
 use rustc_hash::FxHashMap;
 
-use super::super::table::list_key;
+use crate::ds::stamped::list_key;
 use super::{NO_LIMIT, NONE, Plan, RESET, Sources, Stored};
 
 /// So many states that lead to the same kinds make that their kind's way.

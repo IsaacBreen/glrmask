@@ -975,6 +975,7 @@ mod tests {
             admission_policy: AdmissionPolicy::RowPresenceExact,
             advance: Vec::new(),
             unconditional_advance: Vec::new(),
+            sole_reduction: Vec::new(),
             forwarded_shifts: Default::default(),
             control_terminals: Default::default(),
             skip_terminals: Default::default(),
@@ -1015,6 +1016,7 @@ mod tests {
             admission_policy: AdmissionPolicy::RowPresenceExact,
             advance: Vec::new(),
             unconditional_advance: Vec::new(),
+            sole_reduction: Vec::new(),
             forwarded_shifts: Default::default(),
             control_terminals: Default::default(),
             skip_terminals: Default::default(),
@@ -1060,6 +1062,7 @@ mod tests {
             admission_policy: AdmissionPolicy::RowPresenceExact,
             advance: Vec::new(),
             unconditional_advance: Vec::new(),
+            sole_reduction: Vec::new(),
             forwarded_shifts: Default::default(),
             control_terminals: Default::default(),
             skip_terminals: Default::default(),
@@ -1129,6 +1132,7 @@ mod tests {
             admission_policy: AdmissionPolicy::RowPresenceExact,
             advance: Vec::new(),
             unconditional_advance: Vec::new(),
+            sole_reduction: Vec::new(),
             forwarded_shifts: Default::default(),
             control_terminals: Default::default(),
             skip_terminals: Default::default(),
@@ -1141,5 +1145,56 @@ mod tests {
         compressed.rebuild_unconditional_advance_rows();
         expanded.rebuild_unconditional_advance_rows();
         assert_eq!(compressed.unconditional_advance, expanded.unconditional_advance);
+    }
+
+    #[test]
+    fn sole_reduction_needs_an_action_wherever_the_state_may_advance() {
+        let reduce = Action::Reduce(2, 1);
+        let rows = [
+            ActionRow::from_iter([(1, reduce.clone()), (3, shift(10)), (4, reduce.clone())]),
+            ActionRow::Default {
+                default: reduce.clone(),
+                exceptions: SparseRow::from_iter([(0, None), (5, Some(Action::Skip))]),
+                num_terminals: 6,
+            },
+            ActionRow::from_iter([(1, reduce), (2, Action::Reduce(2, 3))]),
+        ];
+        let mut table = GLRTable {
+            action: rows.to_vec(),
+            goto: vec![SparseRow::default(); 3],
+            num_states: 3,
+            num_terminals: 6,
+            num_rules: 0,
+            rules: Vec::new(),
+            nonterminal_display_names: Vec::new(),
+            construction: GlrTableConstruction::LegacyRowBisim,
+            admission_policy: AdmissionPolicy::RowPresenceExact,
+            advance: Vec::new(),
+            unconditional_advance: Vec::new(),
+            sole_reduction: Vec::new(),
+            forwarded_shifts: Default::default(),
+            control_terminals: Default::default(),
+            skip_terminals: Default::default(),
+            guarded_shift_index: Vec::new(),
+            direct_regular_wide_frontiers: Vec::new(),
+        };
+        let sole = |table: &mut GLRTable| {
+            table.rebuild_unconditional_advance_rows();
+            [0, 1, 2].map(|state| table.sole_reduction(state))
+        };
+        // Nothing says where the states may advance.
+        assert_eq!(sole(&mut table), [None; 3]);
+        table.rebuild_advance_rows_from_actions();
+        assert_eq!(sole(&mut table), [Some((2, 1)), Some((2, 1)), None]);
+        // The end of the text is no terminal.
+        table.advance[0].set(6);
+        assert_eq!(sole(&mut table), [Some((2, 1)), Some((2, 1)), None]);
+        // A terminal without an action.
+        table.advance[0].set(2);
+        table.advance[1].set(0);
+        assert_eq!(sole(&mut table), [None; 3]);
+        // Rows of another table.
+        table.num_states = 4;
+        assert_eq!(table.sole_reduction(1), None);
     }
 }

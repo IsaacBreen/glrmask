@@ -2643,11 +2643,31 @@ impl DynamicMaskCache {
     }
 }
 
-#[inline]
+/// The hash a lookup works out for this key, from the key itself.
 pub(crate) fn dynamic_mask_state_key_hash(state: &DynamicMaskStateKey) -> u64 {
     let mut hasher = FxHasher::default();
-    state.hash(&mut hasher);
+    state.len().hash(&mut hasher);
+    for (lexer, paths) in state {
+        lexer.hash(&mut hasher);
+        let mut of_paths = FxHasher::default();
+        paths.hash(&mut of_paths);
+        of_paths.finish().hash(&mut hasher);
+    }
     hasher.finish()
+}
+
+/// `left == right`, comparing paths that many lexer states share only once.
+fn same_dynamic_mask_state(left: &DynamicMaskStateKey, right: &DynamicMaskStateKey) -> bool {
+    let mut same: Option<(&Arc<DynamicMaskPaths>, &Arc<DynamicMaskPaths>)> = None;
+    left.len() == right.len()
+        && left.iter().zip(right).all(|((left_lexer, left), (right_lexer, right))| {
+            let known = same.is_some_and(|(known_left, known_right)| {
+                Arc::ptr_eq(known_left, left) && Arc::ptr_eq(known_right, right)
+            });
+            let equal = left_lexer == right_lexer && (known || left == right);
+            same = Some((left, right));
+            equal
+        })
 }
 
 
@@ -3107,10 +3127,10 @@ pub(crate) enum DynamicMaskLexerStateKey {
 /// Paths are top-first and sorted lexicographically with their correlated
 /// exclusions. The orientation is private to this in-memory cache; reversing
 /// every path is a bijection, so it changes neither key equivalence nor masks.
-pub(crate) type DynamicMaskStateKey = Vec<(
-    DynamicMaskLexerStateKey,
-    Vec<(Vec<u32>, Vec<(u32, Vec<TerminalID>)>)>,
-)>;
+pub(crate) type DynamicMaskPaths = Vec<(Vec<u32>, Vec<(u32, Vec<TerminalID>)>)>;
+
+/// Lexer states with the same graph of stacks share its paths.
+pub(crate) type DynamicMaskStateKey = Vec<(DynamicMaskLexerStateKey, Arc<DynamicMaskPaths>)>;
 
 #[derive(Debug, Clone)]
 pub(crate) struct DynamicConfigSubtreeCertificate {
@@ -8403,7 +8423,7 @@ impl DynamicMaskVocab {
                     .entries
                     .get(slot)
                     .and_then(Option::as_ref)
-                    .is_some_and(|entry| entry.state == state);
+                    .is_some_and(|entry| same_dynamic_mask_state(&entry.state, &state));
                 if !matches {
                     continue;
                 }
