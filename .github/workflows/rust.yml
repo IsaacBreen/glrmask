@@ -70,6 +70,24 @@ jobs:
       - name: Test with internal API
         run: cargo test --locked --profile fasttest -p glrmask -p glrmask-grammar --features internal-api
 
+  package-tests:
+    name: Package tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v6
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - name: Test the packages below glrmask
+        run: >-
+          cargo test --locked --profile fasttest --no-fail-fast --features internal-api
+          -p glrmask-artifact -p glrmask-dwa-merge -p glrmask-finite-automata
+          -p glrmask-glr -p glrmask-invariant -p glrmask-json-schema
+          -p glrmask-lexer -p glrmask-parser-dwa -p glrmask-terminal-dwa -p glrmask-vocab
+          -p glrmask-weight -p glrmask-weighted-automata
+
   clippy:
     name: Clippy
     runs-on: ubuntu-24.04
