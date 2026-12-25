@@ -1610,16 +1610,17 @@ fn prepare_grammar_transforms_impl(
     nullable_terminals: &BTreeSet<TerminalID>,
     profiling: bool,
 ) {
-    let original = template_build_budget_present()
-        .then(|| (normalized.rules.clone(), normalized.num_nonterminals()));
+    let rules = normalized.rules.clone();
+    let nonterminals = normalized.num_nonterminals();
     let in_order = with_right_recursion_in_order(true, || {
         normalize_rules(normalized, nullable_terminals, profiling);
         shorten_rules(normalized, profiling);
     });
-    if in_order && let Some((rules, nonterminals)) = original {
-        // The rules are fine now, but the automata made from them can still
-        // explode. Where the table build would have refused the grammar at once,
-        // that must not take minutes until the ordinary limit stops it.
+    let refused = |grammar: &GrammarDef| {
+        has_indirect_recursion(&prune_unreachable_rules(&grammar.rules, grammar.start))
+    };
+    let stuck = (in_order.used || in_order.gave_up) && refused(normalized);
+    if stuck || in_order.used && template_build_budget_present() {
         let symbols = |rules: &[Rule]| rules.iter().map(|rule| rule.rhs.len() as u64).sum::<u64>();
         let work = IN_ORDER_WORK + IN_ORDER_WORK_PER_SYMBOL * symbols(&rules);
         let names = normalized.nonterminal_names.range(..nonterminals);
@@ -1629,16 +1630,22 @@ fn prepare_grammar_transforms_impl(
             nonterminal_names: names.map(|(&id, name)| (id, name.clone())).collect(),
             ..GrammarDef::default()
         };
-        let refused = |grammar: &GrammarDef| {
-            has_indirect_recursion(&prune_unreachable_rules(&grammar.rules, grammar.start))
-        };
         with_right_recursion_in_order(false, || {
             normalize_rules(&mut without, nullable_terminals, profiling);
-            if refused(&without) && symbols(&without.rules) <= MAX_SYMBOLS_TO_RETRY {
+            let retry = refused(&without) && symbols(&without.rules) <= MAX_SYMBOLS_TO_RETRY;
+            if stuck || retry {
                 shorten_rules(&mut without, profiling);
             }
         });
-        if refused(&without) {
+        let still_refused = refused(&without);
+        if stuck && !still_refused {
+            // The new order may only add grammars.
+            normalized.rules = without.rules;
+            normalized.nonterminal_names = without.nonterminal_names;
+        } else if !stuck && still_refused {
+            // The rules are fine now, but the automata made from them can still
+            // explode. Where the table build would have refused the grammar at once,
+            // that must not take minutes until the ordinary limit stops it.
             leave_template_build_budget(work);
         }
     }

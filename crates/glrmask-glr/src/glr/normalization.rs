@@ -728,28 +728,37 @@ struct IndirectRightRecursion {
     exceeded_budget: bool,
 }
 
+/// What became of `eliminate_right_recursion_in_order`.
 #[derive(Clone, Copy)]
-struct InOrder {
+pub struct InOrder {
     allowed: bool,
-    used: bool,
+    /// It changed the rules.
+    pub used: bool,
+    /// It failed, or the room of `room_for` ran out.
+    pub gave_up: bool,
+}
+
+impl InOrder {
+    const fn new(allowed: bool) -> Self {
+        Self { allowed, used: false, gave_up: false }
+    }
 }
 
 thread_local! {
-    static IN_ORDER: Cell<InOrder> = const { Cell::new(InOrder { allowed: true, used: false }) };
+    static IN_ORDER: Cell<InOrder> = const { Cell::new(InOrder::new(true)) };
 }
 
-/// Runs `normalize` with or without `eliminate_right_recursion_in_order`, and
-/// says whether that changed anything.
-pub fn with_right_recursion_in_order(allowed: bool, normalize: impl FnOnce()) -> bool {
+/// Runs `normalize` with or without `eliminate_right_recursion_in_order`.
+pub fn with_right_recursion_in_order(allowed: bool, normalize: impl FnOnce()) -> InOrder {
     struct Restore(InOrder);
     impl Drop for Restore {
         fn drop(&mut self) {
             IN_ORDER.set(self.0);
         }
     }
-    let _restore = Restore(IN_ORDER.replace(InOrder { allowed, used: false }));
+    let _restore = Restore(IN_ORDER.replace(InOrder::new(allowed)));
     normalize();
-    IN_ORDER.get().used
+    IN_ORDER.get()
 }
 
 /// What `eliminate_right_recursion_in_order` and `eliminate_hidden_left_recursion`
@@ -758,11 +767,15 @@ pub fn with_right_recursion_in_order(allowed: bool, normalize: impl FnOnce()) ->
 /// before the work budget stopped them. Static masks have no use for so many
 /// rules anyway. A recursion that stays is reported by the normal-form check of
 /// the table build.
+///
+/// Without the new order there is sixteen times the room: that run decides
+/// whether a grammar is refused which had no limit here before.
 fn room_for(view: View<'_>) -> Room {
     let symbols = view.iter().map(|rule| rule.rhs.len()).sum::<usize>();
+    let times = if IN_ORDER.get().allowed { 1 } else { 16 };
     Room {
-        rules: 4 * (view.len() + MAX_INDIRECT_RULE_GROWTH),
-        symbols: 4 * symbols + MAX_INDIRECT_SYMBOL_GROWTH,
+        rules: times * 4 * (view.len() + MAX_INDIRECT_RULE_GROWTH),
+        symbols: times * (4 * symbols + MAX_INDIRECT_SYMBOL_GROWTH),
     }
 }
 
@@ -1033,8 +1046,8 @@ fn eliminate_right_recursion_edit(
     // A cycle of unit rules alone makes no rule longer. Later passes remove it.
     let longest = |view: View<'_>| view.iter().map(|rule| rule.rhs.len()).max();
     let longer = longest(edit.view()) > longest(View::plain(&original));
-    let allowed = IN_ORDER.get().allowed;
-    if !outcome.completed && (too_large || longer) && allowed {
+    let in_order = IN_ORDER.get();
+    if !outcome.completed && (too_large || longer) && in_order.allowed {
         edit.replace_with_owned(original.clone());
         expand_unit_sccs(edit);
         let mut left = *room;
@@ -1042,8 +1055,9 @@ fn eliminate_right_recursion_edit(
         let before = before.get_or_insert(original);
         if outcome.completed {
             *room = left;
-            IN_ORDER.set(InOrder { allowed, used: true });
+            IN_ORDER.set(InOrder { used: true, ..in_order });
         } else {
+            IN_ORDER.set(InOrder { gave_up: true, ..in_order });
             // No further sound rewrite is available. Keep the original
             // grammar rather than materialising an unbounded rule set; the
             // table-build normal-form check reports the remaining cycle.
@@ -1687,8 +1701,11 @@ fn normalize_impl(rules: &mut Vec<Rule>, start: NonterminalID) {
         let hidden_left_recursion_changed =
             eliminate_hidden_left_recursion(&mut edit, &nullable, &mut room);
         let too_large = hidden_left_recursion_changed.is_err();
-        if too_large && let Some(before) = before_in_order.take() {
-            edit.replace_with_owned(before);
+        if too_large {
+            IN_ORDER.set(InOrder { gave_up: true, ..IN_ORDER.get() });
+            if let Some(before) = before_in_order.take() {
+                edit.replace_with_owned(before);
+            }
         }
         next_nt.set(edit.view().max_nt() + 1);
         profile(
@@ -1771,6 +1788,33 @@ fn normalize_impl(rules: &mut Vec<Rule>, start: NonterminalID) {
     }
 }
 
+/// The new order of `eliminate_right_recursion_in_order` may only add grammars.
+/// Substitution alone can take many passes and still end, so where a recursion
+/// stays with the new order, the rules are normalized once more without it.
+fn normalize_in_order_or_not(rules: &mut Vec<Rule>, start: NonterminalID) {
+    let outer = IN_ORDER.get();
+    if !outer.allowed {
+        normalize_impl(rules, start);
+        return;
+    }
+    let original = rules.clone();
+    let InOrder { mut used, gave_up, .. } =
+        with_right_recursion_in_order(true, || normalize_impl(rules, start));
+    if (used || gave_up) && has_indirect_recursion(rules) {
+        let mut other = original;
+        with_right_recursion_in_order(false, || normalize_impl(&mut other, start));
+        if !has_indirect_recursion(&other) {
+            *rules = other;
+            used = false;
+        }
+    }
+    IN_ORDER.set(InOrder {
+        used: outer.used || used,
+        gave_up: outer.gave_up || gave_up,
+        ..outer
+    });
+}
+
 /// Full, ordered d751-compatible normalization.
 ///
 /// Expensive ordered-reference execution is an explicit compiler validation
@@ -1782,7 +1826,7 @@ pub fn normalize_grammar(rules: &mut Vec<Rule>, start: NonterminalID) {
         expected
     });
 
-    normalize_impl(rules, start);
+    normalize_in_order_or_not(rules, start);
 
     if let Some(expected) = expected {
         assert_eq!(
