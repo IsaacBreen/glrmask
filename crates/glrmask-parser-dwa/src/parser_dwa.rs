@@ -28,7 +28,7 @@ use crate::compiler::stages::resolve_negatives::{
 };
 use crate::compiler::stages::templates::Templates;
 use crate::ds::bitset::BitSet;
-use crate::ds::weight::{ScopedWeightOpCache, Weight};
+use crate::ds::weight::{ScopedWeightOpCache, Weight, WeightAddressPins};
 
 fn compile_profile_enabled() -> bool {
     glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
@@ -2093,6 +2093,9 @@ fn determinize_with_supports_mode(
 
     let mut subset_map: FxHashMap<Vec<(u32, usize)>, u32> = FxHashMap::default();
     let mut singleton_subsets = ParserSingletonSubsetCache::new(nwa.states().len());
+    // Every weight whose address is part of a key below, in the union cache too.
+    let mut pins = WeightAddressPins::default();
+    pins.pin(canon_buf.iter().map(|(_, weight)| weight));
     let start_key = subset_key(&canon_buf);
     subset_map.insert(start_key, dwa.start_state());
     if let [(state_id, weight)] = canon_buf.as_slice() {
@@ -2640,6 +2643,7 @@ fn determinize_with_supports_mode(
                             fast_subset_misses += 1;
                         }
                         let new_state = dwa.add_state();
+                        pins.pin([only_weight]);
                         subset_map.insert(vec![singleton_key], new_state);
                         singleton_subsets.insert(singleton_key.0, singleton_key.1, new_state);
                         worklist.push_back((
@@ -2753,6 +2757,7 @@ fn determinize_with_supports_mode(
             if fast_support_profile {
                 fast_closure_misses += 1;
             }
+            pins.pin(contribs.iter().map(|(_, weight)| weight));
             let deferred_edge_weight = defer_edge_unions.then(|| defer_edge_weight(&contribs));
             let edge_weight = if defer_edge_unions {
                 None
@@ -2869,6 +2874,7 @@ fn determinize_with_supports_mode(
                         fast_subset_misses += 1;
                     }
                     let new_state = dwa.add_state();
+                    pins.pin([only_weight]);
                     subset_map.insert(vec![singleton_key], new_state);
                     singleton_subsets.insert(singleton_key.0, singleton_key.1, new_state);
                     worklist.push_back((
@@ -2911,6 +2917,7 @@ fn determinize_with_supports_mode(
                         fast_subset_misses += 1;
                     }
                     let new_state = dwa.add_state();
+                    pins.pin(canon.iter().map(|(_, weight)| weight));
                     subset_map.insert(key_buf.clone(), new_state);
                     worklist.push_back((new_state, canon.to_vec()));
                     supports.push(canon.iter().map(|(sid, _)| *sid).collect());
@@ -6963,6 +6970,8 @@ fn determinize_parser_dwa_with_fallbacks_and_classes_publication(
     let mut weighted_singleton_subsets: FxHashMap<(u32, usize), u32> = FxHashMap::default();
     let normalized_singleton_weight = Weight::all();
     let normalized_singleton_key = normalized_singleton_weight.ptr_key();
+    let mut pins = WeightAddressPins::default();
+    pins.pin(canon_buf.iter().map(|(_, weight)| weight));
     let start_key = subset_key(&canon_buf);
     subset_map.insert(start_key, result.start_state());
     if let [(state_id, weight)] = canon_buf.as_slice() {
@@ -7583,6 +7592,7 @@ fn determinize_parser_dwa_with_fallbacks_and_classes_publication(
                             detail.subset_intern_misses += 1;
                         }
                         let new_state = result.add_state();
+                        pins.pin([only_weight]);
                         subset_map.insert(vec![singleton_key], new_state);
                         weighted_singleton_subsets.insert(singleton_key, new_state);
                         worklist.push_back((new_state, contribs.into_iter().collect()));
@@ -7605,6 +7615,7 @@ fn determinize_parser_dwa_with_fallbacks_and_classes_publication(
                         detail.subset_intern_misses += 1;
                     }
                     let new_state = result.add_state();
+                    pins.pin(contribs.iter().map(|(_, weight)| weight));
                     subset_map.insert(key_buf.clone(), new_state);
                     let next_entries: Vec<(u32, Weight)> = contribs.into_iter().collect();
                     worklist.push_back((new_state, next_entries));
@@ -11254,6 +11265,71 @@ mod tests {
     use crate::grammar::flat::{
         DirectRegularAutomaton, GrammarDef, Rule, Symbol, Terminal,
     };
+
+    /// Merged weights die in the middle of this build, and later merges get their memory.
+    #[test]
+    fn address_keys_outlive_the_weights_they_name() {
+        const LABELS: i32 = 3_000;
+        const ROUTE: i32 = LABELS;
+        const MIX: i32 = LABELS + 1;
+        const END: i32 = LABELS + 2;
+        const LATER: u32 = 2 * LABELS as u32;
+        const ADDED: u32 = 2 * LATER;
+        let tokens = |start: u32, end: u32| {
+            Weight::from_uniform(0..=0, RangeSetBlaze::from_iter(std::iter::once(start..=end)))
+        };
+
+        let mut nwa = NWA::new(0, 0);
+        let states: [u32; 12] = std::array::from_fn(|_| nwa.add_state());
+        let [left, right, narrow, wide, mixed, spare, end, step1, step2, step3, late_left, late_right] = states;
+        nwa.set_start_states(vec![left, right]);
+        // `narrow` gets a weight merged from both sides, `wide` keeps the edge itself full.
+        for (from_left, from_right, base) in [(left, right, 0), (late_left, late_right, LATER)] {
+            for label in 0..LABELS {
+                let token = base + 2 * label as u32;
+                nwa.add_transition(from_left, label, narrow, tokens(token, token));
+                nwa.add_transition(from_right, label, narrow, tokens(token + 1, token + 1));
+                nwa.add_transition(from_left, label, wide, Weight::all());
+            }
+        }
+        nwa.add_transition(narrow, MIX, mixed, Weight::all());
+        nwa.add_transition(wide, MIX, mixed, tokens(ADDED, ADDED));
+        nwa.add_transition(wide, MIX, spare, Weight::all());
+        nwa.add_transition(mixed, END, end, Weight::all());
+        nwa.add_transition(spare, END, end, tokens(ADDED + 1, ADDED + 1));
+        nwa.set_final_weight(end, Weight::all());
+        // The late pair is read only when the first merged weights are gone.
+        for (from, to) in [(left, step1), (step1, step2), (step2, step3), (step3, late_left), (step3, late_right)] {
+            nwa.add_transition(from, ROUTE, to, Weight::all());
+        }
+
+        let weight_of = |dwa: &DWA, word: &[i32]| {
+            let mut state = dwa.start_state() as usize;
+            let mut weight = Weight::all();
+            for label in word {
+                let Some((target, edge)) = dwa.states()[state].transitions.get(label) else {
+                    return Weight::empty();
+                };
+                weight = weight.intersection(edge);
+                state = *target as usize;
+            }
+            dwa.states()[state].final_weight.as_ref().map_or_else(Weight::empty, |last| weight.intersection(last))
+        };
+        let routes: [(&[i32], u32); 2] = [(&[], 0), (&[ROUTE; 4], LATER)];
+        for defer_edge_unions in [false, true] {
+            let dwa = super::determinize_with_supports_mode(
+                &nwa, Some(END as u32 + 1), Some(defer_edge_unions), None, None,
+            ).dwa;
+            for (route, base) in routes {
+                let wrong = (0..LABELS).filter(|&label| {
+                    let token = base + 2 * label as u32;
+                    let expected = tokens(token, token + 1).union(&tokens(ADDED, ADDED + 1));
+                    weight_of(&dwa, &[route, &[label, MIX, END]].concat()) != expected
+                }).count();
+                assert_eq!(wrong, 0, "of {LABELS} words, {} labels before them, deferred unions {defer_edge_unions}", route.len());
+            }
+        }
+    }
 
     #[test]
     #[ignore = "slow (~13s); run with --ignored"]
