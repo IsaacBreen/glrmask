@@ -355,6 +355,36 @@ test('commit outcome reports post-state viability',async()=>{
   }
 });
 
+// Node on Windows can crash while it exits if memory that an addon has lent it is freed then
+// (nodejs/node#67417). `arrayBuffers` only counts memory that Node owns.
+test('Node owns the memory of masks and saved bytes', async () => {
+  assert.equal(typeof global.gc, 'function', 'needs --expose-gc');
+  const vocab = new Vocab(Array.from({length: 8192}, (_, id) => [id, Buffer.from(`t${id}`)]));
+  const constraint = await Grammar.fromLark('start: "t1" "t2"').compile(vocab);
+  const state = constraint.start();
+  const count = () => process.memoryUsage().arrayBuffers;
+  const kept = [];
+  for (const make of [() => state.mask(), () => constraint.save()]) {
+    // Old arrays are freed some time after gc() has returned.
+    global.gc();
+    let before = count();
+    for (let same = 0; same < 3;) {
+      await new Promise((done) => setTimeout(done, 20));
+      same = count() === before ? same + 1 : 0;
+      before = count();
+    }
+    let bytes = 0;
+    for (let i = 0; i < 100; i++) {
+      const array = await make();
+      bytes += array.byteLength;
+      kept.push(array);
+    }
+    const grown = count() - before;
+    assert.ok(bytes >= 100 * 1024 && grown >= 0.9 * bytes, `${make}: ${grown} of ${bytes} bytes`);
+  }
+  assert.equal(kept.length, 200);
+});
+
 test('canonical quickstart and composition run with hidden setup', () => {
   const fs = require('node:fs');
   const path = require('node:path');
