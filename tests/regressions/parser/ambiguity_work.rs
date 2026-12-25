@@ -45,6 +45,33 @@ fn work_grows_slowly_on_ambiguous_texts() {
     }
 }
 
+/// A mask in static takes the stack graph apart, one state after the other. On
+/// this grammar each part of the graph has a child at nearly each depth, and
+/// joining those anew at every state took 148,426 at 64 letters.
+#[test]
+fn taking_a_wide_graph_apart_rebuilds_it_once() {
+    let constraint = compile("s s 'b'? | 'a'", MaskStrategy::FAST_MASKS);
+    let most = work(&constraint, std::iter::repeat_n(b'a', 64)).into_iter().max().unwrap();
+    assert!(most < 40_000, "{most}");
+}
+
+/// In dynamic it used to join as much as the commit and the mask together.
+#[test]
+fn asking_whether_a_text_is_complete_joins_nothing() {
+    for (name, rule, text) in GRAMMARS {
+        for (mode, strategy) in [("static", MaskStrategy::FAST_MASKS), ("dynamic", MaskStrategy::FAST_COMPILE)] {
+            let constraint = compile(rule, strategy);
+            let mut state = constraint.start();
+            for (step, byte) in text.bytes().cycle().take(40).enumerate() {
+                assert!(state.commit_token(u32::from(byte)));
+                take_work();
+                state.is_accepting();
+                assert_eq!(take_work(), 0, "{name} {mode} {step}");
+            }
+        }
+    }
+}
+
 /// Joins open a deep stack only where two differ. They used to copy all of it
 /// once for each value: 1,000 brackets took a gigabyte.
 #[test]

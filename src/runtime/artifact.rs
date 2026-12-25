@@ -10804,6 +10804,7 @@ impl std::ops::DerefMut for Constraint {
         // Detach before invalidating; sibling handles retain their original domain.
         let data = Arc::make_mut(&mut self.data);
         data.cached_mask_bit_len.take();
+        data.first_mask.take();
         data
     }
 }
@@ -10838,6 +10839,8 @@ pub(crate) struct TokenMaskDomain {
 pub struct ConstraintData {
     /// Runtime-only memo of the immutable public token domain.
     pub(crate) cached_mask_bit_len: OnceLock<usize>,
+    /// The mask at the start, kept for the constraints this one is linked into.
+    pub(crate) first_mask: OnceLock<Arc<[u32]>>,
     /// Runtime-only valid-ID bitset for intersecting component masks.
     pub(crate) token_mask_domain: Arc<TokenMaskDomain>,
     /// Final generation policy, not part of the embeddable compiled body.
@@ -11219,6 +11222,8 @@ pub struct ConstraintData {
 pub(crate) struct ConstraintSerde {
     #[serde(skip, default)]
     pub(crate) cached_mask_bit_len: OnceLock<usize>,
+    #[serde(skip, default)]
+    pub(crate) first_mask: OnceLock<Arc<[u32]>>,
     #[serde(skip, default)]
     pub(crate) token_mask_domain: Arc<TokenMaskDomain>,
     #[serde(skip, default)]
