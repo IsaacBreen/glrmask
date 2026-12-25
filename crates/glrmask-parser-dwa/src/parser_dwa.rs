@@ -28,7 +28,7 @@ use crate::compiler::stages::resolve_negatives::{
 };
 use crate::compiler::stages::templates::Templates;
 use crate::ds::bitset::BitSet;
-use crate::ds::weight::{ScopedWeightOpCache, Weight};
+use crate::ds::weight::{ScopedWeightOpCache, Weight, WeightAddressPins};
 
 fn compile_profile_enabled() -> bool {
     glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
@@ -2093,6 +2093,9 @@ fn determinize_with_supports_mode(
 
     let mut subset_map: FxHashMap<Vec<(u32, usize)>, u32> = FxHashMap::default();
     let mut singleton_subsets = ParserSingletonSubsetCache::new(nwa.states().len());
+    // Every weight whose address is part of a key below, in the union cache too.
+    let mut pins = WeightAddressPins::default();
+    pins.pin(canon_buf.iter().map(|(_, weight)| weight));
     let start_key = subset_key(&canon_buf);
     subset_map.insert(start_key, dwa.start_state());
     if let [(state_id, weight)] = canon_buf.as_slice() {
@@ -2640,6 +2643,7 @@ fn determinize_with_supports_mode(
                             fast_subset_misses += 1;
                         }
                         let new_state = dwa.add_state();
+                        pins.pin([only_weight]);
                         subset_map.insert(vec![singleton_key], new_state);
                         singleton_subsets.insert(singleton_key.0, singleton_key.1, new_state);
                         worklist.push_back((
@@ -2753,6 +2757,7 @@ fn determinize_with_supports_mode(
             if fast_support_profile {
                 fast_closure_misses += 1;
             }
+            pins.pin(contribs.iter().map(|(_, weight)| weight));
             let deferred_edge_weight = defer_edge_unions.then(|| defer_edge_weight(&contribs));
             let edge_weight = if defer_edge_unions {
                 None
@@ -2869,6 +2874,7 @@ fn determinize_with_supports_mode(
                         fast_subset_misses += 1;
                     }
                     let new_state = dwa.add_state();
+                    pins.pin([only_weight]);
                     subset_map.insert(vec![singleton_key], new_state);
                     singleton_subsets.insert(singleton_key.0, singleton_key.1, new_state);
                     worklist.push_back((
@@ -2911,6 +2917,7 @@ fn determinize_with_supports_mode(
                         fast_subset_misses += 1;
                     }
                     let new_state = dwa.add_state();
+                    pins.pin(canon.iter().map(|(_, weight)| weight));
                     subset_map.insert(key_buf.clone(), new_state);
                     worklist.push_back((new_state, canon.to_vec()));
                     supports.push(canon.iter().map(|(sid, _)| *sid).collect());
@@ -6963,6 +6970,8 @@ fn determinize_parser_dwa_with_fallbacks_and_classes_publication(
     let mut weighted_singleton_subsets: FxHashMap<(u32, usize), u32> = FxHashMap::default();
     let normalized_singleton_weight = Weight::all();
     let normalized_singleton_key = normalized_singleton_weight.ptr_key();
+    let mut pins = WeightAddressPins::default();
+    pins.pin(canon_buf.iter().map(|(_, weight)| weight));
     let start_key = subset_key(&canon_buf);
     subset_map.insert(start_key, result.start_state());
     if let [(state_id, weight)] = canon_buf.as_slice() {
@@ -7583,6 +7592,7 @@ fn determinize_parser_dwa_with_fallbacks_and_classes_publication(
                             detail.subset_intern_misses += 1;
                         }
                         let new_state = result.add_state();
+                        pins.pin([only_weight]);
                         subset_map.insert(vec![singleton_key], new_state);
                         weighted_singleton_subsets.insert(singleton_key, new_state);
                         worklist.push_back((new_state, contribs.into_iter().collect()));
@@ -7605,6 +7615,7 @@ fn determinize_parser_dwa_with_fallbacks_and_classes_publication(
                         detail.subset_intern_misses += 1;
                     }
                     let new_state = result.add_state();
+                    pins.pin(contribs.iter().map(|(_, weight)| weight));
                     subset_map.insert(key_buf.clone(), new_state);
                     let next_entries: Vec<(u32, Weight)> = contribs.into_iter().collect();
                     worklist.push_back((new_state, next_entries));
