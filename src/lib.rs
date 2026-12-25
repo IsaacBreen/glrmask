@@ -236,6 +236,8 @@ mod grammar_cross_tests;
 #[cfg(test)]
 mod right_recursion_regression;
 #[cfg(test)]
+mod saved_file_tests;
+#[cfg(test)]
 mod terminal_dwa_cross_tests;
 #[cfg(test)]
 mod tokentrie_nullable_ambiguity_tests;
