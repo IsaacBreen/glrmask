@@ -8613,7 +8613,8 @@ impl DynamicDeadlinePoll {
     }
 }
 
-const DYNAMIC_MASK_CACHE_MAX_STACKS: usize = 4_096;
+/// Parser states a key may hold: writing out more takes about as long as a new mask.
+const DYNAMIC_MASK_CACHE_MAX_STATES: usize = 4_096;
 const DYNAMIC_MASK_CACHE_MAX_DEPTH: u32 = 256;
 
 #[derive(Clone, Copy)]
@@ -8883,7 +8884,6 @@ fn dynamic_mask_lookup_query_for_vocab(
     state: &ConstraintState,
     vocab: &DynamicMaskVocab,
 ) -> Option<(u64, DynamicMaskLookupScratch)> {
-    let mut remaining = DYNAMIC_MASK_CACHE_MAX_STACKS;
     let mut scratch = DynamicMaskLookupScratch {
         stack_arena: SmallVec::new(),
         paths: SmallVec::new(),
@@ -8908,11 +8908,11 @@ fn dynamic_mask_lookup_query_for_vocab(
             return None;
         }
         let path_start = scratch.paths.len() as u32;
-        let mut path_count = 0usize;
         let mut exclusions_empty = true;
         let mut alternatives = false;
-        let completed = gss.for_each_stack_top_first_bounded(remaining, |top_first, acc| {
-            path_count += 1;
+        let room = DYNAMIC_MASK_CACHE_MAX_STATES.saturating_sub(scratch.stack_arena.len());
+        let limit = room / (gss.max_depth() as usize).max(1);
+        let completed = gss.for_each_stack_top_first_bounded(limit, |top_first, acc| {
             if !acc.is_empty() {
                 exclusions_empty = false;
             }
@@ -8930,7 +8930,6 @@ fn dynamic_mask_lookup_query_for_vocab(
         if !completed || alternatives {
             return None;
         }
-        remaining = remaining.checked_sub(path_count)?;
         let path_end = scratch.paths.len() as u32;
         if path_end - path_start > 1 {
             scratch.paths[path_start as usize..path_end as usize].sort_unstable_by(|a, b| {
@@ -11178,6 +11177,19 @@ mod tests {
             vec![0; DYNAMIC_MASK_CACHE_MAX_DEPTH as usize + 1], TerminalsDisallowed::new()));
         assert!(dynamic_mask_lookup_query(&too_deep).is_none(),
             "a depth-limited key must decline rather than cache a truncated stack");
+
+        let stacks = |count: u32| (0..count).map(|top| {
+            let mut stack = vec![0; DYNAMIC_MASK_CACHE_MAX_DEPTH as usize];
+            stack[0] = top;
+            (stack, TerminalsDisallowed::new())
+        }).collect::<Vec<_>>();
+        let most = DYNAMIC_MASK_CACHE_MAX_STATES as u32 / DYNAMIC_MASK_CACHE_MAX_DEPTH;
+        for (count, keyed) in [(most, true), (most + 1, false)] {
+            let mut many = state.clone();
+            many.state.clear();
+            many.state.insert(lexer, ParserGSS::from_stacks(&stacks(count)));
+            assert_eq!(dynamic_mask_lookup_query(&many).is_some(), keyed, "{count} deep stacks");
+        }
 
         assert!(state.commit_bytes(b"b"));
         let (next_hash, next_query) =
