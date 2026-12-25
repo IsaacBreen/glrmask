@@ -128,6 +128,12 @@ impl Constraint {
             priced.sort_unstable_by_key(|&(cost, id)| (std::cmp::Reverse(cost), id));
             ids = priced.into_iter().map(|(_, id)| id).collect();
         }
+        // Room for every row, so that the lists never move; the rest is given back below.
+        let room = |words: usize, size: usize| ids.len().saturating_mul(words).min(MAX_BYTES / size);
+        table.masks.reserve_exact(ids.len());
+        table.internal.reserve_exact(room(internal_words, 8));
+        table.sparse.reserve_exact(room(mask_words / 4, 8));
+        table.dense.reserve_exact(room(mask_words, 4));
         let ready = |&id: &u32| {
             let internal = internal_set(id);
             let mut mask = vec![0u32; mask_words];
@@ -135,17 +141,21 @@ impl Constraint {
             let entries = mask.iter().filter(|&&word| word != 0).count();
             (id, internal, mask, entries)
         };
-        for batch in ids.chunks(256) {
+        'rows: for batch in ids.chunks(256) {
             let rows: Vec<_> = if rayon::current_num_threads() == 1 {
                 batch.iter().map(ready).collect()
             } else {
                 batch.par_iter().map(ready).collect()
             };
             for (id, internal, mask, entries) in rows {
-                if table.bytes() + internal_words * 8 + (entries * 8).min(mask_words * 4) > MAX_BYTES { return table; }
+                if table.bytes() + internal_words * 8 + (entries * 8).min(mask_words * 4) > MAX_BYTES { break 'rows; }
                 table.push(id, &internal, &mask, entries);
             }
         }
+        table.masks.shrink_to_fit();
+        table.internal.shrink_to_fit();
+        table.sparse.shrink_to_fit();
+        table.dense.shrink_to_fit();
         table
     }
 }
