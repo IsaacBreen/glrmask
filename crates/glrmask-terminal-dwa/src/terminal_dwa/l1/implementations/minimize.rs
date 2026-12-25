@@ -53,6 +53,51 @@ pub(super) fn minimize(transitions: &[Vec<(u8, u32)>], alphabet: &[u8]) -> Minim
     Minimized { classes: class, columns, byte_class, state_count: representatives.len() }
 }
 
+impl Minimized {
+    /// Take the states together that none of `texts` tells apart, nor the end of one. What the
+    /// machine says of any other text from such a state is no longer right.
+    pub(super) fn only_for<'a>(&mut self, texts: impl Iterator<Item = &'a [u8]>) {
+        let mut farthest = [0usize; 256];
+        for text in texts {
+            for (place, &byte) in text.iter().rev().enumerate() {
+                farthest[usize::from(byte)] = farthest[usize::from(byte)].max(place + 1);
+            }
+        }
+        let mut symbols = vec![[0u64; 4]; farthest.iter().copied().max().unwrap_or(0)];
+        for (byte, &farthest) in farthest.iter().enumerate() {
+            let symbol = self.byte_class[byte];
+            for set in &mut symbols[..farthest] {
+                set[usize::from(symbol) / 64] |= 1 << (symbol % 64);
+            }
+        }
+        let mut rows = vec![Vec::new(); self.state_count];
+        for (symbol, column) in self.columns.iter().enumerate() {
+            for (row, &target) in rows.iter_mut().zip(column).filter(|&(_, &target)| target != DEAD) {
+                row.push((symbol as u8, target));
+            }
+        }
+        let class = classes_of_texts(&rows, &symbols);
+        let classes = class.iter().max().map_or(0, |&last| last as usize + 1);
+        if classes == self.state_count {
+            return;
+        }
+        let mut representative = vec![0; classes];
+        for (state, &class) in class.iter().enumerate() {
+            representative[class as usize] = state;
+        }
+        for column in &mut self.columns {
+            *column = representative
+                .iter()
+                .map(|&state| class.get(column[state] as usize).copied().unwrap_or(DEAD))
+                .collect();
+        }
+        for of in &mut self.classes {
+            *of = class[*of as usize];
+        }
+        self.state_count = classes;
+    }
+}
+
 fn entry(symbol: u8, class: u32) -> u64 {
     u64::from(symbol) << 32 | u64::from(class)
 }
@@ -430,6 +475,130 @@ impl<'a> Known<'a> {
         self.row = row;
         self.add_component(first_class);
     }
+}
+
+/// Sets of symbols: the first holds all that end a text, the next all that come right before the
+/// end or at it, and so on: each holds the one before it, read from the back.
+pub(super) type FromTheEnd = [[u64; 4]];
+
+/// Class the states of a machine by the texts that step through it to their end, among those
+/// whose `n`-th symbol from the end is always in `symbols[n - 1]`. Each set must hold the next.
+///
+/// Two states of a class may lead to different ones, but then no text can tell those apart in the
+/// steps that it has left. So any state can stand for its class.
+fn classes_of_texts(transitions: &[Vec<(u8, u32)>], symbols: &FromTheEnd) -> Vec<u32> {
+    struct Group {
+        class: u32,
+        state: u32,
+        size: u32,
+        older: u32,
+    }
+    let states = transitions.len();
+    let mut starts = vec![0u32; states + 1];
+    for &(_, target) in transitions.iter().flatten() {
+        starts[target as usize] += 1;
+    }
+    let mut steps = 0;
+    for start in &mut starts {
+        steps += *start;
+        *start = steps;
+    }
+    let mut to = vec![(0u8, 0u32); steps as usize];
+    for (source, row) in transitions.iter().enumerate() {
+        for &(symbol, target) in row {
+            starts[target as usize] -= 1;
+            to[starts[target as usize] as usize] = (symbol, source as u32);
+        }
+    }
+
+    // The classes for texts that are one longer. Of a class, only the states that step to one
+    // whose class is new can differ from the others, and they do.
+    let mut class = vec![0u32; states];
+    let mut sizes = vec![states as u32];
+    let mut stepping = (0..states as u32).collect::<Vec<_>>();
+    let mut seen = vec![0usize; states];
+    let mut groups = Vec::<Group>::new();
+    let mut by_row = FxHashMap::<u64, u32>::default();
+    let mut group_of = Vec::<u32>::new();
+    let mut largest = Vec::<u32>::new();
+    for (at, set) in symbols.iter().enumerate() {
+        let row = |state: u32| {
+            transitions[state as usize]
+                .iter()
+                .filter(|&&(symbol, _)| holds(set, symbol))
+                .map(|&(symbol, target)| entry(symbol, class[target as usize]))
+        };
+        groups.clear();
+        by_row.clear();
+        group_of.clear();
+        for &state in &stepping {
+            let own = class[state as usize];
+            let key = hash(row(state).chain([u64::from(own)]));
+            let mut group = by_row.get(&key).copied().unwrap_or(DEAD);
+            while let Some(known) = groups.get(group as usize) {
+                if known.class == own && row(known.state).eq(row(state)) {
+                    break;
+                }
+                group = known.older;
+            }
+            if group == DEAD {
+                group = groups.len() as u32;
+                let older = by_row.insert(key, group).unwrap_or(DEAD);
+                groups.push(Group { class: own, state, size: 0, older });
+            }
+            groups[group as usize].size += 1;
+            group_of.push(group);
+        }
+        // The largest group keeps the class, unless there are others that keep it.
+        largest.resize(sizes.len(), DEAD);
+        for (group, of) in groups.iter().enumerate() {
+            sizes[of.class as usize] -= of.size;
+            let largest = &mut largest[of.class as usize];
+            if *largest == DEAD || groups[*largest as usize].size < of.size {
+                *largest = group as u32;
+            }
+        }
+        for (group, of) in groups.iter_mut().enumerate() {
+            let old = of.class as usize;
+            if sizes[old] == 0 && largest[old] == group as u32 {
+                continue;
+            }
+            of.class = sizes.len() as u32;
+            sizes.push(of.size);
+        }
+        for &state in &stepping {
+            let old = class[state as usize] as usize;
+            if largest[old] != DEAD && groups[largest[old] as usize].class as usize == old {
+                sizes[old] = groups[largest[old] as usize].size;
+            }
+            largest[old] = DEAD;
+        }
+        let renamed = std::mem::take(&mut stepping).into_iter().zip(&group_of).filter(|&(state, &group)| {
+            let new = groups[group as usize].class;
+            std::mem::replace(&mut class[state as usize], new) != new
+        });
+        let Some(next) = symbols.get(at + 1) else {
+            renamed.for_each(drop);
+            break;
+        };
+        let mut sources = Vec::new();
+        for (state, _) in renamed {
+            for &(symbol, source) in &to[starts[state as usize] as usize..starts[state as usize + 1] as usize] {
+                if holds(next, symbol) && std::mem::replace(&mut seen[source as usize], at + 1) != at + 1 {
+                    sources.push(source);
+                }
+            }
+        }
+        if sources.is_empty() {
+            break;
+        }
+        stepping = sources;
+    }
+    class
+}
+
+fn holds(set: &[u64; 4], symbol: u8) -> bool {
+    set[usize::from(symbol) / 64] >> (symbol % 64) & 1 != 0
 }
 
 /// Hopcroft's algorithm: the coarsest classes inside `initial_classes` that every step respects.
@@ -874,5 +1043,57 @@ mod tests {
             transitions.push(vec![(0, at % pairs), (1, first)]);
         }
         assert_eq!(minimize(&transitions, b"ab").state_count, 3 * pairs as usize);
+    }
+
+    #[test]
+    fn classes_of_texts_are_those_of_a_plain_refinement() {
+        let mut random = Random(0x1b87_3593_cc9e_2d51);
+        for _ in 0..20_000 {
+            let transitions = random.automaton(3);
+            let mut symbols = Vec::new();
+            let mut set = 0b111u64;
+            for _ in 0..random.below(8) {
+                set &= !(u64::from(random.below(4) == 0) << random.below(3));
+                symbols.push([set, 0, 0, 0]);
+            }
+            let mut class = vec![0u32; transitions.len()];
+            for set in &symbols {
+                class = first_seen(transitions.iter().zip(&class).map(|(row, &own)| {
+                    let steps = row.iter().filter(|&&(symbol, _)| holds(set, symbol));
+                    (own, steps.map(|&(symbol, target)| (symbol, class[target as usize])).collect::<Vec<_>>())
+                }));
+            }
+            assert_eq!(
+                first_seen(classes_of_texts(&transitions, &symbols).into_iter()),
+                class,
+                "{transitions:?} {symbols:?}",
+            );
+        }
+    }
+
+    #[test]
+    fn a_machine_only_for_some_texts_is_right_for_their_ends() {
+        let mut random = Random(0x4cf5_ad43_2745_937f);
+        for _ in 0..20_000 {
+            let transitions = random.automaton(3);
+            let texts = (0..1 + random.below(4))
+                .map(|_| (0..random.below(9)).map(|_| random.below(3) as u8).collect::<Vec<_>>())
+                .collect::<Vec<_>>();
+            let mut machine = minimize(&transitions, &[0, 1, 2]);
+            let least = machine.state_count;
+            machine.only_for(texts.iter().map(Vec::as_slice));
+            assert!(machine.state_count <= least);
+            for end in texts.iter().flat_map(|text| (0..=text.len()).map(|start| &text[start..])) {
+                for state in 0..transitions.len() as u32 {
+                    let whole = end.iter().try_fold(state, |state, &symbol| {
+                        transitions[state as usize].iter().find(|step| step.0 == symbol).map(|step| step.1)
+                    });
+                    let short = end.iter().try_fold(machine.classes[state as usize], |class, &symbol| {
+                        Some(machine.columns[symbol as usize][class as usize]).filter(|&class| class != DEAD)
+                    });
+                    assert_eq!(whole.is_some(), short.is_some(), "{transitions:?} {texts:?} {end:?} {state}");
+                }
+            }
+        }
     }
 }

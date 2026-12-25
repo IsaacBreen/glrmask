@@ -3055,6 +3055,9 @@ fn vocab_only_residual_finite_switch_states(input: BuildInput<'_>) -> usize {
         .unwrap_or(default)
 }
 
+/// Only in machines this large are states taken together that no token tells apart.
+const MANY_STATES: usize = 256;
+
 fn build_binary(input: BuildInput<'_>) -> Option<LocalIdMapTerminalDwa> {
     build_binary_impl(input, true)
 }
@@ -3313,6 +3316,9 @@ fn build_binary_impl(input: BuildInput<'_>, allow_finite_switch: bool) -> Option
     for &byte in &vocab_bytes {
         minimized.byte_class[byte as usize] =
             minimized.byte_class[input_byte_representative[byte as usize] as usize];
+    }
+    if minimized.state_count >= MANY_STATES {
+        minimized.only_for(tokens.iter().map(|token| token.as_ref()));
     }
     let minimize_ms = minimize_started.elapsed().as_secs_f64() * 1000.0;
     roots.remap_states(&minimized.classes);
@@ -4189,6 +4195,9 @@ fn build_binary_vocab_only_with_switch(
     for &byte in vocab_bytes {
         minimized.byte_class[byte as usize] =
             minimized.byte_class[input_byte_representative[byte as usize] as usize];
+    }
+    if minimized.state_count >= MANY_STATES {
+        minimized.only_for(tokens.iter().map(|token| token.as_ref()));
     }
     roots.remap_states(&minimized.classes);
     let force_source_scan = false;
