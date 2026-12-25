@@ -4526,18 +4526,34 @@ impl ConstraintState {
         let stacks = stacks.map_nonempty_top_prefixes(|&global|
             self.segmented_local_parser_state(component_index, component, global));
         let mut seen = SmallVec::<[TerminalsDisallowed; 1]>::new();
+        let mut found = FxHashSet::<TerminalsDisallowed>::default();
+        // The parts of stacks with several readings, by what can't be checked. There
+        // can be a round for each reading, so they are only worked out once.
+        let mut splits = Vec::<(TerminalsDisallowed, FxHashMap<TerminalsDisallowed, TerminalsDisallowed>)>::new();
         let mut next = 0;
         // The first round is for the stacks without such exclusions, mostly all.
         let mut wanted = TerminalsDisallowed::new();
         loop {
             let own = stacks.apply_and_prune(|acc| {
+                if acc.has_alternatives()
+                    && let Some((_, split)) = splits.iter().find(|(known, _)| known == acc)
+                {
+                    return split.get(&wanted).cloned();
+                }
                 let mut own = None;
+                let mut split = FxHashMap::default();
                 for (local, foreign) in self.segmented_split_disallowed(component_index, component, acc) {
+                    if acc.has_alternatives() {
+                        split.insert(foreign.clone(), local.clone());
+                    }
                     if foreign == wanted {
                         own = Some(local);
-                    } else if next == 0 && !seen.contains(&foreign) {
+                    } else if next == 0 && found.insert(foreign.clone()) {
                         seen.push(foreign);
                     }
+                }
+                if acc.has_alternatives() {
+                    splits.push((acc.clone(), split));
                 }
                 own
             });
@@ -4560,13 +4576,27 @@ impl ConstraintState {
         source: &TerminalsDisallowed,
     ) -> SmallVec<[(TerminalsDisallowed, TerminalsDisallowed); 1]> {
         let mut split = SmallVec::<[(TerminalsDisallowed, TerminalsDisallowed); 1]>::new();
+        if !source.has_alternatives() {
+            let mut foreign = TerminalsDisallowed::new();
+            let local = self.segmented_local_disallowed(component_index, component, source, &mut foreign);
+            split.push((local, foreign));
+            return split;
+        }
+        let mut places = FxHashMap::<TerminalsDisallowed, usize>::default();
+        let mut locals = Vec::<Vec<TerminalsDisallowed>>::new();
         for set in source.alternatives() {
             let mut foreign = TerminalsDisallowed::new();
             let local = self.segmented_local_disallowed(component_index, component, set, &mut foreign);
-            match split.iter_mut().find(|(_, other)| *other == foreign) {
-                Some((known, _)) => *known = known.merge(&local),
-                None => split.push((local, foreign)),
+            let place = *places.entry(foreign).or_insert(locals.len());
+            if place == locals.len() {
+                locals.push(Vec::new());
             }
+            locals[place].push(local);
+        }
+        let mut places = places.into_iter().collect::<Vec<_>>();
+        places.sort_unstable_by_key(|&(_, place)| place);
+        for ((foreign, _), locals) in places.into_iter().zip(locals) {
+            split.push((TerminalsDisallowed::any_of(locals).unwrap_or_default(), foreign));
         }
         split
     }
