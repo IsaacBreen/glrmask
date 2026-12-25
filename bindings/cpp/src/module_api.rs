@@ -123,8 +123,11 @@ bind_handle!(glrmask_module_bind_token_set, glrmask_token_set);
     ffi(|| unsafe { produce(out, || Ok(glrmask_bytes(read(p)?.0.save()))) })
 }
 
-#[unsafe(no_mangle)] pub unsafe extern "C" fn glrmask_module_load(bytes: *const u8, n: usize, out: *mut *mut glrmask_module) -> i32 {
-    ffi(|| unsafe { produce(out, || Ok(glrmask_module(g::Module::load(input(bytes, n)?)?))) })
+#[unsafe(no_mangle)] pub unsafe extern "C" fn glrmask_module_load(bytes: *const u8, n: usize, v: *const glrmask_vocab, out: *mut *mut glrmask_module) -> i32 {
+    ffi(|| unsafe { produce(out, || {
+        let vocab = if v.is_null() { None } else { Some(&read(v)?.0) };
+        Ok(glrmask_module(g::Module::load(input(bytes, n)?, vocab)?))
+    }) })
 }
 
 unsafe fn parse_expr_part(item: &glrmask_expr_part) -> Result<g::Expr> {

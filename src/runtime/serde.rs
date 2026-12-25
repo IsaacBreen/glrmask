@@ -4970,9 +4970,6 @@ impl Constraint {
     /// Fingerprint of the vocabulary this constraint is bound to. Covers the
     /// ID-to-bytes mapping and the special (exact-only) ID set.
     pub(crate) fn vocab_fingerprint(&self) -> [u8; 32] {
-        if let Some(fingerprint) = self.pending_vocab_fingerprint {
-            return fingerprint;
-        }
         if let Some(vocab) = self.late_bind_vocab.get() {
             return crate::compiler::compile::vocab_fingerprint(vocab);
         }
@@ -5971,9 +5968,18 @@ impl Constraint {
         bytes: impl Into<Cow<'b, [u8]>>,
         vocab: &crate::Vocab,
     ) -> crate::Result<Self> {
-        crate::error::check_vocab_token_ids(vocab)?;
         let bytes = bytes.into();
         let budget = LoadBudget::new(bytes.len());
+        Self::load_budgeted(bytes, vocab, &budget)
+    }
+
+    pub(crate) fn load_budgeted<'b>(
+        bytes: impl Into<Cow<'b, [u8]>>,
+        vocab: &crate::Vocab,
+        budget: &LoadBudget,
+    ) -> crate::Result<Self> {
+        crate::error::check_vocab_token_ids(vocab)?;
+        let bytes = bytes.into();
         crate::with_deep_stack(|| {
             let (body, recorded) = Self::decode_artifact_envelope(bytes)?;
             let expected = crate::compiler::compile::vocab_fingerprint(vocab);
@@ -5982,41 +5988,12 @@ impl Constraint {
                     "the constraint was saved with a different vocabulary".to_owned(),
                 ));
             }
-            let mut constraint = Self::load_with_vocab_policy(body, Some(vocab), &budget)?;
+            let mut constraint = Self::load_with_vocab_policy(body, Some(vocab), budget)?;
             constraint
                 .bind_vocab_exact(vocab)
                 .map_err(crate::Error::Serialization)?;
             constraint.mask_bit_len();
             Ok(constraint)
-        })
-    }
-
-    /// Loads a vocabulary-free body without supplying a vocabulary.
-    ///
-    /// Prepared artifacts use this to defer rehydration until `compile` or
-    /// `precompile`. The returned fingerprint is the only vocabulary
-    /// information the body carries.
-    pub(crate) fn load_deferred_body<'b>(
-        bytes: impl Into<Cow<'b, [u8]>>,
-        closed_root: bool,
-    ) -> crate::Result<(Self, [u8; 32])> {
-        let bytes = bytes.into();
-        let budget = LoadBudget::new(bytes.len());
-        Self::load_deferred_budgeted(bytes, closed_root, &budget)
-    }
-
-    pub(crate) fn load_deferred_budgeted<'b>(
-        bytes: impl Into<Cow<'b, [u8]>>, closed_root: bool, budget: &LoadBudget,
-    ) -> crate::Result<(Self, [u8; 32])> {
-        crate::with_deep_stack(|| {
-            let (body, recorded) = Self::decode_artifact_envelope(bytes.into())?;
-            let mut constraint = if closed_root {
-                Self::load_with_vocab_policy(body, None, budget)?
-            } else {
-                Self::load_body_with_vocab_policy(body, None, budget)?
-            };
-            constraint.pending_vocab_fingerprint = Some(recorded);
-            Ok((constraint, recorded))
         })
     }
 

@@ -246,8 +246,8 @@ class Module:
         """Serializes the module, including any precompiled work."""
         ...
     @staticmethod
-    def load(data: bytes, /) -> Module:
-        """Loads a saved module. May fail if saved by a different GLRMask version."""
+    def load(data: bytes, /, vocab: Vocab | None = None) -> Module:
+        """Loads a saved module. A module with compiled work needs the `vocab` it was compiled with. May fail if saved by a different GLRMask version."""
         ...
     def copy(self) -> Module:
         """Creates a snapshot with independent bindings."""

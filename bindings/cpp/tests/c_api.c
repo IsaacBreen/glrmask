@@ -186,7 +186,7 @@ int main(void) {
     CHECK(glrmask_module_bind_token_set(module,"missing",7,NULL)!=GLRMASK_OK);
     CHECK(glrmask_module_save(module,&saved)==GLRMASK_OK);
     const uint8_t* artifact=NULL;size_t artifact_len=0;CHECK(glrmask_bytes_data(saved,&artifact,&artifact_len)==GLRMASK_OK);
-    CHECK(glrmask_module_load(artifact,artifact_len,&loaded)==GLRMASK_OK);
+    CHECK(glrmask_module_load(artifact,artifact_len,vocab,&loaded)==GLRMASK_OK);
     glrmask_bytes_free(saved);glrmask_module_free(module);
     const glrmask_expr_part part={1,loaded};CHECK(glrmask_expr_choice(&part,1,&expr)==GLRMASK_OK);
     {
@@ -362,7 +362,7 @@ int main(void) {
         glrmask_expr_free(expr);
 
         glrmask_module *bad_m=NULL;
-        CHECK(glrmask_module_load((const uint8_t*)"bad",3,&bad_m)==GLRMASK_ERROR_SERIALIZATION && bad_m==NULL);
+        CHECK(glrmask_module_load((const uint8_t*)"bad",3,NULL,&bad_m)==GLRMASK_ERROR_SERIALIZATION && bad_m==NULL);
 
         const char *simple_lark="start: \"a\"";
         glrmask_grammar *sg=NULL; glrmask_module *sm=NULL; glrmask_constraint *sc=NULL; glrmask_state *ss=NULL;

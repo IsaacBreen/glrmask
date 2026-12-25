@@ -39,7 +39,7 @@
     "Module.precompile": "Compiles as much of the module as possible and ties it to `vocab`. Later `precompile` and `compile` calls must use the same `vocab`.",
     "Module.compile": "Finishes compiling the module and returns the constraint. A module that isn't tied to a vocabulary stays untied.",
     "Module.save": "Serializes the module, including any precompiled work.",
-    "Module.load": "Loads a saved module. May fail if saved by a different GLRMask version.",
+    "Module.load": "Loads a saved module. A module with compiled work needs the `vocab` it was compiled with. May fail if saved by a different GLRMask version.",
     "Module.copy": "Creates a snapshot with independent bindings.",
     "Constraint": "A compiled grammar, ready to compute masks.",
     "Constraint.__repr__": "",
@@ -272,8 +272,8 @@
     }
   },
   "native_guides": {
-    "bindings/cpp/README.md": "a97b70b9345af80e2a8c965db88a4fb2041a42f839bf8a664fdb536ca6493f4e",
-    "bindings/node/README.md": "a65ebdd6822cc287efbadce95bee1e3e361c8cad641204fe39a9a645fcef7c1d",
+    "bindings/cpp/README.md": "a8f5b2e32f6c9a0735b7e63071622911d738f810164612b5a7f4781d942dcaad",
+    "bindings/node/README.md": "9736994c70404a19c852a9a6ee1198b906d65a2fce0050f1100cabdc5b3435bd",
     "docs/content/releases/0.3/cpp.md": "be210c50b92906fe2a988af24d798b46585857275b1072d9ae874a918ec8be7c",
     "docs/content/releases/0.3/javascript.md": "4a8891a7013c9e1461b7818759705f1ca8d2a594838701f160aa556663c4cace"
   },
@@ -281,5 +281,5 @@
     "python": "https://glrmask.com/api/python/",
     "rust": "https://docs.rs/glrmask/latest/glrmask/"
   },
-  "content_sha256": "fdb80759dc1002a02d2292ef398070ba83ce3c8691d52aeb8cbcaf1689659033"
+  "content_sha256": "d57d8e6eaf020f7ac2947fb1c823caee54790075a24389f3da174a04eebdefbf"
 }

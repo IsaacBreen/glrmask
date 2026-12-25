@@ -23,7 +23,7 @@ def test_open_precompiled_parent_late_children_and_copy_independence():
     ))
     assert parent.precompile(v) is None
     persisted = parent.save()
-    first = glrmask.Module.load(persisted)
+    first = glrmask.Module.load(persisted, v)
     second = copy.copy(first)
     assert first.bind("LEFT", source("a")) is None
     assert first.bind("RIGHT", source("b")) is None
@@ -59,7 +59,7 @@ def test_one_event_widens_to_grammar_slot_but_not_the_reverse():
         "glrm 1; start s; extern grammar EVENT; nt s=EVENT;"
     ))
     grammar_slot.bind("EVENT", glrmask.TokenSet([5]))
-    state = glrmask.Module.load(grammar_slot.save()).compile(v).start()
+    state = glrmask.Module.load(grammar_slot.save(), v).compile(v).start()
     assert token_allowed(state.mask(), 5)
     assert state.commit_token(5)
     assert state.is_accepting()
@@ -77,7 +77,7 @@ def test_invalid_target_and_artifact_are_not_accepted_silently():
     m.precompile(v)
     data = m.save()
     different = glrmask.Vocab({0: b"b", 1: b"a"})
-    assert glrmask.Module.load(data) is not None
+    assert glrmask.Module.load(data, v) is not None
     with pytest.raises(glrmask.GLRMaskError):
         m.compile(different)
     with pytest.raises(glrmask.GLRMaskError):

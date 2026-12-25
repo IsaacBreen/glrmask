@@ -422,11 +422,17 @@ public:
         glrmask_bytes* p = nullptr; detail::check(glrmask_module_save(native_handle(), &p)); return detail::take_bytes(p);
     }
 
-    /// Loads a saved module. May fail if saved by a different GLRMask version.
+    /// Loads a saved module that has no compiled work. May fail if saved by a different GLRMask version.
     static Module load(const Bytes& bytes) { return load(bytes.data(), bytes.size()); }
-    /// Loads a saved module. May fail if saved by a different GLRMask version.
+    /// Loads a saved module that has no compiled work. May fail if saved by a different GLRMask version.
     static Module load(const std::uint8_t* bytes, std::size_t size) {
-        glrmask_module* p = nullptr; detail::check(glrmask_module_load(bytes, size, &p)); return Module(p);
+        glrmask_module* p = nullptr; detail::check(glrmask_module_load(bytes, size, nullptr, &p)); return Module(p);
+    }
+    /// Loads a saved module with the `vocab` it was compiled with. May fail if saved by a different GLRMask version.
+    static Module load(const Bytes& bytes, const Vocab& vocab) { return load(bytes.data(), bytes.size(), vocab); }
+    /// Loads a saved module with the `vocab` it was compiled with. May fail if saved by a different GLRMask version.
+    static Module load(const std::uint8_t* bytes, std::size_t size, const Vocab& vocab) {
+        glrmask_module* p = nullptr; detail::check(glrmask_module_load(bytes, size, vocab.native_handle(), &p)); return Module(p);
     }
 };
 

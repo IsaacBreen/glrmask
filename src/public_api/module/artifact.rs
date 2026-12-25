@@ -188,6 +188,14 @@ pub(super) fn load(data: &[u8], supplied: Option<&Vocab>) -> Result<Module> {
         return Err(err("invalid or excessive Module graph size"));
     }
 
+    if let Some(vocab) = supplied {
+        crate::error::check_vocab_token_ids(vocab)?;
+        let expected = crate::compiler::compile::vocab_fingerprint(vocab);
+        if manifest.instances.iter().any(|node| node.precompiled_vocab.is_some_and(|saved| saved != expected)) {
+            return Err(Error::VocabMismatch("the module was saved with a different vocabulary".to_owned()));
+        }
+    }
+
     budget.charge_items::<Instance>(manifest.instances.len()).map_err(err)?;
     budget.charge_items::<Preparation>(manifest.prepared.len()).map_err(err)?;
     let mut heights = Vec::new();
@@ -239,15 +247,17 @@ pub(super) fn load(data: &[u8], supplied: Option<&Vocab>) -> Result<Module> {
     if reached.len() != edges.len() { return Err(err("unreachable Module instances")); }
 
     let sources = manifest.sources.into_iter().map(|s| decode_source(s).map(Arc::new)).collect::<Result<Vec<_>>>()?;
+    let needs_vocab = || invalid("the saved module has compiled work; pass the vocabulary it was compiled with");
     let prepared = manifest.prepared.into_iter().map(|p| {
-        let mut prepared = prepared_artifact::load_budgeted(&p.bytes, supplied, &budget.child()?)?;
+        let vocab = supplied.ok_or_else(needs_vocab)?;
+        let mut prepared = prepared_artifact::load_budgeted(&p.bytes, vocab, &budget.child()?)?;
         if let Some(mut tokens) = p.token_set {
             tokens.sort_unstable();
             tokens.dedup();
             Arc::make_mut(&mut prepared.inner).boundary_trigger =
                 crate::runtime::BoundaryTrigger::TokenSet(Arc::from(tokens.into_boxed_slice()));
         }
-        Ok(retain_loaded(prepared))
+        Ok(retain_local(prepared))
     }).collect::<Result<Vec<_>>>()?;
 
     let mut instances = Vec::<Module>::new();
@@ -266,8 +276,9 @@ pub(super) fn load(data: &[u8], supplied: Option<&Vocab>) -> Result<Module> {
                 Value::Compiled(bytes) => {
                     // Embedded constraints keep the envelope `Constraint::save` gave them.
                     let body = crate::artifact_load::open(crate::artifact_load::ArtifactKind::Constraint, bytes.as_slice())?;
-                    let (_, fingerprint) = RuntimeConstraint::load_deferred_budgeted(body, true, &budget.child()?)?;
-                    BoundValue::Compiled(CompiledPart::Deferred { bytes: bytes.into(), fingerprint, decoded: Default::default() })
+                    let vocab = supplied.ok_or_else(needs_vocab)?;
+                    let constraint = RuntimeConstraint::load_budgeted(body, vocab, &budget.child()?)?;
+                    BoundValue::Compiled(Constraint::from_runtime(constraint).into())
                 },
             };
             bindings.insert(name, value);
@@ -317,7 +328,7 @@ pub(super) fn load(data: &[u8], supplied: Option<&Vocab>) -> Result<Module> {
     }
     let root = instances.pop().ok_or_else(|| err("empty Module artifact"))?;
     root.check_limits().map_err(|e| err(e.to_string()))?;
-    root.validate_targets(supplied).map_err(|e| err(e.to_string()))?;
+    root.validate_targets(None).map_err(|e| err(e.to_string()))?;
     Ok(root)
 }
 
@@ -349,21 +360,21 @@ mod tests {
         let bytes = module.save();
         let mut m = read(&bytes);
         m.instances.last_mut().unwrap().bindings[0].1 = Value::Module(1);
-        assert!(Module::load(&write(&m)).is_err());
+        assert!(Module::load(&write(&m), Some(&v)).is_err());
         let mut m = read(&bytes);
         m.instances.last_mut().unwrap().prepared[0].1 = 99;
-        assert!(Module::load(&write(&m)).is_err());
+        assert!(Module::load(&write(&m), Some(&v)).is_err());
         let mut m = read(&bytes);
         m.instances.last_mut().unwrap().source = 999;
-        assert!(Module::load(&write(&m)).is_err());
+        assert!(Module::load(&write(&m), Some(&v)).is_err());
         let mut m = read(&bytes);
         let binding = m.instances.last_mut().unwrap().bindings.pop().unwrap();
         m.instances.last_mut().unwrap().bindings.push((binding.0.clone(), Value::Module(0)));
         m.instances.last_mut().unwrap().bindings.push((binding.0, Value::Module(0)));
-        assert!(Module::load(&write(&m)).is_err());
+        assert!(Module::load(&write(&m), Some(&v)).is_err());
         let mut m = read(&bytes);
         m.prepared[0].bytes.truncate(20);
-        assert!(Module::load(&write(&m)).is_err());
+        assert!(Module::load(&write(&m), Some(&v)).is_err());
     }
     #[test]
     fn token_set_ranges_are_validated() {
@@ -373,7 +384,7 @@ mod tests {
         let bytes = module.save();
         let mut m = read(&bytes);
         if let Value::Exact(e) = &mut m.instances[0].bindings[0].1 { e.ranges = vec![(7, 7), (7, 7)]; }
-        assert!(Module::load(&write(&m)).is_err());
+        assert!(Module::load(&write(&m), Some(&v)).is_err());
 
     }
     #[test]
@@ -384,7 +395,7 @@ mod tests {
             let mut bytes = MAGIC.to_vec();
             bytes.extend_from_slice(&(body.len() as u64).to_le_bytes());
             bytes.extend(body);
-            let error = Module::load(&seal(ArtifactKind::Module, &bytes)).unwrap_err().to_string();
+            let error = Module::load(&seal(ArtifactKind::Module, &bytes), None).unwrap_err().to_string();
             assert!(
                 error.contains("excessive artifact element count")
                     || error.contains("Slice had bytes remaining after deserialization"),
@@ -393,7 +404,7 @@ mod tests {
         }
         let mut bytes = MAGIC.to_vec();
         bytes.extend_from_slice(&u64::MAX.to_le_bytes());
-        assert!(Module::load(&bytes).is_err());
+        assert!(Module::load(&bytes, None).is_err());
     }
     #[test]
     fn corrupt_key_2_body_is_rejected() {
@@ -416,7 +427,7 @@ mod tests {
         let mut manifest = read(&shell.save());
         assert_eq!(manifest.prepared[0].engine, 2);
         manifest.prepared[0].bytes = static_bytes;
-        let error = Module::load(&write(&manifest)).unwrap_err().to_string();
+        let error = Module::load(&write(&manifest), Some(&v)).unwrap_err().to_string();
         assert!(
             error.contains("corrupt module: a TokenTrie part has the wrong runtime"),
             "{error}",
@@ -447,15 +458,13 @@ mod tests {
             boundary_trigger: BoundaryTriggerDetail::None,
             slot_kinds: Arc::new(BTreeMap::new()),
             slot_spans: Arc::new(BTreeMap::new()),
-            retained_artifact: None,
-            retained_vocab_fingerprint: None,
         };
         m.prepared[0].bytes = non_native.save();
-        let error = Module::load(&write(&m)).unwrap_err().to_string();
+        let error = Module::load(&write(&m), Some(&v)).unwrap_err().to_string();
         assert!(error.contains("corrupt module: a precompiled part has an LR table"), "{error}");
         let mut m = read(&module.save());
         m.instances[0].source = 1;
         m.sources.push(Source::Ebnf("start ::= \"b\"".into()));
-        assert!(Module::load(&write(&m)).is_err(), "preparation must match its immutable source reference");
+        assert!(Module::load(&write(&m), Some(&v)).is_err(), "preparation must match its immutable source reference");
     }
 }

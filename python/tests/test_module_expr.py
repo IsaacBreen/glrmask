@@ -90,7 +90,7 @@ def test_precompilation_persists_across_save_and_retained_work_preserved():
     module = g.Module(source())
     module.precompile(v, mask_strategy=g.MaskStrategy.FAST_MASKS)
     saved = module.save()
-    loaded = g.Module.load(saved)
+    loaded = g.Module.load(saved, v)
     accepts(loaded, v, [1])
 
 
@@ -98,7 +98,7 @@ def test_prepared_parent_accepts_cold_raw_child_after_load():
     v = vocab()
     parent = g.Module(g.Grammar.from_glrm(HOST))
     parent.precompile(v)
-    loaded = g.Module.load(parent.save())
+    loaded = g.Module.load(parent.save(), v)
     loaded.bind('child', source())
     accepts(loaded, v, [4])
 
@@ -157,7 +157,7 @@ def test_module_precompile_retains_work():
     retained = g.Module(source())
     retained.precompile(v, mask_strategy=g.MaskStrategy.FAST_MASKS)
     assert len(retained.save()) > len(g.Module(source()).save())
-    restored = g.Module.load(retained.save())
+    restored = g.Module.load(retained.save(), v)
     expected = list(g.Module(source()).compile(v).start().mask())
     assert list(restored.compile(v, mask_strategy=g.MaskStrategy.FAST_COMPILE).start().mask()) == expected
 
@@ -170,7 +170,7 @@ def test_cross_vocab_precompile_load_and_exact_events_preserve_state():
     with pytest.raises(g.GLRMaskError):
         parent.precompile(vocab(True))
     assert parent.save() == before
-    assert g.Module.load(before) is not None
+    assert g.Module.load(before, v) is not None
     for data in [b'', b'GLRASM01bad', before[:-1]]:
         with pytest.raises(g.GLRMaskError):
             g.Module.load(data)

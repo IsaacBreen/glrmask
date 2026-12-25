@@ -20,7 +20,7 @@
   "Module.precompile": "Compiles as much of the module as possible and ties it to `vocab`. Later `precompile` and `compile` calls must use the same `vocab`.",
   "Module.compile": "Finishes compiling the module and returns the constraint. A module that isn't tied to a vocabulary stays untied.",
   "Module.save": "Serializes the module, including any precompiled work.",
-  "Module.load": "Loads a saved module. May fail if saved by a different GLRMask version.",
+  "Module.load": "Loads a saved module. A module with compiled work needs the `vocab` it was compiled with. May fail if saved by a different GLRMask version.",
   "Module.copy": "Creates a snapshot with independent bindings.",
   "Constraint": "A compiled grammar, ready to compute masks.",
   "Constraint.__repr__": "",

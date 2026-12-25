@@ -257,8 +257,11 @@ class Module extends Owned {
 
   async save() { return invokeAsync(() => handle(this, Module).save()); }
 
-  static async load(data) {
-    bytes(data); return wrap(Module, await invokeAsync(() => native.loadModule(data)));
+  static async load(data, vocab) {
+    bytes(data);
+    return wrap(Module, await invokeAsync(() => vocab === undefined
+      ? native.loadModule(data)
+      : native.loadModuleFor(data, handle(vocab, Vocab))));
   }
 }
 
