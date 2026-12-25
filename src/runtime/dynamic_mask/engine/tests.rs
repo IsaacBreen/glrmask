@@ -212,6 +212,13 @@ fn words_go_on_through_all_but_white_space() {
         tokens.extend(SPACES.map(|space| [space, other].concat().into_bytes()));
         tokens.extend(LETTERS.map(|letter| ["a", other, letter].concat().into_bytes()));
     }
+    // Below each two of these are enough tokens to be allowed as one, without any
+    // white space among them.
+    for second in LETTERS {
+        for third in LETTERS {
+            tokens.extend(LETTERS.map(|fourth| ["日", second, third, fourth].concat().into_bytes()));
+        }
+    }
     // Characters cut off in the middle.
     let cut = tokens.iter().filter(|token| token.len() > 2).map(|token| token[..token.len() - 1].to_vec());
     tokens.extend(cut.collect::<Vec<_>>());
