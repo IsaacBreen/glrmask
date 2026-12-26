@@ -1,0 +1,9 @@
+[package]
+name = "deep"
+version = "0.0.0"
+edition = "2021"
+[dependencies]
+glrmask = { path = "TREE" }
+[profile.release]
+debug = 1
+[workspace]
