@@ -2080,6 +2080,24 @@ mod huge_parser_top_accept_collapse_tests {
     }
 
     #[test]
+    fn top_accept_parts_keep_their_order_whatever_their_addresses() {
+        let mut parts = (0..8).map(point_weight).collect::<Vec<_>>();
+        parts.sort_unstable_by_key(|weight| std::cmp::Reverse(weight.ptr_key()));
+        let expected = parts.clone();
+        parts.push(parts[3].clone());
+        let mut top_accept = ParserTopAccept {
+            combined: BTreeMap::new(),
+            parts: BTreeMap::from([(7, parts)]),
+            direct_l1_complete_by_terminal: BTreeMap::new(),
+        };
+
+        let report = collapse_huge_parser_top_accept_parts(&mut top_accept, 1_000);
+        assert_eq!(top_accept.parts[&7], expected);
+        assert_eq!(report.part_refs_before, 9);
+        assert_eq!(report.part_refs_after, 8);
+    }
+
+    #[test]
     fn small_near_universal_top_accept_parts_remain_partitioned() {
         let count = PARSER_TOP_ACCEPT_COMPILE_UNION_MIN_PARTS - 1;
         let (mut top_accept, _) = top_accept_with_parts(5, count);
@@ -3919,9 +3937,11 @@ fn collapse_huge_parser_top_accept_parts(
     };
     let mut union_cache = rustc_hash::FxHashMap::<Vec<usize>, Weight>::default();
     let parts = std::mem::take(&mut top_accept.parts);
+    let mut seen = rustc_hash::FxHashSet::<usize>::default();
     for (label, mut weights) in parts {
-        weights.sort_unstable_by_key(Weight::ptr_key);
-        weights.dedup_by_key(|weight| weight.ptr_key());
+        // The parts are saved in this order, so it can't be the order of addresses.
+        seen.clear();
+        weights.retain(|weight| seen.insert(weight.ptr_key()));
         let near_universal = weights.len()
             .saturating_add(PARSER_TOP_ACCEPT_COMPILE_UNION_MAX_MISSING_TERMINALS)
             >= num_terminals;
@@ -3930,7 +3950,8 @@ fn collapse_huge_parser_top_accept_parts(
             top_accept.parts.insert(label, weights);
             continue;
         }
-        let key = weights.iter().map(Weight::ptr_key).collect::<Vec<_>>();
+        let mut key = weights.iter().map(Weight::ptr_key).collect::<Vec<_>>();
+        key.sort_unstable();
         let union = if let Some(cached) = union_cache.get(&key) {
             cached.clone()
         } else {
