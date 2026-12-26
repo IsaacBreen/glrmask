@@ -168,7 +168,8 @@ test('frontends and input validation preserve the public contracts',async()=>{
 test('raw native arguments reject truncation and unsafe typed-array backing',async()=>{
   const v=raw.NativeVocab.fromEntries([0,1,31],[b('a'),b('b'),b('ab')],[]);
   const g=raw.NativeGrammar.fromSource('lark','start: "a" "b"');const s=(await g.compile(v,0,0)).start();
-  const initial=s.mask();
+  const mask=()=>{const words=new Uint32Array(Math.ceil(s.maskBitLen/32));s.fillMask(words);return words;};
+  const initial=mask();
   const c=(await g.compile(v,0,0));
   for(const bad of [-1,0.1,NaN,Infinity,4294967296]) {
     const badArg=e=>e instanceof RangeError || /GLRMASK_ERROR:invalid_input/.test(String(e));
@@ -176,7 +177,7 @@ test('raw native arguments reject truncation and unsafe typed-array backing',asy
     assert.throws(()=>new TokenSet([bad]),badArg);
     await assert.rejects(async()=>(await g.compile(v,bad,0)),badArg);
   }
-  assert.deepEqual(s.mask(),initial);
+  assert.deepEqual(mask(),initial);
   const sharedWords=new Uint32Array(new SharedArrayBuffer(16));
   assert.throws(()=>s.fillMask(sharedWords),/SharedArrayBuffer/);
   assert.throws(()=>s.fillMask(new Int32Array(new SharedArrayBuffer(16))),/incorrect typed array element type/);
@@ -188,7 +189,7 @@ test('raw native arguments reject truncation and unsafe typed-array backing',asy
   const bytes=new Uint8Array([97]);structuredClone(bytes.buffer,{transfer:[bytes.buffer]});
   assert.throws(()=>s.commitBytes(bytes),/detached|typed array/);
   assert.throws(()=>s.fillMask(new DataView(new ArrayBuffer(16))),/typed array/);
-  assert.deepEqual(s.mask(),initial);
+  assert.deepEqual(mask(),initial);
 });
 
 test('garbage collection cannot invalidate a retained state or materialized mask',async()=>{
@@ -353,6 +354,36 @@ test('commit outcome reports post-state viability',async()=>{
       c.dispose();
     }
   }
+});
+
+// Node on Windows can crash while it exits if memory that an addon has lent it is freed then
+// (nodejs/node#67417). `arrayBuffers` only counts memory that Node owns.
+test('Node owns the memory of masks and saved bytes', async () => {
+  assert.equal(typeof global.gc, 'function', 'needs --expose-gc');
+  const vocab = new Vocab(Array.from({length: 8192}, (_, id) => [id, Buffer.from(`t${id}`)]));
+  const constraint = await Grammar.fromLark('start: "t1" "t2"').compile(vocab);
+  const state = constraint.start();
+  const count = () => process.memoryUsage().arrayBuffers;
+  const kept = [];
+  for (const make of [() => state.mask(), () => constraint.save()]) {
+    // Old arrays are freed some time after gc() has returned.
+    global.gc();
+    let before = count();
+    for (let same = 0; same < 3;) {
+      await new Promise((done) => setTimeout(done, 20));
+      same = count() === before ? same + 1 : 0;
+      before = count();
+    }
+    let bytes = 0;
+    for (let i = 0; i < 100; i++) {
+      const array = await make();
+      bytes += array.byteLength;
+      kept.push(array);
+    }
+    const grown = count() - before;
+    assert.ok(bytes >= 100 * 1024 && grown >= 0.9 * bytes, `${make}: ${grown} of ${bytes} bytes`);
+  }
+  assert.equal(kept.length, 200);
 });
 
 test('canonical quickstart and composition run with hidden setup', () => {

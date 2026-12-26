@@ -92,6 +92,7 @@ From 1.0, GLRMask follows semantic versioning. A 1.x release won't break the pub
 - FastMasks: two builds of the same grammar give the same saved file far more often. Equal sets of tokens are saved once, and two steps no longer depend on which parallel part is ready first. Files can still differ with the number of threads. The masks are the same.
 - `compile` no longer waits for ever when two threads, or two parts of one grammar, use a new `Vocab` for the first time at once. Version 0.5.0 has this fault too.
 - The ignored terminal takes its longest match also when a token ends in the middle of it. With `/#[^\n]*/` ignored, a comment counted as over at the end of each token, so `a(a#)` was a complete text and what followed the "#" could be read as more of the grammar. The usual ignored spaces, and comments that include their line break, were not affected. Versions 0.4.0 and 0.5.0 have this fault too.
+- Node.js on Windows: a process could crash while it ended, after the right output, with `Assertion failed: !(handle->flags & UV_HANDLE_CLOSING)`. It happened when memory that `mask`, `forcedBytes` or `save` had lent to Node was freed at that moment (see Node's pull request 67417). These arrays belong to Node now.
 
 ## 0.5.0
 
