@@ -23,7 +23,7 @@ fn main() {
         let source = job["source"].as_str().unwrap();
         let start = Instant::now();
         let built = if job["kind"] == "json" { Grammar::from_json_schema(source) } else { Grammar::from_glrm(source) }
-            .and_then(|g| g.compile_with(&vocab, CompileOptions::default().mask_strategy(strategy)));
+            .and_then(|g| g.compile_with(&vocab, CompileOptions::default().mask_strategy(strategy.clone())));
         let compile_ms = start.elapsed().as_secs_f64() * 1e3;
         let c = match built {
             Ok(c) => c,
