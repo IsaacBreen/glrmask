@@ -68,6 +68,7 @@ impl<T: Clone + Eq + Hash, S: Copy + Eq + Hash> Nodes<T, S> {
             max_depth: segment.max_depth - left_out as u32,
             segments_len: segment.segments_len - left_out,
             rest: OnceLock::new(),
+            known: Known::default(),
         })));
         self.add(set, part.clone());
         Some(part)
@@ -176,7 +177,7 @@ fn unfold_lower<T: Clone + Eq + Hash, S: Copy + Eq + Hash>(
         }
         let max_depth = max_depth_from_children(&children, |child| child.max_depth());
         let empty = from.has_empty(below);
-        let node = Arc::new(Lower::General { children, empty, max_depth });
+        let node = Arc::new(Lower::General { children, empty, max_depth, known: Known::default() });
         nodes.add(below, node.clone());
         break node;
     };
@@ -190,6 +191,7 @@ fn unfold_lower<T: Clone + Eq + Hash, S: Copy + Eq + Hash>(
         values: SV::from_vec(values),
         next,
         rest: OnceLock::new(),
+        known: Known::default(),
     })));
     nodes.add(set, node.clone());
     node
