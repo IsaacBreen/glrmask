@@ -1272,37 +1272,6 @@ where
     }
 }
 
-fn shared_nonempty_deterministic_prefix<T>(
-    left: &Arc<Lower<T>>,
-    right: &Arc<Lower<T>>,
-) -> (SmallVec<[T; 8]>, Arc<Lower<T>>, Arc<Lower<T>>)
-where
-    T: Clone + Eq + Hash,
-{
-    let mut prefix = SmallVec::<[T; 8]>::new();
-    let mut left_rest = left.clone();
-    let mut right_rest = right.clone();
-
-    loop {
-        let Some((left_value, next_left)) = nonempty_deterministic_top_step(&left_rest) else {
-            break;
-        };
-        let Some((right_value, next_right)) = nonempty_deterministic_top_step(&right_rest) else {
-            break;
-        };
-
-        if left_value != right_value {
-            break;
-        }
-
-        prefix.push(left_value);
-        left_rest = next_left;
-        right_rest = next_right;
-    }
-
-    (prefix, left_rest, right_rest)
-}
-
 fn try_promote<T, A>(node: &Arc<Upper<T, A>>) -> Arc<Upper<T, A>>
 where
     T: Clone + Eq + Hash,
