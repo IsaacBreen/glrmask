@@ -2,6 +2,7 @@
 mod finite_read_support;
 pub use finite_read_support::FiniteParserReadSupport;
 
+use std::borrow::Cow;
 use std::collections::{hash_map::Entry, BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 use std::hash::{Hash, Hasher};
@@ -427,7 +428,7 @@ fn merge_sorted_target_contributions(
         } else {
             write += 1;
             if write != read {
-                contribs[write] = contribs[read].clone();
+                contribs.swap(write, read);
             }
         }
     }
@@ -1876,6 +1877,8 @@ fn determinize_with_supports_mode(
       struct UnionAllCache {
         entries: FxHashMap<SmallVec<[usize; 16]>, Weight>,
         ordered_keys: bool,
+        /// The number of weights from which their union is made directly.
+        direct_from: usize,
         profile_enabled: bool,
         hits: usize,
         misses: usize,
@@ -1891,7 +1894,11 @@ fn determinize_with_supports_mode(
             }
         }
 
-        fn union_all<'a>(&mut self, weights: impl IntoIterator<Item = &'a Weight>) -> Weight {
+        fn union_all<'a>(
+            &mut self,
+            weight_ops: &mut ScopedWeightOpCache,
+            weights: impl IntoIterator<Item = &'a Weight>,
+        ) -> Weight {
             let started = self.profile_enabled.then(Instant::now);
             let mut meaningful = SmallVec::<[&Weight; 8]>::new();
             for weight in weights {
@@ -1940,12 +1947,8 @@ fn determinize_with_supports_mode(
             }
 
             self.misses += 1;
-            let direct_union =
-                glrmask_invariant::env::var_os("GLRMASK_DISABLE_PARSER_SUPPORT_DIRECT_UNION").is_none()
-                    && (glrmask_invariant::env::var_os("GLRMASK_PARSER_SUPPORT_DIRECT_UNION").is_some()
-                        || meaningful.len() >= 5);
-            let weight = if direct_union {
-                Weight::union_all_direct(meaningful)
+            let weight = if meaningful.len() >= self.direct_from {
+                weight_ops.union_all_direct(meaningful)
             } else {
                 Weight::union_all(meaningful)
             };
@@ -2144,6 +2147,13 @@ fn determinize_with_supports_mode(
         FxHashMap::<(u32, usize), Vec<(i32, u32, Weight)>>::default();
     let mut union_cache = UnionAllCache {
         ordered_keys: glrmask_invariant::env::var_os("GLRMASK_DISABLE_ORDERED_UNION_CACHE_KEY").is_none(),
+        direct_from: if glrmask_invariant::env::var_os("GLRMASK_DISABLE_PARSER_SUPPORT_DIRECT_UNION").is_some() {
+            usize::MAX
+        } else if glrmask_invariant::env::var_os("GLRMASK_PARSER_SUPPORT_DIRECT_UNION").is_some() {
+            0
+        } else {
+            5
+        },
         profile_enabled: detail.is_some(),
         ..UnionAllCache::default()
     };
@@ -2586,7 +2596,9 @@ fn determinize_with_supports_mode(
         let mut pre_closure_key: Vec<(u32, usize)> = Vec::new();
         let label_started = (detail.is_some() || fast_support_profile).then(Instant::now);
 
-        let mut process_label = |label: i32, mut contribs: TargetContribs| {
+        // Built in one go: a row filled edge by edge leaves its tree nodes half empty.
+        let mut row_edges = Vec::<(i32, (u32, Weight))>::new();
+        let mut process_label = |label: i32, contribs: &mut TargetContribs| {
             if contribs.is_empty() {
                 return;
             }
@@ -2606,7 +2618,7 @@ fn determinize_with_supports_mode(
             let sort_started = detail.as_ref().map(|_| Instant::now());
             if contribs.len() > 1 {
                 contribs.sort_unstable_by_key(|(state_id, _)| *state_id);
-                merge_sorted_target_contributions(&mut contribs, detail.as_mut());
+                merge_sorted_target_contributions(contribs, detail.as_mut());
             }
             if let (Some(detail), Some(started_at)) = (detail.as_mut(), sort_started) {
                 detail.contribution_sort_ms += elapsed_ms(started_at);
@@ -2674,7 +2686,7 @@ fn determinize_with_supports_mode(
                         });
                     } else {
                         let add_transition_started = detail.as_ref().map(|_| Instant::now());
-                        dwa.add_transition(from_state, label, to_state, only_weight.clone());
+                        row_edges.push((label, (to_state, only_weight.clone())));
                         if let (Some(detail), Some(started_at)) =
                             (detail.as_mut(), add_transition_started)
                         {
@@ -2741,7 +2753,7 @@ fn determinize_with_supports_mode(
                         fast_closure_hits += 1;
                     }
                     let add_transition_started = detail.as_ref().map(|_| Instant::now());
-                    dwa.add_transition(from_state, label, cached.to_state, cached.edge_weight);
+                    row_edges.push((label, (cached.to_state, cached.edge_weight)));
                     if let (Some(detail), Some(started_at)) =
                         (detail.as_mut(), add_transition_started)
                     {
@@ -2758,12 +2770,13 @@ fn determinize_with_supports_mode(
                 fast_closure_misses += 1;
             }
             pins.pin(contribs.iter().map(|(_, weight)| weight));
-            let deferred_edge_weight = defer_edge_unions.then(|| defer_edge_weight(&contribs));
+            let deferred_edge_weight = defer_edge_unions.then(|| defer_edge_weight(&*contribs));
             let edge_weight = if defer_edge_unions {
                 None
             } else {
                 let edge_weight_started = detail.as_ref().map(|_| Instant::now());
-                let edge_weight = union_cache.union_all(contribs.iter().map(|(_, weight)| weight));
+                let edge_weight = union_cache
+                    .union_all(&mut intersection_cache, contribs.iter().map(|(_, weight)| weight));
                 if let (Some(detail), Some(started_at)) = (detail.as_mut(), edge_weight_started) {
                     detail.edge_weight_union_ms += elapsed_ms(started_at);
                 }
@@ -2779,7 +2792,7 @@ fn determinize_with_supports_mode(
                     nwa,
                     &mut weight_by_state,
                     &mut closure_queue,
-                    &contribs,
+                    &*contribs,
                     &mut closure_touched_states,
                     &mut closure_canon,
                     &mut intersection_cache,
@@ -2964,7 +2977,7 @@ fn determinize_with_supports_mode(
                     closure_cache.insert(pre_closure_key.clone(), cached);
                 }
                 let add_transition_started = detail.as_ref().map(|_| Instant::now());
-                dwa.add_transition(from_state, label, to_state, edge_weight);
+                row_edges.push((label, (to_state, edge_weight)));
                 if let (Some(detail), Some(started_at)) = (detail.as_mut(), add_transition_started) {
                     detail.add_transition_ms += elapsed_ms(started_at);
                 }
@@ -2972,23 +2985,29 @@ fn determinize_with_supports_mode(
         };
 
         if let Some(labels) = prescanned_labels {
-            for (label, contribs) in labels {
-                process_label(label, contribs);
+            for (label, mut contribs) in labels {
+                process_label(label, &mut contribs);
             }
         } else {
+            // The lists are emptied, so the next state fills them without allocating.
             for label_idx in touched_dense_labels.drain(..) {
                 dense_label_touched[label_idx] = false;
-                process_label(label_idx as i32, std::mem::take(&mut dense_raw_targets[label_idx]));
+                process_label(label_idx as i32, &mut dense_raw_targets[label_idx]);
+                dense_raw_targets[label_idx].clear();
             }
 
             if default_touched {
                 default_touched = false;
-                process_label(DEFAULT_LABEL, std::mem::take(&mut default_raw_targets));
+                process_label(DEFAULT_LABEL, &mut default_raw_targets);
+                default_raw_targets.clear();
             }
 
-            for (label, contribs) in sparse_raw_targets.drain() {
-                process_label(label, contribs);
+            for (label, mut contribs) in sparse_raw_targets.drain() {
+                process_label(label, &mut contribs);
             }
+        }
+        if !row_edges.is_empty() {
+            dwa.states_mut()[from_state as usize].transitions = row_edges.into_iter().collect();
         }
         if let Some(started_at) = label_started {
             let ms = elapsed_ms(started_at);
@@ -3238,7 +3257,8 @@ fn determinize_with_supports_mode(
                     component_results.iter().map(|(_, _, ms)| *ms).sum::<f64>();
             }
             let output_started_at = Instant::now();
-            let compute_signature = |component_ids: &SmallVec<[usize; 8]>| {
+            let compute_signature = |weight_ops: &mut ScopedWeightOpCache,
+                                     component_ids: &SmallVec<[usize; 8]>| {
                 let weights = component_ids
                     .iter()
                     .filter_map(|&component_id| component_results[component_id].0.as_ref());
@@ -3247,7 +3267,7 @@ fn determinize_with_supports_mode(
                         && (glrmask_invariant::env::var_os("GLRMASK_PARSER_FINAL_DIRECT_UNION").is_some()
                             || component_ids.len() >= 5);
                 let weight = if direct_final_union {
-                    Weight::union_all_direct(weights)
+                    weight_ops.union_all_direct(weights)
                 } else {
                     Weight::union_all(weights)
                 };
@@ -3256,12 +3276,13 @@ fn determinize_with_supports_mode(
             let results = if use_parallel_final_signatures {
                 signature_components
                     .par_iter()
-                    .map(compute_signature)
+                    .map_init(ScopedWeightOpCache::default, compute_signature)
                     .collect::<Vec<_>>()
             } else {
+                let mut weight_ops = ScopedWeightOpCache::default();
                 signature_components
                     .iter()
-                    .map(compute_signature)
+                    .map(|component_ids| compute_signature(&mut weight_ops, component_ids))
                     .collect::<Vec<_>>()
             };
             if glrmask_invariant::env::var_os("GLRMASK_VALIDATE_INTERNED_FINAL_GROUPS").is_some() {
@@ -6521,7 +6542,7 @@ pub fn normalize_signed_weighted_parser_stack_nwa_small_boundary_for_parser_stat
     let subtract_ms = elapsed_ms(subtract_started);
     let fallback_started = Instant::now();
     parser_dwa = determinize_parser_dwa_with_fallbacks(
-        &parser_dwa,
+        Cow::Owned(parser_dwa),
         &possible_by_state,
         num_parser_states,
     );
@@ -6845,7 +6866,7 @@ pub(crate) fn determinize_opaque_stack_symbols(nwa: &NWA, concrete_symbols: u32)
 }
 
 fn determinize_parser_dwa_with_fallbacks_impl(
-    dwa: &DWA,
+    dwa: Cow<'_, DWA>,
     possible_by_state: &[PossibleOutgoingIds],
     num_parser_states: u32,
     normalize_singletons: bool,
@@ -6865,12 +6886,12 @@ pub(crate) fn determinize_parser_dwa_with_pop_classes(
     edge_budget: usize,
 ) -> Result<DWA, String> {
     determinize_parser_dwa_with_fallbacks_and_classes(
-        dwa, &[], classes.symbol_count(), true, Some(classes), edge_budget,
+        Cow::Borrowed(dwa), &[], classes.symbol_count(), true, Some(classes), edge_budget,
     )
 }
 
 fn determinize_parser_dwa_with_fallbacks_and_classes(
-    dwa: &DWA,
+    dwa: Cow<'_, DWA>,
     possible_by_state: &[PossibleOutgoingIds],
     num_parser_states: u32,
     normalize_singletons: bool,
@@ -6884,7 +6905,7 @@ fn determinize_parser_dwa_with_fallbacks_and_classes(
 }
 
 fn determinize_parser_dwa_with_fallbacks_and_classes_reuse(
-    dwa: &DWA,
+    dwa: Cow<'_, DWA>,
     possible_by_state: &[PossibleOutgoingIds],
     num_parser_states: u32,
     normalize_singletons: bool,
@@ -6906,13 +6927,14 @@ pub(crate) fn determinize_pop_classes_with_row_publication_for_test(
     bulk_row_publication: bool,
 ) -> Result<DWA, String> {
     determinize_parser_dwa_with_fallbacks_and_classes_publication(
-        dwa, &[], classes.symbol_count(), true, Some(classes), edge_budget,
+        Cow::Borrowed(dwa), &[], classes.symbol_count(), true, Some(classes), edge_budget,
         true, bulk_row_publication,
     )
 }
 
+/// Rows of an owned input that come out as they went in are moved, not copied.
 fn determinize_parser_dwa_with_fallbacks_and_classes_publication(
-    dwa: &DWA,
+    mut dwa: Cow<'_, DWA>,
     possible_by_state: &[PossibleOutgoingIds],
     num_parser_states: u32,
     normalize_singletons: bool,
@@ -6950,6 +6972,14 @@ fn determinize_parser_dwa_with_fallbacks_and_classes_publication(
         DWA::new(0, 0)
     };
     let mut fixed_singleton_scheduled = fixed_singleton_ids.then(|| vec![false; dwa.states().len()]);
+
+    // A moved row stands in `result` under the same number.
+    let move_rows = fixed_singleton_ids && matches!(dwa, Cow::Owned(_));
+    let mut moved = vec![false; if move_rows { dwa.states().len() } else { 0 }];
+    fn input_row<'a>(dwa: &'a DWA, result: &'a DWA, moved: &[bool], id: u32) -> &'a DWAState {
+        let source = if moved.get(id as usize) == Some(&true) { result } else { dwa };
+        &source.states()[id as usize]
+    }
 
     let mut start_subset = FxHashMap::default();
     start_subset.insert(dwa.start_state(), Weight::all());
@@ -7089,10 +7119,21 @@ fn determinize_parser_dwa_with_fallbacks_and_classes_publication(
             if !eligible.is_empty() {
                 fallback_parallel_waves += 1;
                 fallback_parallel_rows += eligible.len();
-                let prepared = eligible
-                    .into_par_iter()
+                let taken = eligible
+                    .into_iter()
                     .map(|(from_state, dwa_state_id)| {
-                        let mut state = dwa.states()[dwa_state_id as usize].clone();
+                        let row = move_rows.then(|| {
+                            moved[dwa_state_id as usize] = true;
+                            std::mem::take(&mut dwa.to_mut().states_mut()[dwa_state_id as usize])
+                        });
+                        (from_state, dwa_state_id, row)
+                    })
+                    .collect::<Vec<_>>();
+                let prepared = taken
+                    .into_par_iter()
+                    .map(|(from_state, dwa_state_id, row)| {
+                        let mut state =
+                            row.unwrap_or_else(|| dwa.states()[dwa_state_id as usize].clone());
                         state.transitions.retain(|_, (_, weight)| !weight.is_empty());
                         let targets = state
                             .transitions
@@ -7141,7 +7182,8 @@ fn determinize_parser_dwa_with_fallbacks_and_classes_publication(
         final_contributions.clear();
         let scan_started = detail.as_ref().map(|_| Instant::now());
         for (state_id, path_weight) in &subset_entries {
-            let Some(state_final) = dwa.states()[*state_id as usize].final_weight.as_ref() else {
+            let row = input_row(&dwa, &result, &moved, *state_id);
+            let Some(state_final) = row.final_weight.as_ref() else {
                 continue;
             };
             if let Some(detail) = detail.as_mut() {
@@ -7164,17 +7206,27 @@ fn determinize_parser_dwa_with_fallbacks_and_classes_publication(
         // state has no DEFAULT edge. In that case every output transition stays
         // singleton, so staging contributions by label and running the generic
         // subset path is pure overhead.
-        if normalize_singletons
+        let plain_row = if normalize_singletons
             && let [(dwa_state_id, path_weight)] = subset_entries.as_slice()
             && path_weight.is_full()
             && let Some(state) = dwa.states().get(*dwa_state_id as usize)
             && !state.transitions.contains_key(&DEFAULT_LABEL)
             && pop_classes.is_none_or(|classes| !state.transitions.keys().any(|&label| classes.exclusion(label).is_some()))
         {
+            Some(*dwa_state_id as usize)
+        } else {
+            None
+        };
+        if let Some(row) = plain_row {
             // Preserve the already-sorted row allocation and rewrite only its
             // targets/weights. This avoids millions of individual BTreeMap
             // insertions in the dominant singleton fallback path.
-            let mut rewritten = state.transitions.clone();
+            let mut rewritten = if move_rows {
+                moved[row] = true;
+                std::mem::take(&mut dwa.to_mut().states_mut()[row].transitions)
+            } else {
+                dwa.states()[row].transitions.clone()
+            };
             let mut remove = Vec::new();
             for (&label, (target, transition_weight)) in &mut rewritten {
                 if let Some(detail) = detail.as_mut() {
@@ -7235,7 +7287,7 @@ fn determinize_parser_dwa_with_fallbacks_and_classes_publication(
         }
 
         for (dwa_state_id, path_weight) in &subset_entries {
-            let state = &dwa.states()[*dwa_state_id as usize];
+            let state = input_row(&dwa, &result, &moved, *dwa_state_id);
             // Subset determinization visits every member transition of every
             // published subset; charge that work so a blow-up declines.
             glrmask_invariant::__private::charge_template_build_budget(
@@ -7715,7 +7767,7 @@ fn determinize_parser_dwa_with_fallbacks_and_classes_publication(
 }
 
 fn determinize_parser_dwa_with_fallbacks(
-    dwa: &DWA,
+    dwa: Cow<'_, DWA>,
     possible_by_state: &[PossibleOutgoingIds],
     num_parser_states: u32,
 ) -> DWA {
@@ -9314,7 +9366,7 @@ pub fn determinize_boolean_parser_stack_domain_nwa(
         optimize_parser_dwa_defaults(&mut result, &possible_by_state, table.num_states);
     }
     subtract_final_weights_from_outgoing_dwa_impl(&mut result, false);
-    determinize_parser_dwa_with_fallbacks(&result, &possible_by_state, table.num_states)
+    determinize_parser_dwa_with_fallbacks(Cow::Owned(result), &possible_by_state, table.num_states)
 }
 
 pub fn normalize_parser_stack_domain_nwa(table: &GLRTable, domain: &NWA) -> DWA {
@@ -9339,7 +9391,7 @@ pub fn normalize_parser_stack_domain_nwa_preserving_explicit(
     );
     subtract_final_weights_from_outgoing_dwa_impl(&mut result, false);
     let result = determinize_parser_dwa_with_fallbacks(
-        &result,
+        Cow::Owned(result),
         &possible_by_state,
         table.num_states,
     );
@@ -9425,7 +9477,7 @@ fn normalize_weighted_parser_stack_nwa_mode(
     let fallback_started_at = Instant::now();
     if !compact_fallback {
         parser_dwa = determinize_parser_dwa_with_fallbacks(
-            &parser_dwa,
+            Cow::Owned(parser_dwa),
             &possible_by_state,
             num_parser_states,
         );
@@ -11135,16 +11187,22 @@ pub fn build_parser_dwa_from_terminal_dwa_with_precomputed_templates(
 
     let fallback_determinize_started_at = Instant::now();
     let normalized_fallback_started_at = Instant::now();
+    let validate_singletons =
+        glrmask_invariant::env::var_os("GLRMASK_VALIDATE_FALLBACK_SINGLETON_NORMALIZATION").is_some();
     let normalized_fallback = determinize_parser_dwa_with_fallbacks(
-        &parser_dwa_pre_minimize,
+        if validate_singletons {
+            Cow::Borrowed(&parser_dwa_pre_minimize)
+        } else {
+            Cow::Owned(std::mem::replace(&mut parser_dwa_pre_minimize, DWA::new(0, 0)))
+        },
         &possible_by_state,
         num_parser_states,
     );
     let normalized_fallback_ms = elapsed_ms(normalized_fallback_started_at);
-    if glrmask_invariant::env::var_os("GLRMASK_VALIDATE_FALLBACK_SINGLETON_NORMALIZATION").is_some() {
+    if validate_singletons {
         let reference_started_at = Instant::now();
         let reference = determinize_parser_dwa_with_fallbacks_impl(
-            &parser_dwa_pre_minimize,
+            Cow::Borrowed(&parser_dwa_pre_minimize),
             &possible_by_state,
             num_parser_states,
             false,
@@ -11237,6 +11295,7 @@ pub fn build_parser_dwa_from_terminal_dwa_with_precomputed_templates(
 
 #[cfg(test)]
 mod tests {
+    use std::borrow::Cow;
     use std::collections::VecDeque;
 
     use range_set_blaze::RangeSetBlaze;
@@ -11721,7 +11780,7 @@ mod tests {
         let possible = (0..source.states().len())
             .map(|_| PossibleOutgoingIds::Empty)
             .collect::<Vec<_>>();
-        let determinized = determinize_parser_dwa_with_fallbacks(&source, &possible, 32);
+        let determinized = determinize_parser_dwa_with_fallbacks(Cow::Borrowed(&source), &possible, 32);
 
         for word in [
             vec![],
@@ -11760,7 +11819,7 @@ mod tests {
             PossibleOutgoingIds::Empty,
             PossibleOutgoingIds::Empty,
         ];
-        let determinized = determinize_parser_dwa_with_fallbacks(&source, &possible, 32);
+        let determinized = determinize_parser_dwa_with_fallbacks(Cow::Borrowed(&source), &possible, 32);
 
         let explicit_result = weight(0..=5);
         let fallback_result = weight(12..=23);
@@ -11933,6 +11992,45 @@ mod checked_topology_reuse_tests {
         }
     }
     #[test]
+    fn moved_fallback_rows_match_copied_ones() {
+        const STATES: u32 = 17_000;
+        let some = Weight::from_uniform(0..=3, range_set_blaze::RangeSetBlaze::from_iter(2..=9u32));
+        let mut input = DWA::from_parts(vec![DWAState::default(); STATES as usize + 8], 0);
+        for state in 0..STATES {
+            let block = (state / 4 + 1) * 4;
+            // Every eighth block meets in one state, so the subsets stay few.
+            let spread = if (state / 4) % 8 == 7 { 1 } else { 4 };
+            for label in 0..6u32 {
+                let weight = match (state + label) % 5 {
+                    0 => Weight::empty(),
+                    1 => some.clone(),
+                    _ => Weight::all(),
+                };
+                input.add_transition(state, label as i32, block + (label * 3 + state) % spread, weight);
+            }
+            if state % 32 == 5 {
+                input.add_transition(state, DEFAULT_LABEL, block + 2 % spread, Weight::all());
+            }
+            if state % 9 == 0 {
+                input.set_final_weight(state, some.clone());
+            }
+        }
+        let possible: Vec<_> = input.states().iter().map(|_| PossibleOutgoingIds::All).collect();
+        for threads in [1, 2] {
+            let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().unwrap();
+            let run = |dwa| pool.install(|| determinize_parser_dwa_with_fallbacks(dwa, &possible, 8));
+            let copied = run(Cow::Borrowed(&input));
+            let moved = run(Cow::Owned(input.clone()));
+            assert!(copied.states().len() > input.states().len(), "no subset was made");
+            assert_eq!(copied.states().len(), moved.states().len());
+            for (left, right) in copied.states().iter().zip(moved.states()) {
+                assert_eq!(left.transitions, right.transitions);
+                assert_eq!(left.final_weight, right.final_weight);
+            }
+        }
+    }
+
+    #[test]
     fn reused_topology_declines_bad_permutations_and_incompatible_graphs() {
         assert!(CheckedNativeTopology::from_order(vec![0,0]).is_none());
         assert!(CheckedNativeTopology::from_order(vec![0,2]).is_none());
@@ -12020,9 +12118,9 @@ fn consecutive_pop_derivative_reuse_matches_predecessor_rows_and_budgets() {
         input.set_final_weight(6, Weight::all());
         for budget in [0, 1, 5, 24, 48, 100, 100_000] {
             let expected = determinize_parser_dwa_with_fallbacks_and_classes_reuse(
-                &input, &[], 24, true, Some(&classes), budget, false);
+                Cow::Borrowed(&input), &[], 24, true, Some(&classes), budget, false);
             let actual = determinize_parser_dwa_with_fallbacks_and_classes_reuse(
-                &input, &[], 24, true, Some(&classes), budget, true);
+                Cow::Borrowed(&input), &[], 24, true, Some(&classes), budget, true);
             match (expected, actual) {
                 (Err(a), Err(b)) => assert_eq!(a, b, "seed={seed} budget={budget}"),
                 (Ok(a), Ok(b)) => {
@@ -12106,7 +12204,7 @@ mod partial_default_domain_regressions {
             let mut candidate = built.dwa;
             optimize_parser_dwa_defaults(&mut candidate, &possible, alphabet);
             subtract_final_weights_from_outgoing_dwa_impl(&mut candidate, false);
-            let candidate = determinize_parser_dwa_with_fallbacks(&candidate, &possible, alphabet);
+            let candidate = determinize_parser_dwa_with_fallbacks(Cow::Borrowed(&candidate), &possible, alphabet);
             let comparison = crate::parser_equivalence::compare_parser_mask_prefix_languages(
                 &candidate, &reference, alphabet, 1000,
             ).unwrap();

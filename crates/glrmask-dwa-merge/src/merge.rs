@@ -971,8 +971,31 @@ fn has_parser_fallback(dwa: &DWA) -> bool {
     dwa.states().iter().any(|row| row.transitions.contains_key(&DEFAULT_LABEL))
 }
 
+/// Gives equal weights the same number, and compares contents once for each address.
+#[derive(Default)]
+struct WeightNumbers {
+    by_address: FxHashMap<usize, u32>,
+    by_value: FxHashMap<Weight, u32>,
+    /// Keeps each address in `by_address` taken.
+    seen: Vec<Weight>,
+}
+
+impl WeightNumbers {
+    fn number(&mut self, weight: &Weight) -> u32 {
+        if let Some(&number) = self.by_address.get(&weight.ptr_key()) {
+            return number;
+        }
+        let next = self.by_value.len() as u32;
+        let number = *self.by_value.entry(weight.clone()).or_insert(next);
+        self.by_address.insert(weight.ptr_key(), number);
+        self.seen.push(weight.clone());
+        number
+    }
+}
+
 fn union_two_parser_dwas_impl<const FALLBACK: bool>(mut left: DWA, mut right: DWA) -> DWA {
-    type PairKey = (u32, u32, Weight, Weight);
+    // Both states and the numbers of both residual weights.
+    type PairKey = (u32, u32, u32, u32);
     const ABSENT: u32 = u32::MAX;
 
     fn intern_pair(
@@ -983,13 +1006,14 @@ fn union_two_parser_dwas_impl<const FALLBACK: bool>(mut left: DWA, mut right: DW
         source_state_count: u32,
         pair_states: &mut Vec<DWAState>,
         pairs: &mut FxHashMap<PairKey, u32>,
+        numbers: &mut WeightNumbers,
         worklist: &mut VecDeque<(u32, u32, u32, Weight, Weight)>,
     ) -> u32 {
         let key = (
             left_state,
             right_state,
-            left_weight.clone(),
-            right_weight.clone(),
+            numbers.number(&left_weight),
+            numbers.number(&right_weight),
         );
         if let Some(&state) = pairs.get(&key) {
             return state;
@@ -1047,6 +1071,7 @@ fn union_two_parser_dwas_impl<const FALLBACK: bool>(mut left: DWA, mut right: DW
     let dead_output = source_state_count;
 
     let mut pairs = FxHashMap::<PairKey, u32>::default();
+    let mut numbers = WeightNumbers::default();
     let mut worklist = VecDeque::<(u32, u32, u32, Weight, Weight)>::new();
     let start = intern_pair(
         left_start,
@@ -1056,6 +1081,7 @@ fn union_two_parser_dwas_impl<const FALLBACK: bool>(mut left: DWA, mut right: DW
         source_state_count,
         &mut pair_states,
         &mut pairs,
+        &mut numbers,
         &mut worklist,
     );
     let mut weight_ops = ScopedWeightOpCache::default();
@@ -1083,6 +1109,8 @@ fn union_two_parser_dwas_impl<const FALLBACK: bool>(mut left: DWA, mut right: DW
             }
         }
 
+        // Labels come in order, so the row is built in one go instead of edge by edge.
+        let mut row_edges = Vec::<(i32, (u32, Weight))>::new();
         let mut left_transitions = left_state.into_iter().flat_map(|state| state.transitions.iter()).peekable();
         let mut right_transitions = right_state.into_iter().flat_map(|state| state.transitions.iter()).peekable();
         loop {
@@ -1133,14 +1161,14 @@ fn union_two_parser_dwas_impl<const FALLBACK: bool>(mut left: DWA, mut right: DW
                 (Some((target, weight)), None) => {
                     let out_target = if normalize_singletons { target } else {
                         intern_pair(target, ABSENT, weight.clone(), Weight::empty(),
-                            source_state_count, &mut pair_states, &mut pairs, &mut worklist)
+                            source_state_count, &mut pair_states, &mut pairs, &mut numbers, &mut worklist)
                     };
                     Some((out_target, weight))
                 }
                 (None, Some((target, weight))) => {
                     let out_target = if normalize_singletons { right_offset + target } else {
                         intern_pair(ABSENT, target, Weight::empty(), weight.clone(),
-                            source_state_count, &mut pair_states, &mut pairs, &mut worklist)
+                            source_state_count, &mut pair_states, &mut pairs, &mut numbers, &mut worklist)
                     };
                     Some((out_target, weight))
                 }
@@ -1154,15 +1182,17 @@ fn union_two_parser_dwas_impl<const FALLBACK: bool>(mut left: DWA, mut right: DW
                         source_state_count,
                         &mut pair_states,
                         &mut pairs,
+                        &mut numbers,
                         &mut worklist,
                     );
                     Some((target, edge_weight))
                 }
             };
             if let Some((target, weight)) = transition {
-                output.transitions.insert(label, (target, weight));
+                row_edges.push((label, (target, weight)));
             }
         }
+        output.transitions = row_edges.into_iter().collect();
         pair_states[(out_state - source_state_count) as usize] = output;
     }
 
