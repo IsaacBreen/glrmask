@@ -38,7 +38,7 @@ jobs:
       - uses: actions/download-artifact@v7
       - run: |
           chmod +x main/compare new/compare; md5sum main/compare new/compare; lscpu | grep "Model name"; nproc
-          pip install -q tokenizers
+          pip install -q "tokenizers==0.22.1"
           git clone -q --depth 1 https://github.com/guidance-ai/jsonschemabench bench
           curl -sSfL -o tokenizer.json https://huggingface.co/unsloth/Meta-Llama-3.1-8B-Instruct/resolve/main/tokenizer.json
           python probe/prepare.py bench/maskbench/data tokenizer.json src/programmatic_js/javascript.glrm tests/data/javascript ${{ matrix.shard }} 4 1000
