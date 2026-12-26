@@ -669,6 +669,22 @@ impl DenseMaskAcc {
         Some(Self(entries))
     }
 
+    /// What is left without the tokens in `found`.
+    fn without(&self, found: &[u64]) -> Option<Self> {
+        let left = self.0.iter().filter_map(|(tsid, dense)| {
+            if dense.iter().zip(found).all(|(own, found)| own & found == 0) {
+                return Some((*tsid, dense.clone()));
+            }
+            let mut left = dense.to_vec();
+            for (own, found) in left.iter_mut().zip(found) {
+                *own &= !found;
+            }
+            left.iter().any(|&word| word != 0).then(|| (*tsid, left.into()))
+        });
+        let left: SmallVec<_> = left.collect();
+        (!left.is_empty()).then_some(Self(left))
+    }
+
     fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
@@ -4050,6 +4066,10 @@ fn enqueue_parser_state_transition(
     );
 }
 
+/// The items of a mask walk after which it leaves out the tokens found so far.
+/// Most walks are shorter, and there it would only cost time.
+const SHORT_WALK: usize = 32;
+
 /// One exact weighted-GSS queue traversal for ordinary and boundary parser
 /// DWAs. Namespace selection and weight representation are supplied outside
 /// the traversal; queue scheduling, decomposition and profiling are shared.
@@ -4057,27 +4077,31 @@ fn enqueue_parser_state_transition(
 /// their existing implementation rather than acquiring virtual dispatch.
 /// Inline the executor into each provider so extracting the shared loop does
 /// not leave the ordinary hot path behind an additional closure-call boundary.
+///
+/// `visit` takes the final weight and the stacks of an item, and whether the walk
+/// is a long one. It gives back the stacks to go on with: a long walk leaves out
+/// tokens that it has found already.
 #[inline(always)]
 fn walk_static_dwa_gss_queue<W>(
     queue: &mut MaskQueue,
     profile: &mut Option<MaskInnerProfileStats>,
     mut final_weight: impl FnMut(u32) -> Option<W>,
     mut transition: impl FnMut(u32, u32) -> Option<(u32, W)>,
-    mut accumulate: impl FnMut(W, &DenseMaskGSS),
+    mut visit: impl FnMut(Option<W>, DenseMaskGSS, bool) -> DenseMaskGSS,
     mut enqueue: impl FnMut(&mut MaskQueue, u32, W, &DenseMaskGSS, &mut Option<MaskInnerProfileStats>),
 ) {
+    let mut visited = 0;
     loop {
         let popped = queue.pop_next();
         if let Some(profile) = profile.as_mut() {
             profile.queue_pop_ns = queue.debug_stats().pop_total_ns;
         }
         let Some((wa_state, gss)) = popped else { break; };
-        if let Some(weight) = final_weight(wa_state) {
-            let started = profile.as_ref().map(|_| Instant::now());
-            accumulate(weight, &gss);
-            if let (Some(profile), Some(started)) = (profile.as_mut(), started) {
-                profile.token_accumulation_ns += elapsed_ns(started);
-            }
+        visited += 1;
+        let started = profile.as_ref().map(|_| Instant::now());
+        let gss = visit(final_weight(wa_state), gss, visited > SHORT_WALK);
+        if let (Some(profile), Some(started)) = (profile.as_mut(), started) {
+            profile.token_accumulation_ns += elapsed_ns(started);
         }
         let decompose_started = profile.as_ref().map(|_| Instant::now());
         gss.for_each_decomposed(|parser_state, popped| {
@@ -4153,11 +4177,14 @@ fn boundary_weight_mask_via_shared_queue(
             row.get(&encode_positive_label(parser)).or_else(|| row.get(&DEFAULT_LABEL))
                 .map(|(target, weight)| (*target, RuntimeWeightRef::Materialized(weight)))
         },
-        |weight, gss| {
-            gss.for_each_acc(|acc| {
-                merge_boundary_dense_result(&mut output,
-                    acc.intersect_with_runtime_weight_reuse(weight, &precomputed));
-            });
+        |weight, gss, _| {
+            if let Some(weight) = weight {
+                gss.for_each_acc(|acc| {
+                    merge_boundary_dense_result(&mut output,
+                        acc.intersect_with_runtime_weight_reuse(weight, &precomputed));
+                });
+            }
+            gss
         },
         |queue, target, weight, popped, profile| {
             enqueue_weighted_transition(queue, popped, target, weight, &precomputed,
@@ -4201,8 +4228,11 @@ fn boundary_mask64_via_shared_queue(
                 .or_else(|| row.iter().find(|(key, _, _)| *key == DEFAULT_LABEL))
                 .map(|&(_, target, weight)| (target, dwa.weight_mask(weight, tsid)))
         },
-        |mask, gss| {
-            gss.for_each_acc(|acc| merge_boundary_dense_result(&mut output, intersect(acc, mask)));
+        |mask, gss, _| {
+            if let Some(mask) = mask {
+                gss.for_each_acc(|acc| merge_boundary_dense_result(&mut output, intersect(acc, mask)));
+            }
+            gss
         },
         |queue, target, mask, popped, _profile| {
             if mask == full { queue.enqueue(target, popped.clone()); }
@@ -8001,16 +8031,19 @@ impl ConstraintState {
             &mut profile,
             |state| self.constraint.runtime_parser_dwa_final_weight(state),
             |state, parser| self.constraint.runtime_parser_dwa_transition(state, parser),
-            |final_weight, gss| {
-                direct_buf_used = true;
-                direct_buf_possible &= self.merge_final_weight_for_gss(
-                    final_weight,
-                    gss,
-                    precomputed,
-                    &mut merged,
-                    &mut direct_buf,
-                    &mut direct_buf_dirty,
-                );
+            |final_weight, gss, long| {
+                if let Some(final_weight) = final_weight {
+                    direct_buf_used = true;
+                    direct_buf_possible &= self.merge_final_weight_for_gss(
+                        final_weight,
+                        &gss,
+                        precomputed,
+                        &mut merged,
+                        &mut direct_buf,
+                        &mut direct_buf_dirty,
+                    );
+                }
+                if long { gss.apply_and_prune_no_promote(|acc| acc.without(&merged)) } else { gss }
             },
             |queue, target, weight, popped, profile| {
                 enqueue_weighted_transition(
