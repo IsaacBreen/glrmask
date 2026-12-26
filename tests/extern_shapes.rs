@@ -96,7 +96,7 @@ fn externs_of_an_extern_and_two_externs_can_stand_there_too() {
         let mut module = Module::new(&grammar(parent));
         if let Some(strategy) = before {
             module.precompile_with(&vocab, options(strategy)).unwrap();
-            module = Module::load(&module.save()).unwrap();
+            module = Module::load(&module.save(), Some(&vocab)).unwrap();
         }
         for (name, part) in parts { module.bind(name, part).unwrap(); }
         module
