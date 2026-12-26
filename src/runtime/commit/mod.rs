@@ -8094,17 +8094,26 @@ fn commit_bytes_through_queue<O: CommitObserver>(
 
 impl ConstraintState {
     /// Run one commit. A failed commit rejects the state: the frontier becomes
-    /// empty, the mask is empty, and every later commit errors.
+    /// empty, the mask is empty, and every later commit errors. So does a panic.
     fn commit_transaction<T>(
         &mut self,
         commit: impl FnOnce(&mut Self, &mut CommitBuffers) -> Result<T, String>,
     ) -> Result<T, String> {
+        struct RejectOnPanic<'a>(&'a mut ConstraintState);
+        impl Drop for RejectOnPanic<'_> {
+            fn drop(&mut self) {
+                if std::thread::panicking() {
+                    self.0.reject_after_failed_commit();
+                }
+            }
+        }
         let mut buffers = commit_scratch(&self.constraint);
-        match commit(self, &mut buffers) {
+        let state = RejectOnPanic(self);
+        match commit(&mut *state.0, &mut buffers) {
             Ok(value) => Ok(value),
             Err(error) => {
                 buffers.reset_all();
-                self.reject_after_failed_commit();
+                state.0.reject_after_failed_commit();
                 Err(error)
             }
         }

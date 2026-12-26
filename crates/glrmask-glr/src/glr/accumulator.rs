@@ -47,6 +47,10 @@ struct Alternatives {
 /// Up to this many sets are compared each with each. More go through a [`Tree`].
 const FEW: usize = 16;
 
+/// The most readings of one stack. Each piece of text that stays undecided can double
+/// them, and every step costs time and memory for each.
+pub const MAX_READINGS: usize = 4096;
+
 /// Sets as paths of exclusions in rising order, to find those that another set
 /// includes without looking at each of them.
 struct Tree {
@@ -277,7 +281,8 @@ impl TerminalsDisallowed {
         matches!(self.0, Repr::Either(_))
     }
 
-    /// The readings with these sets; `None` if there are none.
+    /// The readings with these sets; `None` if there are none. Panics if more than
+    /// [`MAX_READINGS`] are left.
     pub fn any_of(sets: impl IntoIterator<Item = Self>) -> Option<Self> {
         let mut kept = Vec::<Self>::new();
         for value in sets {
@@ -302,6 +307,10 @@ impl TerminalsDisallowed {
             if kept.len() < 2 {
                 return kept.pop();
             }
+            assert!(
+                kept.len() <= MAX_READINGS,
+                "parser resource limit: the text has more than {MAX_READINGS} readings that later text decides between"
+            );
             kept.iter().flat_map(Self::pairs).collect::<FxHashSet<_>>().into_iter().for_each(&mut add);
         } else {
             kept.sort_by(|left, right| {
@@ -406,35 +415,6 @@ impl TerminalsDisallowed {
         }
         let kept = if self.subsumes(other) { self } else { other };
         (kept.is_inline() && kept.subsumes(self) && kept.subsumes(other)).then(|| kept.clone())
-    }
-
-    pub fn try_remap_single_state_inline(
-        &self,
-        source_state: u32,
-        end_states: &[u32],
-    ) -> Option<Self> {
-        let pairs = self.inline_pairs()?;
-        let terminals = pairs
-            .iter()
-            .filter_map(|(state, terminal)| (*state == source_state).then_some(*terminal))
-            .collect::<SmallVec<[u32; INLINE_PAIR_CAPACITY]>>();
-        if terminals.is_empty() || end_states.is_empty() {
-            return Some(Self::new());
-        }
-        let mut remapped = InlinePairs::new();
-        for &end_state in end_states {
-            for &terminal in &terminals {
-                let pair = (end_state, terminal);
-                if remapped.binary_search(&pair).is_err() {
-                    if remapped.len() == INLINE_PAIR_CAPACITY {
-                        return None;
-                    }
-                    let index = remapped.binary_search(&pair).unwrap_err();
-                    remapped.insert(index, pair);
-                }
-            }
-        }
-        Some(Self::from_inline_pairs(remapped))
     }
 
     /// Number of tokenizer-state keys, matching `BTreeMap::len`.
