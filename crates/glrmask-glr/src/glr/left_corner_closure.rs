@@ -19,6 +19,27 @@ fn charge(units: usize) {
     charge_template_build_budget("grammar_normalization", 1 + units as u64);
 }
 
+/// How many rules and symbols a rewrite may still add.
+#[derive(Clone, Copy)]
+pub(super) struct Room {
+    pub(super) rules: usize,
+    pub(super) symbols: usize,
+}
+
+/// A rewrite used up its room. What it had made so far means nothing.
+#[derive(Debug)]
+pub(super) struct TooLarge;
+
+impl Room {
+    pub(super) const UNLIMITED: Self = Self { rules: usize::MAX, symbols: usize::MAX };
+
+    pub(super) fn take(&mut self, rules: usize, symbols: usize) -> Result<(), TooLarge> {
+        self.rules = self.rules.checked_sub(rules).ok_or(TooLarge)?;
+        self.symbols = self.symbols.checked_sub(symbols).ok_or(TooLarge)?;
+        Ok(())
+    }
+}
+
 fn needs_closure(rules: &[Rule], component: &BTreeSet<NonterminalID>,
     nullable: &BTreeSet<NonterminalID>) -> bool {
     let mut edges = BTreeMap::<u32, BTreeSet<u32>>::new();
@@ -36,9 +57,15 @@ fn needs_closure(rules: &[Rule], component: &BTreeSet<NonterminalID>,
 /// subcycle. Keep the existing allocation/order fast path for simple rings.
 pub(super) fn repair(rules: &[Rule], components: &[BTreeSet<NonterminalID>],
     nullable: &BTreeSet<NonterminalID>) -> Option<Vec<Rule>> {
+    repair_within(rules, components, nullable, &mut { Room::UNLIMITED }).expect("there is room")
+}
+
+/// The same, as far as there is room.
+pub(super) fn repair_within(rules: &[Rule], components: &[BTreeSet<NonterminalID>],
+    nullable: &BTreeSet<NonterminalID>, room: &mut Room) -> Result<Option<Vec<Rule>>, TooLarge> {
     let mut selected = components.iter().filter(|component|
         needs_closure(rules, component, nullable)).collect::<Vec<_>>();
-    if selected.is_empty() { return None; }
+    if selected.is_empty() { return Ok(None); }
     let mut next = rules.iter().flat_map(|rule| std::iter::once(rule.lhs)
         .chain(rule.rhs.iter().filter_map(|s| match s {
             Symbol::Nonterminal(nt) => Some(*nt), _ => None,
@@ -49,27 +76,30 @@ pub(super) fn repair(rules: &[Rule], components: &[BTreeSet<NonterminalID>],
         // newly introduced right-recursion helpers need the same operation.
         let rewritten = super::normalization_reference::inline_null_productions(rules, next);
         assert_ne!(rewritten, rules, "nullable left-corner repair must make progress");
-        return Some(rewritten);
+        return Ok(Some(rewritten));
     }
     selected.sort_unstable_by_key(|component| *component.first().expect("nonempty SCC"));
     // Large SCCs can blow up before the result is available for the size
     // check below, so start with the small-rule-set order directly.
     let force_by_size = selected.iter().any(|component| component.len() > 8);
-    let result = repair_pass(rules, &selected, &mut next, force_by_size);
+    let before = *room;
+    let result = repair_pass(rules, &selected, &mut next, force_by_size, room);
     // Ordered substitution multiplies the alternatives of every head in the
     // SCC. A head order that starts with the largest rule sets can therefore
     // create a cross product even though another order stays small. Keep the
     // historic order for ordinary grammars and retry with the smallest rule
     // sets first only when it would expand the inventory substantially.
-    if !force_by_size && result.len() > rules.len().saturating_mul(4).saturating_add(64) {
+    let large = rules.len().saturating_mul(4).saturating_add(64);
+    if !force_by_size && !matches!(&result, Ok(result) if result.len() <= large) {
         let mut retry_next = next;
-        return Some(repair_pass(rules, &selected, &mut retry_next, true));
+        *room = before;
+        return repair_pass(rules, &selected, &mut retry_next, true, room).map(Some);
     }
-    Some(result)
+    result.map(Some)
 }
 
 fn repair_pass(rules: &[Rule], selected: &[&BTreeSet<NonterminalID>],
-    next: &mut u32, by_size: bool) -> Vec<Rule> {
+    next: &mut u32, by_size: bool, room: &mut Room) -> Result<Vec<Rule>, TooLarge> {
     charge(rules.len());
     let mut result = rules.to_vec();
     for component in selected {
@@ -125,6 +155,7 @@ fn repair_pass(rules: &[Rule], selected: &[&BTreeSet<NonterminalID>],
                     for exit in &exits {
                         assert!(!exit.is_empty(), "left-corner exits must be nonnullable");
                         charge(2 * (exit.len() + rhs.len()));
+                        room.take(2, 2 * (exit.len() + rhs.len()))?;
                         let mut direct = (*exit).clone();
                         direct.extend_from_slice(&rhs[1..]); expanded.push(direct);
                         if let Some(id) = closure {
@@ -143,5 +174,5 @@ fn repair_pass(rules: &[Rule], selected: &[&BTreeSet<NonterminalID>],
             result.extend(alternatives.into_iter().map(|rhs| Rule { lhs, rhs }));
         }
     }
-    result
+    Ok(result)
 }
