@@ -300,9 +300,10 @@ trait FullWalkTransitionTable {
     #[inline(always)]
     fn exact_next_bytes(&mut self, _state: u32) -> Option<U8Set> { None }
 
+    /// Whether it does not matter that `terminal`, once it ended, could go on.
     #[inline(always)]
-    fn terminal_is_ignore(&self, constraint: &Constraint, terminal: TerminalID) -> bool {
-        Some(terminal) == constraint.ignore_terminal
+    fn ends_for_good(&self, constraint: &Constraint, terminal: TerminalID) -> bool {
+        constraint.ends_for_good(terminal)
     }
 
     /// Recursive composition can route one completed terminal into a different
@@ -973,12 +974,13 @@ impl FullWalkTransitionTable for RecursiveFullWalkTransitions<'_> {
     fn exact_raw_state(&self, state: u32) -> Option<u32> { Some(state) }
 
     #[inline(always)]
-    fn terminal_is_ignore(&self, constraint: &Constraint, terminal: TerminalID) -> bool {
+    fn ends_for_good(&self, constraint: &Constraint, terminal: TerminalID) -> bool {
         debug_assert!(std::sync::Arc::ptr_eq(&constraint.data, &self.constraint.data));
         let Some(index) = self.leaves.partition_point(|leaf| leaf.terminal_offset <= terminal)
             .checked_sub(1) else { return false; };
         let leaf = &self.leaves[index];
         leaf.constraint.ignore_terminal == Some(terminal - leaf.terminal_offset)
+            && !constraint.open_gaps.any()
     }
 
     fn pre_admitted_original_mask(&self) -> Option<&[u32]> { self.pre_admitted_original_mask }
@@ -3187,7 +3189,7 @@ fn full_walk_scalar_finalizer(
     let code = transitions.finalizer_code(target);
     if code != MULTI {
         let mut next = FullWalkBranches::new();
-        let guard = if transitions.terminal_is_ignore(constraint, code) {
+        let guard = if transitions.ends_for_good(constraint, code) {
             FullWalkPruneGuard::Passed
         } else if transitions.single_finalizer_continues(target) {
             FullWalkPruneGuard::Passed.remember_terminal_match(transitions, target, code)
@@ -3236,7 +3238,7 @@ fn full_walk_scalar_finalizer(
 
     let mut next = FullWalkBranches::new();
     for terminal in transitions.matched_terminals(target) {
-        let guard = if transitions.terminal_is_ignore(constraint, terminal) {
+        let guard = if transitions.ends_for_good(constraint, terminal) {
             FullWalkPruneGuard::Passed
         } else {
             FullWalkPruneGuard::Passed.remember_terminal_match(
@@ -3320,7 +3322,7 @@ fn full_walk_scalar_finalizer_hot_single(
         let reset = FullWalkBranch {
             lexer_state: parser_cache.initial_lexer(constraint, transitions, initial_lexer_state, next_parser),
             parser_node: next_parser,
-            prune_guard: if Some(code) == constraint.ignore_terminal {
+            prune_guard: if transitions.ends_for_good(constraint, code) {
                 FullWalkPruneGuard::Passed
             } else if transitions.single_finalizer_continues(target) {
                 FullWalkPruneGuard::Passed.remember_terminal_match(transitions, target, code)
@@ -3367,7 +3369,7 @@ fn full_walk_try_apply_plain_single_finalizer(
     const MULTI: u32 = u32::MAX - 1;
     let code = transitions.finalizer_code(target);
     if code == MULTI
-        || (!transitions.terminal_is_ignore(constraint, code)
+        || (!transitions.ends_for_good(constraint, code)
             && transitions.single_finalizer_continues(target))
     {
         return false;
@@ -3435,7 +3437,7 @@ fn full_walk_step_many<T: FullWalkTransitionTable>(
         );
         if code == MULTI {
             for terminal in transitions.matched_terminals(target) {
-                let matched_guard = if transitions.terminal_is_ignore(constraint, terminal) {
+                let matched_guard = if transitions.ends_for_good(constraint, terminal) {
                     advanced_guard.clone()
                 } else {
                     advanced_guard.remember_terminal_match(transitions, target, terminal)
@@ -3459,7 +3461,7 @@ fn full_walk_step_many<T: FullWalkTransitionTable>(
                 }
             }
         } else if code != NONE {
-            let matched_guard = if transitions.terminal_is_ignore(constraint, code) {
+            let matched_guard = if transitions.ends_for_good(constraint, code) {
                 advanced_guard.clone()
             } else {
                 advanced_guard.remember_terminal_match(transitions, target, code)

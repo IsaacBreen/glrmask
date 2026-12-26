@@ -88,6 +88,7 @@ From 1.0, GLRMask follows semantic versioning. A 1.x release won't break the pub
 - FastMasks: some grammars of a few very ambiguous rules, such as `x = x x | x "a" y x`, now stop with a `resource_limit` error within seconds. They took minutes or ran out of memory before.
 - FastMasks: two builds of the same grammar give the same saved file far more often. Equal sets of tokens are saved once, and two steps no longer depend on which parallel part is ready first. Files can still differ with the number of threads. The masks are the same.
 - `compile` no longer waits for ever when two threads, or two parts of one grammar, use a new `Vocab` for the first time at once. Version 0.5.0 has this fault too.
+- The ignored terminal takes its longest match also when a token ends in the middle of it. With `/#[^\n]*/` ignored, a comment counted as over at the end of each token, so `a(a#)` was a complete text and what followed the "#" could be read as more of the grammar. The usual ignored spaces, and comments that include their line break, were not affected. Versions 0.4.0 and 0.5.0 have this fault too.
 
 ## 0.5.0
 
