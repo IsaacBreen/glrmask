@@ -4523,9 +4523,8 @@ fn launch_parser_dag_if_ready<'scope>(
 ) {
     let ready = {
         let mut state = parser_state.lock().expect("parser DAG join state poisoned");
-        // One thread would otherwise build the parser DWA first and learn the common map too late.
+        // A large parser DWA takes the ids of the common map at once, whichever is ready first.
         let waits_for_id_map = state.possible_matches_id_map.is_none()
-            && rayon::current_num_threads() == 1
             && env_flag_enabled_by_default("GLRMASK_EARLY_TOKEN_CACHE_PREBUILD")
             && state.terminal.as_ref().zip(state.templates.as_ref()).is_some_and(
                 |(terminal, templates)| {
