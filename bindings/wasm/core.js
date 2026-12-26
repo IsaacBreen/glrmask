@@ -337,7 +337,7 @@ export class Expr extends Owned {
           if (value instanceof Module) return WasmExpr.fromModule(handle(value, Module));
           if (value instanceof Constraint) return WasmExpr.fromConstraint(handle(value, Constraint));
           if (value instanceof Expr) return handle(value, Expr).clone();
-          if (value instanceof TokenSet) return WasmExpr.fromTokens(handle(value, TokenSet));
+          if (value instanceof TokenSet) return WasmExpr.fromTokenSet(handle(value, TokenSet));
           throw new TypeError('Expr parts must be a Grammar, Module, Constraint, Expr or TokenSet');
         });
         temp.push(e);

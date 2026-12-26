@@ -24,7 +24,7 @@
 
 ### Python
 
-- `mask(*, dtype=np.uint32)` returns packed uint32 words by default or a Boolean array with `dtype=bool`. `fill_mask` accepts packed uint32 arrays (view an int32 buffer as uint32) and releases the GIL during computation. Use distinct states and nonoverlapping output buffers for concurrent calls.
+- `mask()` returns packed uint32 words: token `i` is bit `i % 32` of word `i // 32`. It returned a Boolean array, and its `size` argument is gone. `fill_mask` accepts packed uint32 arrays (view an int32 buffer as uint32) and releases the GIL during computation. Use distinct states and nonoverlapping output buffers for concurrent calls.
 - Strategies, token sets and externs are hashable. Externs keys, values and items are mapping views.
 
 ### Errors
@@ -73,6 +73,7 @@ From 1.0, GLRMask follows semantic versioning. A 1.x release won't break the pub
 - JSON Schema: Without a `type`, a number limit or an `anyOf` whose parts only have `required` allows values of every other type.
 - JSON Schema: Next to an `anyOf` with one part, the declared properties come first, as they do with several parts.
 - A grammar that allows the empty text also accepts a text of ignored parts only, when such a part could begin a terminal too: `('-' 'q')?` with `t W = ' '+ | '-'` and `ignore W` accepts "-". FastMasks was right.
+- FastMasks: a build can no longer mix up two sets of tokens because one got the memory of another that had just been freed. Masks could have allowed or refused wrong tokens, above all in linked grammars. No such grammar is known: the fault showed only in tests of single functions. Version 0.5.0 has it too.
 - FastMasks: in linked grammars, a terminal that ended takes its longest match also when the bytes that would make it longer belong to another grammar. After the "a" of a bound `t T = /ab?/`, the mask offered the token "bc" to a host that goes on with `"bc"`, and committing it failed. `commit_token`, FastCompile and grammars that link nothing were right. Version 0.5.0 has this fault too.
 - A grammar whose rules name each other in turn, `c1 = s0`, `s1 = c1 c1`, `c2 = s1` and so on, no longer doubles in size with every level. With modules nested like that, 20 levels took over 1 GB with FastCompile.
 - `start` on modules nested in modules no longer takes twice as long with every level. 56 levels took half a minute with FastMasks.
@@ -82,6 +83,7 @@ From 1.0, GLRMask follows semantic versioning. A 1.x release won't break the pub
 - A grammar, regular expression or JSON text that is nested too deep is a `resource_limit` error. It was `syntax`.
 - Lark: `\f` in a string is a form feed.
 - Python: using a module while another thread binds or precompiles it raises `GLRMaskError` with the kind `invalid_input`. It was a bare `RuntimeError`.
+- An extern can stand where the grammar can also finish a rule first, as in a list with an item that can end with it and an item that can begin with it, or JavaScript with a call as a line of its own. FastMasks and Auto refused it.
 
 ## 0.5.0
 

@@ -609,7 +609,6 @@ pub(crate) struct CommitBuffers {
     pub linear_stack_original: Vec<u32>,
     pub linear_stack_work: Vec<u32>,
     pub processing_queue: Vec<FxHashMap<u32, ParserGSS>>,
-    pub template_advance_runtime: crate::runtime::commit::TemplateAdvanceRuntime,
 }
 
 impl Default for CommitBuffers {
@@ -671,9 +670,6 @@ impl CommitBuffers {
             linear_stack_original: Vec::with_capacity(if MASK_ONLY { 0 } else { LINEAR_STACK_RESERVE }),
             linear_stack_work: Vec::with_capacity(if MASK_ONLY { 0 } else { LINEAR_STACK_RESERVE }),
             processing_queue: Vec::new(),
-            template_advance_runtime:
-                if MASK_ONLY { crate::runtime::commit::TemplateAdvanceRuntime::for_mask_only_shadow() }
-                else { crate::runtime::commit::TemplateAdvanceRuntime::default() },
         }
     }
 
@@ -725,7 +721,6 @@ impl CommitBuffers {
         self.clear_all();
         self.admission_cache.clear();
         self.parser_relative_mask_eq_cache.clear();
-        self.template_advance_runtime.reset_all();
     }
 }
 

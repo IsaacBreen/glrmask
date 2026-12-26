@@ -241,7 +241,7 @@ pub struct ScopedWeightOpCache {
     union_entries: FxHashMap<(usize, usize), ScopedWeightOpEntry>,
     intersection_entries: FxHashMap<(usize, usize), ScopedWeightOpEntry>,
     difference_entries: FxHashMap<(usize, usize), ScopedWeightOpEntry>,
-    bulk_token_union_entries: FxHashMap<Vec<usize>, SharedTokenSet>,
+    bulk_token_union_entries: TokenUnionEntries,
 }
 
 impl ScopedWeightOpCache {
@@ -495,6 +495,30 @@ static ALL_WEIGHT: Lazy<Weight> = Lazy::new(|| {
     )));
     finalize_weight_map(map)
 });
+
+/// While this lives, no other weight gets the address of the pinned one. It doesn't
+/// keep the weight itself.
+#[cfg(feature = "internal-api")]
+#[doc(hidden)]
+pub struct WeightAddressPin(Weak<WeightMap>);
+
+/// The pins of a cache whose keys hold [`Weight::ptr_key`].
+#[cfg(feature = "internal-api")]
+#[doc(hidden)]
+#[derive(Default)]
+pub struct WeightAddressPins(FxHashMap<usize, WeightAddressPin>);
+
+#[cfg(feature = "internal-api")]
+impl WeightAddressPins {
+    pub fn pin<'a>(&mut self, weights: impl IntoIterator<Item = &'a Weight>) {
+        for weight in weights {
+            self.0.entry(weight.ptr_key()).or_insert_with(|| weight.pin_address());
+        }
+    }
+}
+
+/// Token-set unions keyed by the addresses of their operands, which each entry keeps.
+type TokenUnionEntries = FxHashMap<Vec<usize>, (Box<[SharedTokenSet]>, SharedTokenSet)>;
 
 /// Defers expensive global interner sweeps until the last active compiler
 /// exits. Fresh interning remains exact; only the timing of weak-entry removal
@@ -1975,7 +1999,7 @@ fn union_all_multiway_impl(weights: &[&Weight], coalesce_repeated_token_ranges: 
 
 fn union_all_multiway_with_token_cache(
     weights: &[&Weight],
-    token_union_cache: &mut FxHashMap<Vec<usize>, SharedTokenSet>,
+    token_union_cache: &mut TokenUnionEntries,
 ) -> Weight {
     union_all_multiway_impl_with_token_cache(weights, false, token_union_cache)
 }
@@ -1983,7 +2007,7 @@ fn union_all_multiway_with_token_cache(
 fn union_all_multiway_impl_with_token_cache(
     weights: &[&Weight],
     coalesce_repeated_token_ranges: bool,
-    token_union_cache: &mut FxHashMap<Vec<usize>, SharedTokenSet>,
+    token_union_cache: &mut TokenUnionEntries,
 ) -> Weight {
     let total_entry_hint: usize = weights.iter().map(|w| w.0.range_values_len()).sum();
     let mut all_entries: Vec<WeightRangeEntry> = Vec::with_capacity(total_entry_hint);
@@ -2041,7 +2065,7 @@ fn union_all_multiway_rescan(all_entries: Vec<WeightRangeEntry>) -> Weight {
 
 fn union_all_multiway_rescan_with_cache(
     all_entries: Vec<WeightRangeEntry>,
-    token_union_cache: &mut FxHashMap<Vec<usize>, SharedTokenSet>,
+    token_union_cache: &mut TokenUnionEntries,
 ) -> Weight {
     let mut boundaries = Vec::with_capacity(all_entries.len() * 2);
     for entry in &all_entries {
@@ -2098,7 +2122,7 @@ fn union_all_multiway_incremental(all_entries: Vec<WeightRangeEntry>) -> Weight 
 
 fn union_all_multiway_incremental_with_cache(
     all_entries: Vec<WeightRangeEntry>,
-    token_union_cache: &mut FxHashMap<Vec<usize>, SharedTokenSet>,
+    token_union_cache: &mut TokenUnionEntries,
 ) -> Weight {
     // Entries are already sorted by start in `union_all_multiway_impl`.
     // End events are exclusive so entries ending at `boundary - 1` leave the
@@ -2186,7 +2210,7 @@ fn union_all_multiway_incremental_with_cache(
 
 fn union_active_token_sets(
     active_tokens: &[SharedTokenSet],
-    token_union_cache: &mut FxHashMap<Vec<usize>, SharedTokenSet>,
+    token_union_cache: &mut TokenUnionEntries,
 ) -> Option<SharedTokenSet> {
     match active_tokens.len() {
         0 => None,
@@ -2197,12 +2221,12 @@ fn union_active_token_sets(
                 .iter()
                 .map(|tokens| Arc::as_ptr(tokens) as usize)
                 .collect();
-            if let Some(cached) = token_union_cache.get(&key) {
+            if let Some((_, cached)) = token_union_cache.get(&key) {
                 Some(Arc::clone(cached))
             } else {
                 let tokens = shared_token_union_many(active_tokens);
                 if let Some(tokens) = &tokens {
-                    token_union_cache.insert(key, Arc::clone(tokens));
+                    token_union_cache.insert(key, (active_tokens.into(), Arc::clone(tokens)));
                 }
                 tokens
             }
@@ -2674,6 +2698,12 @@ impl Weight {
 
     pub fn ptr_key(&self) -> usize {
         Arc::as_ptr(&self.0) as usize
+    }
+
+    #[cfg(feature = "internal-api")]
+    #[doc(hidden)]
+    pub fn pin_address(&self) -> WeightAddressPin {
+        WeightAddressPin(Arc::downgrade(&self.0))
     }
 
     #[cfg(feature = "internal-api")]
@@ -4064,7 +4094,11 @@ mod tests {
         let right_weak = Arc::downgrade(&right.0);
         let result = left.intersection(&right);
         let result_weak = Arc::downgrade(&result.0);
-        assert!(with_public_weight_intersection_memo(|memo| !memo.results.is_empty()));
+        // A test beside this one can clear the memos of all threads at any moment.
+        assert!((0..1_000).any(|_| {
+            drop(left.intersection(&right));
+            with_public_weight_intersection_memo(|memo| !memo.results.is_empty())
+        }));
 
         drop(result);
         drop(right);
@@ -4196,6 +4230,37 @@ mod tests {
         assert_eq!(second, expected);
         assert!(entries_after_first > 0);
         assert_eq!(cache.bulk_token_union_entry_count(), entries_after_first);
+    }
+
+    #[cfg(feature = "internal-api")]
+    #[test]
+    fn a_pinned_address_is_not_given_to_another_weight() {
+        let mut pins = WeightAddressPins::default();
+        for token in 0..2_000u32 {
+            let weight = weight_for_tsid(token, &[(token, token)]);
+            assert!(!pins.0.contains_key(&weight.ptr_key()));
+            pins.pin([&weight]);
+            drop(weight);
+            clear_stale_weights();
+        }
+    }
+
+    /// Every round frees its sets, so a later round can get their memory.
+    #[test]
+    fn token_union_cache_keeps_apart_sets_with_the_same_address() {
+        let mut cache = Default::default();
+        let wrong = (0..2_000u32)
+            .filter(|round| {
+                let tokens = |set: u32| 6 * round + 2 * set;
+                let mut sets = (0..3)
+                    .map(|set| shared_rangeset_artifact_local(RangeSetBlaze::from_iter([tokens(set)])))
+                    .collect::<Vec<_>>();
+                sets.sort_unstable_by_key(|set| Arc::as_ptr(set) as usize);
+                let expected = (0..3).map(tokens).collect::<RangeSetBlaze<u32>>();
+                union_active_token_sets(&sets, &mut cache).is_none_or(|union| *union != expected)
+            })
+            .count();
+        assert_eq!(wrong, 0, "wrong unions in 2000 rounds");
     }
 
     #[test]
@@ -4673,7 +4738,9 @@ thread_local! {
     /// Weight serde with compact pool indices. The context is thread-local so
     /// normal serde users and legacy artifact versions retain the historical
     /// representation.
-    static POOLED_WEIGHT_SERDE_ENCODE: RefCell<Option<PooledWeightSerdeEncoder>> =
+    /// Boxed: Python gives the library little room for thread-locals. See
+    /// `scripts/check-python-wheel-tls.py`.
+    static POOLED_WEIGHT_SERDE_ENCODE: RefCell<Option<Box<PooledWeightSerdeEncoder>>> =
         const { RefCell::new(None) };
     static POOLED_WEIGHT_SERDE_DECODE: RefCell<Option<Vec<Weight>>> =
         const { RefCell::new(None) };
@@ -4690,7 +4757,8 @@ pub fn begin_pooled_weight_serde_encode(weights: &[Weight]) {
         by_ptr.insert(weight.ptr_key(), index as u32);
     }
     POOLED_WEIGHT_SERDE_ENCODE.with(|slot| {
-        let previous = slot.borrow_mut().replace(PooledWeightSerdeEncoder::ByPointer(by_ptr));
+        let encoder = Box::new(PooledWeightSerdeEncoder::ByPointer(by_ptr));
+        let previous = slot.borrow_mut().replace(encoder);
         assert!(previous.is_none(), "pooled Weight encode context must not nest");
     });
 }
@@ -4701,14 +4769,16 @@ pub fn begin_pooled_weight_serde_encode(weights: &[Weight]) {
 /// serialize_into, not a serializer which visits values twice for sizing.
 pub fn begin_pooled_weight_serde_encode_ids(ids: Vec<u32>) {
     POOLED_WEIGHT_SERDE_ENCODE.with(|slot| {
-        let previous = slot.borrow_mut().replace(PooledWeightSerdeEncoder::OrderedIds { ids, next: 0 });
+        let encoder = Box::new(PooledWeightSerdeEncoder::OrderedIds { ids, next: 0 });
+        let previous = slot.borrow_mut().replace(encoder);
         assert!(previous.is_none(), "pooled Weight encode context must not nest");
     });
 }
 
 pub fn end_pooled_weight_serde_encode() {
     POOLED_WEIGHT_SERDE_ENCODE.with(|slot| {
-        if let Some(PooledWeightSerdeEncoder::OrderedIds { ids, next }) = slot.borrow_mut().take() {
+        let encoder = slot.borrow_mut().take().map(|encoder| *encoder);
+        if let Some(PooledWeightSerdeEncoder::OrderedIds { ids, next }) = encoder {
             assert_eq!(next, ids.len(), "packed Weight encode visitation count mismatch");
         }
     });
@@ -4743,7 +4813,7 @@ pub fn take_pooled_weight_serde_deferred_ids() -> Vec<u32> {
 
 fn pooled_weight_serde_encode_index(weight: &Weight) -> Option<u32> {
     POOLED_WEIGHT_SERDE_ENCODE.with(|slot| {
-        match slot.borrow_mut().as_mut()? {
+        match slot.borrow_mut().as_deref_mut()? {
             PooledWeightSerdeEncoder::ByPointer(by_ptr) => by_ptr.get(&weight.ptr_key()).copied(),
             PooledWeightSerdeEncoder::OrderedIds { ids, next } => {
                 let id = ids.get(*next).copied()?;

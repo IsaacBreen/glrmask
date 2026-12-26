@@ -12,6 +12,7 @@ on:
       - "Cargo.toml"
       - "python/**"
       - "scripts/check-python-wheel-set.py"
+      - "scripts/check-python-wheel-tls.py"
       - "scripts/check-readme-archives.py"
       - "scripts/python-artifact-smoke.py"
       - "scripts/python-wheel-smoke.py"
@@ -134,6 +135,10 @@ jobs:
         run: |
           python -m pip install --upgrade pip twine
           python -m twine check dist/*
+
+      - name: Check the size of the thread-locals (glibc)
+        if: ${{ matrix.platform.linux && !matrix.platform.musl }}
+        run: python scripts/check-python-wheel-tls.py dist
 
       - name: Verify the same musl ABI3 wheel on CPython 3.9, 3.12, 3.14 and 3.15
         if: ${{ matrix.platform.musl }}

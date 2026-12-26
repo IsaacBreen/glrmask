@@ -33,7 +33,10 @@ enum Place {
 }
 
 impl CountedState {
-    /// Different for different states of one lexer. The top byte is zero.
+    /// No [key](`Self::key`) has more bits.
+    pub const KEY_BITS: u32 = 50;
+
+    /// Different for different states of one lexer.
     #[inline]
     pub fn key(self) -> u64 {
         let (kind, at) = match self.place {

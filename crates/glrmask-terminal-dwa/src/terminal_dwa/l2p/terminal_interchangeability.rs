@@ -33,7 +33,7 @@ use crate::automata::lexer::tokenizer::Tokenizer;
 use crate::automata::lexer::Lexer;
         use crate::automata::weighted::dwa::{DWAState, DWA};
 use crate::compiler::stages::equiv_types::{GlobalScannerStateQuotient, ManyToOneIdMap};
-use crate::ds::weight::{SharedTokenSet, Weight, shared_rangeset};
+use crate::ds::weight::{SharedTokenSet, Weight, WeightAddressPin, shared_rangeset};
 use crate::ds::bitset::BitSet;
 use crate::grammar::flat::TerminalID;
 
@@ -12099,6 +12099,9 @@ fn forward_domain_topological_order(dwa: &DWA) -> Option<Vec<usize>> {
     (order.len() == state_count).then_some(order)
 }
 
+/// Intersections by the addresses of their operands, which each entry pins.
+type ForwardDomainCache = FxHashMap<(usize, usize), (Weight, [WeightAddressPin; 2])>;
+
 /// Exact intersection cache scoped to one forward-domain normalization pass.
 ///
 /// The global Weight operation memo protects correctness and reuse across the
@@ -12106,7 +12109,7 @@ fn forward_domain_topological_order(dwa: &DWA) -> Option<Vec<usize>> {
 /// with the same per-state domains. Keeping strong local results avoids weak
 /// interner/memo traffic and also shares the final restriction rewrite.
 fn forward_domain_intersection(
-    cache: &mut FxHashMap<(usize, usize), Weight>,
+    cache: &mut ForwardDomainCache,
     left: &Weight,
     right: &Weight,
 ) -> Weight {
@@ -12126,7 +12129,8 @@ fn forward_domain_intersection(
     };
     cache
         .entry((left_key, right_key))
-        .or_insert_with(|| left.intersection(right))
+        .or_insert_with(|| (left.intersection(right), [left.pin_address(), right.pin_address()]))
+        .0
         .clone()
 }
 
@@ -12172,7 +12176,7 @@ fn normalize_weights_to_forward_domains_acyclic_in_place(dwa: &mut DWA) -> bool 
 
     let mut pending = vec![Vec::<Weight>::new(); state_count];
     pending[start].push(Weight::all());
-    let mut intersection_cache = FxHashMap::<(usize, usize), Weight>::default();
+    let mut intersection_cache = ForwardDomainCache::default();
 
     for source in order {
         let source_domain = union_forward_domain_parts(&mut pending[source]);
@@ -12213,7 +12217,7 @@ fn forward_domains_fixed_point(dwa: &DWA) -> Vec<Weight> {
     let start = dwa.start_state() as usize;
     domains[start] = Weight::all();
     worklist.push_back(start);
-    let mut intersection_cache = FxHashMap::<(usize, usize), Weight>::default();
+    let mut intersection_cache = ForwardDomainCache::default();
     while let Some(source) = worklist.pop_front() {
         let source_domain = domains[source].clone();
         for (target, weight) in dwa.states()[source].transitions.values() {
@@ -12255,7 +12259,7 @@ pub fn restrict_weights_to_forward_domains_in_place(dwa: &mut DWA) {
     }
 
     let domains = forward_domains_fixed_point(dwa);
-    let mut restriction_cache = FxHashMap::<(usize, usize), Weight>::default();
+    let mut restriction_cache = ForwardDomainCache::default();
     for (state, domain) in dwa.states_mut().iter_mut().zip(domains.iter()) {
         state.final_weight = state
             .final_weight

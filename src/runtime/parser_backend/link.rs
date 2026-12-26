@@ -66,7 +66,11 @@ fn compose_owned_impl(mut parent: Constraint, children: Vec<(String, Arc<Constra
         if matching.is_empty() { continue; }
         for slot in &matching {
             if !parent_embedding.entries.contains(slot) {
-                return Err(fail(format!("extern {name:?} has no validated template CALL relation")));
+                let slot = if name.starts_with("$lark_json_") { "an inline %json schema".into() }
+                    else { format!("extern {name:?}") };
+                return Err(Error::StrategyUnsupported(format!(
+                    "{slot} can't be linked where it stands; MaskStrategy::FAST_COMPILE takes it if no part was \
+                     compiled before")));
             }
         }
         if child.deferred_composition_metadata_blob.is_some() && !child.composition_link_metadata_materialized {
