@@ -560,3 +560,125 @@ fn unit_scc_collapse_keeps_unit_exits_from_the_component() {
         );
     }
 }
+
+fn settled(rules: Vec<Rule>, start: u32) -> Vec<Rule> {
+    let mut settled = rules;
+    crate::glr::operators::settle_operators(&mut settled, start);
+    settled
+}
+
+#[test]
+fn operators_group_to_the_left_and_prefixes_bind_tightest() {
+    // s = s + s | - s | s ! | s s | a
+    let rules = vec![
+        rule(0, vec![nt(0), t(1), nt(0)]),
+        rule(0, vec![t(2), nt(0)]),
+        rule(0, vec![nt(0), t(3)]),
+        rule(0, vec![nt(0), nt(0)]),
+        rule(0, vec![t(0)]),
+    ];
+    let expected = vec![
+        rule(0, vec![nt(1)]),
+        rule(0, vec![nt(0), t(1), nt(1)]),
+        rule(0, vec![nt(0), t(3)]),
+        rule(0, vec![nt(0), nt(1)]),
+        rule(1, vec![t(2), nt(1)]),
+        rule(1, vec![t(0)]),
+    ];
+    assert_eq!(settled(rules, 0), expected);
+}
+
+#[test]
+fn operators_with_symbols_of_their_own_are_settled() {
+    // s = ops | atom; ops = sum | product; sum = s + s; product = s * s
+    let rules = vec![
+        rule(0, vec![nt(1)]),
+        rule(0, vec![nt(4)]),
+        rule(1, vec![nt(2)]),
+        rule(1, vec![nt(3)]),
+        rule(2, vec![nt(0), t(1), nt(0)]),
+        rule(3, vec![nt(0), t(2), nt(0)]),
+        rule(4, vec![t(0)]),
+        rule(4, vec![t(3), nt(0), t(4)]),
+    ];
+    let actual = settled(rules.clone(), 0);
+    let expected = vec![
+        rule(0, vec![nt(5)]),
+        rule(0, vec![nt(0), t(1), nt(5)]),
+        rule(0, vec![nt(0), t(2), nt(5)]),
+        rule(5, vec![nt(4)]),
+        rule(4, vec![t(0)]),
+        rule(4, vec![t(3), nt(0), t(4)]),
+    ];
+    assert_eq!(actual, expected);
+    assert_eq!(bounded_language(&actual, 0, 7), bounded_language(&rules, 0, 7));
+}
+
+#[test]
+fn operator_symbols_with_other_uses_are_not_copied() {
+    // s = sum | a | [ sum ]; sum = s + s
+    let rules = vec![
+        rule(0, vec![nt(1)]),
+        rule(0, vec![t(0)]),
+        rule(0, vec![t(2), nt(1), t(3)]),
+        rule(1, vec![nt(0), t(1), nt(0)]),
+    ];
+    assert_eq!(settled(rules.clone(), 0), rules);
+}
+
+#[test]
+fn unambiguous_operators_are_left_alone() {
+    // Levels of operators, a list, and a prefix without anything behind it.
+    let rules = vec![
+        rule(0, vec![nt(0), t(1), nt(1)]),
+        rule(0, vec![nt(1)]),
+        rule(1, vec![nt(1), t(2), nt(2)]),
+        rule(1, vec![nt(2)]),
+        rule(2, vec![t(3), nt(2)]),
+        rule(2, vec![t(4), nt(0), t(5)]),
+        rule(2, vec![t(0)]),
+        rule(2, vec![nt(2)]),
+    ];
+    assert_eq!(settled(rules.clone(), 0), rules);
+}
+
+#[test]
+fn settling_operators_keeps_every_bounded_text() {
+    let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut next = |below: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed >> 20) % below
+    };
+    let mut changed = 0;
+    for _ in 0..3_000 {
+        let rules: Vec<Rule> = (0..3 + next(5))
+            .map(|_| {
+                let lhs = next(3) as u32;
+                let rhs = (0..next(4)).map(|_| match next(5) {
+                    symbol @ 0..3 => nt(symbol as u32),
+                    terminal => t(terminal as u32 - 3),
+                });
+                rule(lhs, rhs.collect())
+            })
+            .collect();
+        let actual = settled(rules.clone(), 0);
+        if actual == rules {
+            continue;
+        }
+        changed += 1;
+        assert!(actual.len() <= rules.len() + 3);
+        // A symbol whose rules were taken in, or which never was there, has no text.
+        let kept = |symbol: u32| {
+            symbol == 0
+                || rules.iter().any(|rule| rule.lhs == symbol)
+                    && actual.iter().any(|rule| rule.lhs == symbol)
+        };
+        for symbol in (0..3).filter(|&symbol| kept(symbol)) {
+            let (new, old) = (bounded_language(&actual, symbol, 4), bounded_language(&rules, symbol, 4));
+            assert_eq!(new, old, "symbol {symbol} of {rules:?} became {actual:?}");
+        }
+    }
+    assert!(changed > 200, "only {changed} grammars had operators");
+}

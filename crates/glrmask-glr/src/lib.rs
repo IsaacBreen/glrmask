@@ -45,6 +45,7 @@ pub mod __private {
             pub use crate::glr::normalization::{
                 eliminate_right_recursion, has_indirect_left_recursion, normalize_grammar,
             };
+            pub use crate::glr::operators::settle_operators;
         }
         pub mod labels {
             pub use crate::glr::labels::*;
