@@ -4471,8 +4471,8 @@ fn terminal_family_joint_interned_range_count<T: WeightRefs>(
     count_interned_ranges_for_weights(weights).total_ranges()
 }
 
-/// States of the parser NWA from which on a single thread builds the parser DWA after the
-/// possible matches. Smaller ones are rewritten so fast that waiting costs more than it saves.
+/// States of the parser NWA from which on the parser DWA waits for the common id map: with one
+/// thread it is built after the possible matches. Smaller ones are rewritten so fast that waiting costs more than it saves.
 /// Unit tests wait from the first one on.
 const WAIT_FOR_ID_MAP_FROM_STATES: usize = if cfg!(test) { 1 } else { 1 << 17 };
 
@@ -4617,7 +4617,9 @@ fn launch_parser_dag_if_ready<'scope>(
                     && possible_matches_id_map.is_some()
                     && !dwa_pm_mode.does_parser_compact()
                     && (rayon::current_num_threads() == 1
-                        || tokenizer.tokenizer.num_states() <= SMALL_LEXER_STATES);
+                        || tokenizer.tokenizer.num_states() <= SMALL_LEXER_STATES
+                        || parser_nwa_states(&terminal_dwas, &templates)
+                            >= WAIT_FOR_ID_MAP_FROM_STATES);
                 let common_id_map = || {
                     let possible_matches_id_map = possible_matches_id_map.as_ref()?;
                     let parser_id_map = common_terminal_family_id_map(&terminal_dwas);
