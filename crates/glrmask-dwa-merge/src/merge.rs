@@ -1277,7 +1277,15 @@ pub fn merge_mapped_parser_dwas(
             let ((left, right), id_map) = paired.into_parts();
             MappedArtifact::new(vec![left, right], id_map)
         } else {
-            MappedArtifact::reconcile_vec(vec![left, right])
+            // The inputs come as L1, L2P, so the deeper one is the right one.
+            let id_map =
+                crate::compiler::stages::mapped_artifact::common_internal_id_map_of_pair(
+                    right.id_map(),
+                    left.id_map(),
+                );
+            let left = left.remap_into_existing_common(&id_map).into_artifact();
+            let right = right.remap_into_existing_common(&id_map).into_artifact();
+            MappedArtifact::new(vec![left, right], id_map)
         };
         let reconcile_ms = reconcile_started_at.elapsed().as_secs_f64() * 1000.0;
         let (dwas, common_id_map) = reconciled.into_parts();
@@ -4353,6 +4361,26 @@ mod tests {
                 }
             assert_eq!(actual, generic.eval_word(&word), "word={word:?}");
         }
+    }
+
+    #[test]
+    fn two_deep_families_are_numbered_by_l2p_first() {
+        let deep = |label: i32| {
+            let mut dwa = DWA::new(1, 1);
+            let middle = dwa.add_state();
+            let end = dwa.add_state();
+            dwa.add_transition(dwa.start_state(), 7, middle, singleton_weight(1));
+            dwa.add_transition(middle, label, end, singleton_weight(1));
+            dwa.set_final_weight(end, Weight::all());
+            dwa
+        };
+        // L1 can't tell token 0 from 1, and L2P can't tell 1 from 2.
+        let l1 = MappedArtifact::new(deep(8), id_map_with_vocab_partition(vec![0, 0, 1], 2));
+        let l2p = MappedArtifact::new(deep(9), id_map_with_vocab_partition(vec![1, 0, 0], 2));
+        let merged = merge_mapped_parser_dwas(vec![l1, l2p], 1, 2);
+        assert_eq!(merged.id_map().vocab_tokens.original_to_internal, vec![2, 0, 1]);
+        assert_eq!(merged.artifact().eval_word(&[7, 8]), singleton_weight(1));
+        assert_eq!(merged.artifact().eval_word(&[7, 9]), singleton_weight(2));
     }
 
     #[test]
