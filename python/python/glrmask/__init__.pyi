@@ -216,8 +216,8 @@ class TokenSet:
 @final
 class Module:
     """A partially compiled grammar."""
-    def __init__(self, source: Grammar, /) -> None:
-        """Creates a module from a grammar, with all its externs unbound."""
+    def __init__(self, source: Grammar | Expr, /) -> None:
+        """Creates a module from a grammar, with all its externs unbound, or from an `Expr`."""
         ...
     @property
     def externs(self) -> Externs:
@@ -246,8 +246,8 @@ class Module:
         """Serializes the module, including any precompiled work."""
         ...
     @staticmethod
-    def load(data: bytes, /) -> Module:
-        """Loads a saved module. May fail if saved by a different GLRMask version."""
+    def load(data: bytes, /, vocab: Vocab | None = None) -> Module:
+        """Loads a saved module. A module with compiled work needs the `vocab` it was compiled with. May fail if saved by a different GLRMask version."""
         ...
     def copy(self) -> Module:
         """Creates a snapshot with independent bindings."""
@@ -288,7 +288,7 @@ class ConstraintState:
         """The allowed tokens, as packed uint32 words: token i is bit i % 32 of word i // 32."""
         ...
     def fill_mask(self, bitmask: NDArray[np.uint32], /) -> None:
-        """Like `mask()`, but writes the words into `bitmask`. May release the GIL."""
+        """Like `mask()`, but writes the words into `bitmask`. A longer one is fine: the extra words are set to 0. May release the GIL."""
         ...
     @property
     def mask_bit_len(self) -> int:
@@ -367,6 +367,7 @@ class GLRMaskError(Exception):
     kind: Literal[
         "syntax",                # The grammar source (GLRM or Lark) or JSON Schema is malformed.
         "invalid_input",         # An invalid argument, binding or token ID.
+        "unbound_extern",        # An extern is still unbound.
         "compilation",           # A valid grammar that GLRMask can't compile, including unsupported JSON Schema features and rules that can never finish.
         "resource_limit",        # A resource limit, such as a size, memory or work budget, was exceeded.
         "strategy_unsupported",  # The chosen strategy can't handle this grammar; another strategy may work.

@@ -11,6 +11,7 @@ use wasm_bindgen::prelude::*;
 fn error(e: core::Error) -> JsValue {
     let kind = match e.kind {
         core::ErrorKind::InvalidInput => "invalid_input",
+        core::ErrorKind::UnboundExtern => "unbound_extern",
         core::ErrorKind::Compilation => "compilation",
         core::ErrorKind::BufferTooSmall => "buffer_too_small",
         core::ErrorKind::Syntax => "syntax",
@@ -437,6 +438,15 @@ impl WasmModule {
         })
     }
 
+    #[wasm_bindgen(js_name = fromExpr)]
+    pub fn from_expr(value: &WasmExpr) -> Result<WasmModule, JsValue> {
+        call(|| {
+            Ok(Self {
+                inner: Handle::new(g::Module::from_expr(&*value.inner.get()?)?),
+            })
+        })
+    }
+
     #[wasm_bindgen(js_name = clone)]
     pub fn clone_handle(&self) -> Result<WasmModule, JsValue> {
         call(|| {
@@ -531,7 +541,16 @@ impl WasmModule {
     pub fn load(bytes: &[u8]) -> Result<WasmModule, JsValue> {
         call(|| {
             Ok(Self {
-                inner: Handle::new(g::Module::load(bytes)?),
+                inner: Handle::new(g::Module::load(bytes, None)?),
+            })
+        })
+    }
+
+    #[wasm_bindgen(js_name = loadFor)]
+    pub fn load_for(bytes: &[u8], vocab: &WasmVocab) -> Result<WasmModule, JsValue> {
+        call(|| {
+            Ok(Self {
+                inner: Handle::new(g::Module::load(bytes, Some(&*vocab.inner.get()?))?),
             })
         })
     }

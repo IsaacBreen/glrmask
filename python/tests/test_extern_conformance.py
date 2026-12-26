@@ -15,7 +15,7 @@ def prepared(source, vocab, lifecycle, strategy):
     if lifecycle != 'prebound':
         module.precompile(vocab, mask_strategy=strategy)
     if lifecycle == 'open-loaded':
-        module = g.Module.load(module.save())
+        module = g.Module.load(module.save(), vocab)
     return module
 
 

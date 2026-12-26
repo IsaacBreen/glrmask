@@ -11,7 +11,7 @@ pub use glrmask;
 // C status codes are fixed by glrmask.h; a new kind needs a new status value there.
 #[repr(i32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ErrorKind { Syntax = 1, InvalidInput = 2, Compilation = 3, ResourceLimit = 4, StrategyUnsupported = 5, Serialization = 6, VocabMismatch = 7, BufferTooSmall = 8, Internal = 9 }
+pub enum ErrorKind { Syntax = 1, InvalidInput = 2, Compilation = 3, ResourceLimit = 4, StrategyUnsupported = 5, Serialization = 6, VocabMismatch = 7, BufferTooSmall = 8, Internal = 9, UnboundExtern = 10 }
 
 #[derive(Debug)]
 pub struct Error { pub kind: ErrorKind, pub message: String, panicked: bool }
@@ -28,6 +28,7 @@ impl From<glrmask::Error> for Error {
     fn from(error: glrmask::Error) -> Self {
         let kind = match error.kind() {
             glrmask::ErrorKind::InvalidInput => ErrorKind::InvalidInput,
+            glrmask::ErrorKind::UnboundExtern => ErrorKind::UnboundExtern,
             glrmask::ErrorKind::Compilation => ErrorKind::Compilation,
             glrmask::ErrorKind::Syntax => ErrorKind::Syntax,
             glrmask::ErrorKind::ResourceLimit => ErrorKind::ResourceLimit,
@@ -197,7 +198,7 @@ mod tests {
             expr = glrmask::Expr::sequence([expr.into()]);
         }
         assert_eq!(glrmask::Grammar::from_expr(&expr).unwrap_err().kind(), glrmask::ErrorKind::ResourceLimit);
-        assert_eq!(glrmask::Module::load(b"bad").unwrap_err().kind(), glrmask::ErrorKind::Serialization);
+        assert_eq!(glrmask::Module::load(b"bad", None).unwrap_err().kind(), glrmask::ErrorKind::Serialization);
         let mut pm = glrmask::Module::new(&glrmask::Grammar::from_lark("start: \"a\"").unwrap());
         pm.precompile(&v1).unwrap();
         assert_eq!(pm.compile(&v2).unwrap_err().kind(), glrmask::ErrorKind::VocabMismatch);

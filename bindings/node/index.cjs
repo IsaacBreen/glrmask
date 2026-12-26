@@ -212,8 +212,10 @@ class Expr extends Owned {
 class Module extends Owned {
   constructor(value, nativeHandle) {
     if (value === key) { super(key, nativeHandle); return; }
-    if (!(value instanceof Grammar)) throw new TypeError('Module expects a Grammar');
-    super(key, invoke(() => native.NativeModule.fromGrammar(handle(value, Grammar))));
+    if (!(value instanceof Grammar || value instanceof Expr)) throw new TypeError('Module expects a Grammar or an Expr');
+    super(key, invoke(() => value instanceof Expr
+      ? native.NativeModule.fromExpr(handle(value, Expr))
+      : native.NativeModule.fromGrammar(handle(value, Grammar))));
   }
 
   clone() { return wrap(Module, invoke(() => handle(this, Module).clone())); }
@@ -257,8 +259,11 @@ class Module extends Owned {
 
   async save() { return invokeAsync(() => handle(this, Module).save()); }
 
-  static async load(data) {
-    bytes(data); return wrap(Module, await invokeAsync(() => native.loadModule(data)));
+  static async load(data, vocab) {
+    bytes(data);
+    return wrap(Module, await invokeAsync(() => vocab === undefined
+      ? native.loadModule(data)
+      : native.loadModuleFor(data, handle(vocab, Vocab))));
   }
 }
 

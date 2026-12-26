@@ -153,7 +153,7 @@ def test_token_set_and_sparse_membership_validation():
     assert hasattr(glrmask, "Expr")
     v = glrmask.Vocab({2: b"a", 7: b"a", 63: b""})
     g = glrmask.Grammar.from_glrm("glrm 1; start s; extern token item; nt s = item;")
-    m = glrmask.Module.load(glrmask.Module(g).save())
+    m = glrmask.Module.load(glrmask.Module(g).save(), v)
     # A token set is IDs only; IDs the vocabulary does not define are allowed in
     # the set and simply never match any text.
     for id in [0, 3, 62, 64]:
@@ -213,13 +213,27 @@ def test_version_metadata_and_module_attributes_agree():
     assert type(c.start()).__module__ == "glrmask"
 
 
-def test_module_load_takes_only_bytes_and_from_expr_is_positional():
+def test_module_load_needs_the_vocabulary_of_compiled_work():
     v = vocab()
     module = glrmask.Module(glrmask.Grammar.from_lark('start: "a"'))
     data = module.save()
     assert glrmask.Module.load(data) is not None
-    with pytest.raises(TypeError):
-        glrmask.Module.load(data, v)
+    assert glrmask.Module.load(data, None) is not None
+    assert glrmask.Module.load(data, vocab=v) is not None
+    module.precompile(v)
+    data = module.save()
+    with pytest.raises(glrmask.GLRMaskError) as error:
+        glrmask.Module.load(data)
+    assert error.value.kind == "invalid_input"
+    with pytest.raises(glrmask.GLRMaskError) as error:
+        glrmask.Module.load(data, glrmask.Vocab({0: b"other"}))
+    assert error.value.kind == "vocab_mismatch"
+    loaded = glrmask.Module.load(data, v)
+    assert list(loaded.compile(v).start().mask()) == list(module.compile(v).start().mask())
+
+
+def test_from_expr_builds_a_grammar():
+    v = vocab()
     grammar = _module_expr(glrmask.TokenSet([0]))
     assert token_allowed(grammar.compile(v).start().mask(), 0)
 
@@ -338,14 +352,14 @@ def test_precompile_vocab_lock_survives_end_token_delegation_and_roundtrip(strat
     root = glrmask.Module(glrmask.Grammar.from_glrm(
         "start s extern grammar BODY extern token END nt s = BODY END"))
     root.precompile(v, mask_strategy=strategy)
-    for module in (root.copy(), glrmask.Module.load(root.save())):
+    for module in (root.copy(), glrmask.Module.load(root.save(), v)):
         with pytest.raises(glrmask.GLRMaskError, match="vocabular"):
             module.precompile(wrong, mask_strategy=strategy)
         module.bind("BODY", glrmask.Grammar.from_lark('start: "a"'))
         module.bind("END", glrmask.TokenSet([1]))
         outer = glrmask.Module(glrmask.Grammar.from_glrm("start s extern grammar INNER nt s = INNER"))
         outer.bind("INNER", module)
-        for nested in (module, glrmask.Module.load(module.save()), outer, glrmask.Module.load(outer.save())):
+        for nested in (module, glrmask.Module.load(module.save(), v), outer, glrmask.Module.load(outer.save(), v)):
             with pytest.raises(glrmask.GLRMaskError, match="vocabular"):
                 nested.compile(wrong, mask_strategy=strategy)
             with pytest.raises(glrmask.GLRMaskError, match="vocabular"):

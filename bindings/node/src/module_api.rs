@@ -66,6 +66,10 @@ impl NativeModule {
     pub fn from_grammar(value: &NativeGrammar) -> napi::Result<Self> {
         call(|| Ok(Self::new(g::Module::new(&*live(&value.inner)?))))
     }
+    #[napi(factory)]
+    pub fn from_expr(value: &NativeExpr) -> napi::Result<Self> {
+        call(|| Ok(Self::new(g::Module::from_expr(&*live(&value.inner)?)?)))
+    }
     #[napi]
     pub fn clone(&self) -> napi::Result<Self> { call(|| Ok(Self::new(self.snapshot()?))) }
     #[napi]
@@ -177,18 +181,23 @@ impl Task for ModulePrecompileTask {
     }
 }
 
-pub struct LoadModuleTask { bytes: Vec<u8> }
+pub struct LoadModuleTask { bytes: Vec<u8>, vocab: Option<g::Vocab> }
 #[napi]
 impl Task for LoadModuleTask {
     type Output = g::Module;
     type JsValue = NativeModule;
     fn compute(&mut self) -> napi::Result<Self::Output> {
-        call(|| Ok(g::Module::load(self.bytes.as_slice())?))
+        call(|| Ok(g::Module::load(self.bytes.as_slice(), self.vocab.as_ref())?))
     }
     fn resolve(&mut self, _: Env, value: Self::Output) -> napi::Result<NativeModule> { Ok(NativeModule::new(value)) }
 }
 
 #[napi]
 pub fn load_module(env: Env, bytes: Unknown<'_>) -> napi::Result<AsyncTask<LoadModuleTask>> {
-    call(|| Ok(AsyncTask::new(LoadModuleTask { bytes: arrays::bytes(&env, &bytes)? })))
+    call(|| Ok(AsyncTask::new(LoadModuleTask { bytes: arrays::bytes(&env, &bytes)?, vocab: None })))
+}
+
+#[napi]
+pub fn load_module_for(env: Env, bytes: Unknown<'_>, vocab: &NativeVocab) -> napi::Result<AsyncTask<LoadModuleTask>> {
+    call(|| Ok(AsyncTask::new(LoadModuleTask { bytes: arrays::bytes(&env, &bytes)?, vocab: Some(live(&vocab.inner)?.clone()) })))
 }

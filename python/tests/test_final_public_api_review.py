@@ -74,7 +74,7 @@ def test_module_save_load_remains_open_and_immutable():
     host.precompile(v)
     artifact = host.save()
     assert isinstance(artifact, bytes)
-    loaded = glrmask.Module.load(artifact)
+    loaded = glrmask.Module.load(artifact, v)
     child = glrmask.Module(glrmask.Grammar.from_lark('start: "a"'))
     bound = _bound_snapshot(loaded, "child", child).compile(v)
     assert token_allowed(bound.start().mask(), 4)

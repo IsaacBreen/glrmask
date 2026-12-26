@@ -378,6 +378,7 @@ test('error categories match cross-binding table', async () => {
   {
     const g = Grammar.fromGlrm('start s extern token E nt s = E');
     assert.throws(() => new Module(g).bind('missing', new TokenSet([0])), isKind('invalid_input'));
+    await assert.rejects(() => g.compile(v1), isKind('unbound_extern'));
   }
   {
     let expr = Expr.literal(b('a'));

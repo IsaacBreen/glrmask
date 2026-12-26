@@ -70,6 +70,8 @@ enum class ErrorKind : std::int32_t {
     Syntax = GLRMASK_ERROR_SYNTAX,
     /// An invalid argument, binding or token ID.
     InvalidInput = GLRMASK_ERROR_INVALID_INPUT,
+    /// An extern is still unbound.
+    UnboundExtern = GLRMASK_ERROR_UNBOUND_EXTERN,
     /// A valid grammar that GLRMask can't compile, including unsupported JSON Schema features and rules that can never finish.
     Compilation = GLRMASK_ERROR_COMPILATION,
     /// A resource limit, such as a size, memory or work budget, was exceeded.
@@ -179,6 +181,7 @@ inline ErrorKind error_kind(glrmask_status status) noexcept {
     switch (status) {
         case GLRMASK_ERROR_SYNTAX: return ErrorKind::Syntax;
         case GLRMASK_ERROR_INVALID_INPUT: return ErrorKind::InvalidInput;
+        case GLRMASK_ERROR_UNBOUND_EXTERN: return ErrorKind::UnboundExtern;
         case GLRMASK_ERROR_COMPILATION: return ErrorKind::Compilation;
         case GLRMASK_ERROR_RESOURCE_LIMIT: return ErrorKind::ResourceLimit;
         case GLRMASK_ERROR_STRATEGY_UNSUPPORTED: return ErrorKind::StrategyUnsupported;
@@ -372,10 +375,15 @@ class Module : public detail::Owned<glrmask_module, glrmask_module_free, glrmask
     static glrmask_module* create(const Grammar& grammar) {
         glrmask_module* p = nullptr; detail::check(glrmask_module_new(grammar.native_handle(), &p)); return p;
     }
+    static glrmask_module* create(const Expr& expr) {
+        glrmask_module* p = nullptr; detail::check(glrmask_module_from_expr(expr.native_handle(), &p)); return p;
+    }
 public:
 
     /// Creates a module from a grammar, with all its externs unbound.
     explicit Module(const Grammar& grammar) : Base(create(grammar)) {}
+    /// Creates a module from an `Expr`, which can contain modules, constraints and token sets.
+    explicit Module(const Expr& expr) : Base(create(expr)) {}
 
     /// All extern declarations, including bound externs.
     Externs externs() const {
@@ -422,11 +430,17 @@ public:
         glrmask_bytes* p = nullptr; detail::check(glrmask_module_save(native_handle(), &p)); return detail::take_bytes(p);
     }
 
-    /// Loads a saved module. May fail if saved by a different GLRMask version.
+    /// Loads a saved module that has no compiled work. May fail if saved by a different GLRMask version.
     static Module load(const Bytes& bytes) { return load(bytes.data(), bytes.size()); }
-    /// Loads a saved module. May fail if saved by a different GLRMask version.
+    /// Loads a saved module that has no compiled work. May fail if saved by a different GLRMask version.
     static Module load(const std::uint8_t* bytes, std::size_t size) {
-        glrmask_module* p = nullptr; detail::check(glrmask_module_load(bytes, size, &p)); return Module(p);
+        glrmask_module* p = nullptr; detail::check(glrmask_module_load(bytes, size, nullptr, &p)); return Module(p);
+    }
+    /// Loads a saved module with the `vocab` it was compiled with. May fail if saved by a different GLRMask version.
+    static Module load(const Bytes& bytes, const Vocab& vocab) { return load(bytes.data(), bytes.size(), vocab); }
+    /// Loads a saved module with the `vocab` it was compiled with. May fail if saved by a different GLRMask version.
+    static Module load(const std::uint8_t* bytes, std::size_t size, const Vocab& vocab) {
+        glrmask_module* p = nullptr; detail::check(glrmask_module_load(bytes, size, vocab.native_handle(), &p)); return Module(p);
     }
 };
 
@@ -481,11 +495,11 @@ class ConstraintState : public detail::Owned<glrmask_state, glrmask_state_free, 
 public:
     /// The allowed tokens, as packed uint32 words: token i is bit i % 32 of word i / 32.
     std::vector<std::uint32_t> mask() const { std::vector<std::uint32_t> out((mask_bit_len() + 31) / 32); fill_mask(out); return out; }
-    /// Like `mask()`, but writes the words into `output`.
+    /// Like `mask()`, but writes the words into `output`. A longer one is fine: the extra words are set to 0.
     ///
     /// Throws `Error` if `word_count` is less than `(mask_bit_len() + 31) / 32`.
     void fill_mask(std::uint32_t* output, std::size_t word_count) const { detail::check(glrmask_state_fill_mask(native_handle(), output, word_count)); }
-    /// Like `mask()`, but writes the words into `output`.
+    /// Like `mask()`, but writes the words into `output`. A longer one is fine: the extra words are set to 0.
     void fill_mask(std::vector<std::uint32_t>& output) const { fill_mask(output.data(), output.size()); }
     /// The mask's length in bits (max token ID plus one).
     std::size_t mask_bit_len() const { std::size_t n = 0; detail::check(glrmask_state_mask_bit_len(native_handle(), &n)); return n; }

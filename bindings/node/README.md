@@ -224,13 +224,13 @@ const reply = Expr.choice(Grammar.fromLark('start: "yes"'), Grammar.fromLark('st
 const grammar = Grammar.fromExpr(Expr.sequence(Expr.literal('Answer: '), reply));
 ```
 
-Grammar expressions must not contain modules, constraints or token sets, even indirectly. Bind model-specific values on a Module.
+An expression for `Grammar.fromExpr` must not contain modules, constraints or token sets, even indirectly. Use `new Module(expr)` for those, or bind the expression to an extern.
 
 `precompile(vocab)` compiles as much of a module as possible with its current bindings and ties the module to `vocab`, whatever the mask strategy. Binding a constraint, or a module that is already tied, ties the module the same way. After that, every `precompile` and `compile` must use the same vocabulary. `compile(vocab)` on a module that isn't tied leaves it untied, so one neutral module can compile for several vocabularies. `clone()` it before you precompile it for one of them.
 
 A bound token set holds token IDs only. Its IDs must mean the same tokens in every vocabulary you compile the module for.
 
-Modules can be saved with unbound externs and loaded later. A server loads a saved module and precompiles it once at start-up, then compiles from it.
+Modules can be saved with unbound externs and loaded later. Loading a module that has compiled work takes the vocabulary it was compiled with, and reads all of that work at once. A server loads a saved module at start-up, then compiles from it. A module without compiled work loads without a vocabulary.
 
 ## Mask strategies
 
@@ -255,7 +255,7 @@ const allowed = (id) => ((mask[id >>> 5] >>> (id & 31)) & 1) === 1;
 ```
 
 A mask contains packed uint32 words: token i is bit i % 32 of word Math.floor(i / 32).
-`fillMask` writes it into an array you reuse; `mask()` returns a new one.
+`fillMask` writes it into an array you reuse, and sets any extra words to 0; `mask()` returns a new one.
 
 `commitToken` and `commitBytes` consume the input. If the input isn't allowed, they return false and terminate the state. Commit special tokens and token sets with `commitToken`;
 bytes never match them.
@@ -280,13 +280,12 @@ const bytes = await constraint.save();
 const restored = await Constraint.load(bytes, vocab);
 
 const moduleBytes = await call.save();
-const module = await Module.load(moduleBytes);
-await module.precompile(vocab);
+const module = await Module.load(moduleBytes, vocab);
 ```
 
 Saved bytes are the same in every binding, so a constraint saved from Python loads in Node. A saved constraint doesn't
-include its vocabulary: pass the same vocabulary to `load`, which checks that it matches exactly. A saved module records
-the vocabulary its precompiled parts were built for; `compile` and `precompile` check it. Saved bytes are only guaranteed to load in
+include its vocabulary: pass the same vocabulary to `load`, which checks that it matches exactly. A saved module with
+compiled work needs its vocabulary in the same way; one without compiled work loads without a vocabulary. Saved bytes are only guaranteed to load in
 the same GLRMask version on the same architecture, so keep the grammar source to compile again after an upgrade. Don't
 load saved bytes from untrusted sources.
 
@@ -301,6 +300,7 @@ Arguments of the wrong type throw `TypeError`. Native GLRMask errors throw a
 | --- | --- |
 | `'syntax'` | The grammar source (GLRM or Lark) or JSON Schema is malformed. |
 | `'invalid_input'` | An invalid argument, binding or token ID. |
+| `'unbound_extern'` | An extern is still unbound. |
 | `'compilation'` | A valid grammar that GLRMask can't compile, including unsupported JSON Schema features and rules that can never finish. |
 | `'resource_limit'` | A resource limit, such as a size, memory or work budget, was exceeded. |
 | `'strategy_unsupported'` | The chosen strategy can't handle this grammar; another strategy may work. |

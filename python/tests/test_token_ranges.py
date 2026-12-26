@@ -92,7 +92,7 @@ def test_deferred_range_binding_and_serialization():
     module.precompile(v)
     bound = _bound_snapshot(module, "T", glrmask.TokenSet([range(3, 9), range(90, 100)]))
     expected = set(range(3, 9)) | set(range(90, 100))
-    loaded = glrmask.Module.load(bound.save())
+    loaded = glrmask.Module.load(bound.save(), v)
     for mode in MODES:
         constraint = loaded.compile(v, **mode)
         assert accepted_ids(constraint.start()) == expected

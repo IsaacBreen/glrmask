@@ -118,7 +118,7 @@ def test_compile_options_and_save_load_roundtrip():
 
     # Save / load round-trip preserves retained work; options are supplied per compile.
     saved = m.save()
-    loaded = glrmask.Module.load(saved)
+    loaded = glrmask.Module.load(saved, v)
     assert loaded.compile(
         v,
         mask_strategy=glrmask.MaskStrategy.FAST_COMPILE,
