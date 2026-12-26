@@ -4182,18 +4182,7 @@ impl<'a> Lowerer<'a> {
             return self.lower_additional_key_colon(fixed_keys, local_patterns);
         };
 
-        let mut expr = self.lower_pattern_key_colon_terminal(pattern)?;
-        if !fixed_keys.is_empty() {
-            let excluded = fixed_keys
-                .iter()
-                .map(|key| self.lower_literal_key_colon(key))
-                .collect::<Vec<_>>();
-            expr = GrammarExpr::Exclude {
-                expr: Box::new(expr),
-                exclude: Box::new(choice(excluded)),
-            };
-        }
-        Ok(expr)
+        self.lower_property_name_pattern_key_colon(pattern, fixed_keys)
     }
 
     fn object_with_required_synthetic_properties<'schema>(
