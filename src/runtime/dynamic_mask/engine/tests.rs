@@ -189,6 +189,92 @@ fn counted_strings_end_at_their_limits() {
     }
 }
 
+/// More strings with a pattern and a limit than one byte can number, each with a
+/// lexer of its own. The name of a property belongs to the terminal of its string,
+/// so these lexers begin in front of the name. Their patterns are the same, and with
+/// names of the same length many of their states are as well.
+#[test]
+fn very_many_counted_strings_are_told_apart() {
+    const STRINGS: usize = 400;
+    let most = |n: usize| 120 + n;
+    let properties = (0..STRINGS)
+        .map(|n| {
+            let string = serde_json::json!({
+                "type": "string", "pattern": "^(?:ab)*d?$", "minLength": 100, "maxLength": most(n),
+            });
+            (format!("p{n}"), string)
+        })
+        .collect::<serde_json::Map<_, _>>();
+    let schema = serde_json::json!({
+        "type": "object", "additionalProperties": false, "properties": properties,
+    });
+    // No token may have as many characters as a string needs. Then the masks would
+    // be made without counting.
+    let mut tokens = (b' '..=b'~').map(|byte| vec![byte]).collect::<Vec<_>>();
+    tokens.extend(
+        [
+            "\"a", "\"ab", "\"abab", "\"abababababab", "\"b", "\"d", "\"\"", "\"}", "\", ", "ab", "aba", "abab",
+            "ababab", "abababababababab", "abd", "abd\"", "ababd\"}", "ab\"", "ab\"}", "ab\", ", "ba", "bab", "baba",
+            "bd", "bd\"", "d\"", "d\"}", "d\"}\n", "é", "{\"", "{\"p", "\": \"", " \"", " \"ab",
+        ]
+        .map(|text| text.as_bytes().to_vec()),
+    );
+    tokens.sort();
+    tokens.dedup();
+    let grammar = Grammar::from_json_schema(&schema.to_string()).unwrap();
+    let constraint = compile_grammar(grammar, tokens.clone());
+    assert_eq!(constraint.dynamic_engine_plan().err(), None);
+    let vocab = constraint.dynamic_mask_vocab_for_runtime();
+    let lexer = vocab.mask_runtime_tokenizer().unwrap_or(&constraint.tokenizer);
+    let lexers = lexer.counted_lexers().unwrap();
+    assert_eq!(lexers.len(), STRINGS);
+    // Some first states differ in nothing but the lexer, and the numbers of their
+    // lexers in nothing but the higher byte. Otherwise this shows little.
+    let first = lexers
+        .iter()
+        .map(|lexer| {
+            let quote = lexer.classes().position(|bytes| bytes[0] >> b'"' & 1 != 0).unwrap();
+            lexer.step(lexer.start(), quote).unwrap()
+        })
+        .collect::<Vec<_>>();
+    let mut often = Vec::new();
+    for &state in &first {
+        match often.iter_mut().find(|(known, _)| *known == state) {
+            Some((_, times)) => *times += 1,
+            None => often.push((state, 1)),
+        }
+    }
+    let alike = (256..STRINGS).filter(|&number| first[number] == first[number - 256]).count();
+    assert!(alike > 0, "no first states alike: {often:?}");
+
+    let check = |text: &str, sure: &str| {
+        let mut state = constraint.start_dynamic();
+        assert!(state.commit_bytes(text.as_bytes()), "{text}");
+        let allowed = allowed_tokens(&constraint, &state, &tokens, text);
+        let sure = tokens.iter().position(|token| token == sure.as_bytes()).unwrap() as u32;
+        assert!(allowed.contains(&sure), "{text}");
+    };
+    // After the brace all lexers begin, and each letter of a name leaves fewer.
+    let mut checked = std::collections::BTreeSet::new();
+    for n in 0..STRINGS {
+        let text = format!("{{\"p{n}\": \"");
+        for end in 1..text.len() {
+            if checked.insert(text[..end].to_owned()) {
+                check(&text[..end], &text[end..end + 1]);
+            }
+        }
+        check(&text, "ab");
+    }
+    // The first and the last strings, by number and by name.
+    for n in [0, 3, 96, 99, 255, 256, 259, 396, 399] {
+        let pairs = most(n) / 2;
+        for read in [40, 48, 49, 50, pairs - 8, pairs - 1] {
+            check(&format!("{{\"p{n}\": \"{}", "ab".repeat(read)), "ab");
+        }
+        check(&format!("{{\"p{n}\": \"{}", "ab".repeat(pairs)), "\"");
+    }
+}
+
 /// A run of one character that can be cut into terminals in very many ways,
 /// each with a stack of its own.
 #[test]
