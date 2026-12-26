@@ -83,6 +83,7 @@ From 1.0, GLRMask follows semantic versioning. A 1.x release won't break the pub
 - A grammar, regular expression or JSON text that is nested too deep is a `resource_limit` error. It was `syntax`.
 - Lark: `\f` in a string is a form feed.
 - Python: using a module while another thread binds or precompiles it raises `GLRMaskError` with the kind `invalid_input`. It was a bare `RuntimeError`.
+- An extern can stand where the grammar can also finish a rule first, as in a list with an item that can end with it and an item that can begin with it, or JavaScript with a call as a line of its own. FastMasks and Auto refused it.
 
 ## 0.5.0
 

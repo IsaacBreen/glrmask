@@ -331,8 +331,9 @@ pub(crate) fn validate_slot_entry_shape(
     Ok(())
 }
 
-/// Batch the same slot-entry predicate while the construction-only table is
-/// available. Absent cells need no work; expanded row iteration includes DEFAULT
+/// Slots whose program can be linked: those of `validate_slot_entry_shape`, and
+/// those where a state can both shift and reduce. A program holds both ways;
+/// only the provider drops them. Absent cells need no work; expanded row iteration includes DEFAULT
 /// cells and preserves the full logical action relation. No table is retained.
 pub(crate) fn valid_slot_entry_terminals(table: &GLRTable) -> BTreeSet<TerminalID> {
     let mut valid = vec![true; table.num_terminals as usize];
@@ -345,8 +346,7 @@ pub(crate) fn valid_slot_entry_terminals(table: &GLRTable) -> BTreeSet<TerminalI
             if !*valid { continue; }
             *valid = match action {
                 Action::Shift(..) | Action::Reduce(..) => true,
-                Action::Split { shift: Some(_), reduces, accept: false } => reduces.is_empty(),
-                Action::Split { shift: None, reduces, accept: false } => !reduces.is_empty(),
+                Action::Split { shift, reduces, accept: false } => shift.is_some() || !reduces.is_empty(),
                 _ => false,
             };
         }
@@ -3515,7 +3515,7 @@ pub(crate) fn eof_terminal() -> TerminalID {
 mod tests {
     use glrmask_vocab::__private::VocabExt as _;
     #[test]
-    fn batched_slot_entries_match_every_original_predicate_and_first_error() {
+    fn batched_slot_entries_add_only_states_that_shift_and_reduce() {
         use super::*;
         use crate::compiler::glr::table::testing::build_test_table;
         use crate::compiler::glr::table::StackShift;
@@ -3540,12 +3540,23 @@ mod tests {
                 if case%3==0 {table.action[state].compress_default(17);}
             }
             if case%2==0 {table.forwarded_shifts.insert((3,case as u32%17));}
-            let expected = (0..17u32).filter(|&t| validate_slot_entry_shape(&table,t).is_ok())
+            // The provider's predicate, asked about the same table with plain shifts for such states.
+            let mut plain = table.clone();
+            for row in &mut plain.action {
+                for terminal in 0..17u32 {
+                    if let Some(Action::Split {shift: Some(shift), reduces, accept: false}) = row.get(&terminal)
+                        && !reduces.is_empty() {
+                        let shift = *shift;
+                        row.insert(terminal, Action::Shift(shift.0, shift.1));
+                    }
+                }
+            }
+            let expected = (0..17u32).filter(|&t| validate_slot_entry_shape(&plain,t).is_ok())
                 .collect::<BTreeSet<_>>();
             assert_eq!(valid_slot_entry_terminals(&table),expected,"case {case}");
             for slots in [expected, (0..17u32).collect(),BTreeSet::from([17,18,0,16])] {
-                let original = slots.iter().try_for_each(|&t| validate_slot_entry_shape(&table,t));
-                assert_eq!(validate_slot_entry_shapes(&table,&slots),original,"case {case}");
+                let linkable = slots.iter().all(|&t| validate_slot_entry_shape(&plain,t).is_ok());
+                assert_eq!(validate_slot_entry_shapes(&table,&slots).is_ok(),linkable,"case {case}");
             }
         }
     }

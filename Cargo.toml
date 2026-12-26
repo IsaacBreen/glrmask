@@ -234,6 +234,10 @@ path = "tests/lark_compatibility.rs"
 required-features = ["internal-api"]
 
 [[test]]
+name = "extern_shapes"
+path = "tests/extern_shapes.rs"
+
+[[test]]
 name = "prepared_components"
 path = "tests/prepared_components.rs"
 
