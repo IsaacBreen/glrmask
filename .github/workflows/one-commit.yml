@@ -1,0 +1,47 @@
+name: One commit
+# Wheels of the commits in probe/commits (one on each line), for measurements. Nothing is published.
+on:
+  push:
+    branches: ["check/one-commit"]
+permissions:
+  contents: read
+jobs:
+  list:
+    runs-on: ubuntu-24.04
+    outputs:
+      commits: ${{ steps.read.outputs.commits }}
+    steps:
+      - uses: actions/checkout@v6
+      - id: read
+        run: echo "commits=$(jq -Rnc '[inputs | select(length > 0)]' probe/commits)" >> "$GITHUB_OUTPUT"
+  wheel:
+    name: ${{ matrix.commit }} ${{ matrix.on.id }}
+    needs: list
+    runs-on: ${{ matrix.on.runner }}
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        commit: ${{ fromJSON(needs.list.outputs.commits) }}
+        on:
+          - {id: macos-arm64, runner: macos-15, target: aarch64}
+          - {id: manylinux-x86_64, runner: ubuntu-24.04, target: x86_64}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ matrix.commit }}
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
+        with:
+          maturin-version: v1.14.1
+          target: ${{ matrix.on.target }}
+          manylinux: auto
+          args: --release --locked --compatibility pypi --out dist -i python3.12 --manifest-path python/Cargo.toml
+      - run: python scripts/python-artifact-smoke.py dist --kind wheel
+      - uses: actions/upload-artifact@v6
+        with:
+          name: wheel-${{ matrix.commit }}-${{ matrix.on.id }}
+          path: dist/*.whl
+          retention-days: 14
