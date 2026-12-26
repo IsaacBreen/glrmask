@@ -136,8 +136,9 @@ fn empty_operators_have_explicit_behavior() {
 fn a_module_can_start_from_an_expression() {
     let v = vocab();
     let expr = Expr::sequence([Expr::from(TokenSet::new([7])), Expr::from(a())]);
-    let host = Module::new(&Grammar::from_glrm("glrm 1; start start; extern grammar item; nt start = item;").unwrap());
-    let bound = host.bind("item", expr.clone()).unwrap().compile(&v).unwrap();
+    let mut host = Module::new(&Grammar::from_glrm("glrm 1; start start; extern grammar item; nt start = item;").unwrap());
+    host.bind("item", expr.clone()).unwrap();
+    let bound = host.compile(&v).unwrap();
     let module = Module::from_expr(&expr).unwrap();
     let loaded = Module::load(&module.save(), None).unwrap();
     for module in [module, loaded] {

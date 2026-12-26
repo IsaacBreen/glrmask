@@ -202,7 +202,9 @@ def test_module_from_an_expression():
     v = vocab()
     module = g.Module(g.Expr.sequence(g.TokenSet([63]), source('x'), source()))
     assert len(module.externs) == 0
-    for m in (module, g.Module.load(module.save()), module.precompile(v)):
+    precompiled = module.copy()
+    precompiled.precompile(v)
+    for m in (module, g.Module.load(module.save()), precompiled):
         state = m.compile(v).start()
         assert token_allowed(state.mask(), 63) and not token_allowed(state.mask(), 0)
         assert state.commit_token(63) and state.commit_token(0) and state.commit_token(1)

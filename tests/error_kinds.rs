@@ -24,7 +24,8 @@ fn compiling_with_an_unbound_extern_has_its_own_kind() {
         for kind in ["token", "grammar"] {
             let grammar = Grammar::from_glrm(&format!("start s extern {kind} E nt s = E")).unwrap();
             let module = Module::new(&grammar);
-            let precompiled = module.precompile_with(&vocab, options.clone()).unwrap();
+            let mut precompiled = module.clone();
+            precompiled.precompile_with(&vocab, options.clone()).unwrap();
             for error in [
                 grammar.compile_with(&vocab, options.clone()).unwrap_err(),
                 module.compile_with(&vocab, options.clone()).unwrap_err(),
@@ -42,11 +43,13 @@ fn an_error_names_the_externs_around_the_part_that_failed() {
     let vocab = Vocab::new(vec![(0, b"a".to_vec())]).unwrap();
     let host = |name: &str| Module::new(&Grammar::from_glrm(&format!("start s extern grammar {name} nt s = \"a\" {name}")).unwrap());
     let dead = Grammar::from_glrm("start s nt s = \"a\" s").unwrap();
-    let inner = host("inner").bind("inner", Expr::sequence([Expr::literal("a"), Expr::from(&dead)])).unwrap();
-    let outer = host("outer").bind("outer", &inner).unwrap();
+    let mut inner = host("inner");
+    inner.bind("inner", Expr::sequence([Expr::literal("a"), Expr::from(&dead)])).unwrap();
+    let mut outer = host("outer");
+    outer.bind("outer", &inner).unwrap();
     for strategy in [MaskStrategy::FAST_MASKS, MaskStrategy::FAST_COMPILE] {
         let options = CompileOptions::default().mask_strategy(strategy.clone());
-        for (module, place) in [
+        for (mut module, place) in [
             (Module::new(&dead), None),
             (inner.clone(), Some("(in the part bound to extern \"inner\")")),
             (outer.clone(), Some("(in the part bound to extern \"outer\" > \"inner\")")),
@@ -69,21 +72,26 @@ fn an_error_names_the_externs_around_the_part_that_failed() {
 #[test]
 fn a_constraint_that_cannot_be_a_part_says_what_to_bind_instead() {
     let vocab = Vocab::new(vec![(0, b"a".to_vec()), (1, b"b".to_vec())]).unwrap();
-    let host = Module::new(&Grammar::from_glrm("start root extern grammar child nt root = child").unwrap());
+    let host = Grammar::from_glrm("start root extern grammar child nt root = child").unwrap();
+    let compile = |part: Expr, options: &CompileOptions| {
+        let mut module = Module::new(&host);
+        module.bind("child", part).unwrap();
+        module.compile_with(&vocab, options.clone())
+    };
     // The reductions of `s` run in a circle.
     let grammar = Grammar::from_glrm("start s nt s = s s \"b\"? | \"a\"").unwrap();
     let strategies = [MaskStrategy::AUTO, MaskStrategy::FAST_MASKS, MaskStrategy::FAST_COMPILE]
         .map(|strategy| CompileOptions::default().mask_strategy(strategy));
     let [static_part, _, dynamic_part] = strategies.clone().map(|options| grammar.compile_with(&vocab, options).unwrap());
     for options in strategies {
-        let error = host.bind("child", &dynamic_part).unwrap().compile_with(&vocab, options.clone()).unwrap_err();
+        let error = compile(Expr::from(&dynamic_part), &options).unwrap_err();
         let message = error.to_string();
         assert_eq!(error.kind(), ErrorKind::StrategyUnsupported, "{message}");
         assert!(message.contains("bind its grammar instead, or compile it with the default strategy"), "{message}");
         assert!(message.ends_with("(in the part bound to extern \"child\")"), "{message}");
         assert!(!message.contains("; try "), "{message}");
         for value in [Expr::from(&grammar), Expr::from(&static_part)] {
-            let mut state = host.bind("child", value).unwrap().compile_with(&vocab, options.clone()).unwrap().start();
+            let mut state = compile(value, &options).unwrap().start();
             assert!([0, 0, 1].into_iter().all(|id| state.commit_token(id)) && state.is_accepting());
         }
     }
