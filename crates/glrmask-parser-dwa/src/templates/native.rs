@@ -132,16 +132,9 @@ impl<'a> NativeTableIndex<'a> {
                 if *valid {
                     *valid = match action {
                         Action::Shift(..) | Action::Reduce(..) => true,
-                        Action::Split {
-                            shift: Some(_),
-                            reduces,
-                            accept: false,
-                        } => reduces.is_empty(),
-                        Action::Split {
-                            shift: None,
-                            reduces,
-                            accept: false,
-                        } => !reduces.is_empty(),
+                        // The terminal's program holds every way of a split.
+                        Action::Split { shift, reduces, accept: false } =>
+                            shift.is_some() || !reduces.is_empty(),
                         _ => false,
                     };
                 }
@@ -1308,7 +1301,7 @@ mod tests {
         let index = NativeTableIndex::new(&table, &[false; 6]).unwrap();
         assert_eq!(
             index.valid_slot_entry_terminals(),
-            &BTreeSet::from([1, 4, 5])
+            &BTreeSet::from([1, 3, 4, 5])
         );
     }
 
