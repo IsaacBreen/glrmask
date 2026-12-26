@@ -142,6 +142,53 @@ fn a_gap_goes_on_after_the_end_of_a_token() {
     assert!(all.is_empty(), "It should be so, and is not:\n{all}");
 }
 
+/// Long tokens take a shorter way through the commit when there is one lexer state with
+/// several stacks: here "ab" is one word or two. No terminal begins with a digit, so a
+/// comment that is over too early shows only there.
+#[test]
+fn a_long_token_goes_on_with_a_gap_on_several_stacks() {
+    let grammar = |gap: &str| {
+        Grammar::from_glrm(&format!(
+            "start s; ignore GAP; nt s = ONE TWO call | BOTH call; nt call = '(' WORD* ')'; \
+             t ONE = 'a'; t TWO = 'b'; t BOTH = 'ab'; t WORD = /[a-z]+/; t GAP = {gap};"
+        ))
+        .unwrap()
+    };
+    let cases: [(&str, &[&str]); 6] = [
+        (r"/([ \n]|\/\/[^\n]*)+/", &["ab(\n/", "/ do it this way,", "\nx)"]),
+        (r"/([ \n]|\/\/[^\n]*)+/", &["ab(", "\n// 0123456789 0123456789", "0\nx)"]),
+        (r"/([ \n]|\/\/[0-9]*)+/", &["ab(\n/", "/01234567890123456789", "0\nx)"]),
+        (r"/([ \n]|\/\/[0-9]*)+/", &["ab(\n/", "/0123456789012345\n//01", "2 xxxxxxxxxxxxxxxxx //012"]),
+        (r"/([ \n]|\/\*[0-9]*\*\/)+/", &["ab( ", "/*01234567890123456", "789*/xxxxxxxxxxxxx /*0", "1*/)"]),
+        (r"/:+(-[0-9]{16})?/", &["ab(:", ":-0123456789012345x", "xxxxxxxxxxxxxxxxxxx:", "-0123456789012345)"]),
+    ];
+    let mut all = String::new();
+    for (gap, tokens) in cases {
+        let bytes = (0..=u8::MAX).map(|byte| (u32::from(byte), vec![byte]));
+        let long = (256u32..).zip(tokens.iter().map(|token| token.as_bytes().to_vec()));
+        let vocab = Vocab::new(bytes.chain(long)).unwrap();
+        for mode in MaskMode::ALL {
+            let constraint = grammar(gap).compile_with_build_options(&vocab, mode.build_options()).unwrap();
+            let (mut whole, mut single) = (constraint.start(), constraint.start());
+            for (id, token) in (256usize..).zip(tokens) {
+                let offered = whole.mask()[id / 32] >> (id % 32) & 1 == 1;
+                let taken = whole.commit_token(id as u32);
+                let right = token.bytes().all(|byte| single.commit_token(u32::from(byte)));
+                assert!(right, "{gap}: {token:?} is part of a right text");
+                if (offered, taken) != (true, true) || whole.is_accepting() != single.is_accepting() {
+                    all += &format!("{mode:?}, {gap}, {token:?}: offered {offered}, taken {taken}\n");
+                    break;
+                }
+                let bytes = |state: &ConstraintState| state.mask()[..8].to_vec();
+                if bytes(&whole) != bytes(&single) {
+                    all += &format!("{mode:?}, {gap}: other masks after {token:?}\n");
+                }
+            }
+        }
+    }
+    assert!(all.is_empty(), "{all}");
+}
+
 /// The same between grammars that were compiled apart, each with its own gaps.
 #[test]
 fn a_gap_goes_on_in_linked_grammars() {
