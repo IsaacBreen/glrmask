@@ -4446,19 +4446,8 @@ fn choose_direct_linear_step(
             return None;
         }
 
-        if chosen_at_width && chosen.is_some_and(|(_, _, ignored)| ignored) {
-            return Some(DirectLinearStep {
-                width,
-                terminal: chosen.unwrap().1,
-                ignored: true,
-                end_state: None,
-            });
-        }
-
-        if chosen_at_width
-            && chosen.is_some_and(|(_, _, ignored)| !ignored)
-            && index + 1 < bytes.len()
-        {
+        // An ignored terminal takes its longest match like any other.
+        if chosen_at_width && index + 1 < bytes.len() {
             let next_byte = bytes[index + 1];
             let next_state = constraint.tokenizer_fast_transitions.transition(
                 &constraint.tokenizer,
@@ -4466,11 +4455,11 @@ fn choose_direct_linear_step(
                 next_byte,
             );
             if next_state == u32::MAX {
-                let (_, terminal, _) = chosen.unwrap();
+                let (_, terminal, ignored) = chosen.unwrap();
                 return Some(DirectLinearStep {
                     width,
                     terminal,
-                    ignored: false,
+                    ignored,
                     end_state: None,
                 });
             }
