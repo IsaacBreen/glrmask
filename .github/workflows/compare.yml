@@ -1,0 +1,51 @@
+name: Compare with main
+# Masks and times of two commits (probe/sides: main, then new). Nothing is published.
+on:
+  push:
+    branches: ["check/compare"]
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      matrix:
+        side: [main, new]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v6
+      - id: which
+        run: echo "commit=$(sed -n '${{ matrix.side == 'main' && 1 || 2 }}p' probe/sides)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ steps.which.outputs.commit }}
+          path: side
+      - run: cp side/Cargo.lock probe/Cargo.lock && cd probe && cargo build --release && mkdir ../out && cp target/release/compare ../out/ && md5sum ../out/compare
+      - uses: actions/upload-artifact@v6
+        with:
+          name: ${{ matrix.side }}
+          path: out
+  run:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v7
+      - run: |
+          chmod +x main/compare new/compare; md5sum main/compare new/compare; lscpu | grep "Model name"; nproc
+          pip install -q tokenizers
+          git clone -q --depth 1 https://github.com/guidance-ai/jsonschemabench bench
+          curl -sSfL -o tokenizer.json https://huggingface.co/unsloth/Meta-Llama-3.1-8B-Instruct/resolve/main/tokenizer.json
+          python probe/prepare.py bench/maskbench/data tokenizer.json src/programmatic_js/javascript.glrm tests/data/javascript ${{ matrix.shard }} 4 1000
+          python probe/run.py 2
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: result-${{ matrix.shard }}
+          path: result
+          retention-days: 14
