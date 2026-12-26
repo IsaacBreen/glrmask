@@ -1,6 +1,6 @@
 #!/bin/bash
 # run.sh NAME=COMMIT ..   builds the program on each commit, prints the tables, then profiles
-set -euo pipefail
+set -eu
 here=$PWD; root=$here/deep-out; mkdir -p "$root/out"
 export CARGO_TARGET_DIR=$root/target RUSTFLAGS="-C force-frame-pointers=yes"
 for pair in "$@"; do
@@ -18,11 +18,11 @@ cd "$root/out"; sha256sum deep-*
 for pair in "$@"; do name=${pair%%=*}; echo "=== $name"; ./deep-$name table | tee table-$name.txt; done
 for pair in "$@"; do
   name=${pair%%=*}
-  for grammar in "schema integer|number" "inline I | F" "automaton"; do for mode in static dynamic; do
+  for grammar in "schema integer|number" "schema integer|boolean" "inline I | F" "automaton"; do for mode in static dynamic; do
     file="$name-$(echo "$grammar" | tr -dc 'a-zA-Z')-$mode"
     perf record -q -e cpu-clock -F 1999 --call-graph fp -o p.data ./deep-$name loop "$grammar" $mode 2>/dev/null
-    perf report -i p.data --no-children --no-inline -g none --stdio 2>/dev/null | grep -v '^#' | grep -v '^$' | head -30 > "$file.flat"
-    perf report -i p.data --children --no-inline -g none --stdio 2>/dev/null | grep -v '^#' | grep -v '^$' | head -60 > "$file.children"
+    perf report -i p.data --no-children --no-inline -g none --stdio 2>/dev/null | grep -v '^#' | grep -v '^$' | sed -n 1,30p > "$file.flat"
+    perf report -i p.data --children --no-inline -g none --stdio 2>/dev/null | grep -v '^#' | grep -v '^$' | sed -n 1,60p > "$file.children"
     echo "--- $file"; head -12 "$file.flat" | cut -c1-200
   done; done
 done
