@@ -1,4 +1,4 @@
-use glrmask::{ErrorKind, Expr, Grammar, Module, Vocab};
+use glrmask::{CompileOptions, ErrorKind, Expr, Grammar, MaskStrategy, Module, Vocab};
 
 #[test]
 fn syntax_error_message_has_location() {
@@ -75,4 +75,21 @@ fn error_kind_is_copy_and_hash() {
     let kind = ErrorKind::Syntax;
     let set = std::collections::HashSet::from([kind]);
     assert!(set.contains(&kind));
+}
+
+#[test]
+fn an_extern_that_cannot_be_linked_points_to_fast_compile() {
+    let vocab = Vocab::new([(0, b"a".to_vec()), (1, b"n".to_vec())]).unwrap();
+    let list = Grammar::from_glrm(r#"extern grammar X start s nt s = i | s i nt i = "a" | "a" X | X"#).unwrap();
+    let mut module = Module::new(&list);
+    module.bind("X", Grammar::from_glrm(r#"start s nt s = "n""#).unwrap()).unwrap();
+    let inline = Grammar::from_lark("start: item+\nitem: \"a\" | \"a\" j | j\nj: %json {\"enum\": [1]}\n").unwrap();
+    for (module, name) in [(module, "extern \"X\""), (Module::new(&inline), "an inline %json schema")] {
+        for strategy in [MaskStrategy::AUTO, MaskStrategy::FAST_MASKS] {
+            let error = module.compile_with(&vocab, CompileOptions::default().mask_strategy(strategy)).unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::StrategyUnsupported, "{error}");
+            assert!(error.to_string().contains(name) && error.to_string().contains("MaskStrategy::FAST_COMPILE takes it"), "{error}");
+        }
+        module.compile_with(&vocab, CompileOptions::default().mask_strategy(MaskStrategy::FAST_COMPILE)).unwrap();
+    }
 }
