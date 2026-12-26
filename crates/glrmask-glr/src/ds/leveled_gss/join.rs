@@ -296,6 +296,58 @@ impl<T: Clone + Eq + Hash> LowerJoins<T> {
     }
 }
 
+/// Whether two parts hold the same stacks, as far as one look can tell.
+fn same_at_a_glance<T: Clone + Eq + Hash>(a: &Arc<Lower<T>>, b: &Arc<Lower<T>>) -> bool {
+    lower_node_id(a) == lower_node_id(b)
+        || match (&**a, &**b) {
+            (Lower::Segment(a), Lower::Segment(b)) => {
+                a.values.last() == b.values.last()
+                    && lower_node_id(&a.next) == lower_node_id(&b.next)
+                    && a.values == b.values
+            }
+            _ => false,
+        }
+}
+
+/// Takes off the values on top that two parts share: these, top first, and the
+/// two rests. It ends where the rests look the same, which is mostly at once.
+fn take_shared_top<T: Clone + Eq + Hash>(
+    a: &Arc<Lower<T>>,
+    b: &Arc<Lower<T>>,
+) -> (Vec<T>, [Arc<Lower<T>>; 2]) {
+    let mut shared = Vec::new();
+    let mut rests = [a.clone(), b.clone()];
+    while !same_at_a_glance(&rests[0], &rests[1]) {
+        let below = if let (Lower::Segment(a), Lower::Segment(b)) = (&*rests[0], &*rests[1]) {
+            let same = a.values.iter().rev().zip(b.values.iter().rev()).take_while(|(a, b)| a == b);
+            let before = shared.len();
+            shared.extend(same.map(|(value, _)| value.clone()));
+            let taken = shared.len() - before;
+            if taken == 0 {
+                break;
+            }
+            rests.each_ref().map(|rest| match &**rest {
+                Lower::Segment(segment) if 1 < taken && taken < segment.values.len() => {
+                    let left = segment.values.len() - taken;
+                    segment_on(segment.values.iter().take(left).cloned().collect(), segment.next.clone())
+                }
+                Lower::Segment(segment) if taken == segment.values.len() => segment.next.clone(),
+                _ => rest.segment_rest_arc(),
+            })
+        } else {
+            let tops = rests.each_ref().map(nonempty_deterministic_top_step);
+            let [Some((value, a)), Some((other, b))] = tops else { break };
+            if value != other {
+                break;
+            }
+            shared.push(value);
+            [a, b]
+        };
+        rests = below;
+    }
+    (shared, rests)
+}
+
 struct UpperJoins<T: Clone + Eq + Hash, A: Merge + Clone + Eq + Hash> {
     done: FxHashMap<(usize, usize), Vec<Joined<Upper<T, A>>>>,
     /// Also counts the steps up here.
@@ -396,7 +448,7 @@ impl<T: Clone + Eq + Hash, A: Merge + Clone + Eq + Hash> UpperJoins<T, A> {
         a: &Arc<Interface<T, A>>,
         b: &Arc<Interface<T, A>>,
     ) -> Arc<Upper<T, A>> {
-        if Arc::ptr_eq(&a.inner, &b.inner) {
+        if same_at_a_glance(&a.inner, &b.inner) {
             if b.acc.subsumes(&a.acc) {
                 return Arc::new(Upper::Interface(b.clone()));
             }
@@ -408,19 +460,23 @@ impl<T: Clone + Eq + Hash, A: Merge + Clone + Eq + Hash> UpperJoins<T, A> {
         if a.acc == b.acc {
             return new_interface(self.lower.join(&a.inner, &b.inner), a.acc.merge(&b.acc));
         }
-        let (prefix, a_rest, b_rest) = shared_nonempty_deterministic_prefix(&a.inner, &b.inner);
-        if prefix.is_empty() {
+        let (mut shared, [a_rest, b_rest]) = take_shared_top(&a.inner, &b.inner);
+        if shared.is_empty() {
             let (a, b) = (interface_to_upperbranch(a), interface_to_upperbranch(b));
             return self.join_branches(&a, &b);
         }
         let a = Arc::new(Interface { inner: a_rest, acc: a.acc.clone() });
         let b = Arc::new(Interface { inner: b_rest, acc: b.acc.clone() });
-        let mut joined = self.join_interfaces(&a, &b);
-        for value in prefix.into_iter().rev() {
-            let kids = CompactOrdMap::unit(joined.max_depth(), joined);
-            joined = try_promote(&new_branch(CompactMap::unit(value, kids), None));
+        let joined = self.join_interfaces(&a, &b);
+        shared.reverse();
+        if let Upper::Interface(joined) = &*joined {
+            let inner = new_segment(SV::from_vec(shared), joined.inner.clone());
+            return new_interface(inner, joined.acc.clone());
         }
-        joined
+        shared.into_iter().fold(joined, |below, value| {
+            let kids = CompactOrdMap::unit(below.max_depth(), below);
+            new_branch(CompactMap::unit(value, kids), None)
+        })
     }
 }
 
@@ -636,6 +692,27 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A number that is an integer too leads to the same stack twice, with two
+    /// guards. Joining them must not walk down: the stack is as deep as the text.
+    #[test]
+    fn two_guards_on_one_deep_stack_are_joined_at_once() {
+        let deep = Stacks::from_single_stack((0..1000).collect(), Guard(0));
+        let (one, two) = (deep.push(7), deep.apply(|_| Guard(1)).push(7));
+        let both = one.merge(&two);
+        assert_eq!(both.single_interface_lower_id(), one.single_interface_lower_id());
+        assert_eq!(listed(&both), joined(&[&one, &two]));
+
+        // Built apart, or with something else further down.
+        let apart = |bottom: u32, guard| {
+            Stacks::from_single_stack(std::iter::once(bottom).chain(1..1000).collect(), Guard(guard))
+        };
+        let (one, two, other) = (apart(0, 0), apart(0, 1), apart(9, 1));
+        assert_eq!(listed(&one.merge(&two)), joined(&[&one, &two]));
+        assert_eq!(listed(&one.merge(&other)), joined(&[&one, &other]));
+        assert_eq!(listed(&one.push(3).merge(&two.push(4))), joined(&[&one.push(3), &two.push(4)]));
+        assert_eq!(listed(&one.merge(&two.push(999))), joined(&[&one, &two.push(999)]));
     }
 
     /// Two children of one value are kept apart by their depth. When the
