@@ -59,6 +59,36 @@ fn settled_operators_take_no_more_work_in_a_long_text() {
     }
 }
 
+/// A tag may stay open, so after n tags the stacks are all that leave some of
+/// them out: 2^n. A step used to take longer with every tag.
+#[test]
+fn tags_that_may_stay_open_take_as_long_in_a_long_text() {
+    let rule = "i*\nnt i = 'a' | 'a' s 'A' | 'b' | 'b' s 'B' | 'c' | 'c' s 'C' | '.'";
+    take_as_long_in_a_long_text(rule, &["a", "abc", "abaAacaA", "ab.B"]);
+}
+
+/// The set of stacks holds the one before, all the way down, and beside it a few
+/// short stacks. Parts that remembered only those took longer with every letter.
+#[test]
+fn other_growing_sets_of_stacks_take_as_long_in_a_long_text() {
+    for rule in ["s s s | s s | 'a'", "s s s | 'a' s | 'a'", "'a' s s | 'a'", "'a' s | 'a' s 'b' s | 'c'"] {
+        take_as_long_in_a_long_text(rule, &["a"]);
+    }
+}
+
+fn take_as_long_in_a_long_text(rule: &str, texts: &[&str]) {
+    let (one, two) = (compile(rule, MaskStrategy::FAST_MASKS), compile(rule, MaskStrategy::FAST_COMPILE));
+    for text in texts {
+        let most = work(&one, text.bytes().cycle().take(2000)).into_iter().max().unwrap();
+        assert!(most <= 2 * MANY, "{rule}, {text}: {most}");
+        let (mut one, mut two) = (one.start(), two.start());
+        for (step, byte) in text.bytes().cycle().take(40).enumerate() {
+            assert!(one.commit_token(u32::from(byte)) && two.commit_token(u32::from(byte)), "{rule}, {text} {step}");
+            assert_eq!(one.mask(), two.mask(), "{rule}, {text} {step}");
+        }
+    }
+}
+
 /// A mask in static takes the stack graph apart, one state after the other. On
 /// this grammar each part of the graph has a child at nearly each depth, and
 /// joining those anew at every state took 148,426 at 64 letters.
