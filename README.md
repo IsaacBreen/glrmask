@@ -81,7 +81,7 @@ Time between masks. Lower is better.
 |---|---:|---:|---:|---:|
 | JavaScript | 5,593.7 | 109.0 | **8.9** | 4,175.5 |
 
-<sub>* GLRMask’s dynamic mode trades some mask-generation speed for lower cold-start latency. It is heavily based on [llguidance](https://github.com/guidance-ai/llguidance).</sub>
+<sub>* GLRMask’s dynamic mode trades some mask-generation speed for lower cold-start latency. The dynamic mode is heavily based on [llguidance](https://github.com/guidance-ai/llguidance).</sub>
 
 <sub>19 October 2026 campaign · AWS c7i.16xlarge, Llama 3.1 8B Instruct vocabulary; GLRMask 3d65c7a, llguidance 1.9.1, XGrammar 0.2.8; matched valid trajectories (JSON: 1,570,228 positions; JavaScript: 2,370); JavaScript TTFM is a single cold observation. [Measurement details](https://glrmask.com/#benchmarks).</sub>
 

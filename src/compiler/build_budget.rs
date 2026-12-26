@@ -188,7 +188,8 @@ impl Drop for BuildBudgetScope {
         if self.owns_caller_handle {
             if crate::env::var_os("GLRMASK_PROFILE_TEMPLATE_BUILD_BUDGET").is_some() {
                 eprintln!(
-                    "[glrmask/profile][template_build_budget] complete units={}",
+                    "[glrmask/profile][template_build_budget] complete limit={} units={}",
+                    self.handle.as_ref().map_or(0, |handle| handle.limit()),
                     template_build_budget_units()
                 );
             }
@@ -267,6 +268,35 @@ mod tests {
     fn charge_and_count() -> u64 {
         charge("unit_test", 5);
         template_build_budget_units()
+    }
+
+    /// All parts of a linked grammar share one budget. A part that could be built
+    /// before must leave the large parts after it as much as ever.
+    #[test]
+    fn only_a_part_that_was_refused_before_lowers_the_shared_limit() {
+        use crate::{CompileOptions, Grammar, MaskStrategy, Module, Vocab};
+        let limit_after = |part: &str| {
+            let scope = BuildBudgetScope::enter_with_limit(1_000_000_000);
+            let words = ["a", "b", ";", "ab", "a;"].map(|word| word.as_bytes().to_vec());
+            let vocab = Vocab::new((0u32..).zip(words)).unwrap();
+            let host = "start s\nextern grammar P\nnt s = P \";\"";
+            let mut module = Module::new(&Grammar::from_glrm(host).unwrap());
+            module.bind("P", Module::new(&Grammar::from_glrm(part).unwrap())).unwrap();
+            let options = CompileOptions::default().mask_strategy(MaskStrategy::FAST_MASKS);
+            scope.install(|| module.compile_with(&vocab, options).unwrap());
+            scope.handle.as_ref().unwrap().limit()
+        };
+        assert_eq!(limit_after(r#"start n0
+nt n0 = "b" | n2 n3
+nt n1 = "a" | n4 | "b" "a" n3 | "a" n2 | "b" "b" "b" n0
+nt n2 = "b" | n2 n0 n2 | n2 "b" n2 | "b" | "a" n1 n0
+nt n3 = "a" | n4 n0 | eps
+nt n4 = "a" | "a" "a" | n0 | eps"#), 1_000_000_000);
+        let refused = r#"start n0
+nt n0 = "a" | "a" "a" n1 | "a"
+nt n1 = "a" | "a" n1 | n0 | n1 n0 "a" n1"#;
+        let limit = limit_after(refused);
+        assert!(limit < 100_000_000, "{limit}");
     }
 
     #[test]

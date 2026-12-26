@@ -1404,6 +1404,8 @@ impl Module {
             }
         }
         if linked {
+            // As in `compile`: no scan of the shared weights while the link adds to them.
+            let _interner_cleanup = crate::ds::weight::defer_weight_interner_cleanup();
             // Composition consumes the pre-composition parent. Factor it into
             // a closure so the rare `Auto` decline can redo composition from
             // the same inputs without a full `Constraint` snapshot per build.

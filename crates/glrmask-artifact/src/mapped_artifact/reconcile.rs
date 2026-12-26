@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use glrmask_invariant::Instant;
@@ -293,6 +294,88 @@ fn many_to_one_id_map_refines(
     }
 
     true
+}
+
+/// Whether `finer` already has exactly the common classes of both maps.
+fn has_common_classes(finer: &InternalIdMap, coarser: &InternalIdMap) -> bool {
+    let no_class_is_empty =
+        |map: &ManyToOneIdMap| !map.internal_to_originals.iter().any(Vec::is_empty);
+    finer.vocab_tokens.original_to_internal.len()
+        >= coarser.vocab_tokens.original_to_internal.len()
+        && no_class_is_empty(&finer.tokenizer_states)
+        && no_class_is_empty(&finer.vocab_tokens)
+        && internal_id_map_refines(finer, coarser)
+}
+
+/// Numbers the classes of `id_map` by the classes that `order` gives them, the
+/// first map of `order` before the second. Copies `id_map` only if that changes it.
+fn number_classes_by<const N: usize>(
+    id_map: &mut Cow<'_, InternalIdMap>,
+    order: [Option<&InternalIdMap>; N],
+) {
+    fn class_of(map: &ManyToOneIdMap, original: u32) -> u32 {
+        map.original_to_internal.get(original as usize).copied().unwrap_or(u32::MAX)
+    }
+    let state_key = |original: u32| {
+        order.map(|map| map.map_or(u32::MAX, |map| class_of(&map.tokenizer_states, original)))
+    };
+    let token_key = |original: u32| {
+        order.map(|map| map.map_or(u32::MAX, |map| class_of(&map.vocab_tokens, original)))
+    };
+    let states = &id_map.tokenizer_states.representative_original_ids;
+    if !states.is_sorted_by_key(|&original| state_key(original)) {
+        id_map.to_mut().tokenizer_states.reorder_internal_by_representative_key(state_key);
+    }
+    let tokens = &id_map.vocab_tokens.representative_original_ids;
+    if !tokens.is_sorted_by_key(|&original| token_key(original)) {
+        id_map.to_mut().vocab_tokens.reorder_internal_by_representative_key(token_key);
+    }
+}
+
+pub(super) fn common_internal_id_map_of_pair(
+    first: &InternalIdMap,
+    second: &InternalIdMap,
+) -> InternalIdMap {
+    if has_common_classes(first, second) {
+        return first.clone();
+    }
+    if has_common_classes(second, first) {
+        let mut common = Cow::Borrowed(second);
+        number_classes_by(&mut common, [Some(first)]);
+        return common.into_owned();
+    }
+    build_common_internal_id_map(&[first, second])
+}
+
+pub(super) fn common_internal_id_map_in_order<const N: usize>(
+    order: [Option<&InternalIdMap>; N],
+    merged: &InternalIdMap,
+    last: &InternalIdMap,
+) -> InternalIdMap {
+    let maps = || order.iter().copied().flatten();
+    let has_all_classes = |merged: &InternalIdMap| {
+        let num_tokens = |map: &InternalIdMap| map.vocab_tokens.original_to_internal.len();
+        maps().all(|map| has_common_classes(merged, map))
+            && maps().any(|map| num_tokens(map) == num_tokens(merged))
+    };
+    // Two maps are always paired exactly. A merge of three can lose classes: it
+    // may compact them, or leave out those of an automaton without weights.
+    let mut merged = Cow::Borrowed(merged);
+    if maps().count() > 2 && !has_all_classes(&merged) {
+        let common = maps().fold(None::<InternalIdMap>, |common, map| {
+            Some(match common {
+                Some(common) => build_common_internal_id_map(&[&common, map]),
+                None => map.clone(),
+            })
+        });
+        merged = Cow::Owned(common.expect("there are more than two maps"));
+    }
+    debug_assert!(
+        maps().all(|map| internal_id_map_refines(&merged, map)),
+        "the merged map must have all classes of the maps it was made from",
+    );
+    number_classes_by(&mut merged, order);
+    common_internal_id_map_of_pair(&merged, last)
 }
 
 pub(super) fn build_common_internal_id_map(inputs: &[&InternalIdMap]) -> InternalIdMap {
@@ -1063,7 +1146,7 @@ fn remap_token_set_with_injective_map(
     }
     // The injective path is already cheap, so retain its local cache and avoid
     // paying for a global prepass on small one-to-one maps.
-    let mapped = Arc::new(mapped);
+    let mapped = shared_rangeset(mapped);
     cache.insert(key, Arc::clone(&mapped));
     mapped
 }
@@ -1085,7 +1168,7 @@ fn remap_token_set_with_general_map(
             }
         }
     }
-    let mapped = Arc::new(mapped);
+    let mapped = shared_rangeset(mapped);
     cache.insert(key, Arc::clone(&mapped));
     mapped
 }
@@ -1118,7 +1201,7 @@ fn remap_token_set_with_disjoint_runs_uncached(
         // consume that ordered stream directly instead of paying one balanced
         // tree insertion per source range (millions of ranges in large parser
         // artifacts).
-        Arc::new(RangeSetBlaze::from_iter(tokens.ranges().filter_map(
+        shared_rangeset(RangeSetBlaze::from_iter(tokens.ranges().filter_map(
             |local_range| {
                 lookup
                     .remap(*local_range.start(), *local_range.end())
@@ -1134,7 +1217,7 @@ fn remap_token_set_with_disjoint_runs_uncached(
                 }
             }
         }
-        Arc::new(mapped)
+        shared_rangeset(mapped)
     }
 }
 
@@ -1174,7 +1257,7 @@ fn remap_token_set_with_precomputed_local_ranges(
             mapped.ranges_insert(*destination.start()..=*destination.end());
         }
     }
-    Arc::new(mapped)
+    shared_rangeset(mapped)
 }
 
 fn remap_weight_with_injective_maps(
@@ -1820,7 +1903,7 @@ fn remap_weight_general(
                         }
                     }
                 }
-                Arc::new(result)
+                shared_rangeset(result)
             })
             .clone();
 
@@ -1969,6 +2052,52 @@ mod tests {
 
         *left_id_map = common_id_map.clone();
         *right_id_map = common_id_map;
+    }
+
+    #[test]
+    fn common_map_numbers_do_not_depend_on_how_it_is_made() {
+        const NONE: u32 = u32::MAX;
+        let l2p = id_map(vec![1, 1, 0, 0, 0, 2], 3, vec![1, 1, 0, NONE, 0, NONE], 2);
+        let l1 = id_map(vec![0, 1, 1, 0, 0, 1], 2, vec![0, 1, NONE, 0, NONE, NONE], 2);
+        let special = id_map(vec![0; 6], 1, vec![NONE, NONE, NONE, NONE, NONE, 0], 1);
+        let families = [Some(&l2p), Some(&l1), Some(&special)];
+        let in_order = |maps: &[&InternalIdMap]| {
+            let mut common = maps[0].clone();
+            for map in &maps[1..] {
+                common = build_common_internal_id_map(&[&common, map]);
+            }
+            common
+        };
+        let expected_family_map = in_order(&[&l2p, &l1, &special]);
+
+        let coarser = id_map(vec![0; 6], 1, vec![0; 6], 1);
+        let unmapped = id_map(vec![0; 6], 1, vec![NONE; 6], 0);
+        let finer = id_map(vec![5, 4, 3, 2, 1, 0], 6, vec![5, 4, 3, 2, 1, 0], 6);
+        let crossing = id_map(vec![1, 0, 1, 0, 1, 0], 2, vec![1, 0, 1, 0, 1, 0], 2);
+        let longer = id_map(vec![0; 6], 1, vec![1, 1, 1, 1, 1, 1, NONE, 0], 2);
+        let without_special = in_order(&[&l2p, &l1]);
+        let mut padded = in_order(&[&l1, &l2p, &special]);
+        padded.vocab_tokens.original_to_internal.extend([NONE, NONE, NONE]);
+        for last in [&coarser, &unmapped, &finer, &crossing, &longer] {
+            let expected = build_common_internal_id_map(&[&expected_family_map, last]);
+            assert_eq!(
+                id_map_key(&common_internal_id_map_of_pair(&expected_family_map, last)),
+                id_map_key(&expected),
+            );
+            for merged in [
+                in_order(&[&l2p, &l1, &special]),
+                in_order(&[&l1, &l2p, &special]),
+                in_order(&[&special, &l1, &l2p]),
+                coarser.clone(),
+                without_special.clone(),
+                padded.clone(),
+            ] {
+                assert_eq!(
+                    id_map_key(&common_internal_id_map_in_order(families, &merged, last)),
+                    id_map_key(&expected),
+                );
+            }
+        }
     }
 
     #[test]
@@ -2194,6 +2323,46 @@ mod tests {
             vec![(0, 2), (5, 9)],
             "identity TSID remapping must preserve source ranges",
         );
+    }
+
+    /// Every way to remap a token set gives the shared object for its value, so
+    /// the order of addresses can't choose between two equal sets later.
+    #[test]
+    fn remapped_token_sets_are_shared_with_equal_ones() {
+        let tokens = shared_rangeset(RangeSetBlaze::from_iter([0..=1, 3..=3]));
+
+        let injective = vec![vec![3], vec![1], vec![0], vec![2]];
+        let expected = shared_rangeset(RangeSetBlaze::from_iter(std::iter::once(1..=3)));
+        let map = InjectiveLocalMap::from_local_to_common(&injective, 4).unwrap();
+        let runs = DisjointRunLocalMap::from_local_to_common(&injective, 4).unwrap();
+        assert!(runs.contiguous_interval_lookup.is_none());
+        let pieces = tokens
+            .ranges()
+            .map(|range| {
+                let (start, end) = range.into_inner();
+                ((start, end), remap_local_token_range_with_disjoint_runs(start, end, &runs))
+            })
+            .collect::<FxHashMap<_, _>>();
+        for mapped in [
+            remap_token_set_with_injective_map(&tokens, &map, &mut HashMap::new()),
+            remap_token_set_with_general_map(&tokens, &injective, &mut HashMap::new()),
+            remap_token_set_with_disjoint_runs(&tokens, &runs, &mut HashMap::new()),
+            remap_token_set_with_precomputed_local_ranges(&tokens, &pieces),
+        ] {
+            assert!(Arc::ptr_eq(&mapped, &expected));
+        }
+
+        let in_order = vec![vec![0, 1], vec![2], vec![3], vec![4, 5]];
+        let expected = shared_rangeset(RangeSetBlaze::from_iter([0..=2, 4..=5]));
+        let runs = DisjointRunLocalMap::from_local_to_common(&in_order, 6).unwrap();
+        assert!(runs.contiguous_interval_lookup.is_some());
+        let mapped = remap_token_set_with_disjoint_runs(&tokens, &runs, &mut HashMap::new());
+        assert!(Arc::ptr_eq(&mapped, &expected));
+
+        let weight = Weight::from_tsid_ranges_shared([(0, 0, tokens)]);
+        let mapped = remap_weight_general(&weight, &[vec![0]], &in_order, 1);
+        let expected = Weight::from_tsid_ranges_shared([(0, 0, expected)]);
+        assert_eq!(mapped.ptr_key(), expected.ptr_key());
     }
 
     #[test]

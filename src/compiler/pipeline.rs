@@ -83,6 +83,7 @@ use crate::compiler::stages::equiv_types::{InternalIdMap, ManyToOneIdMap};
 use crate::compiler::stages::mapped_artifact::{
     MappedArtifact,
     WeightRefs,
+    common_internal_id_map_in_order,
     count_interned_ranges_for_weights,
 };
 use crate::compiler::stages::parser_dwa::{
@@ -2080,6 +2081,24 @@ mod huge_parser_top_accept_collapse_tests {
     }
 
     #[test]
+    fn top_accept_parts_keep_their_order_whatever_their_addresses() {
+        let mut parts = (0..8).map(point_weight).collect::<Vec<_>>();
+        parts.sort_unstable_by_key(|weight| std::cmp::Reverse(weight.ptr_key()));
+        let expected = parts.clone();
+        parts.push(parts[3].clone());
+        let mut top_accept = ParserTopAccept {
+            combined: BTreeMap::new(),
+            parts: BTreeMap::from([(7, parts)]),
+            direct_l1_complete_by_terminal: BTreeMap::new(),
+        };
+
+        let report = collapse_huge_parser_top_accept_parts(&mut top_accept, 1_000);
+        assert_eq!(top_accept.parts[&7], expected);
+        assert_eq!(report.part_refs_before, 9);
+        assert_eq!(report.part_refs_after, 8);
+    }
+
+    #[test]
     fn small_near_universal_top_accept_parts_remain_partitioned() {
         let count = PARSER_TOP_ACCEPT_COMPILE_UNION_MIN_PARTS - 1;
         let (mut top_accept, _) = top_accept_with_parts(5, count);
@@ -3919,9 +3938,11 @@ fn collapse_huge_parser_top_accept_parts(
     };
     let mut union_cache = rustc_hash::FxHashMap::<Vec<usize>, Weight>::default();
     let parts = std::mem::take(&mut top_accept.parts);
+    let mut seen = rustc_hash::FxHashSet::<usize>::default();
     for (label, mut weights) in parts {
-        weights.sort_unstable_by_key(Weight::ptr_key);
-        weights.dedup_by_key(|weight| weight.ptr_key());
+        // The parts are saved in this order, so it can't be the order of addresses.
+        seen.clear();
+        weights.retain(|weight| seen.insert(weight.ptr_key()));
         let near_universal = weights.len()
             .saturating_add(PARSER_TOP_ACCEPT_COMPILE_UNION_MAX_MISSING_TERMINALS)
             >= num_terminals;
@@ -3930,7 +3951,8 @@ fn collapse_huge_parser_top_accept_parts(
             top_accept.parts.insert(label, weights);
             continue;
         }
-        let key = weights.iter().map(Weight::ptr_key).collect::<Vec<_>>();
+        let mut key = weights.iter().map(Weight::ptr_key).collect::<Vec<_>>();
+        key.sort_unstable();
         let union = if let Some(cached) = union_cache.get(&key) {
             cached.clone()
         } else {
@@ -4258,17 +4280,22 @@ struct TerminalFamilyLayout {
     has_special: bool,
 }
 
-fn common_terminal_family_id_map(terminal_dwas: &TerminalDwaFamilies) -> InternalIdMap {
-    // Ordinary parser-family merge keeps the deeper L2P family as the primary
-    // coordinate and folds the immediate L1 top-accept overlay into it. Mirror
-    // that left-to-right ordering so map-only construction gets identical class
-    // numbering, not merely the same equivalence partition.
-    let maps = [
+/// The families' id maps in the order that numbers the final classes.
+///
+/// Ordinary parser-family merge keeps the deeper L2P family as the primary
+/// coordinate and folds the immediate L1 top-accept overlay into it. Mirror
+/// that left-to-right ordering so map-only construction gets identical class
+/// numbering, not merely the same equivalence partition.
+fn terminal_family_id_maps(terminal_dwas: &TerminalDwaFamilies) -> [Option<&InternalIdMap>; 3] {
+    [
         terminal_dwas.l2p.as_ref().map(MappedArtifact::id_map),
         terminal_dwas.l1.as_ref().map(MappedArtifact::id_map),
         terminal_dwas.special.as_ref().map(MappedArtifact::id_map),
-    ];
-    let mut maps = maps.into_iter().flatten();
+    ]
+}
+
+fn common_terminal_family_id_map(terminal_dwas: &TerminalDwaFamilies) -> InternalIdMap {
+    let mut maps = terminal_family_id_maps(terminal_dwas).into_iter().flatten();
     let mut common = maps
         .next()
         .expect("terminal families are non-empty when parser construction starts")
@@ -5895,17 +5922,25 @@ fn compile_prepared_with_profile_and_table_construction(
         let precomputed_parser_pm_id_map = prebuilt_token_mask_caches
             .as_ref()
             .map(|(id_map, _)| id_map);
-        let mut parser_pm_pair = if !dwa_pm_mode.does_parser_compact()
-            && let Some(common_id_map) = precomputed_parser_pm_id_map
-        {
-            let parser_dwa = parser_dwa.remap_into_existing_common(common_id_map);
-            let possible_matches = possible_matches.remap_into_existing_common(common_id_map);
+        let mut parser_pm_pair = if dwa_pm_mode.does_parser_compact() {
+            MappedArtifact::from((parser_dwa, possible_matches))
+        } else {
+            // The map is ready if the possible matches were there when the parser
+            // started. If they came later, the classes must get the same numbers,
+            // or the saved file would depend on timing.
+            let common_id_map = precomputed_parser_pm_id_map.cloned().unwrap_or_else(|| {
+                common_internal_id_map_in_order(
+                    terminal_family_id_maps(&terminal_dwas),
+                    parser_dwa.id_map(),
+                    possible_matches.id_map(),
+                )
+            });
+            let parser_dwa = parser_dwa.remap_into_existing_common(&common_id_map);
+            let possible_matches = possible_matches.remap_into_existing_common(&common_id_map);
             MappedArtifact::new(
                 (parser_dwa.into_artifact(), possible_matches.into_artifact()),
-                common_id_map.clone(),
+                common_id_map,
             )
-        } else {
-            MappedArtifact::from((parser_dwa, possible_matches))
         };
         shared_id_reconcile_ms += elapsed_ms(shared_id_reconcile_started_at);
         if dwa_pm_mode.does_parser_compact() {

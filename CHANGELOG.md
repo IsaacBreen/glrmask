@@ -84,6 +84,10 @@ From 1.0, GLRMask follows semantic versioning. A 1.x release won't break the pub
 - Lark: `\f` in a string is a form feed.
 - Python: using a module while another thread binds or precompiles it raises `GLRMaskError` with the kind `invalid_input`. It was a bare `RuntimeError`.
 - An extern can stand where the grammar can also finish a rule first, as in a list with an item that can end with it and an item that can begin with it, or JavaScript with a call as a line of its own. FastMasks and Auto refused it.
+- FastMasks: a cycle of right-recursive rules no longer stops a grammar from being built. Casts after prefix operators, as in C, never finished: `nt u = "x" | "&" c` with `nt c = u | "(" "i" ")" c`. FastCompile was right.
+- FastMasks: some grammars of a few very ambiguous rules, such as `x = x x | x "a" y x`, now stop with a `resource_limit` error within seconds. They took minutes or ran out of memory before.
+- FastMasks: two builds of the same grammar give the same saved file far more often. Equal sets of tokens are saved once, and two steps no longer depend on which parallel part is ready first. Files can still differ with the number of threads. The masks are the same.
+- `compile` no longer waits for ever when two threads, or two parts of one grammar, use a new `Vocab` for the first time at once. Version 0.5.0 has this fault too.
 
 ## 0.5.0
 

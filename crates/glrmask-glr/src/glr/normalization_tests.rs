@@ -560,3 +560,162 @@ fn unit_scc_collapse_keeps_unit_exits_from_the_component() {
         );
     }
 }
+
+/// The rules after normalization. Doesn't compare with the reference, which
+/// has no answer where only `eliminate_right_recursion_in_order` ends.
+fn normalized(input: &[Rule], start: u32) -> Vec<Rule> {
+    let mut rules = input.to_vec();
+    normalize_impl(&mut rules, start);
+    let nullable = Nullable::compute(View::plain(&rules));
+    assert!(nullable.is_empty());
+    assert!(!BoundaryGraph::build(View::plain(&rules), &nullable, Boundary::Right).has_indirect_cycle());
+    rules
+}
+
+#[test]
+fn right_recursion_cycle_through_a_right_recursive_nonterminal_stays_small() {
+    // Prefix operators and casts, as in C.
+    // 0: "x" | "&" 1
+    // 1: 0 | "(" "i" ")" 1
+    let casts = vec![
+        rule(0, vec![t(0)]),
+        rule(0, vec![t(1), nt(1)]),
+        rule(1, vec![nt(0)]),
+        rule(1, vec![t(2), t(3), t(4), nt(1)]),
+    ];
+    let rules = normalized(&casts, 0);
+    assert_eq!(bounded_language(&rules, 0, 9), bounded_language(&casts, 0, 9));
+    assert!(rules.len() <= 16, "{} rules", rules.len());
+}
+
+/// Small rule sets with many right ends, unit rules and rules like `x: x a x`.
+fn random_rules(seed: u64) -> Vec<Rule> {
+    let mut random = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+    let mut below = |n: u32| {
+        random ^= random << 13;
+        random ^= random >> 7;
+        random ^= random << 17;
+        ((random >> 20) % u64::from(n)) as u32
+    };
+    let (nts, terminals) = (2 + below(4), 1 + below(3));
+    let ends = 2 + below(7); // of 10, the right ends that are nonterminals
+    let mut rules = Vec::new();
+    for lhs in 0..nts {
+        rules.push(rule(lhs, vec![t(below(terminals))]));
+        for _ in 0..1 + below(4) {
+            let length = [1, 2, 2, 3, 3, 4][below(6) as usize];
+            let mut rhs: Vec<Symbol> = (0..length)
+                .map(|_| if below(3) == 0 { nt(below(nts)) } else { t(below(terminals)) })
+                .collect();
+            if below(10) < ends {
+                rhs[length - 1] = nt(below(nts));
+            }
+            if length > 1 && below(8) == 0 {
+                (rhs[0], rhs[length - 1]) = (nt(lhs), nt(lhs));
+            }
+            rules.push(rule(lhs, rhs));
+        }
+        if below(8) == 0 {
+            rules.push(rule(lhs, vec![]));
+        }
+    }
+    rules
+}
+
+/// Some of these grew beyond a gigabyte, in the left recursion that the new
+/// order brings. Now they stay right recursive, for the table build to refuse.
+#[test]
+fn random_right_recursion_ends_and_keeps_the_language() {
+    let mut refused = 0;
+    for seed in 0..600 {
+        let input = random_rules(seed);
+        let mut rules = input.clone();
+        normalize_impl(&mut rules, 0);
+        assert!(rules.len() < 20_000, "{seed}: {} rules", rules.len());
+        let nullable = Nullable::compute(View::plain(&rules));
+        refused += usize::from(BoundaryGraph::build(View::plain(&rules), &nullable, Boundary::Right).has_indirect_cycle());
+        if rules.len() < 1_000 {
+            let mut words = bounded_language(&input, 0, 5);
+            words.remove(&Vec::new());
+            assert_eq!(bounded_language(&rules, 0, 5), words, "{seed}");
+        }
+    }
+    assert!(refused < 10, "{refused} of 600 refused");
+}
+
+/// The first order of substitution takes gigabytes here, the second stays small.
+#[test]
+fn left_recursion_leaves_an_order_that_grows_without_end() {
+    let input = random_rules(3275);
+    let mut rules = input.clone();
+    normalize_impl(&mut rules, 0);
+    assert!(!has_indirect_left_recursion(&rules));
+    assert!(rules.len() < 1_000, "{} rules", rules.len());
+    let mut words = bounded_language(&input, 0, 5);
+    words.remove(&Vec::new());
+    assert_eq!(bounded_language(&rules, 0, 5), words);
+}
+
+/// Without the new order the recursion stays, as before, for the table build to report.
+#[test]
+fn the_new_order_can_be_left_out() {
+    let run = |allowed| {
+        let mut rules = vec![
+            rule(0, vec![t(0)]),
+            rule(0, vec![t(0), t(0), nt(1)]),
+            rule(1, vec![t(0)]),
+            rule(1, vec![t(0), nt(1)]),
+            rule(1, vec![nt(0)]),
+            rule(1, vec![nt(1), nt(0), t(0), nt(1)]),
+        ];
+        let used = with_right_recursion_in_order(allowed, || normalize_impl(&mut rules, 0));
+        (used.used, has_indirect_recursion(&rules))
+    };
+    assert_eq!(run(true), (true, false));
+    assert_eq!(run(false), (false, true));
+    assert_eq!(run(true), (true, false));
+}
+
+/// `r0: "a" r1 | "b"`, `r1: "a" r2 | "b"` and so on, back to `r0`. The new order
+/// writes about `RING * RING` symbols here, more than its room. Substitution
+/// alone needs more than one pass of 200 rounds, but it ends.
+#[test]
+fn a_long_cycle_is_left_to_substitution() {
+    const RING: u32 = 1_100;
+    let ring = (0..RING)
+        .flat_map(|i| [rule(i, vec![t(0), nt((i + 1) % RING)]), rule(i, vec![t(1)])])
+        .collect::<Vec<_>>();
+
+    let mut rules = ring.clone();
+    let first = with_right_recursion_in_order(true, || normalize_impl(&mut rules, 0));
+    assert!(first.gave_up && has_indirect_recursion(&rules), "the ring is too short for this test");
+
+    let mut rules = ring.clone();
+    normalize_in_order_or_not(&mut rules, 0);
+    assert!(!has_indirect_recursion(&rules));
+    let words = (1..=5).map(|n| [vec![0; n - 1], vec![1]].concat()).collect::<BTreeSet<_>>();
+    assert_eq!(bounded_language(&rules, 0, 5), words);
+}
+
+/// `r0: "x" | "-" r0 | "!" r0 | "&" r1` and so on, back to `r0`. About 15,000
+/// nonterminals leave the cycle before the limit. Going through all rules of the
+/// cycle for each of them would be 1,250 million rules.
+#[test]
+fn a_cycle_of_many_nonterminals_soon_reaches_the_limit() {
+    const RING: u32 = 20_000;
+    let mut rules = (0..RING)
+        .flat_map(|i| {
+            [
+                rule(i, vec![t(0)]),
+                rule(i, vec![t(1), nt(i)]),
+                rule(i, vec![t(2), nt(i)]),
+                rule(i, vec![t(3), nt((i + 1) % RING)]),
+            ]
+        })
+        .collect::<Vec<_>>();
+    let started = Instant::now();
+    let run = with_right_recursion_in_order(true, || normalize_impl(&mut rules, 0));
+    assert!(run.gave_up && has_indirect_recursion(&rules));
+    let seconds = started.elapsed().as_secs();
+    assert!(seconds < 60, "{seconds} s");
+}
