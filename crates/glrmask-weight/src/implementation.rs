@@ -1141,6 +1141,13 @@ impl PublicWeightIntersectionMemo {
     }
 }
 
+/// Says whether a memo should drop its dead entries now. A sweep walks every entry, so it waits
+/// until the inserts since the last one are half of them.
+#[inline]
+fn sweep_is_due(inserts: usize, entries: usize) -> bool {
+    inserts >= INTERNER_CLEANUP_INTERVAL.max(entries / 2)
+}
+
 #[derive(Default)]
 struct WeightOpMemo {
     results: FxHashMap<WeightOpKey, WeightOpMemoEntry>,
@@ -1152,7 +1159,7 @@ struct WeightOpMemo {
 
 impl WeightOpMemo {
     fn maybe_cleanup(&mut self) {
-        if self.inserts_since_cleanup < INTERNER_CLEANUP_INTERVAL {
+        if !sweep_is_due(self.inserts_since_cleanup, self.results.len() + self.token_set_results.len()) {
             return;
         }
         self.results.retain(|_, entry| entry.result.strong_count() > 0);
@@ -1278,7 +1285,7 @@ struct WeightHashMemo {
 
 impl WeightHashMemo {
     fn maybe_cleanup(&mut self) {
-        if self.inserts_since_cleanup < INTERNER_CLEANUP_INTERVAL {
+        if !sweep_is_due(self.inserts_since_cleanup, self.results.len()) {
             return;
         }
         self.results.retain(|_, entry| entry.weight.strong_count() > 0);
@@ -4078,6 +4085,35 @@ mod tests {
         );
         first.finish();
         assert_eq!(INTERNER_CLEANUP_DEFERRAL_DEPTH.load(Ordering::Acquire), initial);
+    }
+
+    #[test]
+    fn memo_sweeps_cost_no_more_than_the_inserts() {
+        let total = 200_000;
+        let (mut inserts, mut walked) = (0, 0);
+        for entries in 0..total {
+            if sweep_is_due(inserts, entries) {
+                walked += entries;
+                inserts = 0;
+            }
+            inserts += 1;
+        }
+        assert!(walked > 0 && walked <= 3 * total, "walked {walked} entries for {total} inserts");
+    }
+
+    #[test]
+    fn memo_sweeps_drop_dead_entries() {
+        let mut memo = WeightOpMemo::default();
+        for i in 0..3 * INTERNER_CLEANUP_INTERVAL as u32 {
+            let set = Arc::new(RangeSetBlaze::from_iter([i]));
+            memo.store_token_set(
+                TokenSetOpKey::new(TokenSetOpKind::Union, i as usize, i as usize),
+                &set,
+                &set,
+                &set,
+            );
+            assert!(memo.token_set_results.len() <= INTERNER_CLEANUP_INTERVAL);
+        }
     }
 
     #[test]

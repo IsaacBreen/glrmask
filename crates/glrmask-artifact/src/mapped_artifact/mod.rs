@@ -314,6 +314,13 @@ impl<T: WeightRefs> MappedArtifact<T> {
         self.apply_compaction_plan(&plan)
     }
 
+    /// Renumbers both id spaces so that the ids of the weights form fewer ranges.
+    /// Merges no ids.
+    pub fn order_ids(&mut self) {
+        let (artifact, id_map) = self.parts_mut();
+        compaction::order_ids_of_weight_refs(&mut artifact.weight_refs_mut(), id_map);
+    }
+
     pub fn plan_dimensions_compaction(
         &self,
         allow_expensive_layout: bool,
@@ -383,6 +390,9 @@ impl<T: WeightRefs> MappedArtifact<T> {
     where
         U: WeightRefs,
     {
+        if same_internal_id_maps(self.id_map(), other.id_map()) {
+            return self.id_map().clone();
+        }
         let (left_artifact, left_id_map) = self.parts_mut();
         let (right_artifact, right_id_map) = other.parts_mut();
         let mut left_weights = left_artifact.weight_refs_mut();

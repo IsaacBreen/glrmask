@@ -23,6 +23,7 @@ use crate::ds::weight::{SharedTokenSet, Weight, finalize_weight_map, shared_rang
 mod almost_optimal_layout;
 mod default_layout;
 mod exact_layout;
+mod walk_order;
 
 use default_layout::{
     order_token_groups_exact_profile, order_token_groups_sketch,
@@ -504,6 +505,20 @@ pub(super) fn count_interned_ranges_for_weight_refs(weights: &[&Weight]) -> Inte
         tsid_ranges: counts.weight_ranges,
         token_ranges: counts.token_ranges,
     }
+}
+
+/// Renumbers both id spaces so that the ids of `weights` form fewer ranges.
+pub(super) fn order_ids_of_weight_refs(weights: &mut [&mut Weight], id_map: &mut InternalIdMap) {
+    let (num_tsids, num_tokens) = (id_map.num_tsids() as usize, id_map.num_internal_tokens() as usize);
+    let (tsid_perm, token_perm) = walk_order::walk_orders(&collect_unique_weights_from_refs(weights), num_tsids, num_tokens);
+    let plan = CompactPlan {
+        tsid_perm,
+        ordered_num_tsids: num_tsids,
+        token_perm,
+        ordered_num_tokens: num_tokens,
+        precomputed_token_compaction: Arc::default(),
+    };
+    apply_compaction_plan_to_weight_refs(weights, id_map, false, &plan);
 }
 
 fn build_dimension_compaction(

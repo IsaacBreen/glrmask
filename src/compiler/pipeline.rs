@@ -3972,7 +3972,7 @@ fn build_and_merge_parser_dwa_families(
     templates: &Templates,
     tokenizer: &Tokenizer,
     vocab: &Vocab,
-    final_id_map: Option<&std::sync::OnceLock<InternalIdMap>>,
+    final_id_map: Option<&InternalIdMap>,
 ) -> MappedParserDwa {
     let total_started_at = Instant::now();
     let collapse_immediate_acceptance = !tokenizer.has_epsilon_transitions();
@@ -4124,7 +4124,7 @@ fn build_and_merge_parser_dwa_families(
         .max(vocab.max_token_id());
 
     let parser_dwas = if direct_parts.is_none() {
-        if let Some(final_id_map) = final_id_map.and_then(std::sync::OnceLock::get) {
+        if let Some(final_id_map) = final_id_map {
             if parser_dwas.len() == 2 {
                 let mut parser_dwas = parser_dwas.into_iter();
                 let left = parser_dwas.next().expect("two parser families have a left member");
@@ -4423,6 +4423,48 @@ fn terminal_family_joint_interned_range_count<T: WeightRefs>(
     count_interned_ranges_for_weights(weights).total_ranges()
 }
 
+/// States of the parser NWA from which on a single thread builds the parser DWA after the
+/// possible matches. Smaller ones are rewritten so fast that waiting costs more than it saves.
+/// Unit tests wait from the first one on.
+const WAIT_FOR_ID_MAP_FROM_STATES: usize = if cfg!(test) { 1 } else { 1 << 17 };
+
+/// An upper bound for the states of the parser NWA of the l2p family: one template per edge.
+fn parser_nwa_states(families: &TerminalDwaFamilies, templates: &Templates) -> usize {
+    let states = |terminal: TerminalID| {
+        templates.by_terminal_nwa.get(&terminal).map_or(0, |template| template.states().len())
+    };
+    match families.l2p.as_ref().map(MappedArtifact::artifact) {
+        None => 0,
+        Some(TerminalAutomaton::Dwa(dwa)) => dwa.states().iter()
+            .flat_map(|state| state.transitions.iter())
+            .map(|(&label, _)| states(label as TerminalID))
+            .sum(),
+        Some(TerminalAutomaton::TokenDeterministicNwa(nwa) | TerminalAutomaton::EpsilonNwa(nwa)) => {
+            nwa.states().iter()
+                .flat_map(|state| state.transitions.iter())
+                .map(|(&label, branches)| states(label as TerminalID) * branches.len())
+                .sum()
+        }
+    }
+}
+
+/// Ranges in the weights of the l2p family from which on ordering its ids pays. Unit tests
+/// order from the first one on.
+const ORDER_IDS_FROM_RANGES: usize = if cfg!(test) { 1 } else { 1 << 14 };
+
+/// Renumbers the ids of the l2p family before the parser DWA is built from it, so that every
+/// weight operation there reads fewer ranges. The common map keeps the order: l2p comes first.
+fn order_l2p_ids(families: &mut TerminalDwaFamilies) {
+    let Some(l2p) = &mut families.l2p else { return };
+    let ranges = l2p.artifact().weight_refs().iter()
+        .flat_map(|weight| weight.raw_range_values())
+        .map(|(_, tokens)| tokens.ranges_len())
+        .sum::<usize>();
+    if ranges >= ORDER_IDS_FROM_RANGES {
+        l2p.order_ids();
+    }
+}
+
 fn launch_parser_dag_if_ready<'scope>(
     scope: &rayon::Scope<'scope>,
     parser_state: &'scope Mutex<ParserDagJoinState>,
@@ -4433,7 +4475,24 @@ fn launch_parser_dag_if_ready<'scope>(
 ) {
     let ready = {
         let mut state = parser_state.lock().expect("parser DAG join state poisoned");
-        if state.launched || state.terminal.is_none() || state.templates.is_none() {
+        // One thread would otherwise build the parser DWA first and learn the common map too late.
+        let waits_for_id_map = state.possible_matches_id_map.is_none()
+            && rayon::current_num_threads() == 1
+            && env_flag_enabled_by_default("GLRMASK_EARLY_TOKEN_CACHE_PREBUILD")
+            && state.terminal.as_ref().zip(state.templates.as_ref()).is_some_and(
+                |(terminal, templates)| {
+                    let states = parser_nwa_states(&terminal.terminal_dwas, &templates.templates);
+                    if compile_profile_enabled() {
+                        eprintln!("[glrmask/profile][parser_waits_for_id_map] states={states}");
+                    }
+                    states >= WAIT_FOR_ID_MAP_FROM_STATES
+                },
+            );
+        if state.launched
+            || state.terminal.is_none()
+            || state.templates.is_none()
+            || waits_for_id_map
+        {
             None
         } else {
             state.launched = true;
@@ -4496,6 +4555,8 @@ fn launch_parser_dag_if_ready<'scope>(
                     + terminal_run_collapse_profile.rewrite_ms
         );
 
+        order_l2p_ids(&mut terminal_dwas);
+
         let (templates, prebuilt_parser_dwa, prebuilt_token_mask_caches) =
             if dwa_pm_mode.does_terminal_reconcile() {
                 (Some(templates), None, None)
@@ -4503,20 +4564,30 @@ fn launch_parser_dag_if_ready<'scope>(
                 let parser_dwa_started_at = Instant::now();
                 let parser_dwa_started_ms = elapsed_ms(compile_started_at);
                 let early_cache_enabled = env_flag_enabled_by_default("GLRMASK_EARLY_TOKEN_CACHE_PREBUILD");
-                let parser_final_id_map = std::sync::OnceLock::new();
                 let parser_final_coordinate_merge_max_states = crate::env::var(
                     "GLRMASK_PARSER_FINAL_COORDINATE_MERGE_MAX_TOKENIZER_STATES",
                 )
                 .ok()
                 .and_then(|value| value.trim().parse::<u32>().ok())
-                .unwrap_or(512);
+                // With one thread the map is always there in time, and larger lexers gain most.
+                .unwrap_or(if rayon::current_num_threads() == 1 { u32::MAX } else { 512 });
                 let parser_final_coordinate_merge = env_flag_enabled_by_default("GLRMASK_PARSER_FINAL_COORDINATE_MERGE")
                     && early_cache_enabled
                     && possible_matches_id_map.is_some()
                     && !dwa_pm_mode.does_parser_compact()
                     && tokenizer.tokenizer.num_states() <= parser_final_coordinate_merge_max_states;
-                let parser_final_id_map_target =
-                    parser_final_coordinate_merge.then_some(&parser_final_id_map);
+                let common_id_map = || {
+                    let possible_matches_id_map = possible_matches_id_map.as_ref()?;
+                    let parser_id_map = common_terminal_family_id_map(&terminal_dwas);
+                    Some(crate::compiler::stages::mapped_artifact::common_internal_id_map(&[
+                        &parser_id_map,
+                        possible_matches_id_map,
+                    ]))
+                };
+                // Made before the join: with one thread the token caches come after the parser
+                // DWA, which would then be rewritten twice.
+                let parser_final_id_map =
+                    parser_final_coordinate_merge.then(common_id_map).flatten();
                 let (parser_dwa, prebuilt_token_mask_caches) = macro_join(
                     "parser_dwa_and_token_cache",
                     || {
@@ -4528,25 +4599,17 @@ fn launch_parser_dag_if_ready<'scope>(
                             &templates,
                             &tokenizer.tokenizer,
                             vocab,
-                            parser_final_id_map_target,
+                            parser_final_id_map.as_ref(),
                         )
                     },
                     || {
                         if !early_cache_enabled {
                             return None;
                         }
-                        let possible_matches_id_map = possible_matches_id_map.as_ref()?;
-                        let parser_id_map = common_terminal_family_id_map(&terminal_dwas);
-                        let final_id_map =
-                            crate::compiler::stages::mapped_artifact::common_internal_id_map(&[
-                                &parser_id_map,
-                                possible_matches_id_map,
-                            ]);
-                        if parser_final_coordinate_merge {
-                            parser_final_id_map
-                                .set(final_id_map.clone())
-                                .expect("parser final ID map is published once");
-                        }
+                        let final_id_map = match &parser_final_id_map {
+                            Some(id_map) => id_map.clone(),
+                            None => common_id_map()?,
+                        };
                         let internal_to_tokens =
                             final_id_map.vocab_tokens.internal_to_originals_vecs();
                         let mask_words = final_id_map
@@ -5192,7 +5255,7 @@ fn compile_prepared_with_profile_and_table_construction(
                 if !eager_possible_matches {
                     let possible_matches_tokenizer = Arc::clone(&tokenizer_lane.tokenizer);
                     let compile_started_for_cpm = compile_started_for_tokenizer;
-                    macro_scope_spawn(scope, move |_| {
+                    macro_scope_spawn(scope, move |scope| {
                         let possible_matches_started_ms = elapsed_ms(compile_started_for_cpm);
                         let result = cpm::compute_constraint_possible_matches_for_vocab(
                             &possible_matches_tokenizer,
@@ -5214,6 +5277,14 @@ fn compile_prepared_with_profile_and_table_construction(
                             possible_matches_started_ms,
                             possible_matches_finished_ms,
                         ));
+                        launch_parser_dag_if_ready(
+                            scope,
+                            parser_state_ref,
+                            compile_dag_result_ref,
+                            vocab,
+                            dwa_pm_mode,
+                            compile_started_for_cpm,
+                        );
                     });
                 }
 
@@ -5248,7 +5319,7 @@ fn compile_prepared_with_profile_and_table_construction(
                         let possible_matches_flat_trans = Arc::clone(&flat_trans);
                         let possible_matches_transition_cache = Arc::clone(&shared_transition_cache);
                         let compile_started_for_cpm = compile_started_for_terminal;
-                        macro_scope_spawn(scope, move |_| {
+                        macro_scope_spawn(scope, move |scope| {
                             let possible_matches_started_ms =
                                 elapsed_ms(compile_started_for_cpm);
                             let raw_byte_to_class = possible_matches_transition_cache
@@ -5281,6 +5352,14 @@ fn compile_prepared_with_profile_and_table_construction(
                                 possible_matches_started_ms,
                                 possible_matches_finished_ms,
                             ));
+                            launch_parser_dag_if_ready(
+                                scope,
+                                parser_state_ref,
+                                compile_dag_result_ref,
+                                vocab,
+                                dwa_pm_mode,
+                                compile_started_for_cpm,
+                            );
                         });
                     }
 
