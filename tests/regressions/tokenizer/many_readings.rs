@@ -321,3 +321,32 @@ fn twelve_in_a_row_are_right_too() {
         }
     }
 }
+
+/// More than 4,096 readings end in a panic that says why, and the state takes nothing
+/// afterwards. One token can be enough.
+#[test]
+fn too_many_readings_are_reported() {
+    let long = "a".repeat(20);
+    let vocab = Vocab::new([(0, b"a".to_vec()), (1, long.into_bytes())]).unwrap();
+    let reader = Reader::letters(30);
+    for strategy in [MaskStrategy::FAST_MASKS, MaskStrategy::FAST_COMPILE] {
+        let constraint = Grammar::from_glrm(&reader.source)
+            .unwrap()
+            .compile_with(&vocab, CompileOptions::default().mask_strategy(strategy.clone()))
+            .unwrap();
+        for token in [0, 1] {
+            let mut state = constraint.start();
+            let mut taken = 0;
+            let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                while taken < 20 && state.commit_token(token) {
+                    taken += 1;
+                }
+            }))
+            .expect_err("a step with too many readings");
+            let message = panic.downcast_ref::<String>().expect("a message");
+            assert!(message.contains("more than 4096 readings"), "{strategy:?}: {message}");
+            assert_eq!(taken, if token == 0 { 12 } else { 0 }, "{strategy:?}");
+            assert!(!state.is_accepting() && !state.commit_token(0), "{strategy:?}");
+        }
+    }
+}
