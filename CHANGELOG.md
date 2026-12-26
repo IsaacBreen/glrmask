@@ -58,7 +58,7 @@ From 1.0, GLRMask follows semantic versioning. A 1.x release won't break the pub
 ### Fixes
 
 - A repeat inside a choice no longer goes on after the other options: `"a" ("b" | "c"*)` accepted `abc`. Wherever a group with a bare `*` or `+` option was part of something longer, masks allowed too much.
-- Text that can be split into terminals in more than 64 ways is read right. GLRMask kept 64 of these readings and refused text that only another one allows. It now keeps up to 4,096. Text that needs more panics in Rust and raises an error in the other languages.
+- Text that can be split into terminals in more than 64 ways is read right. GLRMask kept 64 of these readings and refused text that only another one allows. It now keeps up to 4,096. Text that needs more panics in Rust and raises an error in the other languages, when it is committed or in the next mask.
 - `x{2,}` no longer lifts the limit of every other bounded repeat of `x` in the grammar: next to it, `x{0,1}` accepted any number.
 - A counted group whose copies can have different lengths no longer loses texts when something follows it: `/(b+){2}a/` allowed nothing at all, and the JSON Schema pattern `^([A-Z]\w*){2}$` refused every string. Only a text that must be cut into shorter copies than the longest possible ones was affected. Groups with very irregular copies take longer to compile than before: `/(bbaa|aaa|aaba+|b){32}c/` takes 1 to 2 seconds. All versions since 0.1.0 have this fault.
 - FastMasks: a token that holds eight or more of the same terminal in a row no longer changes the masks of shorter ones. With `nt a = ("b" a "b")*` a right token like "bbc" was refused at the start and wrongly allowed after "b". It needs a terminal that can always be repeated while its number decides what may follow, such as `**` inside `**` in Markdown. FastCompile was right. All versions since 0.1.1 have this fault.
@@ -75,6 +75,8 @@ From 1.0, GLRMask follows semantic versioning. A 1.x release won't break the pub
 - JSON Schema: `multipleOf` allows negative numbers. This changes behaviour: they were refused on purpose, as llguidance does.
 - JSON Schema: A number may have fewer decimals than its limit: `{"maximum": 1.25, "multipleOf": 0.1}` allows `1.2`.
 - JSON Schema: Without a `type`, a number limit or an `anyOf` whose parts only have `required` allows values of every other type.
+- JSON Schema: a declared property can no longer get around its schema with an escaped name. With `{"properties": {"a": {"type": "integer"}}}`, `{"\u0061": null}` was accepted. It is refused now, as are such spellings of names that a pattern in `patternProperties` covers. Next to such patterns, other escapes like `"\u00e9"` are refused too.
+- JSON Schema: `propertyNames` with a pattern refused a name that another object of the schema declares.
 - JSON Schema: Next to an `anyOf` with one part, the declared properties come first, as they do with several parts.
 - A grammar that allows the empty text also accepts a text of ignored parts only, when such a part could begin a terminal too: `('-' 'q')?` with `t W = ' '+ | '-'` and `ignore W` accepts "-". FastMasks was right.
 - FastMasks: a build can no longer mix up two sets of tokens because one got the memory of another that had just been freed. Masks could have allowed or refused wrong tokens, above all in linked grammars. No such grammar is known: the fault showed only in tests of single functions. Version 0.5.0 has it too.

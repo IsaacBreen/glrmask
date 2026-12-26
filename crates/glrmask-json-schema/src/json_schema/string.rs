@@ -99,10 +99,91 @@ fn is_ascii_js_identifier_name(value: &str) -> bool {
     bytes.all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'$'))
 }
 
-fn encoded_json_key_regex(encoded: &str) -> String {
-    // Keep literal property spelling exactly as serde_json emits it.
-    // This matches llguidance's builder.string(json_dumps(name)) behavior.
-    regex_escape(encoded)
+/// The spellings of a declared property name, with its quotes: those that an undeclared
+/// name can have too. A character with a plain or short spelling has only that one, see
+/// [`json_undeclared_key_char_regex`].
+fn json_key_regex(key: &str) -> String {
+    if json_string_compat_mode() == JsonStringCompatMode::LlGuidanceNative {
+        // Exactly as serde_json writes it: llguidance's builder.string(json_dumps(name)).
+        return regex_escape(&serde_json::to_string(key).unwrap_or_else(|_| "\"\"".to_string()));
+    }
+    json_key_regex_with(key, false)
+}
+
+/// The spellings of a property name, with its quotes, to take out of the keys that match a pattern.
+/// Those can have `\u0061` for an `a`. With [`JsonStringCompatMode::JsonSchema`] that stays possible.
+fn json_key_regex_for_patterns(key: &str) -> String {
+    json_key_regex_with(key, json_string_compat_mode() == JsonStringCompatMode::LlGuidanceNative)
+}
+
+fn json_key_regex_with(key: &str, every: bool) -> String {
+    let body = key.chars().map(|ch| json_key_char_regex(ch, every)).collect::<String>();
+    format!("\"{body}\"")
+}
+
+fn json_key_char_regex(ch: char, every: bool) -> String {
+    let encoded = serde_json::to_string(&ch.to_string()).unwrap_or_default();
+    let usual = &encoded[1..encoded.len() - 1];
+    let only_as_code = usual.starts_with("\\u");
+    let mut spellings = Vec::with_capacity(3);
+    if !only_as_code {
+        spellings.push(regex_escape(usual));
+    }
+    if ch == '/' {
+        spellings.push(r"\\/".to_string());
+    }
+    if every || only_as_code || ch >= '\u{7f}' {
+        let mut units = [0; 2];
+        spellings.push(ch.encode_utf16(&mut units).iter().map(|&unit| json_unicode_escape_regex(unit)).collect());
+    }
+    if spellings.len() == 1 { spellings.remove(0) } else { format!("(?:{})", spellings.join("|")) }
+}
+
+fn json_key_has_one_spelling(key: &str) -> bool {
+    json_string_compat_mode() == JsonStringCompatMode::LlGuidanceNative || json_key_is_plain(key)
+}
+
+fn json_key_is_plain(key: &str) -> bool {
+    key.chars().all(|ch| matches!(ch, ' '..='~') && ch != '/')
+}
+
+/// Whether a name with a `/` can match the pattern. When in doubt, it can.
+fn pattern_can_match_slash(pattern: &str) -> bool {
+    pattern_can_match_char_in(pattern, &[('/', '/')])
+}
+
+/// Whether the pattern only matches names with one spelling, see [`json_undeclared_key_char_regex`]. When in doubt, no.
+fn pattern_matches_only_plain_names(pattern: &str) -> bool {
+    !pattern_can_match_char_in(pattern, &[('\0', '\u{1f}'), ('/', '/'), ('\u{7f}', char::MAX)])
+}
+
+fn pattern_can_match_char_in(pattern: &str, ranges: &[(char, char)]) -> bool {
+    fn any(hir: &Hir, hit: &impl Fn(char, char) -> bool) -> bool {
+        match hir.kind() {
+            HirKind::Empty | HirKind::Look(_) => false,
+            HirKind::Literal(Literal(bytes)) => match std::str::from_utf8(bytes) {
+                Ok(text) => text.chars().any(|ch| hit(ch, ch)),
+                Err(_) => true,
+            },
+            HirKind::Class(Class::Unicode(class)) => class.ranges().iter().any(|range| hit(range.start(), range.end())),
+            HirKind::Class(Class::Bytes(class)) => {
+                class.ranges().iter().any(|range| range.end() > 0x7f || hit(range.start().into(), range.end().into()))
+            }
+            HirKind::Repetition(repetition) => any(&repetition.sub, hit),
+            HirKind::Capture(capture) => any(&capture.sub, hit),
+            HirKind::Concat(parts) | HirKind::Alternation(parts) => parts.iter().any(|part| any(part, hit)),
+        }
+    }
+    let hit = |start: char, end: char| ranges.iter().any(|&(first, last)| start <= last && first <= end);
+    let Ok(hir) = parse_pattern(&preprocess_ascii_shorthand(pattern)) else {
+        return true;
+    };
+    let HirKind::Concat(parts) = hir.kind() else {
+        return true;
+    };
+    let whole = parts.first().is_some_and(|part| matches!(part.kind(), HirKind::Look(look) if is_start_look(*look)))
+        && parts.last().is_some_and(|part| matches!(part.kind(), HirKind::Look(look) if is_end_look(*look)));
+    !whole || any(&hir, &hit)
 }
 
 #[derive(Debug, Clone)]
@@ -1865,7 +1946,7 @@ impl<'a> Lowerer<'a> {
                 self.lower_string_property_value_expr(schema)?,
             ]));
         }
-        if !split_literal_terminals_enabled() && patterned_or_formatted {
+        if !split_literal_terminals_enabled() && patterned_or_formatted && json_key_has_one_spelling(key) {
             let encoded = serde_json::to_string(key).unwrap_or_else(|_| "\"\"".to_string());
             let mut literal_prefix = Vec::new();
             literal_prefix.extend_from_slice(prefix);
@@ -1941,7 +2022,11 @@ impl<'a> Lowerer<'a> {
         }
         let start = usize::from(!merging.merge_open);
         let end = bytes.len() - usize::from(!merging.merge_close);
-        if start < end {
+        if !json_key_has_one_spelling(key) {
+            let quoted = json_key_regex(key);
+            let end = quoted.len() - usize::from(!merging.merge_close);
+            parts.push(GrammarExpr::RawRegex(quoted[start..end].to_string()));
+        } else if start < end {
             parts.push(lit_bytes(bytes[start..end].to_vec()));
         }
         if merging.merge_close {
@@ -1973,7 +2058,7 @@ impl<'a> Lowerer<'a> {
             bytes.extend_from_slice(b": ");
             return lit_bytes(bytes);
         }
-        let encoded_regex = encoded_json_key_regex(&encoded);
+        let encoded_regex = json_key_regex(key);
         if prefix == b", " {
             GrammarExpr::RawRegex(format!(
                 r#",{JSON_SEPARATOR_WS_REGEX}{}:{JSON_SEPARATOR_WS_REGEX}"#,
@@ -2004,8 +2089,7 @@ impl<'a> Lowerer<'a> {
         // with arbitrary token whitespace around `:` and after a separating
         // comma. Keep the ordinary JSON spelling as an alternative so this
         // mode only broadens key syntax.
-        let encoded = serde_json::to_string(key).unwrap_or_else(|_| "\"\"".to_string());
-        let encoded_regex = encoded_json_key_regex(&encoded);
+        let encoded_regex = json_key_regex(key);
         let key_regex = regex_escape(key);
         let (quoted, unquoted) = if prefix == b", " {
             (
@@ -2052,8 +2136,7 @@ impl<'a> Lowerer<'a> {
             ]);
         }
 
-        let encoded = serde_json::to_string(key).unwrap_or_else(|_| "\"\"".to_string());
-        let encoded_regex = encoded_json_key_regex(&encoded);
+        let encoded_regex = json_key_regex(key);
         let suffix_byte = suffix;
         let suffix = regex_escape(&String::from_utf8_lossy(&[suffix_byte]));
         if prefix == b", " {
@@ -2084,8 +2167,7 @@ impl<'a> Lowerer<'a> {
             ]);
         }
 
-        let encoded = serde_json::to_string(key).unwrap_or_else(|_| "\"\"".to_string());
-        let encoded_regex = encoded_json_key_regex(&encoded);
+        let encoded_regex = json_key_regex(key);
         let string_body = self.json_string_char_regex();
         if prefix == b", " {
             GrammarExpr::RawRegex(format!(
@@ -2120,8 +2202,7 @@ impl<'a> Lowerer<'a> {
             ]);
         }
 
-        let encoded = serde_json::to_string(key).unwrap_or_else(|_| "\"\"".to_string());
-        let encoded_regex = encoded_json_key_regex(&encoded);
+        let encoded_regex = json_key_regex(key);
         let value_regex = regex_escape(&String::from_utf8_lossy(value));
         if prefix == b", " {
             GrammarExpr::RawRegex(format!(
@@ -2137,6 +2218,44 @@ impl<'a> Lowerer<'a> {
                 self.lower_literal_key_colon_with_prefix_and_literal_value(b"", key, value),
             ])
         }
+    }
+
+    /// This declared name with its colon, to take out of the undeclared ones in every spelling they can have.
+    fn literal_key_colon_to_exclude(&mut self, key: &str) -> GrammarExpr {
+        if json_key_is_plain(key) {
+            return self.lower_literal_key_colon_exact_with_prefix(b"", key);
+        }
+        GrammarExpr::RawRegex(format!("{}:{JSON_SEPARATOR_WS_REGEX}", json_key_regex_with(key, false)))
+    }
+
+    /// Whether a name that matches the pattern can be written with an escape. Without one it has only one spelling.
+    /// U+007F counts too: some patterns take it as it is, others only as `\u007f`.
+    fn pattern_takes_escapes(&self, pattern: &str) -> ImportResult<bool> {
+        if pattern_matches_any_key(pattern) {
+            return Ok(true);
+        }
+        let regex = self.pattern_key_colon_regex_cached(pattern)?;
+        Ok([r"\\", r"\x5C", r"\x5c", "\u{7f}", r"\x7F", r"\x7f"].iter().any(|text| regex.contains(text)))
+    }
+
+    /// These declared names with their colon, to take out of the names that match the pattern in every spelling.
+    fn keys_colon_to_exclude<'k>(
+        &self,
+        pattern: &str,
+        keys: impl IntoIterator<Item = &'k String>,
+    ) -> ImportResult<GrammarExpr> {
+        let escapes = self.pattern_takes_escapes(pattern)?;
+        Ok(choice(
+            keys.into_iter()
+                .map(|key| {
+                    if !escapes {
+                        return self.lower_literal_key_colon_exact_with_prefix(b"", key);
+                    }
+                    let key = json_key_regex_for_patterns(key);
+                    GrammarExpr::RawRegex(format!("{key}:{JSON_SEPARATOR_WS_REGEX}"))
+                })
+                .collect(),
+        ))
     }
 
     fn lower_pattern_key_colon_expr(&mut self, pattern: &str) -> ImportResult<GrammarExpr> {
@@ -2168,12 +2287,7 @@ impl<'a> Lowerer<'a> {
         } else {
             GrammarExpr::Exclude {
                 expr: Box::new(key_colon),
-                exclude: Box::new(choice(
-                    global_overlaps
-                        .iter()
-                        .map(|key| self.lower_literal_key_colon(key))
-                        .collect::<Vec<_>>(),
-                )),
+                exclude: Box::new(self.keys_colon_to_exclude(pattern, &global_overlaps)?),
             }
         };
 
@@ -2205,7 +2319,14 @@ impl<'a> Lowerer<'a> {
                 return Ok(r(rule_name));
             }
 
-            let key_string_rule = if preprocess_ascii_shorthand(pattern).is_empty() {
+            let key_string_rule = if self.shared_ap_patterns.iter().all(|pattern| pattern_matches_any_key(pattern)) {
+                const NAME: &str = "JSON_ANY_KEY_STRING";
+                if !self.rules.iter().any(|rule| rule.name == NAME) {
+                    let regex = self.undeclared_key_string_regex(true);
+                    self.add_terminal_rule(NAME, GrammarExpr::RawRegex(regex));
+                }
+                NAME
+            } else if preprocess_ascii_shorthand(pattern).is_empty() {
                 json_additional_key_string_rule()
             } else {
                 json_key_string_rule()
@@ -2216,12 +2337,7 @@ impl<'a> Lowerer<'a> {
             } else {
                 GrammarExpr::Exclude {
                     expr: Box::new(seq(vec![r(key_string_rule), r(JSON_KEY_SEPARATOR_RULE)])),
-                    exclude: Box::new(choice(
-                        global_overlaps
-                            .iter()
-                            .map(|key| self.lower_literal_key_colon_exact_with_prefix(b"", key))
-                            .collect::<Vec<_>>(),
-                    )),
+                    exclude: Box::new(self.keys_colon_to_exclude(pattern, &global_overlaps)?),
                 }
             };
             let name = self.fresh_rule_name("json_pattern_key_colon");
@@ -2239,13 +2355,9 @@ impl<'a> Lowerer<'a> {
             self.lower_pattern_key_colon_expr(pattern)?
         } else {
             let key_colon = GrammarExpr::RawRegex(self.pattern_key_colon_regex_cached(pattern)?);
-            let excluded = global_overlaps
-                .iter()
-                .map(|key| self.lower_literal_key_colon(key))
-                .collect::<Vec<_>>();
             GrammarExpr::Exclude {
                 expr: Box::new(key_colon),
-                exclude: Box::new(choice(excluded)),
+                exclude: Box::new(self.keys_colon_to_exclude(pattern, &global_overlaps)?),
             }
         };
         let name = self.fresh_rule_name("json_pattern_key_colon");
@@ -2253,6 +2365,26 @@ impl<'a> Lowerer<'a> {
         self.record_pattern_key_rule_provenance(&name, pattern)?;
         self.shared_ap_pattern_rules.insert(pattern.to_string(), name.clone());
         Ok(r(&name))
+    }
+
+    /// The undeclared names of an object whose names have to match `pattern`.
+    pub(super) fn lower_property_name_pattern_key_colon(
+        &mut self,
+        pattern: &str,
+        fixed_keys: &BTreeSet<String>,
+    ) -> ImportResult<GrammarExpr> {
+        let mut expr = self.lower_pattern_key_colon_terminal(pattern)?;
+        if !fixed_keys.is_empty() {
+            expr = GrammarExpr::Exclude {
+                expr: Box::new(expr),
+                exclude: Box::new(self.keys_colon_to_exclude(pattern, fixed_keys)?),
+            };
+        }
+        // The terminal leaves out every name that is declared anywhere in the schema.
+        let elsewhere = self.pattern_overlapping_literal_keys(pattern)?.into_iter().filter(|key| !fixed_keys.contains(key));
+        let mut alternatives = vec![expr];
+        alternatives.extend(elsewhere.map(|key| self.lower_literal_key_colon(&key)));
+        Ok(choice(alternatives))
     }
 
     fn pattern_overlapping_literal_keys(&mut self, pattern: &str) -> ImportResult<Vec<String>> {
@@ -2385,7 +2517,7 @@ impl<'a> Lowerer<'a> {
             if local_patterns.is_empty() && self.llguidance_compat_enabled() {
                 let excluded = fixed_keys
                     .iter()
-                    .map(|key| self.lower_literal_key_colon_exact_with_prefix(b"", key))
+                    .map(|key| self.literal_key_colon_to_exclude(key))
                     .collect::<Vec<_>>();
                 let expr = GrammarExpr::Exclude {
                     expr: Box::new(seq(vec![
@@ -2624,7 +2756,7 @@ impl<'a> Lowerer<'a> {
             .shared_ap_literal_keys
             .clone()
             .into_iter()
-            .map(|key| self.lower_literal_key_colon_exact_with_prefix(b"", &key))
+            .map(|key| self.literal_key_colon_to_exclude(&key))
             .collect::<Vec<_>>();
         for pattern in self.shared_ap_patterns.clone() {
             terminal_excluded.push(self.pattern_key_colon_full_terminal_language(&pattern)?);
@@ -2643,10 +2775,11 @@ impl<'a> Lowerer<'a> {
 
         if !super::share_additional_addback_choices_enabled() {
             let mut excluded = Vec::new();
+            let mut terminal_excluded = Vec::new();
             for key in self.shared_ap_literal_keys.clone() {
                 excluded.push(self.lower_literal_key_colon(&key));
+                terminal_excluded.push(self.literal_key_colon_to_exclude(&key));
             }
-            let mut terminal_excluded = excluded.clone();
             for pattern in self.shared_ap_patterns.clone() {
                 excluded.push(self.pattern_key_colon_full_language(&pattern)?);
                 terminal_excluded.push(self.pattern_key_colon_full_terminal_language(&pattern)?);
@@ -2674,7 +2807,7 @@ impl<'a> Lowerer<'a> {
         for key in self.shared_ap_literal_keys.clone() {
             let literal = self.lower_literal_key_colon(&key);
             excluded.push(literal.clone());
-            terminal_excluded.push(self.lower_literal_key_colon_exact_with_prefix(b"", &key));
+            terminal_excluded.push(self.literal_key_colon_to_exclude(&key));
         }
         for pattern in self.shared_ap_patterns.clone() {
             excluded.extend(self.pattern_key_colon_shared_addback_alternatives(&pattern)?);
@@ -2698,18 +2831,53 @@ impl<'a> Lowerer<'a> {
         Ok(r(JSON_ADDITIONAL_EXCLUDED_KEY_COLON_SHARED_NT_RULE))
     }
 
+    /// A string that can be an undeclared name for users, or one that matches a pattern for any name.
+    /// Declared names are taken out in every spelling, but a pattern leaves out some spellings of the
+    /// names it matches. Where they could get around a pattern, they are refused, unless it only
+    /// matches names with one spelling.
+    pub(super) fn undeclared_key_string_regex(&self, for_any_pattern: bool) -> String {
+        let around = |pattern: &&String| {
+            !(for_any_pattern && pattern_matches_any_key(pattern) || pattern_matches_only_plain_names(pattern))
+        };
+        let mut patterns = self.shared_ap_patterns.iter().filter(around).peekable();
+        let (char, slash) = if patterns.peek().is_none() {
+            (json_undeclared_key_char_regex(), "")
+        } else if patterns.any(|pattern| pattern_can_match_slash(pattern)) {
+            (json_serde_key_char_regex(), "")
+        } else {
+            (json_serde_key_char_regex(), r"|\\/")
+        };
+        format!(r#""(?:{char}{slash})*""#)
+    }
+
+    /// The names that an object can have besides the declared ones, before those are taken out.
+    fn undeclared_key_string(&mut self) -> GrammarExpr {
+        const NAME: &str = "JSON_UNDECLARED_KEY_STRING";
+        if self.shared_ap_literal_keys.is_empty()
+            || json_string_compat_mode() == JsonStringCompatMode::LlGuidanceNative
+        {
+            return r(json_additional_key_string_rule());
+        }
+        if !self.rules.iter().any(|rule| rule.name == NAME) {
+            let char = json_undeclared_key_char_regex();
+            self.add_internal_terminal_rule(NAME, GrammarExpr::RawRegex(format!(r#""(?:{char})*""#)));
+        }
+        r(NAME)
+    }
+
     fn shared_additional_key_colon_base(&mut self) -> ImportResult<GrammarExpr> {
         if let Some(rule_name) = &self.shared_ap_base_rule {
             return Ok(r(rule_name));
         }
 
+        let key_string = self.undeclared_key_string();
         if self.shared_ap_patterns.is_empty() {
             self.shared_additional_excluded_key_colon()?;
             self.add_terminal_rule(
                 JSON_ADDITIONAL_KEY_COLON_SHARED_RULE,
                 GrammarExpr::Exclude {
                     expr: Box::new(seq(vec![
-                        r(json_additional_key_string_rule()),
+                        key_string,
                         self.key_separator_expr(),
                     ])),
                     exclude: Box::new(r(JSON_ADDITIONAL_EXCLUDED_KEY_COLON_SHARED_RULE)),
@@ -2726,7 +2894,7 @@ impl<'a> Lowerer<'a> {
                 JSON_ADDITIONAL_KEY_COLON_SHARED_RULE,
                 GrammarExpr::Exclude {
                     expr: Box::new(seq(vec![
-                        r(json_additional_key_string_rule()),
+                        key_string,
                         self.key_separator_expr(),
                     ])),
                     exclude: Box::new(r(JSON_ADDITIONAL_EXCLUDED_KEY_COLON_SHARED_RULE)),
@@ -2741,7 +2909,7 @@ impl<'a> Lowerer<'a> {
             .shared_ap_literal_keys
             .clone()
             .into_iter()
-            .map(|key| self.lower_literal_key_colon(&key))
+            .map(|key| self.literal_key_colon_to_exclude(&key))
             .collect::<Vec<_>>();
         for pattern in self.shared_ap_patterns.clone() {
             excluded.push(GrammarExpr::RawRegex(self.pattern_key_colon_regex_cached(&pattern)?));
@@ -2751,7 +2919,7 @@ impl<'a> Lowerer<'a> {
             JSON_ADDITIONAL_KEY_COLON_SHARED_RULE,
             GrammarExpr::Exclude {
                 expr: Box::new(seq(vec![
-                    r(json_additional_key_string_rule()),
+                    key_string,
                     self.key_separator_expr(),
                 ])),
                 exclude: Box::new(choice(excluded)),
@@ -2769,11 +2937,22 @@ impl<'a> Lowerer<'a> {
         local_patterns: &[String],
     ) -> ImportResult<GrammarExpr> {
         let mut pattern_expr = self.pattern_key_colon_full_terminal_language(pattern)?;
+        if !local_patterns.is_empty()
+            && json_string_compat_mode() == JsonStringCompatMode::LlGuidanceNative
+            && self.pattern_takes_escapes(pattern)?
+        {
+            // This pattern can take spellings that a local one leaves out.
+            let undeclared = self.undeclared_key_string_regex(false);
+            pattern_expr = GrammarExpr::Intersect {
+                expr: Box::new(pattern_expr),
+                intersect: Box::new(GrammarExpr::RawRegex(format!("{undeclared}:{JSON_SEPARATOR_WS_REGEX}"))),
+            };
+        }
         for key in fixed_keys {
             if self.property_name_matches_pattern_cached(pattern, key)? {
                 pattern_expr = GrammarExpr::Exclude {
                     expr: Box::new(pattern_expr),
-                    exclude: Box::new(self.lower_literal_key_colon_exact_with_prefix(b"", key)),
+                    exclude: Box::new(self.keys_colon_to_exclude(pattern, [key])?),
                 };
             }
         }
@@ -2949,7 +3128,7 @@ fn lower_pattern_class(chars: &mut std::iter::Peekable<std::str::Chars<'_>>, low
     }
 }
 
-fn pattern_matches_any_key(pattern: &str) -> bool {
+pub(super) fn pattern_matches_any_key(pattern: &str) -> bool {
     matches!(preprocess_ascii_shorthand(pattern).as_str(), "" | ".*")
 }
 
@@ -4814,7 +4993,11 @@ fn should_allow_json_unicode_escape_for_pattern_literal(ch: char) -> bool {
 }
 
 fn json_unicode_escape_for_char_regex(ch: char) -> String {
-    let codepoint = u32::from(ch);
+    json_unicode_escape_regex(u32::from(ch) as u16)
+}
+
+fn json_unicode_escape_regex(unit: u16) -> String {
+    let codepoint = u32::from(unit);
     format!(
         r#"\\u{}{}{}{}"#,
         hex_digit_exact_regex(((codepoint >> 12) & 0xF) as u8),
@@ -4916,6 +5099,17 @@ pub fn json_string_body_char_regex_in_mode(
             r#"(?:[\x20-\x21\x23-\x5B\x5D-\x7E]|[\xC2-\xDF][\x80-\xBF]|\xE0[\xA0-\xBF][\x80-\xBF]|[\xE1-\xEC\xEE-\xEF][\x80-\xBF]{2}|\xED[\x80-\x9F][\x80-\xBF]|\xF0[\x90-\xBF][\x80-\xBF]{2}|[\xF1-\xF3][\x80-\xBF]{3}|\xF4[\x80-\x8F][\x80-\xBF]{2}|\\["\\bfnrt]|\\u00(?:[01][0-9A-Fa-f]|7[Ff]))"#
         }
     }
+}
+
+/// A character of an undeclared key as serde_json writes it. Without U+007F, which patterns don't take either.
+fn json_serde_key_char_regex() -> &'static str {
+    r#"[\x20-\x21\x23-\x5B\x5D-\x7E]|[\xC2-\xDF][\x80-\xBF]|\xE0[\xA0-\xBF][\x80-\xBF]|[\xE1-\xEC\xEE-\xEF][\x80-\xBF]{2}|\xED[\x80-\x9F][\x80-\xBF]|\xF0[\x90-\xBF][\x80-\xBF]{2}|[\xF1-\xF3][\x80-\xBF]{3}|\xF4[\x80-\x8F][\x80-\xBF]{2}|\\["\\bfnrt]|\\u00(?:0[0-7bef]|1[0-9a-f])"#
+}
+
+/// The same in any spelling, but no `\u` for a character with a plain or short one: with it,
+/// `"\u0061"` would be a declared `"a"` that doesn't have to match its schema.
+fn json_undeclared_key_char_regex() -> &'static str {
+    r#"[\x20-\x21\x23-\x5B\x5D-\x7F]|[\xC2-\xDF][\x80-\xBF]|\xE0[\xA0-\xBF][\x80-\xBF]|[\xE1-\xEC\xEE-\xEF][\x80-\xBF]{2}|\xED[\x80-\x9F][\x80-\xBF]|\xF0[\x90-\xBF][\x80-\xBF]{2}|[\xF1-\xF3][\x80-\xBF]{3}|\xF4[\x80-\x8F][\x80-\xBF]{2}|\\["/\\bfnrt]|\\u(?:00(?:0[0-7BbEeFf]|1[0-9A-Fa-f]|7[Ff]|[89A-Fa-f][0-9A-Fa-f])|0[1-9A-Fa-f][0-9A-Fa-f]{2}|[1-9A-Fa-f][0-9A-Fa-f]{3})"#
 }
 
 fn json_string_body_dot_regex() -> &'static str {

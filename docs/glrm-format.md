@@ -56,7 +56,7 @@ nt repeats = "a"? "b"* "c"+
 // Exact count, minimum count, range.
 nt counts = "d"{3} "e"{2,} "f"{2,5}
 
-// Zero or more separated items.
+// Zero or more separated items, none empty.
 nt sep_any = "," ~ (("p" "q")*)
 // One or more separated items.
 nt sep_nonempty = "," ~+ (("p" | "q")+)
