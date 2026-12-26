@@ -393,6 +393,7 @@ fn deduplicate_tokens_by_byte_class<'a, S: AsRef<[u8]>>(
         representative_token_bytes,
         representative_original_indices,
         original_to_repr,
+        in_byte_order: lexical_entry_order.is_some(),
     }
 }
 
@@ -1891,7 +1892,7 @@ fn try_analyze_equivalences_with_raw_quotient(
         let vocab_equiv_ms = vocab_equiv_started_at.elapsed().as_secs_f64() * 1000.0;
         let representative_tokens = representative_tokens_for_vocab_classes(
             &precomputed_vocab.0,
-            &dedup.representative_token_bytes,
+            &dedup,
         );
         let exact_started_at = Instant::now();
         let (state_reps, exact_rep_confirmation_used) =
@@ -3038,7 +3039,7 @@ fn analyze_equivalences_impl(
             } else {
                 representative_tokens_for_vocab_classes(
                     &precomputed_vocab.0,
-                    &dedup.representative_token_bytes,
+                    &dedup,
                 )
             };
             if glrmask_invariant::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some()
@@ -3254,7 +3255,7 @@ fn analyze_equivalences_impl(
             }
             let state_tokens = representative_tokens_for_vocab_classes(
                 &precomputed_vocab.0,
-                &dedup.representative_token_bytes,
+                &dedup,
             );
             (Some(precomputed_vocab), state_tokens, vocab_equiv_ms)
         } else {
@@ -3685,7 +3686,7 @@ fn analyze_equivalences_impl(
         }
         let representative_tokens = representative_tokens_for_vocab_classes(
             &dedup_vocab_classes,
-            &dedup.representative_token_bytes,
+            &dedup,
         );
         let exact_rep_confirmation_used = pre_reduced_states.len()
             >= EXACT_REP_CONFIRMATION_MIN_STATES
@@ -4010,7 +4011,9 @@ mod prepass_selection_tests {
             None,
             None,
         );
-        let old_token_reps = representative_tokens_for_vocab_classes(&old_vocab, &tokens);
+        let identity: [u8; 256] = std::array::from_fn(|byte| byte as u8);
+        let dedup = deduplicate_tokens_by_byte_class(&tokens, &identity, None);
+        let old_token_reps = representative_tokens_for_vocab_classes(&old_vocab, &dedup);
         let old_state_reps =
             state_equivalence_analysis::find_state_equivalence_classes_with_disallowed(
                 &view,
@@ -4212,6 +4215,21 @@ mod prepass_selection_tests {
             }
         }
     }
+
+    #[test]
+    fn class_representatives_do_not_depend_on_a_prepared_byte_order() {
+        // `b` has the smaller number, unless the byte order is there.
+        let tokens: Vec<&[u8]> = vec![b"b", b"a", b"c"];
+        let byte_to_class: [u8; 256] = std::array::from_fn(|byte| byte as u8);
+        // Either way, 0 and 1 are `a` and `b`.
+        let classes = BTreeSet::from([vec![0, 1], vec![2]]);
+        for order in [None, Some([1, 0, 2].as_slice())] {
+            let dedup = deduplicate_tokens_by_byte_class(&tokens, &byte_to_class, order);
+            let representatives = representative_tokens_for_vocab_classes(&classes, &dedup);
+            assert_eq!(representatives, vec![b"a".as_slice(), b"c".as_slice()], "{order:?}");
+        }
+    }
+
     #[test]
     fn selects_direct_refinement_when_byte_bounded_prepass_cannot_amortize() {
         // Small vocabulary with many relevant bytes: direct token walks are

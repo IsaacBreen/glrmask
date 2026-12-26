@@ -17,6 +17,8 @@ pub struct TokenDedup<'a> {
     /// without byte-string lookups.
     pub representative_original_indices: Vec<usize>,
     pub original_to_repr: Vec<usize>,
+    /// Whether the representatives are numbered in byte order.
+    pub in_byte_order: bool,
 }
 
 #[inline]
@@ -61,13 +63,30 @@ pub fn expand_vocab_classes(
         .collect()
 }
 
+/// The first token of each class in byte order.
+///
+/// The tokens' numbers don't decide. They follow the byte order only if a parallel
+/// step of the build has prepared it in time. Any token of a class is right, but
+/// the state pass can split the states further with one than with another.
 pub fn representative_tokens_for_vocab_classes<'a>(
     dedup_vocab_classes: &VocabEquivalenceResult,
-    representative_token_bytes: &'a [&'a [u8]],
+    dedup: &TokenDedup<'a>,
 ) -> Vec<&'a [u8]> {
+    let tokens = &dedup.representative_token_bytes;
     dedup_vocab_classes
         .iter()
-        .map(|dedup_class| representative_token_bytes[dedup_class[0]])
+        .map(|dedup_class| {
+            let first = || {
+                let class = dedup_class.iter().map(|&token| tokens[token]);
+                class.min().expect("a vocabulary class has a token")
+            };
+            if dedup.in_byte_order {
+                debug_assert_eq!(tokens[dedup_class[0]], first());
+                tokens[dedup_class[0]]
+            } else {
+                first()
+            }
+        })
         .collect()
 }
 

@@ -24,7 +24,7 @@ use crate::automata::weighted::nwa::NWA;
 use crate::compiler::glr::labels::DEFAULT_LABEL;
 use crate::compiler::stages::equiv_types::{InternalIdMap, ManyToOneIdMap};
 use crate::compiler::stages::mapped_artifact::MappedArtifact;
-use crate::ds::weight::{ScopedWeightOpCache, Weight};
+use crate::ds::weight::{ScopedWeightOpCache, Weight, shared_rangeset};
 
 use super::types::{LocalIdMapTerminalDwa, TerminalDwaPhaseProfile, compile_profile_enabled};
 
@@ -234,7 +234,9 @@ impl TokenRemap<'_> {
                 result
             }
         };
-        let mapped = Arc::new(mapped);
+        // From the shared table: a later union can compute the same set again, and
+        // with two objects for it the order of addresses decides which one stays.
+        let mapped = shared_rangeset(mapped);
         token_cache.insert(token_key, Arc::clone(&mapped));
         mapped
     }
@@ -466,7 +468,7 @@ fn remap_weight_with_contiguous_tsid_blocks(
     }
     let mut map = RangeMapBlaze::<u32, Arc<RangeSetBlaze<u32>>>::new();
     if weight.is_full() {
-        let tokens = Arc::new(token_remap.all_global_tokens());
+        let tokens = shared_rangeset(token_remap.all_global_tokens());
         if tokens.is_empty() {
             return Weight::empty();
         }
@@ -1275,7 +1277,15 @@ pub fn merge_mapped_parser_dwas(
             let ((left, right), id_map) = paired.into_parts();
             MappedArtifact::new(vec![left, right], id_map)
         } else {
-            MappedArtifact::reconcile_vec(vec![left, right])
+            // The inputs come as L1, L2P, so the deeper one is the right one.
+            let id_map =
+                crate::compiler::stages::mapped_artifact::common_internal_id_map_of_pair(
+                    right.id_map(),
+                    left.id_map(),
+                );
+            let left = left.remap_into_existing_common(&id_map).into_artifact();
+            let right = right.remap_into_existing_common(&id_map).into_artifact();
+            MappedArtifact::new(vec![left, right], id_map)
         };
         let reconcile_ms = reconcile_started_at.elapsed().as_secs_f64() * 1000.0;
         let (dwas, common_id_map) = reconciled.into_parts();
@@ -3525,7 +3535,7 @@ fn remap_weight_with_token_remap(
     let Some(entries) = weight.compact_entries() else {
         return weight.clone();
     };
-    use crate::ds::weight::{finalize_weight_map, shared_rangeset};
+    use crate::ds::weight::finalize_weight_map;
 
     let mut tokens_by_global_tsid = Vec::<(u32, Arc<RangeSetBlaze<u32>>)>::new();
     for (start, end, tokens) in entries {
@@ -4133,6 +4143,41 @@ mod tests {
         assert_eq!(explicit_result, offset_result);
     }
 
+    /// A remapped weight is the very object that any other way to the same
+    /// weight gives, so the order of addresses can't choose between two.
+    #[test]
+    fn remapped_weights_are_shared_with_equal_ones() {
+        let weight = Weight::from_per_tsid_token_sets([
+            (0, RangeSetBlaze::from_iter([0..=2, 5..=5])),
+        ]);
+        let expected = Weight::from_per_tsid_token_sets([
+            (0, RangeSetBlaze::from_iter([7..=9, 12..=12])),
+        ]);
+        let explicit = (7..=12).map(|token| vec![token]).collect::<Vec<_>>();
+        let offset = TokenRemap::Offset { offset: 7, local_token_count: 6 };
+        for token_remap in [&TokenRemap::Explicit(&explicit), &offset] {
+            let remapped = remap_weight_with_token_remap(
+                &weight,
+                &[vec![0]],
+                token_remap,
+                1,
+                &mut RemapCache::default(),
+            );
+            assert_eq!(remapped.ptr_key(), expected.ptr_key());
+        }
+
+        let expected = Weight::from_per_tsid_token_sets([
+            (0, RangeSetBlaze::from_iter(std::iter::once(7..=12))),
+        ]);
+        let full = remap_weight_with_contiguous_tsid_blocks(
+            &Weight::all(),
+            &[(0, 0)],
+            &offset,
+            &mut RemapCache::default(),
+        );
+        assert_eq!(full.ptr_key(), expected.ptr_key());
+    }
+
     #[test]
     fn interval_remap_matches_generic_and_overlapping_fallback() {
         let weight = Weight::from_per_tsid_token_sets([
@@ -4316,6 +4361,26 @@ mod tests {
                 }
             assert_eq!(actual, generic.eval_word(&word), "word={word:?}");
         }
+    }
+
+    #[test]
+    fn two_deep_families_are_numbered_by_l2p_first() {
+        let deep = |label: i32| {
+            let mut dwa = DWA::new(1, 1);
+            let middle = dwa.add_state();
+            let end = dwa.add_state();
+            dwa.add_transition(dwa.start_state(), 7, middle, singleton_weight(1));
+            dwa.add_transition(middle, label, end, singleton_weight(1));
+            dwa.set_final_weight(end, Weight::all());
+            dwa
+        };
+        // L1 can't tell token 0 from 1, and L2P can't tell 1 from 2.
+        let l1 = MappedArtifact::new(deep(8), id_map_with_vocab_partition(vec![0, 0, 1], 2));
+        let l2p = MappedArtifact::new(deep(9), id_map_with_vocab_partition(vec![1, 0, 0], 2));
+        let merged = merge_mapped_parser_dwas(vec![l1, l2p], 1, 2);
+        assert_eq!(merged.id_map().vocab_tokens.original_to_internal, vec![2, 0, 1]);
+        assert_eq!(merged.artifact().eval_word(&[7, 8]), singleton_weight(1));
+        assert_eq!(merged.artifact().eval_word(&[7, 9]), singleton_weight(2));
     }
 
     #[test]

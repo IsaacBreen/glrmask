@@ -3175,10 +3175,20 @@ pub(crate) fn compute_constraint_possible_matches(
     )
 }
 
+/// The value of `cell`, built outside it: `build` runs parallel work, and a worker that helps
+/// with other jobs meanwhile must never wait for this value. Of builders that race, the first wins.
+fn get_or_build<T>(cell: &OnceLock<T>, build: impl FnOnce() -> T) -> &T {
+    if let Some(value) = cell.get() {
+        return value;
+    }
+    let value = build();
+    cell.get_or_init(|| value)
+}
+
 fn prepared_runtime_dynamic_vocab(
     artifacts: &OrderedVocabTrieArtifacts,
 ) -> &Arc<DynamicMaskVocab> {
-    artifacts.runtime_dynamic_vocab.get_or_init(|| {
+    get_or_build(&artifacts.runtime_dynamic_vocab, || {
         // The global ordered-vocabulary trie is the production runtime layout.
         // It avoids artificial root partitions that make the full vocabulary
         // walk revisit equivalent prefix structure. Keep the older partitioned
@@ -3504,7 +3514,7 @@ pub(crate) fn llg_master_max_safe_chars_for_vocab(vocab: &Vocab) -> u16 {
 fn prepared_runtime_dynamic_vocab_with_llg(
     artifacts: &OrderedVocabTrieArtifacts,
 ) -> &Arc<DynamicMaskVocab> {
-    artifacts.runtime_dynamic_vocab_llg.get_or_init(|| {
+    get_or_build(&artifacts.runtime_dynamic_vocab_llg, || {
         let mut vocab = prepared_runtime_dynamic_vocab(artifacts).fresh_runtime_instance();
         prepare_llg_slice_leftovers_for_ordered_vocab(
             artifacts.ordered_vocab.as_ref(),
@@ -4284,6 +4294,25 @@ mod tests {
     use rand::rngs::StdRng;
     use rand::{Rng, SeedableRng};
     use std::collections::BTreeSet;
+
+    #[test]
+    fn a_builder_that_helps_with_another_job_never_waits_for_itself() {
+        let (done, wait) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let pool = rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap();
+            let cell = OnceLock::new();
+            let values = pool.install(|| {
+                rayon::join(
+                    // The other job is still waiting, so this builder runs it.
+                    || *get_or_build(&cell, || { assert_eq!(rayon::yield_now(), Some(rayon::Yield::Executed)); 1 }),
+                    || *get_or_build(&cell, || 2),
+                )
+            });
+            done.send(values).unwrap();
+        });
+        let values = wait.recv_timeout(std::time::Duration::from_secs(60)).expect("the builder waits for its own value");
+        assert_eq!(values, (2, 2));
+    }
 
     #[test]
     fn prepared_prefix_byte_query_preserves_aliases_and_never_builds_a_missing_cache() {
