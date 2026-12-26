@@ -35,13 +35,27 @@ fn work(constraint: &Constraint, text: impl Iterator<Item = u8>) -> Vec<u64> {
 
 #[test]
 fn work_grows_slowly_on_ambiguous_texts() {
+    let mut counted = 0;
     for (name, rule, text) in GRAMMARS {
         let constraint = compile(rule, MaskStrategy::FAST_MASKS);
         let steps = work(&constraint, text.bytes().cycle().take(64));
         let most = |length: usize| steps[..length].iter().copied().max().unwrap();
-        assert!(most(64) > 0, "{name}: nothing was counted");
+        counted += most(64);
         assert!(most(64) <= 8 * most(32).max(MANY), "{name}: {} at 32, {} at 64", most(32), most(64));
         assert!(most(32) <= 8 * most(16).max(MANY), "{name}: {} at 16, {} at 32", most(16), most(32));
+    }
+    assert!(counted > 0, "nothing was counted");
+}
+
+/// Operators that leave the grouping open are settled when the grammar is
+/// compiled. There is only one stack then, and nothing to join.
+#[test]
+fn settled_operators_take_no_more_work_in_a_long_text() {
+    for (name, rule, text) in GRAMMARS.into_iter().filter(|(name, ..)| ["s_s", "sum", "sum_product"].contains(name)) {
+        for strategy in [MaskStrategy::FAST_MASKS, MaskStrategy::FAST_COMPILE] {
+            let steps = work(&compile(rule, strategy.clone()), text.bytes().cycle().take(400));
+            assert_eq!(steps.iter().max(), steps[..20].iter().max(), "{name} {strategy:?}");
+        }
     }
 }
 

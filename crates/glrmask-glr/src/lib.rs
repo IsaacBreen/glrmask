@@ -50,6 +50,7 @@ pub mod __private {
                 RuleCopy, eliminate_right_recursion, has_indirect_left_recursion,
                 has_indirect_recursion, normalize_grammar, with_right_recursion_in_order,
             };
+            pub use crate::glr::operators::settle_operators;
         }
         pub mod labels {
             pub use crate::glr::labels::*;
