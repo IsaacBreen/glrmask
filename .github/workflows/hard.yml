@@ -9,20 +9,22 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        side: [2]
-    name: test ${{ matrix.side == 1 && 'main' || 'new' }}
+        side: [2, 3]
+    name: test ${{ matrix.side == 3 && 'without the size limit' || 'new' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v6
         with: {path: here}
       - id: w
-        run: echo "c=$(cut -d' ' -f${{ matrix.side }} here/probe/pair)" >> "$GITHUB_OUTPUT"; echo "n=$(cut -d' ' -f2 here/probe/pair)" >> "$GITHUB_OUTPUT"
+        run: echo "c=$(cut -d' ' -f2 here/probe/pair)" >> "$GITHUB_OUTPUT"; echo "n=$(cut -d' ' -f2 here/probe/pair)" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v6
         with: {ref: "${{ steps.w.outputs.n }}", path: new}
       - uses: actions/checkout@v6
         with: {ref: "${{ steps.w.outputs.c }}", path: side}
       - run: cp new/tests/many_constraints.rs side/tests/; cp new/Cargo.toml side/Cargo.toml
+      - if: matrix.side == 3
+        run: cd side && sed -i 's/LARGEST_KEPT_CAPACITY. usize = 4096;/LARGEST_KEPT_CAPACITY: usize = usize::MAX;/' src/runtime/state.rs && git diff --stat && grep -n 'KEPT_CAPACITY. usize = usize::MAX' src/runtime/state.rs
       - run: cd side && cargo test --locked --profile fasttest -p glrmask --features internal-api --test many_constraints -- --nocapture 2>&1 | grep -v "^ *Compiling\|^ *Download"
         shell: bash
   unit:
