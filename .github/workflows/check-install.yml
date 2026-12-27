@@ -4,27 +4,75 @@ on:
     branches: ['check/install']
 permissions:
   contents: read
+env:
+  V: 1.0.0-rc.5
+  PYV: 1.0.0rc5
+defaults:
+  run:
+    shell: bash
 jobs:
-  cpp:
-    name: 0.5.0 ${{ matrix.image }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 12
+  install:
+    name: ${{ matrix.what }} on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        image: ['ubuntu:24.04', 'fedora:43', 'debian:12']
+        include:
+          - {what: python, os: ubuntu-24.04}
+          - {what: rust, os: ubuntu-24.04}
+          - {what: node, os: ubuntu-24.04}
+          - {what: node, os: ubuntu-24.04-arm}
+          - {what: node, os: macos-15}
+          - {what: node, os: windows-2022}
+          - {what: node, os: windows-11-arm}
+          - {what: cpp-readme, os: macos-15, tag: darwin-arm64}
+          - {what: cpp-readme, os: windows-2022, tag: win32-x64-msvc}
+          - {what: cpp-glrmask-dir, os: ubuntu-24.04, tag: linux-x64-gnu}
     steps:
-      - env:
-          GH_TOKEN: ${{ github.token }}
+      - uses: actions/checkout@v6
+        with:
+          path: check
+          persist-credentials: false
+      - run: git clone -q --depth 1 -b "v$V" https://github.com/IsaacBreen/glrmask readme
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - if: matrix.what == 'python'
         run: |
-          gh release download v0.5.0 -R IsaacBreen/glrmask -p '*linux-x64-gnu*.tar.gz'
-          for a in *.tar.gz; do tar -xzf $a; done
-          mkdir app; printf '#include <glrmask.hpp>\n#include <cstdio>\nint main() { puts("runs"); }\n' > app/main.cpp
-          printf 'cmake_minimum_required(VERSION 3.20)\nproject(application CXX)\nset(CMAKE_CXX_STANDARD 17)\nadd_executable(application main.cpp)\nfind_package(glrmask 0.5 CONFIG REQUIRED)\ntarget_link_libraries(application PRIVATE glrmask::glrmask)\n' > app/CMakeLists.txt
-          cat > t.sh <<'X'
-          for k in static shared; do for w in "-DCMAKE_PREFIX_PATH=/w/glrmask-0.5.0-linux-x64-gnu-$k" "-Dglrmask_DIR=/w/glrmask-0.5.0-linux-x64-gnu-$k/lib64/cmake/glrmask"; do
-            rm -rf /tmp/b; if cmake -S app -B /tmp/b "$w" >/tmp/log 2>&1 && cmake --build /tmp/b >>/tmp/log 2>&1; then echo "RESULT works: $w: $(/tmp/b/application)"; else echo "RESULT fails: $w: $(grep -m1 rror /tmp/log)"; fi
-          done; done
-          X
-          case '${{ matrix.image }}' in fedora*) i='dnf install -y -q gcc-c++ cmake make';; *) i='apt-get update -qq && apt-get install -y -qq g++ cmake make';; esac
-          docker run --rm -v "$PWD:/w" -w /w '${{ matrix.image }}' bash -c "$i >/dev/null 2>&1; bash t.sh"
+          python -m pip install -q "glrmask==$PYV" numpy
+          python check/scripts/full_example.py readme/python/README.md python example.py
+          python -I example.py
+          python -c "import importlib.metadata as m; print('INSTALLED', m.version('glrmask'))"
+      - if: matrix.what == 'rust'
+        run: |
+          rustup toolchain install stable --profile minimal; rustup default stable
+          cargo new -q app; cd app; cargo add "glrmask@=$V"
+          python ../check/scripts/full_example.py ../readme/README.rust.md rust src/main.rs
+          cargo run -q --release
+          cargo tree --depth 1 | sed 's/^/INSTALLED /'
+      - if: matrix.what == 'node'
+        run: |
+          mkdir app; cd app; npm init -y >/dev/null; npm install --no-audit --no-fund "@glrmask/node@$V"
+          python ../check/scripts/full_example.py ../readme/bindings/node/README.md js example.mjs
+          node example.mjs
+          npm ls | sed 's/^/INSTALLED /'; npm view @glrmask/node dist-tags
+      - if: startsWith(matrix.what, 'cpp')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ matrix.tag }}
+        run: |
+          mkdir app; python check/scripts/full_example.py readme/bindings/cpp/README.md cpp app/main.cpp
+          printf 'cmake_minimum_required(VERSION 3.20)\nproject(application CXX)\nset(CMAKE_CXX_STANDARD 17)\nadd_executable(application main.cpp)\nfind_package(glrmask 1.0 CONFIG REQUIRED)\ntarget_link_libraries(application PRIVATE glrmask::glrmask)\n' > app/CMakeLists.txt
+          here="$PWD"; [[ $RUNNER_OS != Windows ]] || here="$(cygpath -m "$PWD")"
+          gh release download "v$V" -R IsaacBreen/glrmask -p "glrmask-$V-$TAG-*"; ls glrmask-*
+          for kind in static shared; do
+            name="glrmask-$V-$TAG-$kind"
+            tar -xzf "$name.tar.gz"
+            where="-DCMAKE_PREFIX_PATH=$here/$name"
+            [[ '${{ matrix.what }}' != cpp-glrmask-dir ]] || where="-Dglrmask_DIR=$here/$name/lib64/cmake/glrmask"
+            cmake -S app -B "build-$kind" -DCMAKE_BUILD_TYPE=Release "$where"
+            cmake --build "build-$kind" --config Release
+            exe="build-$kind/application"; [[ $RUNNER_OS != Windows ]] || exe="build-$kind/Release/application.exe"
+            PATH="$here/$name/bin:$PATH" "$exe"; echo "INSTALLED $name with $where"
+          done
