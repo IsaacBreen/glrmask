@@ -2287,8 +2287,11 @@ impl Constraint {
     /// follows from the bytes alone can then be kept in it and shared.
     pub(crate) fn token_bytes_vocab(&self) -> Option<&crate::Vocab> {
         self.late_bind_vocab.get().filter(|vocab| {
-            self.packed_token_bytes.is_none()
-                && Arc::ptr_eq(&self.token_bytes, &vocab.entries_arc())
+            Arc::ptr_eq(&self.token_bytes, &vocab.entries_arc())
+                && self.packed_token_bytes.as_ref().is_none_or(|packed| {
+                    crate::compiler::compile::prepared_vocab_packed_token_bytes(vocab)
+                        .is_some_and(|own| Arc::ptr_eq(packed, &own))
+                })
         })
     }
 
@@ -14753,6 +14756,27 @@ mod dense_internal_token_mask_tests {
         let bound = Arc::clone(&constraint.token_bytes);
         assert!(constraint.bind_vocab_exact(&vocab_bad).is_err());
         assert!(Arc::ptr_eq(&constraint.token_bytes, &bound));
+    }
+
+    /// Every build asks for these words several times, so they must come from the `Vocab`.
+    #[test]
+    fn token_words_come_from_the_vocab_and_equal_a_scan() {
+        let vocab = Vocab::from_entries_unchecked(vec![(0, b"a".to_vec()), (3, vec![]), (70, b"aaa".to_vec())]);
+        let mut constraint =
+            Constraint::from_glrm_grammar("start start;\nt A = \"a\";\nnt start = A;\n", &vocab).unwrap();
+        assert!(constraint.packed_token_bytes.is_some());
+        assert!(constraint.token_bytes_vocab().is_some());
+        let words = |constraint: &Constraint| {
+            let domain = &constraint.token_mask_domain;
+            (domain.known.clone(), domain.byte_words.clone(), domain.empty.clone(), domain.max_byte_len)
+        };
+        constraint.rebuild_token_mask_domain();
+        let shared = words(&constraint);
+        constraint.late_bind_vocab = std::sync::OnceLock::new();
+        assert!(constraint.token_bytes_vocab().is_none());
+        constraint.rebuild_token_mask_domain();
+        assert_eq!(shared, words(&constraint));
+        assert_eq!((shared.0[2], shared.2[0], shared.3), (1 << 6, 1 << 3, 3));
     }
 
     #[test]
