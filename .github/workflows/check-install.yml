@@ -4,65 +4,23 @@ on:
     branches: ['check/install']
 permissions:
   contents: read
-env:
-  V: 1.0.0-rc.3
-  PYV: 1.0.0rc3
-defaults:
-  run:
-    shell: bash
 jobs:
-  install:
-    name: ${{ matrix.what }}
+  lines:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        what: [cpp]
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v6
-        with:
-          path: check
-          persist-credentials: false
-      - name: The README of the release
-        run: git clone -q --depth 1 -b "v$V" https://github.com/IsaacBreen/glrmask readme
-      - uses: actions/setup-python@v6
-        with:
-          python-version: '3.12'
-      - name: Python
-        if: matrix.what == 'python'
-        run: |
-          python -m pip install -q "glrmask==$PYV" numpy
-          python check/scripts/full_example.py readme/python/README.md python example.py
-          python -I example.py
-          python -c "import importlib.metadata as m; print('INSTALLED', m.version('glrmask'))"
-      - name: Rust
-        if: matrix.what == 'rust'
-        run: |
-          rustup toolchain install stable --profile minimal; rustup default stable
-          cargo new -q app; cd app; cargo add "glrmask@=$V"
-          python ../check/scripts/full_example.py ../readme/README.rust.md rust src/main.rs
-          cargo run -q --release
-          cargo tree --depth 1 | sed 's/^/INSTALLED /'
-      - name: Node.js
-        if: matrix.what == 'node'
-        run: |
-          mkdir app; cd app; npm init -y >/dev/null; npm install --no-audit --no-fund "@glrmask/node@$V"
-          python ../check/scripts/full_example.py ../readme/bindings/node/README.md js example.mjs
-          node example.mjs
-          npm ls | sed 's/^/INSTALLED /'; npm view @glrmask/node dist-tags
-      - name: C++
-        if: matrix.what == 'cpp'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          mkdir app; python check/scripts/full_example.py readme/bindings/cpp/README.md cpp app/main.cpp
-          printf 'cmake_minimum_required(VERSION 3.20)\nproject(app CXX)\nset(CMAKE_CXX_STANDARD 17)\nfind_package(glrmask 1.0 CONFIG REQUIRED)\nadd_executable(app main.cpp)\ntarget_link_libraries(app PRIVATE glrmask::glrmask)\n' > app/CMakeLists.txt
-          cmake --version | head -1; cat /etc/debian_version
-          name="glrmask-$V-linux-x64-gnu-static"; gh release download "v$V" -R IsaacBreen/glrmask -p "$name.tar.gz"; tar -xzf "$name.tar.gz"
-          prefix="$PWD/$name"
-          try() { rm -rf b; if cmake -S app -B b "$@" >log 2>&1 && cmake --build b >>log 2>&1; then echo "RESULT works: $*: $(b/app)"; else echo "RESULT fails: $*: $(grep -m1 rror log)"; fi; }
-          try "-DCMAKE_PREFIX_PATH=$prefix"
-          try "-Dglrmask_DIR=$prefix/lib64/cmake/glrmask"
-          mv "$name/lib64" "$name/lib"
-          try "-DCMAKE_PREFIX_PATH=$prefix"
+      - run: |
+          cat > t.sh <<'X'
+          set -Eeuo pipefail
+          say() { echo "RESULT $*"; }
+          trap 'say "FAILED line $LINENO: $BASH_COMMAND"' ERR
+          OTHER=2
+          moved=0
+          for pid in $(ps -o pid= --ppid 2 -p 2 --deselect); do taskset -acp "$OTHER" "$pid" >/dev/null 2>&1 && moved=$((moved+1)); done
+          (( moved > 5 )); say "moved $moved processes to $OTHER"
+          say "init: $(taskset -cp 1)"; say "me: $(taskset -cp $$)"
+          sudo -n systemd-run --quiet --wait --pipe -p CPUAffinity=0-1 taskset -cp 1 | sed 's/^/RESULT /'
+          systemd-run --quiet --wait --pipe -p CPUAffinity=0-1 bash -c 'grep Cpus_allowed_list /proc/self/status' | sed 's/^/RESULT unit: /'
+          say end
+          X
+          sudo bash t.sh
