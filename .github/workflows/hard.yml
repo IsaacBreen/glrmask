@@ -4,18 +4,34 @@ on:
     branches: ["check/fork"]
 permissions:
   contents: read
+  actions: read
 jobs:
   run:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        version: ["1.0.0rc5", "0.5.0"]
+        os: [ubuntu-24.04, macos-15, macos-15-intel]
+        version: [rc5, pr77]
+        include:
+          - {os: ubuntu-24.04, wheel: wheel-manylinux-x86_64}
+          - {os: macos-15, wheel: wheel-macos-arm64}
+          - {os: macos-15-intel, wheel: wheel-macos-x86_64}
     steps:
       - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.12"}
+      - uses: actions/download-artifact@v7
+        if: matrix.version == 'pr77'
+        with:
+          name: ${{ matrix.wheel }}
+          path: w
+          run-id: 52090116342
+          github-token: ${{ github.token }}
       - run: |
-          python3 -m venv v; v/bin/pip install -q glrmask==${{ matrix.version }} numpy
-          v/bin/python probe/fork.py
-          RAYON_NUM_THREADS=2 v/bin/python probe/fork.py
-          GLRMASK_COMPILE_THREADS=2 v/bin/python probe/fork.py
+          python -m venv v; v/bin/pip install -q numpy pytest
+          if [ -d w ]; then v/bin/pip install -q $(find w -name "*.whl" | head -1); else v/bin/pip install -q glrmask==1.0.0rc5; fi
+          v/bin/pip list 2>/dev/null | grep -i glrmask; (nproc || sysctl -n hw.ncpu) 2>/dev/null
+          v/bin/python -W ignore probe/fork.py
+          v/bin/python -m pytest -q probe/test_fork.py -W ignore 2>&1 | tail -12 || true

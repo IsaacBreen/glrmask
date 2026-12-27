@@ -4,6 +4,8 @@ vocab = g.Vocab({i: bytes([i]) for i in range(256)} | {256 + i: w.encode() for i
 big = {"type": "object", "properties": {f"p{i}": {"type": ["string", "integer", "array"], "maxLength": 40} for i in range(60)}, "required": ["p3"]}
 S = g.MaskStrategy
 def work(mode, schema):
+    if mode.startswith("SAVE"):
+        c = g.Grammar.from_json_schema(schema).compile(vocab, mask_strategy=S.FAST_COMPILE); g.Constraint.load(c.save(), vocab).start().mask(); return
     s = g.Grammar.from_json_schema(schema).compile(vocab, mask_strategy=getattr(S, mode)).start(); s.mask(); s.commit_token(ord("{")); s.mask()
 print(g.__version__ if hasattr(g, "__version__") else "", "RAYON", os.environ.get("RAYON_NUM_THREADS"), "THREADS", os.environ.get("GLRMASK_COMPILE_THREADS"))
 def forked(before, after):
@@ -25,5 +27,5 @@ def forked(before, after):
     return {0: "ok", 3: "FAILED", 4: "HANGS"}.get(os.waitstatus_to_exitcode(os.waitpid(a, 0)[1]), "parent failed")
 small = {"type": "object"}
 for size, schema in (("small", small), ("large", big)):
-    for x, y in itertools.product(("FAST_COMPILE", "FAST_MASKS"), repeat=2):
+    for x, y in itertools.product(("FAST_COMPILE", "FAST_MASKS", "SAVE+LOAD"), repeat=2):
         print(f"  {size:6} {x:13} then in the child {y:13} {forked([(x, schema)], [(y, schema)])}", flush=True)
