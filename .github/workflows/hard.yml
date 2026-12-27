@@ -1,37 +1,56 @@
-name: Builds after a fork
+name: Many grammars on one thread
 on:
   push:
-    branches: ["check/fork"]
+    branches: ["check/many"]
 permissions:
   contents: read
-  actions: read
 jobs:
-  run:
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+  test:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15, macos-15-intel]
-        version: [rc5, pr77]
-        include:
-          - {os: ubuntu-24.04, wheel: wheel-manylinux-x86_64}
-          - {os: macos-15, wheel: wheel-macos-arm64}
-          - {os: macos-15-intel, wheel: wheel-macos-x86_64}
+        side: [1, 2]
+    name: test ${{ matrix.side == 1 && 'main' || 'new' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v6
-      - uses: actions/setup-python@v6
-        with: {python-version: "3.12"}
+        with: {path: here}
+      - id: w
+        run: echo "c=$(cut -d' ' -f${{ matrix.side }} here/probe/pair)" >> "$GITHUB_OUTPUT"; echo "n=$(cut -d' ' -f2 here/probe/pair)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v6
+        with: {ref: "${{ steps.w.outputs.n }}", path: new}
+      - uses: actions/checkout@v6
+        with: {ref: "${{ steps.w.outputs.c }}", path: side}
+      - run: cp new/tests/many_constraints.rs side/tests/
+      - run: cd side && cargo test --locked --profile fasttest --features internal-api --test many_constraints -- --nocapture 2>&1 | grep -v "^ *Compiling\|^ *Download"
+        shell: bash
+  wheel:
+    strategy:
+      matrix:
+        side: [1, 2]
+    name: wheel ${{ matrix.side == 1 && 'main' || 'new' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+        with: {path: here}
+      - id: w
+        run: echo "c=$(cut -d' ' -f${{ matrix.side }} here/probe/pair)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v6
+        with: {ref: "${{ steps.w.outputs.c }}", path: side}
+      - run: pip install -q "maturin==1.14.1" && cd side && maturin build --release --locked --out ../w --manifest-path python/Cargo.toml 2>&1 | tail -3
+      - uses: actions/upload-artifact@v6
+        with: {name: "w${{ matrix.side }}", path: w}
+  time:
+    needs: wheel
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
       - uses: actions/download-artifact@v7
-        if: matrix.version == 'pr77'
-        with:
-          name: ${{ matrix.wheel }}
-          path: w
-          run-id: 52090116342
-          github-token: ${{ github.token }}
       - run: |
-          python -m venv v; v/bin/pip install -q numpy pytest
-          if [ -d w ]; then v/bin/pip install -q $(find w -name "*.whl" | head -1); else v/bin/pip install -q glrmask==1.0.0rc5; fi
-          v/bin/pip list 2>/dev/null | grep -i glrmask; (nproc || sysctl -n hw.ncpu) 2>/dev/null
-          v/bin/python -W ignore probe/fork.py
-          v/bin/python -m pytest -q probe/test_fork.py -W ignore 2>&1 | tail -12 || true
+          lscpu | grep "Model name"
+          for s in 1 2; do python3 -m venv v$s; v$s/bin/pip install -q numpy w$s/*.whl; md5sum w$s/*.whl; done
+          export RAYON_NUM_THREADS=1
+          for round in 1 2; do for s in 1 2; do echo "== $([ $s = 1 ] && echo main || echo new), round $round"; v$s/bin/python -I probe/ninth.py; done; done
