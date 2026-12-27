@@ -10,9 +10,9 @@ back = {chr(y): x for x, y in zip(b, c)}; special = set(t.get_added_tokens_decod
 tokens = {i: bytes(back[ch] for ch in s) for s, i in names.items() if i not in special}
 files = sorted(pathlib.Path("bench/maskbench/data").glob("*.json")); random.Random(5).shuffle(files); files = sorted(files[:100])
 files += [pathlib.Path(f"bench/maskbench/data/{x}.json") for x in ("Github_hard---o60038", "Github_hard---o90957")]
-old = v.startswith("0.3"); S = g.Optimization if old else g.MaskStrategy
-modes = {"static": S.FAST_RUNTIME if old else S.FAST_MASKS, "dynamic": S.FAST_BUILD if old else S.FAST_COMPILE}
-key = "optimization" if old else "mask_strategy"
+S = getattr(g, "MaskStrategy", None) or g.Optimization
+modes = {"static": getattr(S, "FAST_MASKS", None) or S.FAST_RUNTIME}
+key = "mask_strategy" if hasattr(g, "MaskStrategy") else "optimization"
 make = getattr(g.Vocab, "from_token_bytes", None) or getattr(g.Vocab, "from_bytes", None) or getattr(g.Vocab, "from_id_to_bytes", None) or g.Vocab
 vocab = make(tokens); out = {}
 def one(schema, m):
