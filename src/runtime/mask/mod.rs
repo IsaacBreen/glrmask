@@ -4359,13 +4359,13 @@ impl Constraint {
                 set_original_mask_bit(&mut known, id);
                 if bytes.is_empty() { set_original_mask_bit(&mut empty, id); }
             }
-        }
-        if self.packed_token_bytes.is_some() {
-            for (&id, bytes) in self.token_bytes.iter() {
-                max_byte_len = max_byte_len.max(bytes.len());
-                set_original_mask_bit(&mut known, id);
-                if bytes.is_empty() && self.token_bytes_for_id(id).is_some_and(<[u8]>::is_empty) {
-                    set_original_mask_bit(&mut empty, id);
+            if self.packed_token_bytes.is_some() {
+                for (&id, bytes) in self.token_bytes.iter() {
+                    max_byte_len = max_byte_len.max(bytes.len());
+                    set_original_mask_bit(&mut known, id);
+                    if bytes.is_empty() && self.token_bytes_for_id(id).is_some_and(<[u8]>::is_empty) {
+                        set_original_mask_bit(&mut empty, id);
+                    }
                 }
             }
         }

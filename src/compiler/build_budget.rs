@@ -7,13 +7,16 @@
 //! exhausting CPU or memory. TokenTrie itself is never charged.
 //!
 //! Each top-level template attempt owns one [`glrmask_invariant::TemplateBuildBudget`]
-//! and installs it on a dedicated Rayon pool, so every worker that performs
-//! work for that attempt observes the same handle and no concurrent compile
-//! can reset or share it. Nested scopes (for example a composed child compile)
-//! reuse the enclosing attempt's handle instead of starting a new one.
+//! and a Rayon pool whose workers hold it, so every worker that performs work for
+//! that attempt observes the same handle and no concurrent compile can reset or
+//! share it. When the attempt ends, the pool waits for the next one, because
+//! starting many threads takes milliseconds. Nested scopes (for example a
+//! composed child compile) reuse the enclosing attempt's handle instead of
+//! starting a new one.
 
 use std::cell::Cell;
-use std::sync::Arc;
+use std::ffi::OsString;
+use std::sync::{Arc, Mutex};
 
 use glrmask_invariant::__private::{
     charge_template_build_budget, clear_template_build_budget_handle,
@@ -51,6 +54,62 @@ pub(crate) fn charge(stage: &'static str, units: u64) {
     charge_template_build_budget(stage, units);
 }
 
+/// Threads for one build at a time, and the budget that all of them charge.
+struct BuildThreads {
+    pool: rayon::ThreadPool,
+    budget: Arc<TemplateBuildBudget>,
+    settings: (Option<usize>, Option<OsString>),
+    process: u32,
+}
+
+/// The threads of the last build, for the next one.
+static IDLE: Mutex<Option<BuildThreads>> = Mutex::new(None);
+
+impl BuildThreads {
+    /// What decides the number of threads.
+    fn settings() -> (Option<usize>, Option<OsString>) {
+        (super::pipeline::compile_thread_count(), std::env::var_os("RAYON_NUM_THREADS"))
+    }
+
+    fn take(limit: u64) -> Option<Self> {
+        let settings = Self::settings();
+        let idle = IDLE.try_lock().ok().and_then(|mut idle| idle.take());
+        match idle {
+            Some(threads) if threads.process != super::pipeline::process_id() => {
+                // A fork has the memory of the pool, but none of its threads.
+                std::mem::forget(threads);
+            }
+            Some(threads) if threads.settings == settings => {
+                threads.budget.restart(limit);
+                return Some(threads);
+            }
+            _ => {}
+        }
+        let budget = TemplateBuildBudget::new(limit);
+        let worker_budget = Arc::clone(&budget);
+        let mut builder = rayon::ThreadPoolBuilder::new()
+            .stack_size(super::pipeline::COMPILE_WORKER_STACK_SIZE)
+            .start_handler(move |_| {
+                super::pipeline::configure_compile_worker_thread();
+                set_template_build_budget_handle(Arc::clone(&worker_budget));
+            });
+        if let Some(threads) = settings.0 {
+            builder = builder.num_threads(threads);
+        }
+        let pool = builder.build().ok()?;
+        Some(Self { pool, budget, settings, process: super::pipeline::process_id() })
+    }
+
+    /// Frees the caches of the build on every thread before it returns. Later
+    /// they would take that time from the first tokens.
+    fn put_back(self) {
+        self.pool.broadcast(|_| crate::ds::weight::free_weight_op_caches_of_this_thread());
+        if let Ok(mut idle) = IDLE.try_lock() {
+            *idle = Some(self);
+        }
+    }
+}
+
 /// Owns one top-level template attempt's budget and the pool that runs it.
 ///
 /// [`BuildBudgetScope::install`] must wrap the attempt itself. Entering a scope
@@ -58,9 +117,7 @@ pub(crate) fn charge(stage: &'static str, units: u64) {
 /// handle and runs inline.
 pub(crate) struct BuildBudgetScope {
     handle: Option<Arc<TemplateBuildBudget>>,
-    pool: Option<rayon::ThreadPool>,
-    /// The threads of `pool`.
-    threads: Vec<std::thread::JoinHandle<()>>,
+    threads: Option<BuildThreads>,
     owns_caller_handle: bool,
     /// Test-only experiment override captured on the caller thread and
     /// propagated to pool workers, whose thread-locals are separate.
@@ -78,39 +135,17 @@ impl BuildBudgetScope {
             // Nested scope: share the enclosing compile's budget.
             return Self {
                 handle: None,
-                pool: None,
-                threads: Vec::new(),
+                threads: None,
                 owns_caller_handle: false,
                 #[cfg(test)]
                 epsfree_prepass_override:
                     crate::compiler::grammar::transforms::epsfree_prepass_override_value(),
             };
         }
-        let handle = TemplateBuildBudget::new(limit);
-        let worker_handle = Arc::clone(&handle);
-        let mut builder = rayon::ThreadPoolBuilder::new()
-            .stack_size(super::pipeline::COMPILE_WORKER_STACK_SIZE)
-            .start_handler(move |_| {
-                set_template_build_budget_handle(Arc::clone(&worker_handle));
-            });
-        if let Some(threads) = super::pipeline::compile_thread_count() {
-            builder = builder.num_threads(threads);
-        }
-        let mut threads = Vec::new();
-        let pool = builder
-            .spawn_handler(|worker| {
-                let mut thread = std::thread::Builder::new();
-                if let Some(name) = worker.name() {
-                    thread = thread.name(name.to_owned());
-                }
-                if let Some(size) = worker.stack_size() {
-                    thread = thread.stack_size(size);
-                }
-                threads.push(thread.spawn(|| worker.run())?);
-                Ok(())
-            })
-            .build()
-            .ok();
+        let threads = BuildThreads::take(limit);
+        let handle = threads
+            .as_ref()
+            .map_or_else(|| TemplateBuildBudget::new(limit), |threads| Arc::clone(&threads.budget));
         // Install on the caller as well: the pool's workers are the only place
         // template work normally runs, but an inline fallback or a nested
         // scope must still see the handle.
@@ -123,7 +158,6 @@ impl BuildBudgetScope {
         }
         Self {
             handle: Some(handle),
-            pool,
             threads,
             owns_caller_handle: true,
             #[cfg(test)]
@@ -139,7 +173,7 @@ impl BuildBudgetScope {
         F: FnOnce() -> R + Send,
         R: Send,
     {
-        match &self.pool {
+        match self.threads.as_ref().map(|threads| &threads.pool) {
             Some(pool) => {
                 #[cfg(test)]
                 {
@@ -166,8 +200,7 @@ impl BuildBudgetScope {
         set_template_build_budget_handle(Arc::clone(&handle));
         Self {
             handle: Some(handle),
-            pool: None,
-            threads: Vec::new(),
+            threads: None,
             owns_caller_handle: true,
             #[cfg(test)]
             epsfree_prepass_override:
@@ -177,14 +210,7 @@ impl BuildBudgetScope {
 }
 
 impl Drop for BuildBudgetScope {
-    /// Waits until the threads are gone. They still free the caches of the
-    /// build after their last job, and would take that time from the first
-    /// tokens.
     fn drop(&mut self) {
-        drop(self.pool.take());
-        for thread in self.threads.drain(..) {
-            let _ = thread.join();
-        }
         if self.owns_caller_handle {
             if crate::env::var_os("GLRMASK_PROFILE_TEMPLATE_BUILD_BUDGET").is_some() {
                 eprintln!(
@@ -196,6 +222,9 @@ impl Drop for BuildBudgetScope {
             clear_template_build_budget_handle();
         }
         let _ = self.handle.take();
+        if let Some(threads) = self.threads.take() {
+            threads.put_back();
+        }
     }
 }
 
@@ -246,23 +275,41 @@ mod tests {
         }
     }
 
-    /// A build leaves no thread behind that still frees its caches.
+    /// The threads of a build serve the next one, but its caches and its units are gone.
     #[test]
-    fn the_threads_are_gone_after_the_scope() {
-        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
-        static FREED: AtomicUsize = AtomicUsize::new(0);
-        struct Cache;
-        impl Drop for Cache {
-            fn drop(&mut self) {
-                std::thread::sleep(std::time::Duration::from_millis(50));
-                FREED.fetch_add(1, SeqCst);
-            }
-        }
-        thread_local!(static CACHE: Cache = const { Cache });
+    fn nothing_of_a_build_is_left_in_its_threads() {
+        use crate::ds::weight::{weight_cache_stats, Weight};
+        let entries = || {
+            let stats = weight_cache_stats();
+            stats.current_thread_weight_ops + stats.current_thread_public_intersections + stats.current_thread_weight_hashes
+        };
+        let threads = BuildThreads::take(64).unwrap();
+        let ids = threads.pool.broadcast(|_| std::thread::current().id());
+        threads.pool.broadcast(|_| {
+            charge("unit_test", 1);
+            let weight = |tokens: &[u32]| {
+                Weight::from_per_tsid_token_sets((0..4).map(|state| (state, tokens.iter().copied().collect())))
+            };
+            assert!(!weight(&[1, 2, 5]).intersection(&weight(&[2, 5, 9])).is_empty());
+            assert!(entries() > 0);
+        });
+        assert_eq!(threads.budget.units(), ids.len() as u64);
+        threads.pool.broadcast(|_| crate::ds::weight::free_weight_op_caches_of_this_thread());
+        threads.budget.restart(32);
+        assert_eq!((threads.budget.units(), threads.budget.limit()), (0, 32));
+        assert!(threads.pool.broadcast(|_| entries()).iter().all(|&left| left == 0));
+        assert_eq!(threads.pool.broadcast(|_| std::thread::current().id()), ids);
+    }
+
+    #[test]
+    fn the_threads_of_another_process_are_never_used() {
+        let mut threads = BuildThreads::take(64).unwrap();
+        let ids = threads.pool.broadcast(|_| std::thread::current().id());
+        threads.process = crate::compiler::pipeline::process_id().wrapping_add(1);
+        threads.put_back();
         let scope = BuildBudgetScope::enter_with_limit(64);
-        assert_eq!(scope.install(|| CACHE.with(|_| charge_and_count())), 5);
-        drop(scope);
-        assert_eq!(FREED.load(SeqCst), 1);
+        assert_eq!(scope.install(charge_and_count), 5);
+        assert!(!ids.contains(&scope.install(|| std::thread::current().id())));
     }
 
     fn charge_and_count() -> u64 {

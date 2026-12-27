@@ -2,10 +2,10 @@ use glrmask_vocab::__private::VocabExt as _;
 use crate::ErrorExt as _;
 use crate::automata::lexer::Lexer;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicPtr, Ordering};
 use std::sync::{Arc, Mutex};
 use glrmask_invariant::Instant;
 
-use once_cell::sync::Lazy;
 use range_set_blaze::RangeSetBlaze;
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
@@ -269,7 +269,7 @@ const DEFAULT_COMPILE_THREAD_CAP: usize = 6;
 const DEFAULT_COMPILE_THREAD_CAP: usize = 10;
 
 #[cfg(target_os = "windows")]
-fn configure_compile_worker_thread() {
+pub(crate) fn configure_compile_worker_thread() {
     // Windows may dynamically put long-lived worker threads into execution-speed
     // throttling (EcoQoS) after sustained CPU work. A compile pool is latency
     // sensitive, so explicitly opt its owned worker threads out. StateMask=0
@@ -312,7 +312,7 @@ fn configure_compile_worker_thread() {
 }
 
 #[cfg(not(target_os = "windows"))]
-fn configure_compile_worker_thread() {}
+pub(crate) fn configure_compile_worker_thread() {}
 
 thread_local! {
     // Construction-only state. Ordinary token masking never reads this flag.
@@ -376,24 +376,50 @@ pub(crate) fn compile_thread_count() -> Option<usize> {
 // Compilation recurses deeply in unoptimised builds; rayon's 2 MiB default is too small.
 pub(crate) const COMPILE_WORKER_STACK_SIZE: usize = 16 * 1024 * 1024;
 
-static COMPILE_THREAD_POOL: Lazy<Option<rayon::ThreadPool>> = Lazy::new(|| {
-    let thread_count = compile_thread_count()?;
-    rayon::ThreadPoolBuilder::new()
-        .num_threads(thread_count)
-        .stack_size(COMPILE_WORKER_STACK_SIZE)
-        .start_handler(|_| initialize_compile_worker())
-        .build()
-        .ok()
-});
+/// Tells a forked process from its parent.
+pub(crate) fn process_id() -> u32 {
+    if cfg!(unix) { std::process::id() } else { 0 }
+}
 
-static SINGLE_THREAD_COMPILE_POOL: Lazy<Option<rayon::ThreadPool>> = Lazy::new(|| {
-    rayon::ThreadPoolBuilder::new()
-        .num_threads(1)
-        .stack_size(COMPILE_WORKER_STACK_SIZE)
-        .start_handler(|_| initialize_compile_worker())
-        .build()
-        .ok()
-});
+/// Threads that stay for all builds of one process. A forked process has none of its parent's
+/// threads and starts its own. The parent's pool is never freed.
+struct ProcessPool(AtomicPtr<(u32, Option<rayon::ThreadPool>)>);
+
+impl ProcessPool {
+    const fn new() -> Self {
+        Self(AtomicPtr::new(std::ptr::null_mut()))
+    }
+
+    /// `None` where threads can't be started.
+    fn get(&self, threads: impl FnOnce() -> Option<usize>) -> Option<&'static rayon::ThreadPool> {
+        let process = process_id();
+        let current = self.0.load(Ordering::Acquire);
+        // SAFETY: only pointers to pools that are never freed are stored.
+        if let Some((_, pool)) = unsafe { current.as_ref() }.filter(|(owner, _)| *owner == process) {
+            return pool.as_ref();
+        }
+        let mut builder = rayon::ThreadPoolBuilder::new()
+            .stack_size(COMPILE_WORKER_STACK_SIZE)
+            .start_handler(|_| initialize_compile_worker());
+        // Without a number, Rayon follows RAYON_NUM_THREADS or the number of cores.
+        if let Some(threads) = threads() {
+            builder = builder.num_threads(threads);
+        }
+        let new = Box::into_raw(Box::new((process, builder.build().ok())));
+        match self.0.compare_exchange(current, new, Ordering::AcqRel, Ordering::Acquire) {
+            // SAFETY: as above, and `new` is stored now.
+            Ok(_) => unsafe { &*new }.1.as_ref(),
+            Err(other) => {
+                // SAFETY: another thread of this process was first, so `new` was never stored.
+                drop(unsafe { Box::from_raw(new) });
+                unsafe { &*other }.1.as_ref()
+            }
+        }
+    }
+}
+
+static COMPILE_THREAD_POOL: ProcessPool = ProcessPool::new();
+static SINGLE_THREAD_COMPILE_POOL: ProcessPool = ProcessPool::new();
 
 pub(crate) fn run_with_compile_thread_pool<F, R>(f: F) -> R
 where
@@ -405,7 +431,7 @@ where
     if rayon::current_thread_index().is_some() {
         return f();
     }
-    if let Some(pool) = &*COMPILE_THREAD_POOL {
+    if let Some(pool) = COMPILE_THREAD_POOL.get(compile_thread_count) {
         pool.install(f)
     } else {
         f()
@@ -423,7 +449,7 @@ where
     // A deliberate service-wide CPU budget must apply to tiny requests too.
     // The default small-request latency policy remains unchanged otherwise.
     if single_thread && !explicit_parallel_compile_budget()
-        && let Some(pool) = &*SINGLE_THREAD_COMPILE_POOL {
+        && let Some(pool) = SINGLE_THREAD_COMPILE_POOL.get(|| Some(1)) {
         pool.install(f)
     } else {
         run_with_compile_thread_pool(f)

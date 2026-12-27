@@ -191,3 +191,17 @@ fn names_that_match_a_pattern_can_be_declared_elsewhere() {
     let wrong = [r#"{"y": {"g": 1}}"#, r#"{"x": {"foo": null}}"#, r#"{"z": {"fa": null}}"#];
     check(schema, &right, &wrong);
 }
+
+/// All declared names leave a pattern's names together, in every spelling.
+#[test]
+fn many_declared_names_keep_their_own_values_beside_several_patterns() {
+    let schema = serde_json::json!({
+        "type": "object",
+        "properties": {"/a": {"type": "integer"}, "bc": {"type": "integer"}, "d/": {"type": "integer"}, "e\"": {"type": "integer"}},
+        "patternProperties": {"^/": {"type": ["integer", "null"]}, "^[^/]": {"type": ["integer", "boolean"]}},
+        "additionalProperties": false,
+    }).to_string();
+    let right = [r#"{"/a": 1, "bc": 2, "d/": 3, "e\"": 4}"#, r#"{"/x": null}"#, r#"{"/ab": null}"#, r#"{"b": true}"#, r#"{"bcd": true}"#, r#"{"d": true}"#];
+    let wrong = [r#"{"/a": null}"#, r#"{"bc": true}"#, r#"{"d/": true}"#, r#"{"e\"": true}"#, r#"{"\u0062c": true}"#, r#"{"/\u0061": null}"#, r#"{"d\/": true}"#, r#"{"/x": true}"#, r#"{"b": null}"#];
+    check(&schema, &right, &wrong);
+}

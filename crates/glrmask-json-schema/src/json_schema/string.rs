@@ -2948,13 +2948,18 @@ impl<'a> Lowerer<'a> {
                 intersect: Box::new(GrammarExpr::RawRegex(format!("{undeclared}:{JSON_SEPARATOR_WS_REGEX}"))),
             };
         }
+        let mut declared = Vec::new();
         for key in fixed_keys {
             if self.property_name_matches_pattern_cached(pattern, key)? {
-                pattern_expr = GrammarExpr::Exclude {
-                    expr: Box::new(pattern_expr),
-                    exclude: Box::new(self.keys_colon_to_exclude(pattern, [key])?),
-                };
+                declared.push(key);
             }
+        }
+        if !declared.is_empty() {
+            // One exclusion for all: one inside the other builds an automaton for each name.
+            pattern_expr = GrammarExpr::Exclude {
+                expr: Box::new(pattern_expr),
+                exclude: Box::new(self.keys_colon_to_exclude(pattern, declared)?),
+            };
         }
         for local_pattern in local_patterns {
             pattern_expr = GrammarExpr::Exclude {
