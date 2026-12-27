@@ -256,6 +256,30 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  cpp-quickstart:
+    name: C++ quickstart from the README / ${{ matrix.image }}
+    needs: native
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        # Ubuntu's own CMake packages are in lib, Fedora's in lib64.
+        include:
+          - image: ubuntu:24.04
+            install: apt-get update -qq && apt-get install -y -qq g++ cmake make python3
+          - image: fedora:43
+            install: dnf install -y -q gcc-c++ cmake make python3
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v7
+        with:
+          name: cpp-native-linux-x64-gnu
+          path: cpp-packages
+      - run: >-
+          docker run --rm -v "$PWD:/w" -w /w '${{ matrix.image }}'
+          bash -c '${{ matrix.install }} > /dev/null && python3 scripts/check-cpp-quickstart.py /tmp/quickstart cpp-packages/*.tar.gz'
+
   contracts:
     name: Rust public contracts and binding ABI
     runs-on: ubuntu-22.04
