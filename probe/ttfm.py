@@ -13,7 +13,8 @@ files += [pathlib.Path(f"bench/maskbench/data/{x}.json") for x in ("Github_hard-
 old = v.startswith("0.3"); S = g.Optimization if old else g.MaskStrategy
 modes = {"static": S.FAST_RUNTIME if old else S.FAST_MASKS, "dynamic": S.FAST_BUILD if old else S.FAST_COMPILE}
 key = "optimization" if old else "mask_strategy"
-vocab = g.Vocab(tokens); out = {}
+make = getattr(g.Vocab, "from_token_bytes", None) or getattr(g.Vocab, "from_bytes", None) or getattr(g.Vocab, "from_id_to_bytes", None) or g.Vocab
+vocab = make(tokens); out = {}
 def one(schema, m):
     a = time.perf_counter(); gr = g.Grammar.from_json_schema(schema); p = time.perf_counter()
     k = gr.compile(vocab, **{key: modes[m]}); q = time.perf_counter(); s = k.start(); s.mask(); r = time.perf_counter()
