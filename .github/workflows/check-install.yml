@@ -5,22 +5,22 @@ on:
 permissions:
   contents: read
 jobs:
-  lines:
+  cpp:
+    name: ${{ matrix.v }} ${{ matrix.image }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        v: ['0.5.0', '1.0.0-rc.3']
+        image: ['ubuntu:24.04', 'fedora:43', 'debian:12']
     steps:
-      - run: |
-          cat > t.sh <<'X'
-          set -Eeuo pipefail
-          say() { echo "RESULT $*"; }
-          trap 'say "FAILED line $LINENO: $BASH_COMMAND"' ERR
-          OTHER=2
-          moved=0
-          for pid in $(ps -o pid= --ppid 2 -p 2 --deselect); do taskset -acp "$OTHER" "$pid" >/dev/null 2>&1 && moved=$((moved+1)); done
-          (( moved > 5 )); say "moved $moved processes to $OTHER"
-          say "init: $(taskset -cp 1)"; say "me: $(taskset -cp $$)"
-          sudo -n systemd-run --quiet --wait --pipe -p CPUAffinity=0-1 taskset -cp 1 | sed 's/^/RESULT /'
-          systemd-run --quiet --wait --pipe -p CPUAffinity=0-1 bash -c 'grep Cpus_allowed_list /proc/self/status' | sed 's/^/RESULT unit: /'
-          say end
-          X
-          sudo bash t.sh
+      - uses: actions/checkout@v6
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git clone -q --depth 1 -b "v${{ matrix.v }}" https://github.com/IsaacBreen/glrmask release
+          cp scripts/check-cpp-quickstart.py release/scripts/
+          gh release download "v${{ matrix.v }}" -R IsaacBreen/glrmask -D release/dl -p '*linux-x64-gnu*.tar.gz'
+          case '${{ matrix.image }}' in fedora*) i='dnf install -y -q gcc-c++ cmake make python3';; *) i='apt-get update -qq && apt-get install -y -qq g++ cmake make python3';; esac
+          docker run --rm -v "$PWD/release:/w" -w /w '${{ matrix.image }}' bash -c "$i >/dev/null 2>&1; cmake --version | head -1; python3 scripts/check-cpp-quickstart.py /tmp/q dl/*.tar.gz"
