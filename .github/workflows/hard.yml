@@ -1,7 +1,7 @@
-name: Schemas that got slower
+name: First-mask times
 on:
   push:
-    branches: ["check/slower"]
+    branches: ["check/times"]
 permissions:
   contents: read
   actions: read
@@ -9,6 +9,10 @@ jobs:
   run:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        threads: [4, 31]
     steps:
       - uses: actions/checkout@v6
       - uses: actions/download-artifact@v8
@@ -20,8 +24,13 @@ jobs:
           lscpu | grep "Model name"; nproc
           git clone -q --depth 1 https://github.com/guidance-ai/jsonschemabench bench
           curl -sSfL -o tokenizer.json https://huggingface.co/unsloth/Meta-Llama-3.1-8B-Instruct/resolve/main/tokenizer.json
-          V="d-before-join f-rc5 g-two-repairs h-three-repairs"
-          for v in $V; do python3 -m venv v/$v; v/$v/bin/pip install -q wheels/$v/*.whl numpy tokenizers==0.22.1 || echo "NO $v"; done
-          export OPENBLAS_NUM_THREADS=1
-          N=Kubernetes---kb_192_Normalized,Kubernetes---kb_1104_Normalized,Kubernetes---kb_1112_Normalized,Kubernetes---kb_1108_Normalized,Github_ultra---o21304,Github_ultra---o21328,Github_ultra---o21380,Github_trivial---o9908
-          for t in 4 1 31; do export RAYON_NUM_THREADS=$t; for k in 0 1 2; do for v in $V; do echo "$v $(timeout 300 v/$v/bin/python -I probe/loop.py FAST_MASKS $N 8 2>&1 | tail -1)"; done; done; done
+          V="0.3.1 b-before-pool c-pool d-before-join e-join f-rc5 g-two-repairs h-three-repairs"; echo $V | tr " " "\n" > probe/versions; mkdir out
+          for v in $V; do python3 -m venv v/$v; v/$v/bin/pip install -q $([ -d wheels/$v ] && ls wheels/$v/*.whl || echo glrmask==$v) numpy tokenizers==0.22.1 || echo "NO $v"; done
+          export OPENBLAS_NUM_THREADS=1 RAYON_NUM_THREADS=${{ matrix.threads }}
+          for k in 0 1 2 3; do for v in $([ $((k % 2)) = 0 ] && cat probe/versions || tac probe/versions); do v/$v/bin/python -I probe/ttfm.py out/$v-$k.json $v || echo "FAILED $v"; done; done
+          echo "=== threads $RAYON_NUM_THREADS"; v/f-rc5/bin/python probe/show.py
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: raw-${{ matrix.threads }}
+          path: out
