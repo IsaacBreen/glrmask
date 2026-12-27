@@ -1,0 +1,31 @@
+name: Four slow schemas around the wait
+on:
+  push:
+    branches: ["check/hard"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  run:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v8
+        with:
+          path: wheels
+          run-id: 52076266138
+          github-token: ${{ github.token }}
+      - run: |
+          lscpu | grep "Model name"; nproc; ls wheels
+          git clone -q --depth 1 https://github.com/guidance-ai/jsonschemabench bench
+          curl -sSfL -o tokenizer.json https://huggingface.co/unsloth/Meta-Llama-3.1-8B-Instruct/resolve/main/tokenizer.json
+          V="0.3.1 c-pool d-before-join e-join f-rc5 h-three-repairs"
+          for v in $V; do python3 -m venv v/$v; v/$v/bin/pip install -q $([ -d wheels/$v ] && ls wheels/$v/*.whl || echo glrmask==$v) numpy tokenizers==0.22.1 || echo "NO $v"; done
+          export OPENBLAS_NUM_THREADS=1
+          N=Github_hard---o83026,Github_hard---o82811,Github_hard---o82831,Github_medium---o21142
+          for t in 31 4 1; do export RAYON_NUM_THREADS=$t; for k in 0 1; do for v in $V; do echo "$v $(timeout 300 v/$v/bin/python -I probe/loop.py FAST_MASKS $N 5 2>&1 | tail -1)"; done; done; done
+          V="0.3.1 f-rc5 h-three-repairs"; echo $V | tr " " "\n" > probe/versions; mkdir out
+          for t in 31 4; do export RAYON_NUM_THREADS=$t; echo "=== threads $t"; rm -f out/*
+          for k in 0 1 2 3; do for v in $([ $((k % 2)) = 0 ] && cat probe/versions || tac probe/versions); do v/$v/bin/python -I probe/ttfm.py out/$v-$k.json $v || echo "FAILED $v"; done; done
+          python3 probe/show.py; done
