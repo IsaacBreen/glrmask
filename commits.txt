@@ -1,11 +1,4 @@
-v1.0.0-rc.1 a-rc1
-26cf6ed4b^ b-before-domain
-26cf6ed4b c-domain
-fbe12cfa3 d-sets-as-terminals
-092b7065b e-boundary-rows
-v1.0.0-rc.3 f-rc3
-7c2ecf37b g-70
-8e81a0636^ h-before-spelling
-8e81a0636 i-spelling
-4e05ecfa8 j-rc4
+26cf6ed4b a-before
+fbe12cfa3 b-after
+v1.0.0-rc.1 c-rc1
 4be92d481 z-rc5

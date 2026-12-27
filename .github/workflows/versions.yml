@@ -12,16 +12,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {sha: 0ad030ee76d0b312ab2c0865af5efaa6420e5547, label: a-rc1}
-          - {sha: 41849ebfaa2b439cb7b0f758027bf606d995edea, label: b-before-domain}
-          - {sha: 26cf6ed4b6de6526ea109da793ac524ec1cd4d43, label: c-domain}
-          - {sha: fbe12cfa3e12a76579af9db2cd11caadc1eecab3, label: d-sets-as-terminals}
-          - {sha: 092b7065baf361a9cd3022998c9b591ee517f924, label: e-boundary-rows}
-          - {sha: f423b586768f53c9ed2e438e96882fef2bb1086b, label: f-rc3}
-          - {sha: 7c2ecf37bd9722027920554b93ebb5abb0d043ec, label: g-70}
-          - {sha: 8cece1418983e89708e00fd1113e619857f51b15, label: h-before-spelling}
-          - {sha: 8e81a06360718d4e7753b8686491bec2f5022ff0, label: i-spelling}
-          - {sha: 4e05ecfa81f5ca63c23fa75085fd6e62ac0838c0, label: j-rc4}
+          - {sha: 26cf6ed4b6de6526ea109da793ac524ec1cd4d43, label: a-before}
+          - {sha: fbe12cfa3e12a76579af9db2cd11caadc1eecab3, label: b-after}
+          - {sha: 0ad030ee76d0b312ab2c0865af5efaa6420e5547, label: c-rc1}
           - {sha: 4be92d481691206cce35c63362090938b5efa2bc, label: z-rc5}
     steps:
       - uses: actions/checkout@v6
@@ -29,7 +22,7 @@ jobs:
           ref: ${{ matrix.sha }}
       - run: |
           pip install -q "maturin>=1.14,<2.0"
-          cd python && maturin build --release -i python3.12 --compatibility linux -o ../dist
+          export CARGO_PROFILE_RELEASE_STRIP=none CARGO_PROFILE_RELEASE_DEBUG=1 RUSTFLAGS="-C force-frame-pointers=yes"; cd python && maturin build --release -i python3.12 --compatibility linux -o ../dist
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.label }}
@@ -50,22 +43,12 @@ jobs:
           curl -sSfL -o tokenizer.json https://huggingface.co/unsloth/Meta-Llama-3.1-8B-Instruct/resolve/main/tokenizer.json
           mkdir out; ls wheels > probe/versions
           for v in $(cat probe/versions); do python3 -m venv v/$v; v/$v/bin/pip install -q wheels/$v/*.whl numpy tokenizers==0.22.1 || echo "NO $v"; done
-          export RAYON_NUM_THREADS=4
-          for r in 1 2 3; do for v in $(cat probe/versions); do v/$v/bin/python -I probe/ttfm.py out/$v-$r.json $v || echo "FAILED $v"; done; done
-          v/z-rc5/bin/python probe/show.py
-      - name: Profile
-        if: always()
-        run: |
-          sudo apt-get install -y -q linux-tools-common linux-tools-$(uname -r) >/dev/null 2>&1 || true; perf --version
+          sudo apt-get install -y -q linux-tools-common linux-tools-$(uname -r) >/dev/null 2>&1 || true
           sudo sysctl -q -w kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
-          N=$(python3 -c "
-          import json;d=json.load(open('out/a-rc1-1.json'))['times'];k=sorted((sum(v),k.split()[1]) for k,v in d.items() if v and k.startswith('static'));print(','.join(x[1] for x in k[40:46]))")
-          echo "schemas $N"
-          for v in a-rc1 f-rc3 z-rc5; do for t in 1 2 4 16 31; do echo -n "$v "; RAYON_NUM_THREADS=$t v/$v/bin/python -I probe/loop.py FAST_MASKS $N 15; done; done
-          export RAYON_NUM_THREADS=4
-          for v in a-rc1 z-rc5; do
-            perf record -q -F 2000 --call-graph dwarf,16384 -o p.data v/$v/bin/python -I probe/loop.py FAST_MASKS $N 12 2>&1 | tail -2
-            perf script -i p.data -F comm,tid,ip,sym 2>/dev/null > $v.txt; ls -l $v.txt
-            python3 probe/tree.py $v.txt; done
-          perf record -q -F 1000 --call-graph dwarf,16384 -o q.data v/z-rc5/bin/python -I probe/loop.py FAST_COMPILE Github_hard---o60038 15 2>&1 | tail -2
-          perf script -i q.data -F comm,tid,ip,sym 2>/dev/null > q.txt; python3 probe/tree.py q.txt
+          export OPENBLAS_NUM_THREADS=1
+          N=Github_medium---o60874,Glaiveai2K---calculate_area_9861dcfd,Glaiveai2K---generate_invoice_723cbb8b,Github_medium---o60863,Glaiveai2K---calculate_area_a8de2aa7,Github_medium---o64886
+          for t in 1 4; do export RAYON_NUM_THREADS=$t; echo "=== threads $t"
+          for v in a-before b-after c-rc1 z-rc5; do
+            perf record -q -F 4000 --call-graph fp -o p.data v/$v/bin/python -I probe/loop.py FAST_MASKS $N 60 2>&1 | grep FAST
+            perf script -i p.data -F comm,tid,ip,sym 2>/dev/null > $v.txt; rm p.data; done
+          python3 probe/perms.py 4000 378 a-before.txt b-after.txt; python3 probe/perms.py 4000 378 c-rc1.txt z-rc5.txt; done
