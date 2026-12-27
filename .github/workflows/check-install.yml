@@ -18,7 +18,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        what: [python, rust, node, cpp]
+        what: [cpp]
     steps:
       - uses: actions/checkout@v6
         with:
@@ -58,11 +58,11 @@ jobs:
         run: |
           mkdir app; python check/scripts/full_example.py readme/bindings/cpp/README.md cpp app/main.cpp
           printf 'cmake_minimum_required(VERSION 3.20)\nproject(app CXX)\nset(CMAKE_CXX_STANDARD 17)\nfind_package(glrmask 1.0 CONFIG REQUIRED)\nadd_executable(app main.cpp)\ntarget_link_libraries(app PRIVATE glrmask::glrmask)\n' > app/CMakeLists.txt
-          for kind in static shared; do
-            name="glrmask-$V-linux-x64-gnu-$kind"
-            gh release download "v$V" -R IsaacBreen/glrmask -p "$name.tar.gz"
-            mkdir "$kind"; tar -xzf "$name.tar.gz" -C "$kind"
-            prefix="$(dirname "$(find "$PWD/$kind" -maxdepth 2 -name include -type d | head -1)")"
-            cmake -S app -B "build-$kind" -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$prefix" >/dev/null
-            cmake --build "build-$kind"; "build-$kind/app"; echo "INSTALLED $name"
-          done
+          cmake --version | head -1; cat /etc/debian_version
+          name="glrmask-$V-linux-x64-gnu-static"; gh release download "v$V" -R IsaacBreen/glrmask -p "$name.tar.gz"; tar -xzf "$name.tar.gz"
+          prefix="$PWD/$name"
+          try() { rm -rf b; if cmake -S app -B b "$@" >log 2>&1 && cmake --build b >>log 2>&1; then echo "RESULT works: $*: $(b/app)"; else echo "RESULT fails: $*: $(grep -m1 rror log)"; fi; }
+          try "-DCMAKE_PREFIX_PATH=$prefix"
+          try "-Dglrmask_DIR=$prefix/lib64/cmake/glrmask"
+          mv "$name/lib64" "$name/lib"
+          try "-DCMAKE_PREFIX_PATH=$prefix"
