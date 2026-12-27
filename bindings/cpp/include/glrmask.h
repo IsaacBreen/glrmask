@@ -1,9 +1,9 @@
 #ifndef GLRMASK_H
 #define GLRMASK_H
 
-#define GLRMASK_VERSION_STRING "1.0.0"
+#define GLRMASK_VERSION_STRING "1.0.0-rc.4"
 
-/* GLRMask C API, ABI revision 11.
+/* GLRMask C API, ABI revision 12.
  *
  * Lengths count elements, except where a name says bytes. Text is UTF-8 and
  * length-delimited; it doesn't need a NUL terminator. Vocabulary bytes may be
@@ -68,7 +68,8 @@ enum {
     GLRMASK_ERROR_SERIALIZATION=6, ///< Saved bytes are damaged or from another GLRMask version.
     GLRMASK_ERROR_VOCAB_MISMATCH=7, ///< A compiled artifact or module belongs to another vocabulary.
     GLRMASK_ERROR_BUFFER_TOO_SMALL=8, ///< The supplied output buffer is too small.
-    GLRMASK_ERROR_INTERNAL=9 ///< A bug in GLRMask.
+    GLRMASK_ERROR_INTERNAL=9, ///< A bug in GLRMask.
+    GLRMASK_ERROR_UNBOUND_EXTERN=10 ///< An extern is still unbound.
 };
 /// How masks are computed.
 enum {
@@ -131,7 +132,7 @@ enum {
 };
 
 /// The ABI version these declarations describe; compare it with `glrmask_abi_version()`.
-#define GLRMASK_ABI_VERSION 11
+#define GLRMASK_ABI_VERSION 12
 /// The library's ABI version. It changes only when an existing function or struct changes.
 GLRMASK_API uint32_t glrmask_abi_version(void);
 /// The GLRMask version, as a static string.
@@ -173,6 +174,8 @@ GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_grammar_compile(const glrma
 
 /// Creates a module from a grammar, with all its externs unbound.
 GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_module_new(const glrmask_grammar* grammar,glrmask_module** out);
+/// Creates a module from an `Expr`, which can contain modules, constraints and token sets.
+GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_module_from_expr(const glrmask_expr* expr,glrmask_module** out);
 GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_module_clone(const glrmask_module* module,glrmask_module** out);
 GLRMASK_API void glrmask_module_free(glrmask_module* module);
 /// Binds an extern by name.
@@ -195,8 +198,8 @@ GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_module_externs(const glrmas
 GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_module_unbound_externs(const glrmask_module* module,glrmask_externs** out);
 /// Serializes the module, including any precompiled work.
 GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_module_save(const glrmask_module* module,glrmask_bytes** out);
-/// Loads a saved module. May fail if saved by a different GLRMask version.
-GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_module_load(const uint8_t* bytes,size_t n,glrmask_module** out);
+/// Loads a saved module. A module with compiled work needs the `vocab` it was compiled with; otherwise `vocab` may be NULL. May fail if saved by a different GLRMask version.
+GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_module_load(const uint8_t* bytes,size_t n,const glrmask_vocab* vocab,glrmask_module** out);
 
 /// Matches any one of `parts`.
 GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_expr_choice(const glrmask_expr_part* parts,size_t n,glrmask_expr** out);
@@ -226,7 +229,7 @@ GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_state_mask_bit_len(const gl
 /// Whether the output so far could end here. Writes a boolean to `out`.
 GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_state_is_accepting(const glrmask_state* state,bool* out);
 /// The allowed tokens, as packed uint32 words: token i is bit i % 32 of word i / 32.
-/// Writes the words into `out`. Returns
+/// Writes the words into `out` and sets any extra words to 0. Returns
 /// `GLRMASK_ERROR_BUFFER_TOO_SMALL`, writing nothing, if `word_count` is below (N + 31) / 32,
 /// where N is the state mask bit length.
 GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_state_fill_mask(const glrmask_state* state,uint32_t* out,size_t word_count);

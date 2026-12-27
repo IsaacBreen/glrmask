@@ -212,8 +212,10 @@ class Expr extends Owned {
 class Module extends Owned {
   constructor(value, nativeHandle) {
     if (value === key) { super(key, nativeHandle); return; }
-    if (!(value instanceof Grammar)) throw new TypeError('Module expects a Grammar');
-    super(key, invoke(() => native.NativeModule.fromGrammar(handle(value, Grammar))));
+    if (!(value instanceof Grammar || value instanceof Expr)) throw new TypeError('Module expects a Grammar or an Expr');
+    super(key, invoke(() => value instanceof Expr
+      ? native.NativeModule.fromExpr(handle(value, Expr))
+      : native.NativeModule.fromGrammar(handle(value, Grammar))));
   }
 
   clone() { return wrap(Module, invoke(() => handle(this, Module).clone())); }
@@ -257,8 +259,11 @@ class Module extends Owned {
 
   async save() { return invokeAsync(() => handle(this, Module).save()); }
 
-  static async load(data) {
-    bytes(data); return wrap(Module, await invokeAsync(() => native.loadModule(data)));
+  static async load(data, vocab) {
+    bytes(data);
+    return wrap(Module, await invokeAsync(() => vocab === undefined
+      ? native.loadModule(data)
+      : native.loadModuleFor(data, handle(vocab, Vocab))));
   }
 }
 
@@ -278,7 +283,14 @@ class ConstraintState extends Owned {
   [inspect.custom]() { return `<glrmask.ConstraintState accepting=${this.isAccepting()} terminated=${this.isTerminated()}>`; }
   get maskBitLength() { return invoke(() => handle(this, ConstraintState).maskBitLen); }
   clone() { return wrap(ConstraintState, invoke(() => handle(this, ConstraintState).clone())); }
-  mask() { return invoke(() => handle(this, ConstraintState).mask()); }
+  mask() {
+    return invoke(() => {
+      const state = handle(this, ConstraintState);
+      const words = new Uint32Array(Math.ceil(state.maskBitLen / 32));
+      state.fillMask(words);
+      return words;
+    });
+  }
   fillMask(output) {
     if (!types.isUint32Array(output)) throw new TypeError('fillMask needs a Uint32Array; for an Int32Array pass new Uint32Array(a.buffer, a.byteOffset, a.length)');
     invoke(() => handle(this, ConstraintState).fillMask(output));
@@ -292,7 +304,7 @@ class ConstraintState extends Owned {
   isAccepting() { return invoke(() => handle(this, ConstraintState).isAccepting()); }
   isTerminated() { return invoke(() => handle(this, ConstraintState).isTerminated()); }
   forcedBytes() {
-    return invoke(() => handle(this, ConstraintState).forcedBytes());
+    return invoke(() => new Uint8Array(handle(this, ConstraintState).forcedBytes()));
   }
 }
 

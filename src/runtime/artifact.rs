@@ -2643,11 +2643,31 @@ impl DynamicMaskCache {
     }
 }
 
-#[inline]
+/// The hash a lookup works out for this key, from the key itself.
 pub(crate) fn dynamic_mask_state_key_hash(state: &DynamicMaskStateKey) -> u64 {
     let mut hasher = FxHasher::default();
-    state.hash(&mut hasher);
+    state.len().hash(&mut hasher);
+    for (lexer, paths) in state {
+        lexer.hash(&mut hasher);
+        let mut of_paths = FxHasher::default();
+        paths.hash(&mut of_paths);
+        of_paths.finish().hash(&mut hasher);
+    }
     hasher.finish()
+}
+
+/// `left == right`, comparing paths that many lexer states share only once.
+fn same_dynamic_mask_state(left: &DynamicMaskStateKey, right: &DynamicMaskStateKey) -> bool {
+    let mut same: Option<(&Arc<DynamicMaskPaths>, &Arc<DynamicMaskPaths>)> = None;
+    left.len() == right.len()
+        && left.iter().zip(right).all(|((left_lexer, left), (right_lexer, right))| {
+            let known = same.is_some_and(|(known_left, known_right)| {
+                Arc::ptr_eq(known_left, left) && Arc::ptr_eq(known_right, right)
+            });
+            let equal = left_lexer == right_lexer && (known || left == right);
+            same = Some((left, right));
+            equal
+        })
 }
 
 
@@ -3107,10 +3127,10 @@ pub(crate) enum DynamicMaskLexerStateKey {
 /// Paths are top-first and sorted lexicographically with their correlated
 /// exclusions. The orientation is private to this in-memory cache; reversing
 /// every path is a bijection, so it changes neither key equivalence nor masks.
-pub(crate) type DynamicMaskStateKey = Vec<(
-    DynamicMaskLexerStateKey,
-    Vec<(Vec<u32>, Vec<(u32, Vec<TerminalID>)>)>,
-)>;
+pub(crate) type DynamicMaskPaths = Vec<(Vec<u32>, Vec<(u32, Vec<TerminalID>)>)>;
+
+/// Lexer states with the same graph of stacks share its paths.
+pub(crate) type DynamicMaskStateKey = Vec<(DynamicMaskLexerStateKey, Arc<DynamicMaskPaths>)>;
 
 #[derive(Debug, Clone)]
 pub(crate) struct DynamicConfigSubtreeCertificate {
@@ -8403,7 +8423,7 @@ impl DynamicMaskVocab {
                     .entries
                     .get(slot)
                     .and_then(Option::as_ref)
-                    .is_some_and(|entry| entry.state == state);
+                    .is_some_and(|entry| same_dynamic_mask_state(&entry.state, &state));
                 if !matches {
                     continue;
                 }
@@ -10850,9 +10870,6 @@ pub struct ConstraintData {
     /// binds share `Vocab`'s pure derived-artifact cache (adjacent-byte index,
     /// tries, etc.) instead of rebuilding those structures for every child.
     pub(crate) late_bind_vocab: OnceLock<crate::Vocab>,
-    /// Fingerprint recorded by a vocabulary-free artifact that has not yet
-    /// been rehydrated with its vocabulary. Runtime-only.
-    pub(crate) pending_vocab_fingerprint: Option<[u8; 32]>,
     /// Exact-only token IDs recorded by a pending artifact's root policy.
     /// Runtime-only.
     pub(crate) pending_special_token_ids: Option<Vec<u32>>,
@@ -10906,6 +10923,8 @@ pub struct ConstraintData {
     /// Cached tokenizer topology flag. `Tokenizer::has_epsilon_transitions()`
     /// scans every tokenizer state, so runtime dispatch must not recompute it.
     pub(crate) tokenizer_has_epsilon_transitions: bool,
+    /// Where the ignored terminal must not match on once it may have ended.
+    pub(crate) open_gaps: crate::runtime::gaps::OpenGaps,
     pub(crate) ignore_terminal: Option<TerminalID>,
     pub(crate) special_token_terminals: Vec<SpecialTokenTerminal>,
 
@@ -11225,8 +11244,6 @@ pub(crate) struct ConstraintSerde {
     #[serde(skip, default)]
     pub(crate) late_bind_vocab: OnceLock<crate::Vocab>,
     #[serde(skip, default)]
-    pub(crate) pending_vocab_fingerprint: Option<[u8; 32]>,
-    #[serde(skip, default)]
     pub(crate) pending_special_token_ids: Option<Vec<u32>>,
     pub(crate) parser_dwa: DWA,
     /// Current-format loaded constraints retain the immutable parser DWA in
@@ -11290,6 +11307,10 @@ pub(crate) struct ConstraintSerde {
     /// scans every tokenizer state, so runtime dispatch must not recompute it.
     #[serde(skip, default)]
     pub(crate) tokenizer_has_epsilon_transitions: bool,
+    /// Where the ignored terminal must not match on once it may have ended.
+    /// Made again from the tokenizer after loading.
+    #[serde(skip, default)]
+    pub(crate) open_gaps: crate::runtime::gaps::OpenGaps,
     #[serde(default)]
     pub(crate) ignore_terminal: Option<TerminalID>,
     #[serde(default)]

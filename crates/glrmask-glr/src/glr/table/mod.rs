@@ -104,6 +104,9 @@ pub struct GLRTable {
     /// Rebuilt after load/final table mutation; never serialized.
     #[serde(skip, default)]
     pub unconditional_advance: Vec<BitSet>,
+    /// See [`Self::sole_reduction`]. Built together with `unconditional_advance`.
+    #[serde(skip, default)]
+    pub sole_reduction: Vec<(u32, u32)>,
     /// Set of (state, terminal) pairs where the shift was created by the
     /// transfer mechanism. The characterization should treat these as
     /// non-replace to avoid creating pop-0 reduces in the template NFA.
@@ -911,6 +914,7 @@ pub mod artifact_serde {
             admission_policy: meta.admission_policy,
             advance,
             unconditional_advance: Vec::new(),
+            sole_reduction: Vec::new(),
             forwarded_shifts: meta.forwarded_shifts,
             control_terminals: meta.control_terminals,
             skip_terminals: meta.skip_terminals,
@@ -937,6 +941,7 @@ pub mod artifact_serde {
             admission_policy: AdmissionPolicy::default(),
             advance: Vec::new(),
             unconditional_advance: Vec::new(),
+            sole_reduction: Vec::new(),
             forwarded_shifts: FxHashSet::default(),
             control_terminals: BTreeSet::new(),
             skip_terminals: BTreeSet::new(),
@@ -1520,6 +1525,7 @@ impl GLRTable {
             admission_policy: AdmissionPolicy::RowPresenceExact,
             advance: Vec::new(),
             unconditional_advance: Vec::new(),
+            sole_reduction: Vec::new(),
             forwarded_shifts: FxHashSet::default(),
             control_terminals: Default::default(),
             skip_terminals: Default::default(),
@@ -1581,93 +1587,106 @@ impl GLRTable {
         }
     }
 
+    /// Rebuild what is known about each row without looking at deeper states:
+    /// [`Self::unconditional_advance`] and [`Self::sole_reduction`].
     pub fn rebuild_unconditional_advance_rows(&mut self) {
         use rayon::prelude::*;
 
         let terminal_count = self.num_terminals as usize;
-        let build_row = |row: &ActionRow| {
-            let unconditional = |terminal: TerminalID, action: &Action| match action {
-                Action::Shift(..) | Action::ReplaceShifts(_) | Action::Skip => true,
-                Action::Split { shift, accept, .. } => {
-                    shift.is_some() || (*accept && terminal == crate::glr::analysis::EOF)
-                }
-                Action::StackShifts(_)
-                | Action::GuardedStackShifts(_)
-                | Action::Reduce(..)
-                | Action::Accept => false,
-            };
+        let advance = self.has_advance_rows().then_some(&self.advance);
+        let build_row = |(state, row): (usize, &ActionRow)| {
+            let mut admitted = BitSet::new(terminal_count);
+            // The terminals with other actions, and what these are.
+            let mut deeper = BitSet::new(terminal_count);
+            let mut others = OtherActions::None;
             match row {
                 ActionRow::Sparse(row) => {
-                    let mut admitted = BitSet::new(terminal_count);
-                    for (terminal, action) in row.iter() {
-                        if (*terminal as usize) < terminal_count
-                            && unconditional(*terminal, action)
-                        {
-                            admitted.set(*terminal as usize);
+                    for (&terminal, action) in row.iter() {
+                        if (terminal as usize) < terminal_count {
+                            if is_unconditional(action) {
+                                admitted.set(terminal as usize);
+                            } else {
+                                deeper.set(terminal as usize);
+                                others.add(action);
+                            }
                         }
                     }
-                    admitted
                 }
-                ActionRow::Indexed { .. } => {
-                    let mut admitted = BitSet::new(terminal_count);
-                    for (terminal, action) in row.iter() {
-                        if (terminal as usize) < terminal_count && unconditional(terminal, action) {
-                            admitted.set(terminal as usize);
-                        }
-                    }
-                    admitted
-                }
-                ActionRow::Default {
-                    default,
-                    exceptions,
-                    num_terminals,
-                } if *num_terminals as usize == terminal_count => {
-                    let default_unconditional = match default {
-                        Action::Shift(..) | Action::ReplaceShifts(_) | Action::Skip => true,
-                        Action::Split { shift, .. } => shift.is_some(),
-                        Action::StackShifts(_)
-                        | Action::GuardedStackShifts(_)
-                        | Action::Reduce(..)
-                        | Action::Accept => false,
-                    };
-                    let mut admitted = if default_unconditional {
-                        BitSet::all(terminal_count)
+                ActionRow::Default { default, exceptions, num_terminals }
+                    if *num_terminals as usize == terminal_count =>
+                {
+                    if is_unconditional(default) {
+                        admitted = BitSet::all(terminal_count);
                     } else {
-                        BitSet::new(terminal_count)
-                    };
-                    for (terminal, action) in exceptions.iter() {
-                        let is_unconditional = action
-                            .as_ref()
-                            .is_some_and(|action| unconditional(*terminal, action));
-                        if is_unconditional {
-                            admitted.set(*terminal as usize);
-                        } else {
-                            admitted.clear(*terminal as usize);
+                        deeper = BitSet::all(terminal_count);
+                        others.add(default);
+                    }
+                    for (&terminal, action) in exceptions.iter() {
+                        match action {
+                            Some(action) if is_unconditional(action) => {
+                                admitted.set(terminal as usize);
+                            }
+                            Some(action) => {
+                                admitted.clear(terminal as usize);
+                                deeper.set(terminal as usize);
+                                others.add(action);
+                            }
+                            None => {
+                                admitted.clear(terminal as usize);
+                                deeper.clear(terminal as usize);
+                            }
                         }
                     }
-                    admitted
                 }
-                ActionRow::Default { .. } => {
-                    // Composition can retain a default row over a component's
-                    // original terminal domain inside a wider composed table.
-                    // In that case the default applies only to the row's own
-                    // domain; preserve the generic iterator semantics rather
-                    // than extending the default to newly added terminals.
-                    let mut admitted = BitSet::new(terminal_count);
+                // Composition can retain a default row over a component's
+                // original terminal domain inside a wider composed table.
+                // In that case the default applies only to the row's own
+                // domain; preserve the generic iterator semantics rather
+                // than extending the default to newly added terminals.
+                ActionRow::Indexed { .. } | ActionRow::Default { .. } => {
                     for (terminal, action) in row.iter() {
-                        if (terminal as usize) < terminal_count && unconditional(terminal, action) {
-                            admitted.set(terminal as usize);
+                        if (terminal as usize) < terminal_count {
+                            if is_unconditional(action) {
+                                admitted.set(terminal as usize);
+                            } else {
+                                deeper.set(terminal as usize);
+                                others.add(action);
+                            }
                         }
                     }
-                    admitted
                 }
             }
+            // The reduction is done wherever the row in `advance` allows a terminal,
+            // so that must not allow one without an action.
+            let has_actions = |allowed: &BitSet| {
+                let word = |set: &BitSet, index: usize| set.words().get(index).copied().unwrap_or(0);
+                allowed.words().iter().enumerate().all(|(index, &allowed)| {
+                    // The end of the text has a bit after the terminals.
+                    let end = if index == terminal_count / 64 { 1 << (terminal_count % 64) } else { 0 };
+                    allowed & !(word(&admitted, index) | word(&deeper, index) | end) == 0
+                })
+            };
+            let sole = others.sole_reduction();
+            let holds = sole.0 != NO_RULE && advance.is_some_and(|rows| has_actions(&rows[state]));
+            (admitted, if holds { sole } else { (NO_RULE, 0) })
         };
-        if rayon::current_num_threads() == 1 || self.action.len() < 128 {
-            self.unconditional_advance = self.action.iter().map(build_row).collect();
-        } else {
-            self.unconditional_advance = self.action.par_iter().map(build_row).collect();
+        (self.unconditional_advance, self.sole_reduction) =
+            if rayon::current_num_threads() == 1 || self.action.len() < 128 {
+                self.action.iter().enumerate().map(build_row).unzip()
+            } else {
+                self.action.par_iter().enumerate().map(build_row).unzip()
+            };
+    }
+
+    /// The reduction (its rule and length) that `state` does on every terminal
+    /// that its row in `advance` allows, except those that it surely advances on.
+    /// `None` if there are several, or other actions, or the rows were not built.
+    #[inline(always)]
+    pub fn sole_reduction(&self, state: u32) -> Option<(u32, u32)> {
+        if self.sole_reduction.len() != self.num_states as usize {
+            return None;
         }
+        self.sole_reduction.get(state as usize).copied().filter(|&(rule, _)| rule != NO_RULE)
     }
 
     #[inline]
@@ -2037,6 +2056,49 @@ impl GLRTable {
     }
 }
 
+/// In [`GLRTable::sole_reduction`]: this state has no such reduction.
+const NO_RULE: u32 = u32::MAX;
+
+/// Whether every stack with this action on top advances, whatever is below.
+fn is_unconditional(action: &Action) -> bool {
+    match action {
+        Action::Shift(..) | Action::ReplaceShifts(_) | Action::Skip => true,
+        Action::Split { shift, .. } => shift.is_some(),
+        Action::StackShifts(_)
+        | Action::GuardedStackShifts(_)
+        | Action::Reduce(..)
+        | Action::Accept => false,
+    }
+}
+
+/// The actions of a row that are not unconditional.
+enum OtherActions {
+    None,
+    Reduce(u32, u32),
+    Several,
+}
+
+impl OtherActions {
+    fn add(&mut self, action: &Action) {
+        *self = match (&*self, action) {
+            (Self::None, &Action::Reduce(rule, len)) => Self::Reduce(rule, len),
+            (&Self::Reduce(rule, len), &Action::Reduce(other, other_len))
+                if (rule, len) == (other, other_len) =>
+            {
+                return;
+            }
+            _ => Self::Several,
+        };
+    }
+
+    fn sole_reduction(&self) -> (u32, u32) {
+        match *self {
+            Self::Reduce(rule, len) => (rule, len),
+            _ => (NO_RULE, 0),
+        }
+    }
+}
+
 fn action_presence_rows(action: &[ActionRow], num_terminals: u32) -> Vec<BitSet> {
     let mut rows = Vec::with_capacity(action.len());
     for action_row in action {
@@ -2104,6 +2166,7 @@ pub mod testing {
             admission_policy: AdmissionPolicy::RowPresenceExact,
             advance,
             unconditional_advance: Vec::new(),
+            sole_reduction: Vec::new(),
             forwarded_shifts: Default::default(),
             control_terminals: Default::default(),
             skip_terminals: Default::default(),

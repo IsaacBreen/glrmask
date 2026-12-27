@@ -36,11 +36,11 @@ export interface CompileOptions {
 export declare class Grammar implements Disposable {
   private constructor();
   private readonly __grammarBrand: void;
-  /** Parses [GLRM](https://github.com/IsaacBreen/glrmask/blob/v1.0.0/docs/glrm-format.md) source. */
+  /** Parses [GLRM](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.4/docs/glrm-format.md) source. */
   static fromGlrm(source: string): Grammar;
-  /** Parses [Lark](https://github.com/IsaacBreen/glrmask/blob/v1.0.0/GUIDE.md#grammar-formats) source. */
+  /** Parses [Lark](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.4/GUIDE.md#grammar-formats) source. */
   static fromLark(source: string): Grammar;
-  /** Parses a [JSON Schema](https://github.com/IsaacBreen/glrmask/blob/v1.0.0/GUIDE.md#grammar-formats), given as JSON text, a boolean or an object. */
+  /** Parses a [JSON Schema](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.4/GUIDE.md#grammar-formats), given as JSON text, a boolean or an object. */
   static fromJsonSchema(schema: string | boolean | object): Grammar;
   /** Builds a grammar from an `Expr`. */
   static fromExpr(expr: Expr): Grammar;
@@ -106,8 +106,8 @@ export declare class TokenSet implements Disposable {
 export declare class Module implements Disposable {
   private readonly __moduleBrand: void;
 
-  /** Creates a module from a grammar, with all its externs unbound. */
-  constructor(grammar: Grammar);
+  /** Creates a module from a grammar, with all its externs unbound, or from an `Expr`. */
+  constructor(source: Grammar | Expr);
   /** All extern declarations, including bound externs. */
   readonly externs: Externs;
 
@@ -119,8 +119,8 @@ export declare class Module implements Disposable {
   compile(vocab: Vocab, options?: CompileOptions): Promise<Constraint>;
   /** Serializes the module, including any precompiled work. */
   save(): Promise<Uint8Array>;
-  /** Loads a saved module. May fail if saved by a different GLRMask version. */
-  static load(data: Uint8Array): Promise<Module>;
+  /** Loads a saved module. A module with compiled work needs the `vocab` it was compiled with. May fail if saved by a different GLRMask version. */
+  static load(data: Uint8Array, vocab?: Vocab): Promise<Module>;
 
   /** Creates a snapshot with independent bindings. */
   clone(): Module;
@@ -156,7 +156,7 @@ export declare class ConstraintState implements Disposable {
 
   /** The allowed tokens, as packed uint32 words: token i is bit i % 32 of word Math.floor(i / 32). */
   mask(): Uint32Array;
-  /** Like `mask()`, but writes the words into `output`. */
+  /** Like `mask()`, but writes the words into `output`. A longer one is fine: the extra words are set to 0. */
   fillMask(output: Uint32Array): void;
   /** The mask's length in bits (max token ID plus one). */
   readonly maskBitLength: number;
@@ -208,6 +208,8 @@ export type ErrorKind =
   | 'syntax'
   /** An invalid argument, binding or token ID. */
   | 'invalid_input'
+  /** An extern is still unbound. */
+  | 'unbound_extern'
   /** A valid grammar that GLRMask can't compile, including unsupported JSON Schema features and rules that can never finish. */
   | 'compilation'
   /** A resource limit, such as a size, memory or work budget, was exceeded. */

@@ -217,7 +217,7 @@ fn both_kinds_of_extern_can_be_bound_around_precompiling_and_saving() {
                 let mut call = Module::new(&lark(CALL));
                 for name in &names[..before] { bind(&mut call, name); }
                 call.precompile_with(&v, options.clone()).unwrap();
-                let mut loaded = Module::load(&call.save())
+                let mut loaded = Module::load(&call.save(), Some(&v))
                     .unwrap_or_else(|error| panic!("{names:?}, {before} bound first: {error}"));
                 for call in [&mut call, &mut loaded] {
                     for name in &names[before..] { bind(call, name); }
@@ -273,7 +273,7 @@ fn lark_externs_compose_with_inline_schemas_and_compiled_constraints() {
             assert_eq!(transcript(&c, &CALLS), expected, "{what}, strategy {index}");
             let mut early = module.clone();
             early.precompile_with(&v, options.clone()).unwrap();
-            let loaded = Module::load(&early.save()).unwrap_or_else(|error| panic!("{what}, strategy {index}: {error}"));
+            let loaded = Module::load(&early.save(), Some(&v)).unwrap_or_else(|error| panic!("{what}, strategy {index}: {error}"));
             for module in [early, loaded] {
                 let c = module.compile_with(&v, options.clone())
                     .unwrap_or_else(|error| panic!("{what}, strategy {index}, precompiled: {error}")).__into_inner();

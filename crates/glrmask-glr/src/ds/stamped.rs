@@ -1,4 +1,5 @@
-//! A hash table from 64-bit keys to arena numbers that empties in constant time.
+//! A hash table from 64-bit keys to arena numbers that empties in constant time,
+//! for work spaces that are used again and again.
 
 #[derive(Clone, Copy, Default)]
 struct Slot {
@@ -8,7 +9,7 @@ struct Slot {
     stamp: u32,
 }
 
-pub(super) struct Table {
+pub struct Table {
     slots: Vec<Slot>,
     /// Everything in the table, for when it grows.
     entries: Vec<(u64, u32)>,
@@ -21,13 +22,13 @@ pub(super) struct Table {
 const FIRST_SLOTS: usize = 64;
 
 #[inline(always)]
-pub(super) fn pair(high: u32, low: u32) -> u64 {
+pub fn pair(high: u32, low: u32) -> u64 {
     u64::from(high) << 32 | u64::from(low)
 }
 
 /// The key of a list. Lists with equal keys still have to be compared.
 #[inline]
-pub(super) fn list_key(items: impl Iterator<Item = u64>) -> u64 {
+pub fn list_key(items: impl Iterator<Item = u64>) -> u64 {
     items.fold(0x51_7C_C1_B7_27_22_0A_95, |key: u64, item| {
         (key.rotate_left(5) ^ item).wrapping_mul(0x9E37_79B9_7F4A_7C15)
     })
@@ -40,7 +41,7 @@ impl Default for Table {
 }
 
 impl Table {
-    pub(super) fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             slots: vec![Slot::default(); FIRST_SLOTS],
             entries: Vec::new(),
@@ -49,7 +50,7 @@ impl Table {
         }
     }
 
-    pub(super) fn clear(&mut self) {
+    pub fn clear(&mut self) {
         self.entries.clear();
         self.mask = FIRST_SLOTS - 1;
         self.restamp();
@@ -69,13 +70,13 @@ impl Table {
     }
 
     #[inline(always)]
-    pub(super) fn get(&self, key: u64) -> Option<u32> {
+    pub fn get(&self, key: u64) -> Option<u32> {
         self.find(key, |_| true)
     }
 
     /// The first value stored under `key` that `is` accepts.
     #[inline(always)]
-    pub(super) fn find(&self, key: u64, is: impl Fn(u32) -> bool) -> Option<u32> {
+    pub fn find(&self, key: u64, is: impl Fn(u32) -> bool) -> Option<u32> {
         let mut at = self.home(key);
         loop {
             let slot = self.slots[at];
@@ -89,7 +90,7 @@ impl Table {
         }
     }
 
-    pub(super) fn insert(&mut self, key: u64, value: u32) {
+    pub fn insert(&mut self, key: u64, value: u32) {
         self.entries.push((key, value));
         if self.entries.len() * 2 > self.mask {
             self.grow();

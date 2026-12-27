@@ -13,6 +13,7 @@ mod bulk;
 mod common;
 mod dense;
 mod frontier;
+mod minimize;
 mod projected;
 pub(crate) use projected::{build_projected_vocab_equivalence, prepare_finite_vocab_projection};
 mod quotient;

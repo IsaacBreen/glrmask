@@ -20,9 +20,9 @@
   "python_symbols": {
     "Vocab": "Each token ID and its bytes.\n\nHugging Face tokenizers don't expose token bytes ([#2719](https://github.com/huggingface/tokenizers/issues/2719)). Converting their tokens to bytes is outside GLRMask's scope.",
     "Grammar": "A grammar, written as source text or built from an expression.",
-    "Grammar.from_glrm": "Parses [GLRM](https://github.com/IsaacBreen/glrmask/blob/v1.0.0/docs/glrm-format.md) source.",
-    "Grammar.from_lark": "Parses [Lark](https://github.com/IsaacBreen/glrmask/blob/v1.0.0/GUIDE.md#grammar-formats) source.",
-    "Grammar.from_json_schema": "Parses a [JSON Schema](https://github.com/IsaacBreen/glrmask/blob/v1.0.0/GUIDE.md#grammar-formats), given as JSON text, a bool or a dict.",
+    "Grammar.from_glrm": "Parses [GLRM](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.4/docs/glrm-format.md) source.",
+    "Grammar.from_lark": "Parses [Lark](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.4/GUIDE.md#grammar-formats) source.",
+    "Grammar.from_json_schema": "Parses a [JSON Schema](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.4/GUIDE.md#grammar-formats), given as JSON text, a bool or a dict.",
     "Grammar.from_expr": "Builds a grammar from an `Expr`.",
     "Grammar.externs": "All extern declarations.",
     "Grammar.compile": "Compiles the grammar into a constraint.",
@@ -33,13 +33,13 @@
     "TokenSet": "A set of token IDs.",
     "TokenSet.__init__": "Accepts individual IDs and ranges. Raises `GLRMaskError` (`invalid_input`) for an ID of 2^24 or more.",
     "Module": "A partially compiled grammar.",
-    "Module.__init__": "Creates a module from a grammar, with all its externs unbound.",
+    "Module.__init__": "Creates a module from a grammar, with all its externs unbound, or from an `Expr`.",
     "Module.externs": "All extern declarations, including bound externs.",
     "Module.bind": "Binds an extern by name.",
     "Module.precompile": "Compiles as much of the module as possible and ties it to `vocab`. Later `precompile` and `compile` calls must use the same `vocab`.",
     "Module.compile": "Finishes compiling the module and returns the constraint. A module that isn't tied to a vocabulary stays untied.",
     "Module.save": "Serializes the module, including any precompiled work.",
-    "Module.load": "Loads a saved module. May fail if saved by a different GLRMask version.",
+    "Module.load": "Loads a saved module. A module with compiled work needs the `vocab` it was compiled with. May fail if saved by a different GLRMask version.",
     "Module.copy": "Creates a snapshot with independent bindings.",
     "Constraint": "A compiled grammar, ready to compute masks.",
     "Constraint.__repr__": "",
@@ -50,7 +50,7 @@
     "ConstraintState": "The state of one generated sequence.",
     "ConstraintState.__repr__": "",
     "ConstraintState.mask": "The allowed tokens, as packed uint32 words: token i is bit i % 32 of word i // 32.",
-    "ConstraintState.fill_mask": "Like `mask()`, but writes the words into `bitmask`. May release the GIL.",
+    "ConstraintState.fill_mask": "Like `mask()`, but writes the words into `bitmask`. A longer one is fine: the extra words are set to 0. May release the GIL.",
     "ConstraintState.mask_bit_len": "The mask's length in bits (max token ID plus one).",
     "ConstraintState.commit_token": "Advances the state by the token. If it isn't allowed, returns `False` and terminates the state.",
     "ConstraintState.commit_bytes": "Advances the state by the bytes. If they aren't allowed, returns `False` and terminates the state.",
@@ -272,8 +272,8 @@
     }
   },
   "native_guides": {
-    "bindings/cpp/README.md": "a97b70b9345af80e2a8c965db88a4fb2041a42f839bf8a664fdb536ca6493f4e",
-    "bindings/node/README.md": "a65ebdd6822cc287efbadce95bee1e3e361c8cad641204fe39a9a645fcef7c1d",
+    "bindings/cpp/README.md": "24ef906c8a5ae6cfd6e8e52d52de9c1bc9fc6d448959c74d6b4a8f2883568330",
+    "bindings/node/README.md": "6ec2ffc6a28de4c702e308ed72a97b80f35bfce9ccac7415985b3a43e3920de1",
     "docs/content/releases/0.3/cpp.md": "be210c50b92906fe2a988af24d798b46585857275b1072d9ae874a918ec8be7c",
     "docs/content/releases/0.3/javascript.md": "4a8891a7013c9e1461b7818759705f1ca8d2a594838701f160aa556663c4cace"
   },
@@ -281,5 +281,5 @@
     "python": "https://glrmask.com/api/python/",
     "rust": "https://docs.rs/glrmask/latest/glrmask/"
   },
-  "content_sha256": "fdb80759dc1002a02d2292ef398070ba83ce3c8691d52aeb8cbcaf1689659033"
+  "content_sha256": "2a607e495dadc44e65da6bc6ba9bd75dfa9e61175e486fbc3ad0600e2abf885a"
 }

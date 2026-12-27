@@ -90,6 +90,7 @@ pub(crate) fn glrmask_error(kind: &str, message: impl Into<String>) -> PyErr {
 fn kind_name(kind: glrmask::ErrorKind) -> &'static str {
     match kind {
         glrmask::ErrorKind::InvalidInput => "invalid_input",
+        glrmask::ErrorKind::UnboundExtern => "unbound_extern",
         glrmask::ErrorKind::Compilation => "compilation",
         glrmask::ErrorKind::Syntax => "syntax",
         glrmask::ErrorKind::ResourceLimit => "resource_limit",
@@ -1055,7 +1056,7 @@ impl PyConstraintState {
         Ok(PyArray1::from_vec(py, words))
     }
 
-    /// Like `mask()`, but writes the words into `bitmask`. May release the GIL.
+    /// Like `mask()`, but writes the words into `bitmask`. A longer one is fine: the extra words are set to 0. May release the GIL.
     #[pyo3(signature = (bitmask, /))]
     fn fill_mask(&mut self, py: Python<'_>, bitmask: &Bound<'_, PyAny>) -> PyResult<()> {
         let required = self.mask_bit_len.div_ceil(32);

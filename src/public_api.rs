@@ -257,7 +257,7 @@ impl Externs {
     pub(crate) fn snapshot(source: ExternsSource<'_>) -> Self {
         let mut entries = Vec::new();
         if let Some(declared) = source.declarations() {
-            entries.extend(declared.names.iter().filter_map(|name| {
+            entries.extend(declared.names.iter().filter(|name| !expr::is_part(name)).filter_map(|name| {
                 Some(Extern { name: name.clone(), kind: *declared.kinds.get(name)? })
             }));
         }
@@ -453,11 +453,6 @@ pub struct PreparedGrammar {
     /// Authored interface, independent of optimization and runtime reachability.
     slot_kinds: Arc<BTreeMap<String, ExternKind>>,
     slot_spans: Arc<BTreeMap<String,glrmask_grammar::SourceSpan>>,
-    /// Vocabulary-free artifact bytes retained by a deferred Module load.
-    /// `compile`/`precompile` rehydrates from these with the supplied vocabulary.
-    pub(crate) retained_artifact: Option<Arc<[u8]>>,
-    /// Fingerprint recorded by `retained_artifact`.
-    pub(crate) retained_vocab_fingerprint: Option<[u8; 32]>,
 }
 
 /// Unstable spelling retained only for repository tooling. The public type is
@@ -633,7 +628,7 @@ impl Grammar {
         Ok(grammar)
     }
 
-    /// Parses [GLRM](https://github.com/IsaacBreen/glrmask/blob/v1.0.0/docs/glrm-format.md) source.
+    /// Parses [GLRM](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.4/docs/glrm-format.md) source.
     pub fn from_glrm(source: &str) -> Result<Self> {
         let grammar = Self::new(GrammarSource::Glrm(Arc::from(source)));
         grammar.component()?;
@@ -641,7 +636,7 @@ impl Grammar {
     }
 
 
-    /// Parses [Lark](https://github.com/IsaacBreen/glrmask/blob/v1.0.0/GUIDE.md#grammar-formats) source.
+    /// Parses [Lark](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.4/GUIDE.md#grammar-formats) source.
     pub fn from_lark(source: &str) -> Result<Self> {
         let grammar = Self::new(GrammarSource::Lark(Arc::from(source)));
         grammar.lark_document()?;
@@ -649,7 +644,7 @@ impl Grammar {
         Ok(grammar)
     }
 
-    /// Parses a [JSON Schema](https://github.com/IsaacBreen/glrmask/blob/v1.0.0/GUIDE.md#grammar-formats), given as JSON text.
+    /// Parses a [JSON Schema](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.4/GUIDE.md#grammar-formats), given as JSON text.
     pub fn from_json_schema(source: &str) -> Result<Self> {
         let validated = crate::import::ValidatedJsonSchema::validate(source)?;
         let mut grammar = Self::new(GrammarSource::JsonSchema(Arc::from(source)));
@@ -914,9 +909,7 @@ impl Grammar {
         self.validate_exact_target(vocab)?;
         self.validate_ebnf(vocab)?;
         if let Some(name) = self.unresolved_external_names()?.first() {
-            return Err(Error::InvalidInput(format!(
-                "extern {name:?} is unbound; bind it before compiling, or precompile to leave it open",
-            )));
+            return Err(crate::error::unbound_extern(name));
         }
         if engine == Engine::TokenTrie {
             let constraint = self.compile_token_trie(
@@ -986,9 +979,7 @@ impl Grammar {
                     let mut spec = ConstraintSpec::builder(attempt_grammar.clone(), vocab)?.build()?;
                     spec.automatic_boundary_selection = true;
                     if let Some(name) = spec.unbound_grammar_names.first() {
-                        return Err(Error::InvalidInput(format!(
-                            "extern {name:?} is unbound; bind it before compiling, or precompile to leave it open",
-                        )));
+                        return Err(crate::error::unbound_extern(name));
                     }
                     let mut constraint = spec.compile_final(engine)?;
                     ensure_runnable_constraint(&constraint)?;
@@ -1211,8 +1202,6 @@ impl Grammar {
             boundary_trigger: options.boundary_trigger.unwrap_or_default(),
             slot_kinds,
             slot_spans,
-            retained_artifact: None,
-            retained_vocab_fingerprint: None,
         };
         module.validate_local_slot_manifest(vocab)?;
         let module=Arc::new(module);
@@ -1488,7 +1477,7 @@ impl Grammar {
     }
 
     pub(crate) fn from_expr_ref(expr: &Expr) -> Result<Grammar> {
-        let module = Module::from_expr(expr, false)?;
+        let module = Module::from_parts(expr, false)?;
         module.to_source()
     }
 
@@ -2346,9 +2335,7 @@ impl SpecGrammarBinding<'_> {
                 ChildCompileMode::Static => {
                     if !allow_open_source_tokens
                         && let Some(name) = grammar.unresolved_external_names()?.first() {
-                            return Err(Error::InvalidInput(format!(
-                                "extern {name:?} is unbound; bind it before compiling, or precompile to leave it open",
-                            )));
+                            return Err(crate::error::unbound_extern(name));
                         }
                     let module = grammar.prepare_unlinked(vocab, BuildOptions::default())?;
                     Ok(CompiledChild::StaticOwned(Box::new(module.materialize_template_components(Engine::Auto)?)))
@@ -2388,9 +2375,7 @@ impl SpecGrammarBinding<'_> {
             Self::Source(grammar) => match mode {
                 ChildCompileMode::Static => {
                     if let Some(name) = grammar.unresolved_external_names()?.first() {
-                        return Err(Error::InvalidInput(format!(
-                            "extern {name:?} is unbound; bind it before compiling, or precompile to leave it open",
-                        )));
+                        return Err(crate::error::unbound_extern(name));
                     }
                     let module = grammar.prepare_unlinked(vocab, BuildOptions::default())?;
                     Ok(CompiledChild::StaticOwned(Box::new(module.materialize_template_components(Engine::Auto)?)))
@@ -2855,10 +2840,7 @@ fn apply_final_boundary_trigger(constraint: &mut RuntimeConstraint, detail: Boun
 
 fn ensure_runnable_constraint(constraint: &RuntimeConstraint) -> Result<()> {
     if let Some(slot) = constraint.late_grammar_slots.first() {
-        return Err(Error::InvalidInput(format!(
-            "extern {:?} is unbound; bind it before compiling, or precompile to leave it open",
-            slot.name,
-        )));
+        return Err(crate::error::unbound_extern(&slot.name));
     }
     constraint.prepare_boundary_mask_vocabularies().map_err(Error::Compilation)?;
     Ok(())
@@ -3237,9 +3219,7 @@ impl PreparedGrammar {
     pub fn link_with(&self, options: BuildOptions) -> Result<RuntimeConstraint> {
         graph::prepared_preflight(self)?;
         if let Some(name) = self.first_open_slot()? {
-            return Err(Error::InvalidInput(format!(
-                "extern {name:?} is unbound; bind it before compiling, or precompile to leave it open",
-            )));
+            return Err(crate::error::unbound_extern(name));
         }
         let engine = options.engine()?;
         let mut constraint = if options.parser_backend == ParserBackend::TemplateDfa && self.requires_template_linker() {
@@ -3263,7 +3243,7 @@ impl PreparedGrammar {
     /// definitions share its caches. Open externs and shared definitions are
     /// preserved.
     pub fn load<'b>(bytes: impl Into<std::borrow::Cow<'b, [u8]>>, vocab: &Vocab) -> Result<Self> {
-        with_deep_stack(|| prepared_artifact::load(bytes.into().as_ref(), Some(vocab)))
+        with_deep_stack(|| prepared_artifact::load(bytes.into().as_ref(), vocab))
     }
 
 }
@@ -7324,7 +7304,7 @@ mod module_build_overhead_tests {
                     .end_tokens([0u32]),
             )
             .expect("direct build");
-        let standalone = Module::from_expr(&Expr::sequence([
+        let standalone = Module::from_parts(&Expr::sequence([
             Expr::from(grammar.clone()),
             Expr::from(TokenSet::new([0u32])),
         ]), true)
@@ -7355,7 +7335,7 @@ mod module_build_overhead_tests {
                 )
                 .expect("warmup direct build");
             let grammar = Grammar::from_json_schema(&source).unwrap();
-            Module::from_expr(&Expr::sequence([
+            Module::from_parts(&Expr::sequence([
                 Expr::from(grammar.clone()),
                 Expr::from(TokenSet::new([0u32])),
             ]), true)
@@ -7381,7 +7361,7 @@ mod module_build_overhead_tests {
 
             let grammar = Grammar::from_json_schema(&source).unwrap();
             let started = Instant::now();
-            Module::from_expr(&Expr::sequence([
+            Module::from_parts(&Expr::sequence([
                 Expr::from(grammar.clone()),
                 Expr::from(TokenSet::new([0u32])),
             ]), true)

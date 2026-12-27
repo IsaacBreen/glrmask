@@ -1,6 +1,6 @@
 """GLRMask is a grammar-constrained decoding library for high-throughput LLM serving. It is optimized for fast mask computation with extremely low tail latency, even for complex grammars.
 
-GLRMask supports general context-free grammars, including ambiguous ones. It accepts JSON Schema, Lark and [GLRM](https://github.com/IsaacBreen/glrmask/blob/v1.0.0/docs/glrm-format.md).
+GLRMask supports general context-free grammars, including ambiguous ones. It accepts JSON Schema, Lark and [GLRM](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.4/docs/glrm-format.md).
 
 ## Installation
 
@@ -112,7 +112,7 @@ Compilation doesn't have to run on the inference machine. Constraints and module
 
 ## Learn more
 
-[Full guide](https://github.com/IsaacBreen/glrmask/blob/v1.0.0/GUIDE.md) · [API reference](https://glrmask.com/api/python/)
+[Full guide](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.4/GUIDE.md) · [API reference](https://glrmask.com/api/python/)
 """
 from __future__ import annotations
 from collections.abc import Mapping
@@ -152,15 +152,15 @@ class Grammar:
     def __new__(cls, _private: NoReturn, /) -> Grammar: ...
     @staticmethod
     def from_glrm(source: str, /) -> Grammar:
-        """Parses [GLRM](https://github.com/IsaacBreen/glrmask/blob/v1.0.0/docs/glrm-format.md) source."""
+        """Parses [GLRM](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.4/docs/glrm-format.md) source."""
         ...
     @staticmethod
     def from_lark(source: str, /) -> Grammar:
-        """Parses [Lark](https://github.com/IsaacBreen/glrmask/blob/v1.0.0/GUIDE.md#grammar-formats) source."""
+        """Parses [Lark](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.4/GUIDE.md#grammar-formats) source."""
         ...
     @staticmethod
     def from_json_schema(schema: str | bool | dict[str, Any], /) -> Grammar:
-        """Parses a [JSON Schema](https://github.com/IsaacBreen/glrmask/blob/v1.0.0/GUIDE.md#grammar-formats), given as JSON text, a bool or a dict."""
+        """Parses a [JSON Schema](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.4/GUIDE.md#grammar-formats), given as JSON text, a bool or a dict."""
         ...
     @staticmethod
     def from_expr(expr: Expr, /) -> Grammar:
@@ -216,8 +216,8 @@ class TokenSet:
 @final
 class Module:
     """A partially compiled grammar."""
-    def __init__(self, source: Grammar, /) -> None:
-        """Creates a module from a grammar, with all its externs unbound."""
+    def __init__(self, source: Grammar | Expr, /) -> None:
+        """Creates a module from a grammar, with all its externs unbound, or from an `Expr`."""
         ...
     @property
     def externs(self) -> Externs:
@@ -246,8 +246,8 @@ class Module:
         """Serializes the module, including any precompiled work."""
         ...
     @staticmethod
-    def load(data: bytes, /) -> Module:
-        """Loads a saved module. May fail if saved by a different GLRMask version."""
+    def load(data: bytes, /, vocab: Vocab | None = None) -> Module:
+        """Loads a saved module. A module with compiled work needs the `vocab` it was compiled with. May fail if saved by a different GLRMask version."""
         ...
     def copy(self) -> Module:
         """Creates a snapshot with independent bindings."""
@@ -288,7 +288,7 @@ class ConstraintState:
         """The allowed tokens, as packed uint32 words: token i is bit i % 32 of word i // 32."""
         ...
     def fill_mask(self, bitmask: NDArray[np.uint32], /) -> None:
-        """Like `mask()`, but writes the words into `bitmask`. May release the GIL."""
+        """Like `mask()`, but writes the words into `bitmask`. A longer one is fine: the extra words are set to 0. May release the GIL."""
         ...
     @property
     def mask_bit_len(self) -> int:
@@ -367,6 +367,7 @@ class GLRMaskError(Exception):
     kind: Literal[
         "syntax",                # The grammar source (GLRM or Lark) or JSON Schema is malformed.
         "invalid_input",         # An invalid argument, binding or token ID.
+        "unbound_extern",        # An extern is still unbound.
         "compilation",           # A valid grammar that GLRMask can't compile, including unsupported JSON Schema features and rules that can never finish.
         "resource_limit",        # A resource limit, such as a size, memory or work budget, was exceeded.
         "strategy_unsupported",  # The chosen strategy can't handle this grammar; another strategy may work.

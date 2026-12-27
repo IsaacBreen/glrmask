@@ -3,7 +3,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use glrmask_invariant::Instant;
 
-use range_set_blaze::{CheckSortedDisjointMap, RangeMapBlaze, RangeSetBlaze};
+use range_set_blaze::{CheckSortedDisjoint, CheckSortedDisjointMap, RangeMapBlaze, RangeSetBlaze};
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -1209,16 +1209,30 @@ fn remap_token_set_with_disjoint_runs_uncached(
             },
         )))
     } else {
-        let mut mapped = RangeSetBlaze::new();
+        let mut runs = Vec::new();
         for local_token in tokens.iter() {
-            if let Some(runs) = token_map.runs_by_local.get(local_token as usize) {
-                for &(start, end) in runs {
-                    mapped.ranges_insert(start..=end);
-                }
+            if let Some(destinations) = token_map.runs_by_local.get(local_token as usize) {
+                runs.extend_from_slice(destinations);
             }
         }
-        shared_rangeset(mapped)
+        shared_rangeset(token_set_from_runs(runs))
     }
+}
+
+/// The set covered by `runs`, which may come in any order, touch and overlap.
+fn token_set_from_runs(mut runs: Vec<(u32, u32)>) -> RangeSetBlaze<u32> {
+    // One sort instead of a tree search and rebalance for each run.
+    runs.sort_unstable();
+    runs.dedup_by(|&mut (start, end), (_, last)| {
+        let joins = start <= last.saturating_add(1);
+        if joins {
+            *last = end.max(*last);
+        }
+        joins
+    });
+    RangeSetBlaze::from_sorted_disjoint(CheckSortedDisjoint::new(
+        runs.into_iter().map(|(start, end)| start..=end),
+    ))
 }
 
 fn remap_local_token_range_with_disjoint_runs(
@@ -1247,17 +1261,15 @@ fn remap_token_set_with_precomputed_local_ranges(
     tokens: &SharedTokenSet,
     remapped_ranges: &FxHashMap<(u32, u32), SharedTokenSet>,
 ) -> SharedTokenSet {
-    let mut mapped = RangeSetBlaze::new();
+    let mut runs = Vec::new();
     for local_range in tokens.ranges() {
         let key = (*local_range.start(), *local_range.end());
         let remapped = remapped_ranges
             .get(&key)
             .expect("precomputed token-range remap must cover every source range");
-        for destination in remapped.ranges() {
-            mapped.ranges_insert(*destination.start()..=*destination.end());
-        }
+        runs.extend(remapped.ranges().map(|range| (*range.start(), *range.end())));
     }
-    shared_rangeset(mapped)
+    shared_rangeset(token_set_from_runs(runs))
 }
 
 fn remap_weight_with_injective_maps(
@@ -1426,6 +1438,71 @@ fn remap_weight_with_identity_tsids(
     })
 }
 
+/// A list of weights is read on every thread from this length on.
+const WEIGHTS_PER_JOB: usize = 65_536;
+
+/// The different weights in the order in which they first appear, and for each
+/// weight its place among them.
+fn distinct_weights(weights: &[&mut Weight]) -> (Vec<Weight>, Vec<usize>) {
+    fn distinct<'a>(weights: impl Iterator<Item = &'a Weight>) -> (Vec<Weight>, Vec<usize>) {
+        let mut place_by_ptr = FxHashMap::<usize, usize>::default();
+        let mut different = Vec::new();
+        let places = weights
+            .map(|weight| {
+                *place_by_ptr.entry(weight.ptr_key()).or_insert_with(|| {
+                    different.push(weight.clone());
+                    different.len() - 1
+                })
+            })
+            .collect();
+        (different, places)
+    }
+
+    if weights.len() <= WEIGHTS_PER_JOB || rayon::current_num_threads() == 1 {
+        return distinct(weights.iter().map(|weight| &**weight));
+    }
+    let (parts, mut places): (Vec<_>, Vec<_>) = weights
+        .par_chunks(WEIGHTS_PER_JOB)
+        .map(|part| distinct(part.iter().map(|weight| &**weight)))
+        .unzip();
+    let (different, place_of_part) = distinct(parts.iter().flatten());
+    let mut starts = Vec::with_capacity(parts.len());
+    let mut start = 0;
+    for part in &parts {
+        starts.push(start);
+        start += part.len();
+    }
+    places.par_iter_mut().zip(starts).for_each(|(places, start)| {
+        for place in places {
+            *place = place_of_part[start + *place];
+        }
+    });
+    (different, places.concat())
+}
+
+/// The different token sets in `weights`, each with its address.
+fn distinct_token_sets(weights: &[Weight]) -> Vec<(usize, SharedTokenSet)> {
+    type Found<'a> = FxHashMap<usize, &'a SharedTokenSet>;
+    weights
+        .par_iter()
+        .with_min_len(1_024)
+        .fold(Found::default, |mut found, weight| {
+            for (_, _, tokens) in weight.range_entries() {
+                found.entry(Arc::as_ptr(tokens) as usize).or_insert(tokens);
+            }
+            found
+        })
+        .reduce(Found::default, |left, right| {
+            let (mut large, small) =
+                if left.len() < right.len() { (right, left) } else { (left, right) };
+            large.extend(small);
+            large
+        })
+        .into_iter()
+        .map(|(address, tokens)| (address, Arc::clone(tokens)))
+        .collect()
+}
+
 pub fn remap_weights_with_maps(
     weights: &mut [&mut Weight],
     local_to_common_tsids: &[Vec<u32>],
@@ -1465,32 +1542,13 @@ pub fn remap_weights_with_maps(
         }
         return;
     }
-    let mut unique_by_ptr = FxHashMap::<usize, usize>::default();
-    let mut unique_weights = Vec::<Weight>::new();
-    let mut weight_to_unique = Vec::with_capacity(weights.len());
-    for weight in weights.iter() {
-        let ptr = weight.ptr_key();
-        let unique = *unique_by_ptr.entry(ptr).or_insert_with(|| {
-            let index = unique_weights.len();
-            unique_weights.push((**weight).clone());
-            index
-        });
-        weight_to_unique.push(unique);
-    }
+    let (unique_weights, weight_to_unique) = distinct_weights(weights);
 
     let precompute_started_at = profiling.then(Instant::now);
     let precomputed_token_sets = if tsid_run_map.is_some()
         && let Some(token_run_map) = token_run_map.as_ref()
     {
-        let mut source_by_ptr = FxHashMap::<usize, SharedTokenSet>::default();
-        for weight in &unique_weights {
-            for (_, _, tokens) in weight.range_entries() {
-                source_by_ptr
-                    .entry(Arc::as_ptr(tokens) as usize)
-                    .or_insert_with(|| Arc::clone(tokens));
-            }
-        }
-        let sources = source_by_ptr.into_iter().collect::<Vec<_>>();
+        let sources = distinct_token_sets(&unique_weights);
         let total_source_tokens = sources
             .iter()
             .map(|(_, tokens)| tokens.len() as usize)
@@ -1741,8 +1799,16 @@ pub fn remap_weights_with_maps(
         );
     }
 
-    for (weight, unique) in weights.iter_mut().zip(weight_to_unique) {
-        **weight = remapped_unique[unique].clone();
+    if weights.len() > WEIGHTS_PER_JOB && compile_threads > 1 {
+        weights
+            .par_iter_mut()
+            .with_min_len(WEIGHTS_PER_JOB / 16)
+            .zip(weight_to_unique)
+            .for_each(|(weight, unique)| **weight = remapped_unique[unique].clone());
+    } else {
+        for (weight, unique) in weights.iter_mut().zip(weight_to_unique) {
+            **weight = remapped_unique[unique].clone();
+        }
     }
     if let Some(total_started_at) = total_started_at {
         let (token_set_refs, unique_token_sets, unique_local_tokens, unique_local_ranges) =
@@ -2085,6 +2151,31 @@ mod tests {
     }
 
     #[test]
+    fn long_lists_of_weights_are_numbered_the_same_on_every_thread() {
+        let pool = |threads| rayon::ThreadPoolBuilder::new().num_threads(threads).build().unwrap();
+        let token_set = |first: u32| Arc::new(RangeSetBlaze::from_iter(std::iter::once(first..=first + 3)));
+        let mut weights = (0..3 * WEIGHTS_PER_JOB as u32 + 5)
+            .map(|index| {
+                let which = index.wrapping_mul(2_654_435_761) >> 20;
+                Weight::from_per_tsid_shared([(which % 7, token_set(which))])
+            })
+            .collect::<Vec<_>>();
+        let refs = weights.iter_mut().collect::<Vec<_>>();
+
+        let (different, places) = pool(1).install(|| distinct_weights(&refs));
+        assert_eq!(pool(4).install(|| distinct_weights(&refs)), (different.clone(), places.clone()));
+        assert!(different.len() > 4_000);
+        assert!(refs.iter().zip(&places).all(|(weight, &place)| **weight == different[place]));
+
+        let mut sets = [1, 4].map(|threads| {
+            pool(threads).install(|| distinct_token_sets(&different)).into_iter()
+                .map(|(address, _)| address).collect::<Vec<_>>()
+        });
+        sets.iter_mut().for_each(|set| set.sort_unstable());
+        assert_eq!(sets[0], sets[1]);
+    }
+
+    #[test]
     fn injective_reconcile_remap_matches_general_for_reordered_ids() {
         let weight = Weight::from_per_tsid_token_sets([
             (0, RangeSetBlaze::from_iter([0..=1])),
@@ -2139,6 +2230,59 @@ mod tests {
         }).collect::<Vec<_>>();
         assert_eq!(weight_from_sorted_disjoint_runs(runs.clone()),
             Weight::from_tsid_ranges_shared(runs));
+    }
+
+    #[test]
+    fn token_sets_remapped_by_runs_match_one_insertion_per_token() {
+        let mut seed = 0x1357_2468u32;
+        let mut next = |below: u32| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) % below
+        };
+        let mut out_of_order = 0;
+        for round in 0..200u32 {
+            // Common tokens go to local ones in short runs. Some locals stay
+            // without any, and some common tokens belong to no local one.
+            let locals = 1 + next(40);
+            let mut local_to_common = vec![Vec::new(); locals as usize];
+            let mut common = 0;
+            while common < 5 * locals {
+                let local = next(locals + 1);
+                let end = common + 1 + next(4);
+                if let Some(tokens) = local_to_common.get_mut(local as usize) {
+                    tokens.extend(common..end);
+                }
+                common = end;
+            }
+            if round % 5 == 0 {
+                local_to_common.sort_unstable();
+            }
+            let map = DisjointRunLocalMap::from_local_to_common(&local_to_common, common as usize)
+                .expect("every common token has at most one local one");
+            let in_order = map.contiguous_interval_lookup.is_some();
+            out_of_order += u32::from(!in_order);
+            // Out of order, the map skips tokens it doesn't know.
+            let sources = if in_order { locals } else { locals + 2 };
+            for _ in 0..8 {
+                let source =
+                    Arc::new(RangeSetBlaze::from_iter((0..sources).filter(|_| next(3) > 0)));
+                let reference = remap_token_set_with_general_map(
+                    &source,
+                    &local_to_common,
+                    &mut HashMap::new(),
+                );
+                assert_eq!(remap_token_set_with_disjoint_runs_uncached(&source, &map), reference);
+                let ranges = source
+                    .ranges()
+                    .map(|range| (*range.start(), *range.end()))
+                    .map(|(start, end)| {
+                        ((start, end), remap_local_token_range_with_disjoint_runs(start, end, &map))
+                    })
+                    .collect::<FxHashMap<_, _>>();
+                assert_eq!(remap_token_set_with_precomputed_local_ranges(&source, &ranges), reference);
+            }
+        }
+        assert!(out_of_order > 150);
     }
 
     #[test]
@@ -2304,6 +2448,24 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![(0, 5), (7, 9)],
         );
+    }
+
+    #[test]
+    fn token_set_from_runs_matches_inserting_each_run() {
+        let max = u32::MAX;
+        for runs in [
+            vec![],
+            vec![(7, 7)],
+            vec![(8, 9), (0, 2), (3, 3), (5, 6)],
+            vec![(4, 20), (6, 8), (4, 5), (21, 21), (30, 31), (4, 20)],
+            vec![(max, max), (0, 0), (max - 1, max - 1), (max - 3, max - 3)],
+        ] {
+            let mut reference = RangeSetBlaze::new();
+            for &(start, end) in &runs {
+                reference.ranges_insert(start..=end);
+            }
+            assert_eq!(token_set_from_runs(runs), reference);
+        }
     }
 
     #[test]

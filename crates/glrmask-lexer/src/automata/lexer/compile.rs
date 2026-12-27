@@ -561,11 +561,13 @@ fn choice_first_part(expr: &Expr) -> Option<&Expr> {
     }
 }
 
-fn choice_without_first_part(expr: &Expr) -> Expr {
+fn choice_without_first_part(expr: Expr) -> Expr {
     match expr {
-        Expr::Shared(inner) => choice_without_first_part(inner),
-        Expr::Seq(parts) => seq_from_parts(parts[1..].to_vec()),
-        Expr::Epsilon => Expr::Epsilon,
+        Expr::Shared(inner) => choice_without_first_part(Arc::unwrap_or_clone(inner)),
+        Expr::Seq(mut parts) => {
+            parts.remove(0);
+            seq_from_parts(parts)
+        }
         _ => Expr::Epsilon,
     }
 }
@@ -579,61 +581,109 @@ fn choice_last_part(expr: &Expr) -> Option<&Expr> {
     }
 }
 
-fn choice_without_last_part(expr: &Expr) -> Expr {
+fn choice_without_last_part(expr: Expr) -> Expr {
     match expr {
-        Expr::Shared(inner) => choice_without_last_part(inner),
-        Expr::Seq(parts) => seq_from_parts(parts[..parts.len() - 1].to_vec()),
-        Expr::Epsilon => Expr::Epsilon,
+        Expr::Shared(inner) => choice_without_last_part(Arc::unwrap_or_clone(inner)),
+        Expr::Seq(mut parts) => {
+            parts.pop();
+            seq_from_parts(parts)
+        }
         _ => Expr::Epsilon,
     }
 }
 
-fn factor_choice_common_prefix(options: &[Expr]) -> Option<Expr> {
+/// The part that every option has at the end `part` looks at.
+fn choice_common_part(options: &[Expr], part: fn(&Expr) -> Option<&Expr>) -> Option<Expr> {
     if options.len() < 2 {
         return None;
     }
-
-    let prefix = choice_first_part(options.first()?)?.clone();
-    if !options
+    let common = part(options.first()?)?;
+    options
         .iter()
-        .all(|option| choice_first_part(option) == Some(&prefix))
-    {
-        return None;
-    }
+        .all(|option| part(option) == Some(common))
+        .then(|| common.clone())
+}
 
-    let remainders = options
-        .iter()
-        .map(choice_without_first_part)
-        .collect::<Vec<_>>();
-
-    Some(seq_from_parts(vec![
+/// Factor the leading atom of every arm, or give the arms back.
+fn factor_choice_common_prefix(options: Vec<Expr>) -> Result<Expr, Vec<Expr>> {
+    let Some(prefix) = choice_common_part(&options, choice_first_part) else {
+        return Err(options);
+    };
+    let remainders = options.into_iter().map(choice_without_first_part).collect();
+    Ok(seq_from_parts(vec![
         prefix,
         factor_choice_of_factored(remainders),
     ]))
 }
 
-fn factor_choice_common_suffix(options: &[Expr]) -> Option<Expr> {
-    if options.len() < 2 {
-        return None;
-    }
-
-    let suffix = choice_last_part(options.first()?)?.clone();
-    if !options
-        .iter()
-        .all(|option| choice_last_part(option) == Some(&suffix))
-    {
-        return None;
-    }
-
-    let prefixes = options
-        .iter()
-        .map(choice_without_last_part)
-        .collect::<Vec<_>>();
-
-    Some(seq_from_parts(vec![
+/// Suffix counterpart of `factor_choice_common_prefix`.
+fn factor_choice_common_suffix(options: Vec<Expr>) -> Result<Expr, Vec<Expr>> {
+    let Some(suffix) = choice_common_part(&options, choice_last_part) else {
+        return Err(options);
+    };
+    let prefixes = options.into_iter().map(choice_without_last_part).collect();
+    Ok(seq_from_parts(vec![
         factor_choice_of_factored(prefixes),
         suffix,
     ]))
+}
+
+/// The options that share the first part which some, but not all, of them have.
+fn choice_repeated_part(
+    options: &[Expr],
+    part: fn(&Expr) -> Option<&Expr>,
+) -> Option<(Expr, Vec<usize>)> {
+    // Group once instead of rescanning the whole choice for every candidate.
+    // Large finite literal languages routinely have thousands of distinct
+    // arms; the old nested scan made a no-op subset-factor probe quadratic.
+    // Iterating `options` again below preserves the historical deterministic
+    // choice of the first repeated atom.
+    let mut groups = FxHashMap::<u64, Vec<usize>>::default();
+    for (index, option) in options.iter().enumerate() {
+        if let Some(atom) = part(option) {
+            groups.entry(expr_hash(atom)).or_default().push(index);
+        }
+    }
+
+    for option in options {
+        let Some(atom) = part(option) else {
+            continue;
+        };
+        let Some(candidates) = groups.get(&expr_hash(atom)) else {
+            continue;
+        };
+        let matching = candidates
+            .iter()
+            .copied()
+            .filter(|&index| part(&options[index]) == Some(atom))
+            .collect::<Vec<_>>();
+        if matching.len() >= 2 && matching.len() < options.len() {
+            return Some((atom.clone(), matching));
+        }
+    }
+    None
+}
+
+/// Take the `matching` options out, each shortened, and leave a hole where the
+/// first of them stood.
+fn split_choice(
+    options: Vec<Expr>,
+    matching: &[usize],
+    shorten: fn(Expr) -> Expr,
+) -> (Vec<Expr>, Vec<Expr>) {
+    let mut taken = Vec::with_capacity(matching.len());
+    let mut rest = Vec::with_capacity(options.len() - matching.len() + 1);
+    for (index, option) in options.into_iter().enumerate() {
+        if matching.get(taken.len()) != Some(&index) {
+            rest.push(option);
+            continue;
+        }
+        if taken.is_empty() {
+            rest.push(Expr::Epsilon);
+        }
+        taken.push(shorten(option));
+    }
+    (taken, rest)
 }
 
 /// Factor one repeated leading atom even when it is shared by only a subset
@@ -648,59 +698,16 @@ fn factor_choice_common_suffix(options: &[Expr]) -> Option<Expr> {
 /// prefix while an anchored arm does not. Requiring every arm to share the
 /// prefix leaves subset construction to rediscover that factoring through a
 /// potentially enormous intermediate DFA.
-fn factor_choice_repeated_prefix_subset(options: &[Expr]) -> Option<Expr> {
-    // Group once instead of rescanning the whole choice for every candidate.
-    // Large finite literal languages routinely have thousands of distinct
-    // arms; the old nested scan made a no-op subset-factor probe quadratic.
-    // Iterating `options` again below preserves the historical deterministic
-    // choice of the first repeated leading atom.
-    let mut groups = FxHashMap::<u64, Vec<usize>>::default();
-    for (index, option) in options.iter().enumerate() {
-        if let Some(prefix) = choice_first_part(option) {
-            groups.entry(expr_hash(prefix)).or_default().push(index);
-        }
-    }
-
-    for (first_index, option) in options.iter().enumerate() {
-        let Some(prefix) = choice_first_part(option) else {
-            continue;
-        };
-        let Some(candidates) = groups.get(&expr_hash(prefix)) else {
-            continue;
-        };
-        let matching = candidates
-            .iter()
-            .copied()
-            .filter(|&index| choice_first_part(&options[index]) == Some(prefix))
-            .collect::<Vec<_>>();
-        if matching.len() < 2 || matching.len() == options.len() {
-            continue;
-        }
-        let prefix = prefix.clone();
-
-        let remainders = matching
-            .iter()
-            .map(|&index| choice_without_first_part(&options[index]))
-            .collect::<Vec<_>>();
-        let factored_group = seq_from_parts(vec![
-            prefix,
-            factor_choice_of_factored(remainders),
-        ]);
-        let mut is_matching = vec![false; options.len()];
-        for &index in &matching {
-            is_matching[index] = true;
-        }
-        let mut rewritten = Vec::with_capacity(options.len() - matching.len() + 1);
-        for (index, option) in options.iter().enumerate() {
-            if index == first_index {
-                rewritten.push(factored_group.clone());
-            } else if !is_matching[index] {
-                rewritten.push(option.clone());
-            }
-        }
-        return Some(factor_choice_of_factored(rewritten));
-    }
-    None
+fn factor_choice_repeated_prefix_subset(options: Vec<Expr>) -> Result<Expr, Vec<Expr>> {
+    let Some((prefix, matching)) = choice_repeated_part(&options, choice_first_part) else {
+        return Err(options);
+    };
+    let (remainders, mut rewritten) = split_choice(options, &matching, choice_without_first_part);
+    rewritten[matching[0]] = seq_from_parts(vec![
+        prefix,
+        factor_choice_of_factored(remainders),
+    ]);
+    Ok(factor_choice_of_factored(rewritten))
 }
 
 /// Suffix counterpart of `factor_choice_repeated_prefix_subset`:
@@ -708,54 +715,16 @@ fn factor_choice_repeated_prefix_subset(options: &[Expr]) -> Option<Expr> {
 /// ```text
 /// B A | C A | D  ==  (B | C) A | D
 /// ```
-fn factor_choice_repeated_suffix_subset(options: &[Expr]) -> Option<Expr> {
-    let mut groups = FxHashMap::<u64, Vec<usize>>::default();
-    for (index, option) in options.iter().enumerate() {
-        if let Some(suffix) = choice_last_part(option) {
-            groups.entry(expr_hash(suffix)).or_default().push(index);
-        }
-    }
-
-    for (first_index, option) in options.iter().enumerate() {
-        let Some(suffix) = choice_last_part(option) else {
-            continue;
-        };
-        let Some(candidates) = groups.get(&expr_hash(suffix)) else {
-            continue;
-        };
-        let matching = candidates
-            .iter()
-            .copied()
-            .filter(|&index| choice_last_part(&options[index]) == Some(suffix))
-            .collect::<Vec<_>>();
-        if matching.len() < 2 || matching.len() == options.len() {
-            continue;
-        }
-        let suffix = suffix.clone();
-
-        let prefixes = matching
-            .iter()
-            .map(|&index| choice_without_last_part(&options[index]))
-            .collect::<Vec<_>>();
-        let factored_group = seq_from_parts(vec![
-            factor_choice_of_factored(prefixes),
-            suffix,
-        ]);
-        let mut is_matching = vec![false; options.len()];
-        for &index in &matching {
-            is_matching[index] = true;
-        }
-        let mut rewritten = Vec::with_capacity(options.len() - matching.len() + 1);
-        for (index, option) in options.iter().enumerate() {
-            if index == first_index {
-                rewritten.push(factored_group.clone());
-            } else if !is_matching[index] {
-                rewritten.push(option.clone());
-            }
-        }
-        return Some(factor_choice_of_factored(rewritten));
-    }
-    None
+fn factor_choice_repeated_suffix_subset(options: Vec<Expr>) -> Result<Expr, Vec<Expr>> {
+    let Some((suffix, matching)) = choice_repeated_part(&options, choice_last_part) else {
+        return Err(options);
+    };
+    let (prefixes, mut rewritten) = split_choice(options, &matching, choice_without_last_part);
+    rewritten[matching[0]] = seq_from_parts(vec![
+        factor_choice_of_factored(prefixes),
+        suffix,
+    ]);
+    Ok(factor_choice_of_factored(rewritten))
 }
 
 /// Factor sibling exclusions that subtract the same language:
@@ -1332,22 +1301,16 @@ fn factor_choice_of_factored(mut options: Vec<Expr>) -> Expr {
     if let Some(factored) = factor_choice_literals(&options) {
         return factored;
     }
-    if let Some(factored) = factor_choice_common_prefix(&options) {
-        return factored;
-    }
-    if let Some(factored) = factor_choice_common_suffix(&options) {
-        return factored;
-    }
+    let options = match factor_choice_common_prefix(options).or_else(factor_choice_common_suffix) {
+        Ok(factored) => return factored,
+        Err(options) => options,
+    };
     if let Some(factored) = factor_choice_repeated_exclusion_rhs(&options) {
         return factored;
     }
-    if let Some(factored) = factor_choice_repeated_prefix_subset(&options) {
-        return factored;
-    }
-    if let Some(factored) = factor_choice_repeated_suffix_subset(&options) {
-        return factored;
-    }
-    Expr::Choice(options)
+    factor_choice_repeated_prefix_subset(options)
+        .or_else(factor_choice_repeated_suffix_subset)
+        .unwrap_or_else(Expr::Choice)
 }
 
 fn factor_regex_expr_impl(
@@ -17745,6 +17708,41 @@ mod tests {
                 "subset choice-edge factoring changed acceptance for {input:?}",
             );
         }
+    }
+
+    #[test]
+    fn factored_choices_keep_their_order_and_leave_shared_arms_alone() {
+        let class = |b: u8| Expr::U8Class(U8Set::single(b));
+        let seq = |bytes: &[u8]| Expr::Seq(bytes.iter().map(|&b| class(b)).collect());
+        let shared = Arc::new(seq(b"axz"));
+        let factored = super::factor_choice_of_factored(vec![
+            class(b'k'),
+            seq(b"apq"),
+            seq(b"mt"),
+            Expr::Shared(Arc::clone(&shared)),
+            class(b'a'),
+            seq(b"nt"),
+            Expr::Epsilon,
+        ]);
+        let expected = Expr::Choice(vec![
+            class(b'k'),
+            Expr::Seq(vec![
+                class(b'a'),
+                Expr::Choice(vec![seq(b"pq"), seq(b"xz"), Expr::Epsilon]),
+            ]),
+            Expr::Seq(vec![Expr::Choice(vec![class(b'm'), class(b'n')]), class(b't')]),
+            Expr::Epsilon,
+        ]);
+        assert_eq!(factored, expected);
+        assert_eq!(*shared, seq(b"axz"));
+
+        let common = super::factor_choice_of_factored(vec![
+            seq(b"apz"),
+            Expr::Shared(Arc::clone(&shared)),
+        ]);
+        let middle = Expr::Seq(vec![Expr::Choice(vec![class(b'p'), class(b'x')]), class(b'z')]);
+        assert_eq!(common, Expr::Seq(vec![class(b'a'), middle]));
+        assert_eq!(*shared, seq(b"axz"));
     }
 
     #[test]

@@ -9,10 +9,14 @@ pub(crate) fn with_fast_compile_hint(error: Error) -> Error {
         return error;
     }
     let message = format!("{}; try MaskStrategy::FAST_COMPILE", error.message());
-    match error.kind() {
-        ErrorKind::StrategyUnsupported => Error::StrategyUnsupported(message),
-        _ => Error::ResourceLimit(message),
-    }
+    error_internal::with_message(error, message)
+}
+
+pub(crate) fn unbound_extern(name: impl AsRef<str>) -> Error {
+    let name = name.as_ref();
+    error_internal::new_error(ErrorKind::UnboundExtern, format!(
+        "extern {name:?} is unbound; bind it before compiling, or precompile to leave it open",
+    ))
 }
 
 // Only deterministic plan-specific refusals qualify for the public soft
@@ -75,6 +79,8 @@ pub(crate) trait ErrorExt: Sized {
     fn message(&self) -> &str;
     /// Sets the source span if it isn't set yet.
     fn with_source_span(self, span: Option<glrmask_grammar::SourceSpan>) -> Self;
+    /// Says that the error happened in the part bound to extern `name`. Call it from the inside out.
+    fn in_extern(self, name: &str) -> Self;
     /// A template strategy declined deterministically. Public entry points
     /// return this error unchanged, or attempt the opt-in terminal-ended
     /// rescue when it is explicitly enabled.
@@ -113,6 +119,9 @@ impl ErrorExt for Error {
     }
     fn with_source_span(self, span: Option<glrmask_grammar::SourceSpan>) -> Self {
         error_internal::with_source_span(self, span)
+    }
+    fn in_extern(self, name: &str) -> Self {
+        error_internal::in_extern(self, name)
     }
     fn is_strategy_decline(&self) -> bool {
         match self.kind() {

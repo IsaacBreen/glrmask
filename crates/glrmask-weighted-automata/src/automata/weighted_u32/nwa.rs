@@ -1,9 +1,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
+use rayon::prelude::*;
+
 use crate::ds::weight::Weight;
 
 pub type Label = i32;
+
+/// An automaton with this many states or more is copied on every thread.
+const PARALLEL_APPEND_STATES: usize = 1_024;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NWAState {
@@ -172,9 +177,7 @@ impl NWA {
     pub fn append_with_body(&mut self, other: &NWA) -> NwaBody {
         self.invalidate_graph_caches();
         let offset = self.states.len() as u32;
-        self.states.reserve(other.states.len());
-
-        for state in &other.states {
+        let shifted = |state: &NWAState| {
             let mut appended = state.clone();
             for targets in appended.transitions.values_mut() {
                 for (target, _) in targets.iter_mut() {
@@ -184,7 +187,12 @@ impl NWA {
             for (target, _) in appended.epsilons.iter_mut() {
                 *target += offset;
             }
-            self.states.push(appended);
+            appended
+        };
+        if other.states.len() >= PARALLEL_APPEND_STATES && rayon::current_num_threads() > 1 {
+            self.states.par_extend(other.states.par_iter().map(shifted));
+        } else {
+            self.states.extend(other.states.iter().map(shifted));
         }
 
         NwaBody {

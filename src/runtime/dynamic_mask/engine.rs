@@ -27,8 +27,6 @@
 //!   subtree too short to reach a limit ([`Walk::settle`]).
 
 mod scanner;
-mod stacks;
-mod table;
 mod text;
 #[cfg(test)]
 mod tests;
@@ -37,17 +35,17 @@ use std::cell::Cell;
 use std::mem::MaybeUninit;
 
 use super::*;
+use crate::compiler::glr::stacks::{NOTHING, Set, Stacks, has};
 use crate::compiler::glr::table::GLRTable;
+use crate::ds::stamped::{Table, list_key, pair};
 use crate::runtime::compact_walk::{
-    self, ASCII_GROUPS, BIG, CompactPart, CompactWalk, HEADER, LEAF, MULTIBYTE, NEEDS, PHASE,
-    TOKEN, needs_depth,
+    self, ASCII_GROUPS, BIG, CompactPart, CompactWalk, HEADER, LEAF, MULTIBYTE, MULTIBYTES, NEEDS,
+    PHASE, TOKEN, needs_depth,
 };
 pub(crate) use scanner::Plan;
 use scanner::{
-    Bytes, NO_LIMIT, NONE, PASSED, PLAIN_GROUPS, RESET, Scanner, State, Terminals, has, intersect,
+    Bytes, NO_LIMIT, NONE, PASSED, PLAIN_GROUPS, RESET, Scanner, State, Terminals, intersect,
 };
-use stacks::{NOTHING, Set, Stacks};
-use table::{Table, list_key, pair};
 
 /// The frontier without branches. Its row is all zero.
 const DEAD: u16 = 0;
@@ -56,6 +54,8 @@ const ALIVE: u16 = u16::MAX - 1;
 const UNKNOWN: u16 = u16::MAX;
 /// With more frontiers than this the general walk takes over.
 const MAX_FRONTIERS: usize = 16_384;
+/// With more sets of stacks than this the general walk takes over.
+const MAX_SETS: usize = 1 << 20;
 /// Skipped runs of at least this many tokens are kept as spans instead of
 /// being written out token by token.
 const MIN_SPAN_TOKENS: usize = 64;
@@ -331,7 +331,12 @@ impl Walk<'_> {
     fn arrive(&mut self, parser: Set, lexer: u32, reached: &mut Vec<u32>) {
         let state = self.scanner.state(lexer);
         if state.ends_ignored {
-            reached.push(self.branch(parser, RESET, PASSED));
+            let guard = if state.open_gap {
+                self.scanner.guard_of(scanner::Pending::from_slice(&[(lexer, self.ignored)]))
+            } else {
+                PASSED
+            };
+            reached.push(self.branch(parser, RESET, guard));
         }
         match state.ended {
             Terminals::None => {}
@@ -370,7 +375,7 @@ impl Walk<'_> {
         }
         // Of two ends of one terminal, only the longer counts.
         let guard = if state.ahead.contains(terminal) {
-            self.scanner.guard_with(PASSED, lexer, terminal)
+            self.scanner.guard_of(scanner::Pending::from_slice(&[(lexer, terminal)]))
         } else {
             PASSED
         };
@@ -519,7 +524,7 @@ impl Walk<'_> {
             // The parser takes something ahead of every branch in a frontier.
             let (plain, phase) = self.scanner.plain(lexer);
             if guard == PASSED && plain > proof.plain_depth {
-                proof.plain = PLAIN_GROUPS | 1 << MULTIBYTE | 1 << (PHASE + u32::from(phase));
+                proof.plain = PLAIN_GROUPS | MULTIBYTES | 1 << (PHASE + u32::from(phase));
                 proof.plain_depth = plain;
             }
         }
@@ -758,7 +763,7 @@ impl Walk<'_> {
                 for at in start..end {
                     if let Some((_, lexer)) = self.lone(self.memory.lists[at as usize]) {
                         proof.possible |= self.scanner.level(lexer).groups
-                            | 1 << MULTIBYTE
+                            | MULTIBYTES
                             | (NEEDS & u64::MAX << PHASE);
                     }
                 }
@@ -771,7 +776,7 @@ impl Walk<'_> {
         self.counts.proofs += 1;
         let phase = ((needs & NEEDS) >> PHASE).trailing_zeros() as u8;
         // Where every branch fails, and what might still survive there.
-        let (mut far, mut possible_far) = (0, NEEDS & u64::MAX << PHASE);
+        let (mut far, mut possible_far) = (0, NEEDS & u64::MAX << PHASE & !MULTIBYTES);
         for at in start..end {
             let Some((parser, lexer)) = self.lone(self.memory.lists[at as usize]) else {
                 continue;
@@ -780,21 +785,20 @@ impl Walk<'_> {
                 far = u8::MAX;
                 continue;
             };
-            let mut survives = GROUPS | 1 << (PHASE + u32::from(phase));
-            if needs >> MULTIBYTE & 1 != 0 {
-                survives |= 1 << MULTIBYTE;
-            }
+            let mut survives = GROUPS | 1 << (PHASE + u32::from(phase)) | needs & MULTIBYTES;
             let mut depth = 0u8;
             let survived = loop {
                 let level = self.scanner.level(lexer);
                 survives &= level.groups | !GROUPS;
                 if needs & GROUPS & !survives != 0 {
-                    survives |= 1 << MULTIBYTE;
+                    survives |= MULTIBYTES;
                     break false;
                 }
-                if needs >> MULTIBYTE & 1 != 0 && !self.scanner.level_takes_multibyte(lexer) {
-                    survives &= !(1 << MULTIBYTE);
-                    break false;
+                if needs >> MULTIBYTE & 1 != 0 {
+                    survives &= self.scanner.level_takes_multibyte(lexer) | !MULTIBYTES;
+                    if needs & MULTIBYTES & !survives != 0 {
+                        break false;
+                    }
                 }
                 if level.next == lexer {
                     depth = u8::MAX;
@@ -979,16 +983,16 @@ impl Walk<'_> {
     }
 
     fn root_guard(&mut self, guards: &TerminalsDisallowed) -> u32 {
-        let mut guard = PASSED;
+        let mut pending = scanner::Pending::new();
         for (&raw, terminals) in guards.iter() {
             let lexer = self.scanner.committed_state(raw);
             for &terminal in terminals.iter() {
-                if self.scanner.state(lexer).ahead.contains(terminal) {
-                    guard = self.scanner.guard_with(guard, lexer, terminal);
+                if self.scanner.state(lexer).goes_on(terminal, self.ignored) {
+                    pending.push((lexer, terminal));
                 }
             }
         }
-        guard
+        self.scanner.guard_of(pending)
     }
 }
 
@@ -1032,7 +1036,7 @@ pub(super) fn try_fill(
     };
     let mut memory = MEMORY.take().unwrap_or_else(Memory::new);
     memory.clear();
-    memory.stacks.clear(table);
+    memory.stacks.clear(table, MAX_SETS);
     let scanner_memory = std::mem::replace(&mut memory.scanner, scanner::Memory::new());
     let mut walker = Walk {
         table,

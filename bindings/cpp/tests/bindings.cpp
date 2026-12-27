@@ -175,7 +175,7 @@ void composition_and_persistence() {
     Module ap(a); ap.precompile(v);
     lp.bind("child", ap);
     const auto prepared_bytes = lp.save(); { auto owner1 = std::move(lp); auto owner2 = std::move(ap); }
-    auto restored = Module::load(prepared_bytes);
+    auto restored = Module::load(prepared_bytes, v);
     CHECK(restored.externs().unbound().empty());
 
     for (unsigned i=0; i<2; ++i) {
@@ -390,14 +390,14 @@ void canonical_modules() {
     CompileOptions child_options = strategy_options(4);
     child.precompile(v, child_options); parent.bind("child", child);
 
-    auto loaded = Module::load(parent.save());
+    auto loaded = Module::load(parent.save(), v);
     CHECK(loaded.externs().unbound().empty());
     CHECK(original.externs().unbound().get("child")->name()=="child");
     CHECK(loaded.externs().get("child")->name()=="child");
 
     // Retained work survives without storing per-module settings.
     auto child_bytes = child.save();
-    auto child_loaded = Module::load(child_bytes);
+    auto child_loaded = Module::load(child_bytes, v);
     CHECK(child_loaded.externs().empty());
 
     auto state = loaded.compile(v, child_options).start(); { auto owner1 = std::move(loaded); auto owner2 = std::move(parent); auto owner3 = std::move(child); }
@@ -493,13 +493,13 @@ void precompile_vocab_lock() {
         CompileOptions options; options.mask_strategy=mode;
         auto root=Module(Grammar::from_glrm("start s extern grammar BODY extern token END nt s = BODY END"));
         root.precompile(v,options);
-        auto m=Module::load(root.save());
+        auto m=Module::load(root.save(), v);
         throws([&]{m.precompile(wrong,options);},ErrorKind::VocabMismatch);
         m.bind("BODY",Grammar::from_lark(R"(start: "a")"));
         m.bind("END",TokenSet({1}));
         auto outer=Module(Grammar::from_glrm("start s extern grammar INNER nt s = INNER"));
         outer.bind("INNER",m);
-        auto loaded=Module::load(outer.save());
+        auto loaded=Module::load(outer.save(), v);
         for(auto* candidate : {&m,&outer,&loaded}) {
             throws([&]{candidate->compile(wrong,options);},ErrorKind::VocabMismatch);
             throws([&]{candidate->precompile(wrong,options);},ErrorKind::VocabMismatch);
@@ -511,6 +511,12 @@ void precompile_vocab_lock() {
 
 void direct_constraint_binding() {
     Vocab v({{0,"x"},{1,"a"},{2,"y"}});
+    {
+        Module from_expr(Expr::sequence({TokenSet({63}), Grammar::from_lark(R"(start: "a")")}));
+        CHECK(from_expr.externs().empty());
+        auto state = from_expr.compile(v).start();
+        CHECK(state.commit_token(63) && !state.is_accepting());
+    }
     Module body(Grammar::from_glrm("start s extern grammar item nt s = item"));
     body.bind("item", Expr::sequence({Grammar::from_lark(R"(start: "a")"), TokenSet({63})}));
     for(auto child_mode : {MaskStrategy::Auto, MaskStrategy::FastCompile, MaskStrategy::FastMasks}) {
@@ -588,6 +594,8 @@ void error_categories() {
         auto g = Grammar::from_glrm("start s extern token E nt s = E");
         Module(g).bind("missing", TokenSet(std::vector<TokenId>{0}));
     }, ErrorKind::InvalidInput);
+    // unbound_extern
+    throws([&]{ (void)Grammar::from_glrm("start s extern token E nt s = E").compile(v1); }, ErrorKind::UnboundExtern);
     // resource_limit
     throws([]{
         Expr expr = Expr::literal("a");

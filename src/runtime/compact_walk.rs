@@ -34,13 +34,18 @@ const MIN_BIG_EDGES: usize = 8;
 //   MULTIBYTE         a complete or trailing partial multi-byte character occurs
 //   BROKEN            bytes occur that are not UTF-8
 //   PHASE + p         the subtree starts in phase `p` of a character
+//   SPACES            a multi-byte white space character ends
 // and the longest path below, in bytes, in the top eight bits: 255 stands for
 // that or more.
 pub(crate) const ASCII_GROUPS: usize = 44;
 pub(crate) const MULTIBYTE: u32 = 44;
 const BROKEN: u32 = 45;
 pub(crate) const PHASE: u32 = 46;
+const SPACES: u32 = 54;
 const DEPTH: u32 = 56;
+/// What a subtree with any multi-byte characters may need. White space is apart:
+/// `\S` and `.` take every other multi-byte character, but not all of it.
+pub(crate) const MULTIBYTES: u64 = 1 << MULTIBYTE | 1 << SPACES;
 /// Every need except the depth.
 pub(crate) const NEEDS: u64 = (1 << DEPTH) - 1;
 
@@ -107,6 +112,18 @@ pub(crate) const fn lead_phase(byte: u8) -> Option<u8> {
         0xF4 => Some(7),
         _ => None,
     }
+}
+
+/// Whether a multi-byte white space character ends with the last of these bytes.
+pub(crate) const fn ends_space(last: [u8; 3]) -> bool {
+    matches!(
+        last,
+        [_, 0xC2, 0x85 | 0xA0]
+            | [0xE1, 0x9A, 0x80]
+            | [0xE2, 0x80, 0x80..=0x8A | 0xA8 | 0xA9 | 0xAF]
+            | [0xE2, 0x81, 0x9F]
+            | [0xE3, 0x80, 0x80]
+    )
 }
 
 /// The phase after `byte`, and the need it adds to every subtree holding it.
@@ -189,13 +206,19 @@ impl CompactWalk {
                     edges[edge].end = edges.len() as u32;
                 }
                 let (next_phase, need) = advance_phase(phase, op.byte());
+                // `open` is the path to this edge now.
+                let before = |back: usize| match open.len().checked_sub(back) {
+                    Some(at) => edges[open[at]].byte,
+                    None => 0,
+                };
+                let space = ends_space([before(2), before(1), op.byte()]);
                 open.push(edges.len());
                 edges.push(Edge {
                     byte: op.byte(),
                     depth: u32::try_from(depth).ok().filter(|&depth| depth <= MAX_DEPTH)?,
                     token: op.ends_edge() && op.child_is_token(),
                     phase: next_phase,
-                    need,
+                    need: need | u64::from(space) << SPACES,
                     end: 0,
                 });
                 phase = next_phase;
@@ -366,6 +389,31 @@ mod tests {
             groups.iter().sum::<u64>() | 1 << MULTIBYTE | 1 << PHASE
         );
         assert_eq!(needs_depth(needs), 4);
+    }
+
+    #[test]
+    fn white_space_has_a_need_of_its_own() {
+        for space in (0..=u32::from(char::MAX)).filter_map(char::from_u32) {
+            let text = format!("\0\0{space}");
+            let last = text.as_bytes().last_chunk().expect("three bytes or more");
+            let wide = space.len_utf8() > 1 && space.is_whitespace();
+            assert_eq!(ends_space(*last), wide, "{space:?}");
+        }
+        for (text, wide, spaces) in [
+            ("é日本\u{1f600}", true, false),
+            ("é\u{a0}日", true, true),
+            ("日\u{3000}", true, true),
+            ("a b", false, false),
+        ] {
+            let mut tokens = (b'a'..=b'j').map(|byte| vec![b'x', byte]).collect::<Vec<_>>();
+            tokens.push([b"x", text.as_bytes()].concat());
+            tokens.sort();
+            let refs = tokens.iter().map(Vec::as_slice).collect::<Vec<_>>();
+            let walk = walk(&refs);
+            let needs = u64::from(walk.words[3]) | u64::from(walk.words[4]) << 32;
+            assert_eq!(needs >> MULTIBYTE & 1 != 0, wide, "{text:?}");
+            assert_eq!(needs >> SPACES & 1 != 0, spaces, "{text:?}");
+        }
     }
 
     #[test]

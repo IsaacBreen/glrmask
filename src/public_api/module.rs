@@ -2,7 +2,7 @@
 #[cfg(test)]
 use crate::test_modes::MaskMode;
 use super::*;
-use super::expr::{check_expr_unbound, ExprNode, ExprLeaf};
+use super::expr::{self, check_expr_unbound, ExprNode, ExprLeaf};
 use std::collections::{HashMap, BTreeMap, BTreeSet};
 mod artifact;
 #[cfg(test)]
@@ -128,57 +128,9 @@ pub(crate) enum BoundValue {
     TokenSet(TokenSet),
 }
 
+/// A bound constraint. Clones share it.
 #[derive(Debug, Clone)]
-pub enum CompiledPart {
-    Ready(Arc<dyn RetainedConstraint>),
-    Deferred { bytes: Arc<[u8]>, fingerprint: [u8; 32], decoded: DecodedOnce<dyn RetainedConstraint> },
-}
-
-/// Saved bytes decoded once, for the one vocabulary they record. Clones share the result.
-pub struct DecodedOnce<T: ?Sized> {
-    slot: Arc<std::sync::Mutex<Option<Arc<T>>>>,
-    #[cfg(test)]
-    decodes: Arc<std::sync::atomic::AtomicUsize>,
-}
-impl<T: ?Sized> Clone for DecodedOnce<T> {
-    fn clone(&self) -> Self {
-        Self {
-            slot: Arc::clone(&self.slot),
-            #[cfg(test)]
-            decodes: Arc::clone(&self.decodes),
-        }
-    }
-}
-impl<T: ?Sized> Default for DecodedOnce<T> {
-    fn default() -> Self {
-        Self {
-            slot: Arc::new(std::sync::Mutex::new(None)),
-            #[cfg(test)]
-            decodes: Arc::default(),
-        }
-    }
-}
-impl<T: ?Sized> std::fmt::Debug for DecodedOnce<T> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("DecodedOnce")
-    }
-}
-impl<T: ?Sized> DecodedOnce<T> {
-    /// Returns the kept value, or runs `decode` and keeps its value. A failed decode is not kept.
-    fn get_or_decode(&self, decode: impl FnOnce() -> Result<Arc<T>>) -> Result<Arc<T>> {
-        let mut slot = self.slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(value) = slot.as_ref() {
-            return Ok(Arc::clone(value));
-        }
-        #[cfg(test)]
-        self.decodes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let value = decode()?;
-        *slot = Some(Arc::clone(&value));
-        Ok(value)
-    }
-    #[cfg(test)]
-    fn decodes(&self) -> usize { self.decodes.load(std::sync::atomic::Ordering::SeqCst) }
-}
+pub struct CompiledPart(Arc<dyn RetainedConstraint>);
 // Hide recursive GSS internals from downstream auto-trait resolution, just
 // as RetainedPreparation does. The compiler checks Send + Sync here once.
 pub trait RetainedConstraint: Send + Sync + std::fmt::Debug {
@@ -188,38 +140,24 @@ impl RetainedConstraint for Constraint {
     fn constraint(&self) -> &Constraint { self }
 }
 impl From<Constraint> for CompiledPart {
-    fn from(value: Constraint) -> Self { Self::Ready(Arc::new(value)) }
+    fn from(value: Constraint) -> Self { Self(Arc::new(value)) }
 }
 impl CompiledPart {
-    fn fingerprint(&self) -> [u8; 32] {
-        match self {
-            Self::Ready(c) => c.constraint().runtime().vocab_fingerprint(),
-            Self::Deferred { fingerprint, .. } => *fingerprint,
-        }
-    }
-    fn save(&self) -> Vec<u8> {
-        match self {
-            Self::Ready(c) => c.constraint().save(),
-            Self::Deferred { bytes, .. } => bytes.to_vec(),
-        }
-    }
-    /// The bound constraint for `vocab`. Saved bytes are decoded at most once.
-    fn ready(&self, vocab: &Vocab) -> Result<Arc<dyn RetainedConstraint>> {
-        match self {
-            Self::Ready(c) => Ok(Arc::clone(c)),
-            Self::Deferred { bytes, fingerprint, decoded } => {
-                if *fingerprint != crate::compiler::compile::vocab_fingerprint(vocab) {
-                    return Err(Error::VocabMismatch("a bound constraint was compiled for a different vocabulary".to_owned()));
-                }
-                decoded.get_or_decode(|| Ok(Arc::new(Constraint::load(bytes, vocab)?) as Arc<dyn RetainedConstraint>))
-            }
-        }
-    }
+    fn fingerprint(&self) -> [u8; 32] { self.0.constraint().runtime().vocab_fingerprint() }
+    fn save(&self) -> Vec<u8> { self.0.constraint().save() }
     fn materialize(&self, vocab: &Vocab, boundary_strategy: InternalBoundaryMaskStrategy) -> Result<RuntimeConstraint> {
-        let mut child = self.ready(vocab)?.constraint().runtime().clone();
+        let mut child = self.0.constraint().runtime().clone();
         child.materialize_composition_link_metadata_for_compilation().map_err(Error::Compilation)?;
         if !child.has_template_parser() {
-            child.install_template_parser()?;
+            // Only a constraint compiled with FAST_COMPILE has no such parser yet.
+            child.install_template_parser().map_err(|error| if error.is_strategy_decline() {
+                Error::StrategyUnsupported(format!(
+                    "{}; this constraint was compiled with MaskStrategy::FAST_COMPILE: bind its grammar instead, or compile it with the default strategy",
+                    error.message(),
+                ))
+            } else {
+                error
+            })?;
         }
         // A top-level Dynamic compile defers its boundary token set to here.
         if child.boundary_trigger.is_none() {
@@ -269,24 +207,9 @@ pub(crate) struct Node {
 
 pub(crate) trait RetainedPreparation: Send + Sync + std::fmt::Debug {
     fn prepared(&self) -> &PreparedGrammar;
-    /// Rehydrates a vocabulary-free retained body, or returns an equivalent
-    /// already-bound preparation.
-    fn rehydrate_vocab(&self, vocab: &Vocab) -> Result<Arc<dyn RetainedPreparation>>;
-    #[cfg(test)]
-    fn decodes(&self) -> Option<usize> { None }
 }
 impl RetainedPreparation for PreparedGrammar {
     fn prepared(&self) -> &PreparedGrammar { self }
-    fn rehydrate_vocab(&self, vocab: &Vocab) -> Result<Arc<dyn RetainedPreparation>> {
-        let Some(wire) = self.retained_artifact.as_ref() else {
-            return Ok(Arc::new(self.clone()));
-        };
-        if self.retained_vocab_fingerprint != Some(crate::compiler::compile::vocab_fingerprint(vocab)) {
-            return Err(Error::VocabMismatch("the module was precompiled for a different vocabulary".to_owned()));
-        }
-        prepared_artifact::load(wire.as_ref(), Some(vocab))
-            .map(|prepared| Arc::new(prepared) as Arc<dyn RetainedPreparation>)
-    }
 }
 impl std::ops::Deref for dyn RetainedPreparation {
     type Target = PreparedGrammar;
@@ -294,32 +217,6 @@ impl std::ops::Deref for dyn RetainedPreparation {
 }
 pub(crate) fn retain_local(prepared: PreparedGrammar) -> Arc<dyn RetainedPreparation> {
     Arc::new(prepared)
-}
-
-/// A retained body loaded without its vocabulary. The first use with the
-/// vocabulary decodes it, and later uses reuse that result.
-#[derive(Debug)]
-pub(crate) struct LoadedPreparation {
-    prepared: PreparedGrammar,
-    decoded: DecodedOnce<dyn RetainedPreparation>,
-}
-impl RetainedPreparation for LoadedPreparation {
-    fn prepared(&self) -> &PreparedGrammar { &self.prepared }
-    fn rehydrate_vocab(&self, vocab: &Vocab) -> Result<Arc<dyn RetainedPreparation>> {
-        if self.prepared.retained_vocab_fingerprint != Some(crate::compiler::compile::vocab_fingerprint(vocab)) {
-            return Err(Error::VocabMismatch("the module was precompiled for a different vocabulary".to_owned()));
-        }
-        self.decoded.get_or_decode(|| self.prepared.rehydrate_vocab(vocab))
-    }
-    #[cfg(test)]
-    fn decodes(&self) -> Option<usize> { Some(self.decoded.decodes()) }
-}
-/// Retains a loaded body. One that still needs its vocabulary is decoded at most once.
-pub(crate) fn retain_loaded(prepared: PreparedGrammar) -> Arc<dyn RetainedPreparation> {
-    if prepared.retained_artifact.is_none() {
-        return retain_local(prepared);
-    }
-    Arc::new(LoadedPreparation { prepared, decoded: DecodedOnce::default() })
 }
 
 #[derive(Debug, Clone, Default)]
@@ -511,6 +408,15 @@ impl Grammar {
     pub(crate) fn module(&self) -> Module { Module::new(self) }
 }
 
+/// Like `ErrorExt::in_extern`, without the names that stand for the parts of an expression.
+fn in_part(name: &str, error: Error) -> Error {
+    if expr::is_part(name) { error } else { error.in_extern(name) }
+}
+
+fn quoted(names: &[String]) -> String {
+    names.iter().map(|name| format!("\"{name}\"")).collect::<Vec<_>>().join(", ")
+}
+
 impl Module {
 
     /// Creates a module from a grammar, with all its externs unbound.
@@ -589,7 +495,7 @@ impl Module {
         let unbound = child.externs().unbound();
         if !unbound.is_empty() {
             let names: Vec<String> = unbound.iter().map(|e| e.name().to_string()).collect();
-            return Err(invalid(format!("cannot bind {name:?} to a value with unbound externs: {}", names.iter().map(|n| format!("\"{n}\"")).collect::<Vec<_>>().join(", "))));
+            return Err(invalid(format!("cannot bind {name:?} to a value with unbound externs: {}", quoted(&names))));
         }
         Ok(BoundValue::Module(child))
     }
@@ -619,9 +525,9 @@ impl Module {
                     .map_err(|e| e.with_source_span(declared.spans.get(name).copied()))?;
                 let unbound = check_expr_unbound(&expr);
                 if !unbound.is_empty() {
-                    return Err(invalid(format!("cannot bind {name:?} to a value with unbound externs: {}", unbound.iter().map(|n| format!("\"{n}\"")).collect::<Vec<_>>().join(", "))));
+                    return Err(invalid(format!("cannot bind {name:?} to a value with unbound externs: {}", quoted(&unbound))));
                 }
-                let child = Module::from_expr(&expr, true)?;
+                let child = Module::from_parts(&expr, true)?;
                 BoundValue::Module(child)
             }
             Binding::TokenSet(tokens) => {
@@ -635,7 +541,9 @@ impl Module {
         let previous = self.certificate()?;
         let mut certificate = previous.as_ref().clone();
         certificate.value(&value).map_err(|error| {
-            if error.kind() == crate::ErrorKind::VocabMismatch {
+            if error.kind() == crate::ErrorKind::VocabMismatch && expr::is_part(name) {
+                Error::VocabMismatch("the parts of the expression belong to different vocabularies".into())
+            } else if error.kind() == crate::ErrorKind::VocabMismatch {
                 Error::VocabMismatch(format!("the value bound to extern {name:?} belongs to a different vocabulary than the module"))
             } else {
                 error
@@ -662,8 +570,17 @@ impl Module {
         Ok(next)
     }
 
-    pub(crate) fn from_expr(expr: &Expr, allow_modules: bool) -> Result<Self> {
+    /// Creates a module from an `Expr`, which can contain modules, constraints and token sets.
+    pub fn from_expr(expr: &Expr) -> Result<Self> {
+        Self::from_parts(expr, true)
+    }
+
+    pub(crate) fn from_parts(expr: &Expr, allow_modules: bool) -> Result<Self> {
         let (grammar, leaves) = expr.skeleton(allow_modules)?;
+        let unbound = check_expr_unbound(expr);
+        if !unbound.is_empty() {
+            return Err(invalid(format!("an expression cannot contain a value with unbound externs: {}", quoted(&unbound))));
+        }
         let mut module = Module::new(&grammar);
         for (name, leaf) in leaves {
             module = module.bound(&name, leaf)?;
@@ -680,9 +597,7 @@ impl Module {
                 c.target_fingerprint(fingerprint)?;
             }
             for p in self.node.prepared.values() {
-                // A loaded retained body may not have its vocabulary bytes yet.
-                c.target_fingerprint(p.retained_vocab_fingerprint
-                    .unwrap_or_else(|| p.inner.vocab_fingerprint()))?;
+                c.target_fingerprint(p.inner.vocab_fingerprint())?;
             }
             if let Some(t) = &self.node.source.exact_value { c.tokens(t)?; }
             for value in self.node.bindings.values() {
@@ -748,9 +663,29 @@ impl Module {
     /// Applies `Grammar::check_finishable` to every grammar in the composition.
     fn check_finishable(&self, vocab: &Vocab) -> Result<()> {
         for module in self.index()? {
-            module.node.source.check_finishable(vocab)?;
+            module.node.source.check_finishable(vocab).map_err(|error| self.locate(&module, error))?;
         }
         Ok(())
+    }
+
+    /// Adds the externs around `part`, a module of this composition, to its error.
+    fn locate(&self, part: &Module, error: Error) -> Error {
+        fn path(module: &Module, part: &Module, seen: &mut BTreeSet<usize>, names: &mut Vec<String>) -> bool {
+            if Arc::ptr_eq(&module.node, &part.node) { return true; }
+            if !seen.insert(Arc::as_ptr(&module.node) as usize) { return false; }
+            for (name, value) in &module.node.bindings {
+                if let BoundValue::Module(child) = value
+                    && path(child, part, seen, names)
+                {
+                    names.push(name.clone());
+                    return true;
+                }
+            }
+            false
+        }
+        let mut names = Vec::new();
+        path(self, part, &mut BTreeSet::new(), &mut names);
+        names.iter().fold(error, |error, name| in_part(name, error))
     }
 
     pub(crate) fn validate_targets(&self, supplied: Option<&Vocab>) -> Result<()> {
@@ -765,11 +700,7 @@ impl Module {
         let expected = crate::compiler::compile::vocab_fingerprint(vocab);
         for module in &self.index()? {
             for prepared in module.node.prepared.values() {
-                let prepared = prepared.prepared();
-                let recorded = prepared
-                    .retained_vocab_fingerprint
-                    .unwrap_or_else(|| prepared.inner.vocab_fingerprint());
-                if recorded != expected {
+                if prepared.prepared().inner.vocab_fingerprint() != expected {
                     return Err(Error::VocabMismatch("the module was precompiled for a different vocabulary".to_owned()));
                 }
             }
@@ -806,37 +737,6 @@ impl Module {
         })
     }
 
-    /// Rehydrates vocabulary-free retained work loaded from a Module artifact.
-    ///
-    /// Deferred bodies are decoded once here, against the vocabulary that
-    /// `validate_retained_vocab` has already checked.
-    fn rehydrate_retained(&self, vocab: &Vocab) -> Result<Module> {
-        let modules = self.index()?;
-        let mut instances = HashMap::<usize, Module>::new();
-        for m in modules {
-            let mut next = m.clone();
-            let mut c = m.certificate()?.as_ref().clone();
-            c.target(vocab)?;
-            let node = Arc::make_mut(&mut next.node);
-            for (&engine, prepared) in &m.node.prepared {
-                node.prepared.insert(engine, prepared.rehydrate_vocab(vocab)?);
-            }
-            node.certificate = Arc::new(OnceLock::from(Ok(Arc::new(c))));
-            for (name, value) in &m.node.bindings {
-                if let BoundValue::Module(child) = value {
-                    node.bindings.insert(
-                        name.clone(),
-                        BoundValue::Module(instances[&(Arc::as_ptr(&child.node) as usize)].clone()),
-                    );
-                }
-            }
-            instances.insert(Arc::as_ptr(&m.node) as usize, next);
-        }
-        instances
-            .remove(&(Arc::as_ptr(&self.node) as usize))
-            .ok_or_else(|| error("missing rehydrated Module root"))
-    }
-
     /// Internal compile preparation: retain compilation artifacts and the
     /// default boundary token set.
     fn precompile_for_compile(&mut self, vocab: &Vocab, options: &CompileOptions) -> Result<()> {
@@ -847,19 +747,6 @@ impl Module {
         crate::error::check_vocab_token_ids(vocab)?;
         self.validate_targets(Some(vocab))?;
         self.validate_retained_vocab(vocab)?;
-        if self.index()?.iter().any(|module| module.node.prepared.values().any(|prepared| {
-            prepared.prepared().retained_artifact.is_some()
-        })) {
-            *self = self.rehydrate_retained(vocab)?;
-        }
-        // Saved constraints are decoded here once, and every later compile reuses them.
-        for module in self.index()? {
-            for value in module.node.bindings.values() {
-                if let BoundValue::Compiled(part) = value {
-                    part.ready(vocab)?;
-                }
-            }
-        }
         let modules = self.index()?;
         let requested = options.engine()?;
         let any_retained = modules.iter().any(|m| best_retained(&m.node.prepared).is_some() || m.node.bindings.values().any(|v| matches!(v, BoundValue::Compiled(_))));
@@ -904,15 +791,15 @@ impl Module {
             }
         }
 
+        let root = &*self;
         let results = jobs.par_iter().map(|&(m, plan)| {
             #[cfg(test)]
             let _probe = preparation_probe::enter(m);
             let source = local_preparation_key(m);
-            let (engine, prepared) = match m.prepare_local_for(vocab, plan.engine, target_b, build_boundary, backend_of(plan)) {
-                Ok(p) => (plan.engine, retain_local(p)),
-                Err(error) => return Err(error),
-            };
-            Ok((source, engine, prepared))
+            let prepared = crate::error::catch_template_attempt(|| {
+                m.prepare_local_for(vocab, plan.engine, target_b, build_boundary, backend_of(plan))
+            }).map_err(|error| root.locate(m, error))?;
+            Ok((source, plan.engine, retain_local(prepared)))
         }).collect::<Result<Vec<_>>>()?;
 
         for (source, engine, prepared) in results {
@@ -1089,8 +976,6 @@ impl Module {
             boundary_trigger: target_b,
             slot_kinds: Arc::new(declared.kinds.clone()),
             slot_spans: Arc::new(declared.spans.clone()),
-            retained_artifact: None,
-            retained_vocab_fingerprint: None,
         };
         prepared.validate_local_slot_manifest(vocab)?;
         prepared.validate_slot_manifest()?;
@@ -1184,17 +1069,18 @@ impl Module {
         self.validate_targets(Some(vocab))?;
         self.validate_retained_vocab(vocab)?;
         if let Some(slot) = self.externs().unbound().iter().next() {
-            return Err(invalid(format!("extern {:?} is unbound; bind it before compiling, or precompile to leave it open", slot.name())));
+            return Err(crate::error::unbound_extern(slot.name()));
         }
         if end_tokens.is_empty()
             && let Some((body, ids)) = self.end_token_root()?
         {
-            return body.compile_with_on_stack(vocab, options, &ids);
+            return body.compile_with_on_stack(vocab, options, &ids).map_err(|error| self.locate(&body, error));
         }
         let modules = self.index()?;
         for module in &modules {
-            module.node.source.validate_ebnf(vocab)?;
-            module.node.source.validate_exact_target(vocab)?;
+            module.node.source.validate_ebnf(vocab)
+                .and_then(|()| module.node.source.validate_exact_target(vocab))
+                .map_err(|error| self.locate(module, error))?;
         }
         let mut expanded = HashMap::<usize, usize>::new();
         for module in &modules {
@@ -1387,10 +1273,10 @@ impl Module {
         let active = parent.late_grammar_slots.iter().map(|s| s.name.as_str()).collect::<BTreeSet<_>>();
         let bound = self.node.bindings.iter().filter(|(name, _)| active.contains(name.as_str())).map(|(name, value)| {
             let child = match value {
-                BoundValue::Module(child) => child.materialize(vocab, cache, boundary_strategy)?,
-                BoundValue::Compiled(c) => c.materialize(vocab, boundary_strategy)?,
-                BoundValue::TokenSet(t) => self.event_adapter(t.range_pairs(), vocab, parent.has_template_parser(), engine)?,
-            };
+                BoundValue::Module(child) => child.materialize(vocab, cache, boundary_strategy),
+                BoundValue::Compiled(c) => c.materialize(vocab, boundary_strategy),
+                BoundValue::TokenSet(t) => self.event_adapter(t.range_pairs(), vocab, parent.has_template_parser(), engine),
+            }.map_err(|error| in_part(name, error))?;
             Ok((name.clone(), Arc::new(child)))
         });
         let children = own_children.iter().cloned().map(Ok).chain(bound).collect::<Result<Vec<_>>>()?;
@@ -1515,10 +1401,10 @@ impl Module {
         let body = with_deep_stack(|| artifact::save(self));
         crate::artifact_load::seal(crate::artifact_load::ArtifactKind::Module, &body)
     }
-    /// Loads a saved module. May fail if saved by a different GLRMask version.
-    pub fn load(bytes: &[u8]) -> Result<Self> {
+    /// Loads a saved module. A module with compiled work needs the `vocab` it was compiled with. May fail if saved by a different GLRMask version.
+    pub fn load(bytes: &[u8], vocab: Option<&Vocab>) -> Result<Self> {
         let body = crate::artifact_load::open(crate::artifact_load::ArtifactKind::Module, bytes)?;
-        crate::artifact_load::guard(|| with_deep_stack(|| artifact::load(body, None)))
+        crate::artifact_load::guard(|| with_deep_stack(|| artifact::load(body, vocab)))
     }
 }
 
@@ -1645,54 +1531,46 @@ mod precompile_boundary_tests {
         }
     }
 
-    fn decode_counts(module: &Module) -> Vec<usize> {
-        let mut counts = Vec::new();
-        for m in module.index().unwrap() {
-            counts.extend(m.node.prepared.values().filter_map(|p| p.decodes()));
-            for value in m.node.bindings.values() {
-                if let BoundValue::Compiled(CompiledPart::Deferred { decoded, .. }) = value {
-                    counts.push(decoded.decodes());
-                }
-            }
+    #[test]
+    fn a_module_with_compiled_work_loads_only_with_its_vocabulary() {
+        let vocab = vocab();
+        let other = Vocab::from_entries_unchecked(vec![(0, b"x".to_vec()), (1, b"z".to_vec())]);
+        other.prepare_for_compile();
+        let child = Grammar::from_glrm(r#"start root; nt root = "x";"#).unwrap().compile(&vocab).unwrap();
+        let open = Module::new(&Grammar::from_glrm("extern grammar child start root nt root = child").unwrap());
+        let mut precompiled = open.clone();
+        precompiled.precompile(&vocab).unwrap();
+        let mut bound = open.clone();
+        bound.bind("child", Expr::from(&child)).unwrap();
+        for module in [&precompiled, &bound] {
+            let bytes = module.save();
+            let error = Module::load(&bytes, None).expect_err("compiled work without a vocabulary");
+            assert_eq!(error.kind(), crate::ErrorKind::InvalidInput);
+            assert!(error.to_string().contains("pass the vocabulary"), "{error}");
+            let error = Module::load(&bytes, Some(&other)).expect_err("another vocabulary");
+            assert_eq!(error.kind(), crate::ErrorKind::VocabMismatch, "{error}");
+            Module::load(&bytes, Some(&vocab)).unwrap();
         }
-        counts
+        // The vocabulary doesn't tie a module that wasn't tied when it was saved.
+        let bytes = open.save();
+        for supplied in [None, Some(&vocab)] {
+            let mut loaded = Module::load(&bytes, supplied).unwrap();
+            loaded.precompile(&other).unwrap();
+        }
     }
 
     #[test]
-    fn a_loaded_module_decodes_its_saved_work_once() {
+    fn a_loaded_module_keeps_its_compiled_work() {
         let vocab = vocab();
-        let child = Grammar::from_glrm(r#"start root; nt root = "x";"#).unwrap().compile(&vocab).unwrap();
-        let mut parent = Module::new(&Grammar::from_glrm("extern grammar child start root nt root = child").unwrap());
-        parent.precompile(&vocab).unwrap();
-        parent.bind("child", Expr::from(&child)).unwrap();
-        let bytes = parent.save();
-        let run = |module: &Module| {
-            let mut state = module.compile(&vocab).unwrap().start();
+        let mut module = Module::new(&Grammar::from_ebnf(r#"start ::= "x""#).unwrap());
+        module.precompile(&vocab).unwrap();
+        let loaded = Module::load(&module.save(), Some(&vocab)).unwrap();
+        for _ in 0..3 {
+            let mut state = loaded.compile(&vocab).unwrap().start();
             assert!(state.commit_token(0));
             assert!(state.is_accepting());
-        };
-
-        // Without precompile, the first compile decodes each saved part and keeps it.
-        let loaded = Module::load(&bytes).unwrap();
-        assert!(matches!(loaded.node.bindings.get("child"), Some(BoundValue::Compiled(CompiledPart::Deferred { .. }))));
-        let counts = decode_counts(&loaded);
-        assert!(!counts.is_empty() && counts.iter().all(|&n| n == 0), "{counts:?}");
-        for _ in 0..3 {
-            run(&loaded);
         }
-        let counts = decode_counts(&loaded);
-        assert!(counts.iter().all(|&n| n == 1), "{counts:?}");
-
-        // precompile decodes everything, bound constraints included; compile then decodes nothing.
-        let mut loaded = Module::load(&bytes).unwrap();
-        let before = loaded.clone();
-        loaded.precompile(&vocab).unwrap();
-        let counts = decode_counts(&before);
-        assert!(!counts.is_empty() && counts.iter().all(|&n| n == 1), "{counts:?}");
-        for _ in 0..3 {
-            run(&loaded);
-        }
-        assert_eq!(decode_counts(&before), counts);
+        assert_eq!(static_build_probe::builds(&loaded), 0);
     }
 
     #[test]
@@ -1763,7 +1641,7 @@ mod precompile_boundary_tests {
         assert!(tokens(&plain).is_some(), "plain compile must build the default trigger");
 
         let bytes = module.save();
-        let loaded = Module::load(&bytes).expect("Module artifact round-trip");
+        let loaded = Module::load(&bytes, Some(&vocab)).expect("Module artifact round-trip");
         let loaded_trigger = loaded
             .node
             .prepared
@@ -1783,7 +1661,7 @@ mod precompile_boundary_tests {
 
         let mut old = b"GLRASM01".to_vec();
         old.extend_from_slice(&bytes[8..]);
-        let error = Module::load(&old).expect_err("old Module artifact must be rejected");
+        let error = Module::load(&old, Some(&vocab)).expect_err("old Module artifact must be rejected");
         assert!(error.to_string().contains("aren't a saved module"), "{error}");
     }
 
@@ -1996,7 +1874,7 @@ mod b_shell_tests {
             .expect("precompile the B shell");
         assert!(module.node.prepared.contains_key(&Engine::TokenTrie.key()));
 
-        let loaded = Module::load(&module.save()).expect("load the B shell");
+        let loaded = Module::load(&module.save(), Some(&vocab)).expect("load the B shell");
         assert!(
             loaded.node.prepared.contains_key(&Engine::TokenTrie.key()),
             "the B shell must survive Module save/load",

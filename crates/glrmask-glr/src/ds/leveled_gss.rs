@@ -12,7 +12,7 @@ mod keep_once;
 mod place;
 mod prefix_projection;
 
-pub use fold::StackFold;
+pub use fold::{Nodes, StackFold, StackSource};
 pub use place::{Place, PlaceId};
 #[cfg(feature = "count-work")]
 pub use keep_once::take_work;

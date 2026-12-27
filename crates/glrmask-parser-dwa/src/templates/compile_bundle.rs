@@ -650,7 +650,7 @@ impl Templates {
         profile.result_dwa_transitions = DWA::num_transitions(&minimized);
 
         let to_nwa_started_at = Instant::now();
-        let nwa = dwa_to_nwa(&minimized);
+        let nwa = dwa_to_nwa(minimized);
         profile.dwa_to_nwa_ms = elapsed_ms(to_nwa_started_at);
         profile.result_nwa_states = nwa.states().len();
         profile.result_nwa_transitions = NWA::num_transitions(&nwa);
@@ -731,7 +731,7 @@ impl Templates {
         } else {
             bundle_dwa
         };
-        dwa_to_nwa(&minimized)
+        dwa_to_nwa(minimized)
     }
 }
 
@@ -1441,8 +1441,10 @@ fn determinize_bundle_groups(groups: &[(&Weight, BundleGroupDfa<'_>)]) -> DWA {
     let mut edge_groups = SmallVec::<[usize; 8]>::new();
     let mut edge_key = SubsetKey::from_elem(0, key_words);
 
-    while let Some((dwa_state, product_state)) = worklist.pop_front() {
+    // Labels come in order, so each row is built in one go instead of edge by edge.
+    let mut row_edges = Vec::<(i32, (u32, Weight))>::new();
 
+    while let Some((dwa_state, product_state)) = worklist.pop_front() {
         final_groups.clear();
         clear_subset_key(&mut final_key);
         for &(group_id, dfa_state) in &product_state {
@@ -1526,9 +1528,10 @@ fn determinize_bundle_groups(groups: &[(&Weight, BundleGroupDfa<'_>)]) -> DWA {
                 }
             };
 
-            dwa.add_transition(dwa_state, label, to_dwa, edge_w);
+            row_edges.push((label, (to_dwa, edge_w)));
             label_start = label_end;
         }
+        dwa.states_mut()[dwa_state as usize].transitions = row_edges.drain(..).collect();
     }
 
     dwa
@@ -1576,25 +1579,21 @@ fn union_unweighted_dfas<'a>(dfas: impl Iterator<Item = &'a UnweightedDfa>) -> U
     unweighted_minimize(&det)
 }
 
-fn dwa_to_nwa(dwa: &DWA) -> NWA {
-    let states = dwa
-        .states()
-        .iter()
-        .map(|state| NWAState {
-            final_weight: state.final_weight.clone(),
-            transitions: state
-                .transitions
-                .iter()
-                .map(|(&label, (target, weight))| (label, vec![(*target, weight.clone())]))
+fn dwa_to_nwa(mut dwa: DWA) -> NWA {
+    let start_state = dwa.start_state();
+    let states = std::mem::take(dwa.states_mut())
+        .into_iter()
+        .map(|mut state| NWAState {
+            final_weight: state.final_weight,
+            transitions: std::mem::take(&mut *state.transitions)
+                .into_iter()
+                .map(|(label, edge)| (label, vec![edge]))
                 .collect(),
             epsilons: Vec::new(),
         })
         .collect();
 
-    NWA::from_parts(
-        states,
-        vec![dwa.start_state()],
-    )
+    NWA::from_parts(states, vec![start_state])
 }
 
 #[cfg(test)]

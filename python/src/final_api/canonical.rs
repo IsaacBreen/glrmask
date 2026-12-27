@@ -371,13 +371,18 @@ pub(super) fn compile_options(mask_strategy: super::PyMaskStrategy) -> glrmask::
 
 #[pymethods]
 impl PyModule {
-    /// Creates a module from a grammar, with all its externs unbound.
+    /// Creates a module from a grammar, with all its externs unbound, or from an `Expr`.
     #[new]
     #[pyo3(signature = (source, /))]
     fn new(source: &Bound<'_, PyAny>) -> PyResult<Self> {
+        if let Ok(expr) = source.extract::<PyRef<'_, PyExpr>>() {
+            return super::super::catch_python_panic(|| glrmask::Module::from_expr(&expr.inner))?
+                .map(Self::from_inner)
+                .map_err(api_error);
+        }
         let grammar = source
             .extract::<PyRef<'_, PyGrammar>>()
-            .map_err(|_| PyTypeError::new_err("Module expects Grammar"))?;
+            .map_err(|_| PyTypeError::new_err("Module expects a Grammar or an Expr"))?;
         Ok(Self::from_inner(glrmask::Module::new(&grammar.inner)))
     }
 
@@ -473,12 +478,13 @@ impl PyModule {
         Ok(PyBytes::new(slf.py(), &bytes))
     }
 
-    /// Loads a saved module. May fail if saved by a different GLRMask version.
+    /// Loads a saved module. A module with compiled work needs the `vocab` it was compiled with. May fail if saved by a different GLRMask version.
     #[staticmethod]
-    #[pyo3(signature = (data, /))]
-    fn load(py: Python<'_>, data: &[u8]) -> PyResult<Self> {
+    #[pyo3(signature = (data, /, vocab = None))]
+    fn load(py: Python<'_>, data: &[u8], vocab: Option<&PyVocab>) -> PyResult<Self> {
         let data = data.to_vec();
-        super::super::catch_python_panic(|| py.detach(move || glrmask::Module::load(&data)))?
+        let vocab = vocab.map(|vocab| vocab.inner.clone());
+        super::super::catch_python_panic(|| py.detach(move || glrmask::Module::load(&data, vocab.as_ref())))?
             .map(Self::from_inner)
             .map_err(api_error)
     }

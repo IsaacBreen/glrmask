@@ -3949,7 +3949,7 @@ fn full_walk_scalar_finalizer<T: FullWalkTransitionTable>(
             let reset = FullWalkBranch {
                 lexer_state: initial_lexer_state,
                 parser_node: next_parser,
-                prune_guard: if Some(code) == constraint.ignore_terminal {
+                prune_guard: if constraint.ends_for_good(code) {
                     FullWalkPruneGuard::Passed
                 } else if transitions.single_finalizer_continues(target, single_finalizer_continues) {
                     FullWalkPruneGuard::Pending(smallvec::smallvec![(target, code)])
@@ -3985,7 +3985,7 @@ fn full_walk_scalar_finalizer<T: FullWalkTransitionTable>(
                 FullWalkBranch {
                     lexer_state: initial_lexer_state,
                     parser_node: next_parser,
-                    prune_guard: if Some(terminal) == constraint.ignore_terminal {
+                    prune_guard: if constraint.ends_for_good(terminal) {
                         FullWalkPruneGuard::Passed
                     } else {
                         FullWalkPruneGuard::Passed.remember_terminal_match(
@@ -4055,7 +4055,7 @@ fn full_walk_scalar_finalizer_hot_single<T: FullWalkTransitionTable>(
         let reset = FullWalkBranch {
             lexer_state: initial_lexer_state,
             parser_node: next_parser,
-            prune_guard: if Some(code) == constraint.ignore_terminal {
+            prune_guard: if constraint.ends_for_good(code) {
                 FullWalkPruneGuard::Passed
             } else if transitions.single_finalizer_continues(target, single_finalizer_continues) {
                 FullWalkPruneGuard::Pending(smallvec::smallvec![(target, code)])
@@ -4101,7 +4101,7 @@ fn full_walk_try_apply_plain_single_finalizer<T: FullWalkTransitionTable>(
     const MULTI: u32 = u32::MAX - 1;
     let code = transitions.finalizer_code(target, finalizer_code);
     if code == MULTI
-        || (Some(code) != constraint.ignore_terminal
+        || (!constraint.ends_for_good(code)
             && transitions.single_finalizer_continues(target, single_finalizer_continues))
     {
         return false;
@@ -4178,7 +4178,7 @@ fn full_walk_step_many<T: FullWalkTransitionTable>(
                 if let Some(parser_node) = parser_cache.advance(
                     constraint, branch.parser_node, terminal,
                 ) {
-                    let matched_guard = if Some(terminal) == constraint.ignore_terminal {
+                    let matched_guard = if constraint.ends_for_good(terminal) {
                         advanced_guard.clone()
                     } else {
                         advanced_guard.remember_terminal_match(tokenizer, transitions, target, terminal)
@@ -4199,7 +4199,7 @@ fn full_walk_step_many<T: FullWalkTransitionTable>(
                 constraint, branch.parser_node, code,
             )
         {
-            let matched_guard = if Some(code) == constraint.ignore_terminal {
+            let matched_guard = if constraint.ends_for_good(code) {
                 advanced_guard.clone()
             } else {
                 advanced_guard.remember_terminal_match(tokenizer, transitions, target, code)

@@ -14,12 +14,15 @@ use smallvec::SmallVec;
 use plain::PLAIN_BYTES;
 pub(super) use plain::PLAIN_GROUPS;
 
-use super::table::{Table, list_key, pair};
 use crate::automata::lexer::Lexer;
 use crate::automata::lexer::tokenizer::{CountedLexer, CountedState, Tokenizer};
+use crate::compiler::glr::stacks::has;
 use crate::compiler::glr::table::GLRTable;
+use crate::ds::stamped::{Table, list_key, pair};
 use crate::runtime::artifact::{Constraint, DynamicMaskVocab};
-use crate::runtime::compact_walk::{ASCII_GROUP, ASCII_GROUPS, lead_phase, phase_rest};
+use crate::runtime::compact_walk::{
+    ASCII_GROUP, ASCII_GROUPS, MULTIBYTE, MULTIBYTES, ends_space, lead_phase, phase_rest,
+};
 
 pub(super) const NONE: u32 = u32::MAX;
 /// The number of the state that starts a new terminal.
@@ -33,11 +36,6 @@ const SEVERAL: u32 = 1 << 31;
 
 /// A set of bytes.
 pub(super) type Bytes = [u64; 4];
-
-#[inline(always)]
-pub(super) fn has(words: &[u64], bit: u32) -> bool {
-    words.get(bit as usize / 64).is_some_and(|word| word >> (bit % 64) & 1 != 0)
-}
 
 #[inline(always)]
 fn within(part: &Bytes, whole: &Bytes) -> bool {
@@ -201,6 +199,7 @@ struct Stored {
     phase: u8,
     ends_ignored: bool,
     ignored_ahead: bool,
+    open_gap: bool,
 }
 
 /// What a lexer state means to the parser.
@@ -212,6 +211,22 @@ pub(super) struct State<'a> {
     pub(super) ahead: Terminals<'a>,
     pub(super) ends_ignored: bool,
     pub(super) ignored_ahead: bool,
+    /// Once the ignored terminal has ended, it must not match on from here.
+    pub(super) open_gap: bool,
+}
+
+impl State<'_> {
+    /// Whether `terminal`, which can be the ignored one, ends here.
+    #[inline(always)]
+    pub(super) fn ends(&self, terminal: u32, ignored: u32) -> bool {
+        if terminal == ignored { self.ends_ignored } else { self.ended.contains(terminal) }
+    }
+
+    /// Whether it can still end after more bytes.
+    #[inline(always)]
+    pub(super) fn goes_on(&self, terminal: u32, ignored: u32) -> bool {
+        if terminal == ignored { self.ignored_ahead } else { self.ahead.contains(terminal) }
+    }
 }
 
 /// Where most ASCII bytes lead from a lexer state, and the groups that all do.
@@ -250,6 +265,8 @@ pub(crate) struct Plan {
     initial: u32,
     /// The terminal the parser never sees, or `NONE`.
     ignored: u32,
+    /// There are [gaps](`State::open_gap`) that must not go on once they ended.
+    gaps: bool,
     /// The length of the longest token.
     reach: usize,
     /// How many states the lexer has, without those of its counters.
@@ -540,7 +557,8 @@ struct Part {
 
 impl Part {
     fn read(
-        tokenizer: &Tokenizer, counters: &Counters, ignored: u32, numbers: std::ops::Range<u32>,
+        tokenizer: &Tokenizer, counters: &Counters, ignored: u32, open_gap: impl Fn(u32) -> bool,
+        numbers: std::ops::Range<u32>,
     ) -> Self {
         let initial = tokenizer.initial_state();
         let count = tokenizer.num_states();
@@ -581,6 +599,7 @@ impl Part {
                 phase: 0,
                 ends_ignored,
                 ignored_ahead,
+                open_gap: ignored_ahead && open_gap(state),
             });
         }
         Self { rows, sets, states, scalar, fits }
@@ -662,7 +681,11 @@ impl Plan {
         let ignored = constraint.ignore_terminal.unwrap_or(NONE);
         let initial = tokenizer.initial_state();
         let count = tokenizer.num_states();
-        let read = |numbers| Part::read(tokenizer, &counters, ignored, numbers);
+        // The gaps are known by the states of the constraint's own lexer.
+        let gaps = &constraint.open_gaps;
+        let own = vocab.mask_runtime_tokenizer().is_none();
+        let open_gap = |state| if own { gaps.goes_on(state) } else { gaps.any() };
+        let read = |numbers| Part::read(tokenizer, &counters, ignored, open_gap, numbers);
         let parts = (count / PART_STATES).min(rayon::current_num_threads() as u32).min(16);
         let Part { mut rows, sets, states: stored, scalar, fits } = if parts < 2 {
             read(0..count)
@@ -694,6 +717,7 @@ impl Plan {
             arrivals: Vec::new(),
             initial,
             ignored,
+            gaps: gaps.any(),
             reach: vocab.max_token_byte_len(),
             lexer_states: count,
             counters: Counters::default(),
@@ -916,12 +940,13 @@ impl<'a> Scanner<'a> {
     #[inline(always)]
     pub(super) fn state(&self, state: u32) -> State<'a> {
         let plan = self.plan;
-        let Stored { ended, ahead, ends_ignored, ignored_ahead, .. } = self.stored(state);
+        let Stored { ended, ahead, ends_ignored, ignored_ahead, open_gap, .. } = self.stored(state);
         State {
             ended: plan.terminals(ended),
             ahead: plan.terminals(ahead),
             ends_ignored,
             ignored_ahead,
+            open_gap,
         }
     }
 
@@ -981,7 +1006,7 @@ impl<'a> Scanner<'a> {
 
     /// The number of a state of a counted lexer.
     fn counted(&mut self, lexer: u32, state: CountedState) -> u32 {
-        let Plan { counters, states, reach, ignored, .. } = self.plan;
+        let Plan { counters, states, reach, ignored, gaps, .. } = self.plan;
         let state = counters.settled(lexer, state, *reach);
         let key = counted_key(lexer, state);
         if let Some(number) = self.memory.counted_ids.get(key) {
@@ -1005,6 +1030,7 @@ impl<'a> Scanner<'a> {
             phase: 0,
             ends_ignored: ends && ignores,
             ignored_ahead: open && ignores,
+            open_gap: open && ignores && *gaps,
         });
         number
     }
@@ -1134,14 +1160,11 @@ impl<'a> Scanner<'a> {
         &self.memory.pending[start as usize..end as usize]
     }
 
-    /// `guard`, and `terminal` must not end again on the way from `state`.
-    pub(super) fn guard_with(&mut self, guard: u32, state: u32, terminal: u32) -> u32 {
-        if state == RESET {
-            self.stuck = true;
-            return guard;
-        }
-        let mut pending = Pending::from_slice(self.pending(guard));
-        pending.push((state, terminal));
+    /// None of these terminals must end again on the way from the state beside it.
+    pub(super) fn guard_of(&mut self, mut pending: Pending) -> u32 {
+        let all = pending.len();
+        pending.retain(|(state, _)| *state != RESET);
+        self.stuck |= pending.len() < all;
         self.guard(&mut pending)
     }
 
@@ -1170,11 +1193,11 @@ impl<'a> Scanner<'a> {
             let bytes = *bytes;
             if to != NONE {
                 let state = self.state(to);
-                if state.ended.contains(terminal) {
+                if state.ends(terminal, self.plan.ignored) {
                     intersect(alike, &bytes);
                     return None;
                 }
-                if state.ahead.contains(terminal) {
+                if state.goes_on(terminal, self.plan.ignored) {
                     self.stuck |= to == RESET;
                     pending.push((to, terminal));
                 }
@@ -1230,7 +1253,8 @@ impl<'a> Scanner<'a> {
     /// The state after any one character of plain text, if there is only one.
     pub(super) fn next_character(&mut self, state: u32) -> Option<u32> {
         let Level { groups, next } = self.level(state);
-        (PLAIN_GROUPS & !groups == 0 && self.level_takes_multibyte(state)).then_some(next)
+        let takes_all = PLAIN_GROUPS & !groups == 0 && self.level_takes_multibyte(state) == MULTIBYTES;
+        takes_all.then_some(next)
     }
 
     /// Whether no character of plain text leads anywhere.
@@ -1250,24 +1274,61 @@ impl<'a> Scanner<'a> {
         phases
     }
 
-    /// Whether every multi-byte character leads where most ASCII bytes do.
-    pub(super) fn level_takes_multibyte(&mut self, state: u32) -> bool {
+    /// The needs for multi-byte characters that a state meets: all of
+    /// [`MULTIBYTES`] when every such character leads where most ASCII bytes do,
+    /// and [`MULTIBYTE`] alone when all but white space does.
+    pub(super) fn level_takes_multibyte(&mut self, state: u32) -> u64 {
         if let Some(takes) = self.memory.multibyte.get(u64::from(state)) {
-            return takes != 0;
+            return u64::from(takes) << MULTIBYTE;
         }
         let Level { groups, next } = self.level(state);
+        let mut takes = if groups == 0 { 0 } else { MULTIBYTES };
         let mut last = None;
-        let takes = groups != 0
-            && (0xC2..=0xF4u8).all(|byte| {
-                let phase = lead_phase(byte).expect("every byte in this range leads a character");
-                let (to, _) = self.follow(state, byte);
-                if last == Some((to, phase)) {
-                    return true;
-                }
+        for byte in 0xC2..=0xF4u8 {
+            if takes == 0 {
+                break;
+            }
+            let phase = lead_phase(byte).expect("every byte in this range leads a character");
+            let (to, _) = self.follow(state, byte);
+            if last == Some((to, phase)) {
+                continue;
+            }
+            if to != NONE && self.finish_character(to, phase) == Some(next) {
                 last = Some((to, phase));
-                to != NONE && self.finish_character(to, phase) == Some(next)
-            });
-        self.memory.multibyte.insert(u64::from(state), u32::from(takes));
+            } else if to != NONE && self.others_finish(to, [0, byte], phase, next) {
+                takes = 1 << MULTIBYTE;
+            } else {
+                takes = 0;
+            }
+        }
+        self.memory.multibyte.insert(u64::from(state), (takes >> MULTIBYTE) as u32);
         takes
+    }
+
+    /// Whether every way of finishing a character from `phase` leads to `next`,
+    /// except those that make it white space. `start` ends with the bytes of the
+    /// character so far.
+    fn others_finish(&mut self, state: u32, start: [u8; 2], phase: u8, next: u32) -> bool {
+        let (_, _, rest) = phase_rest(phase);
+        let (shape, targets) = self.row(state);
+        (0..self.shape(shape).classes as usize).all(|class| {
+            let mut bytes = REST_BYTES[usize::from(phase)];
+            intersect(&mut bytes, self.bytes(self.shape(shape), class));
+            let to = self.target(targets, class);
+            if bytes == [0; 4] || to != NONE && self.finish_character(to, rest) == Some(next) {
+                return true;
+            }
+            let mut finish = true;
+            each_byte(&bytes, |byte| {
+                let byte = byte as u8;
+                finish = finish
+                    && if rest == 0 {
+                        ends_space([start[0], start[1], byte])
+                    } else {
+                        to != NONE && self.others_finish(to, [start[1], byte], rest, next)
+                    };
+            });
+            finish
+        })
     }
 }

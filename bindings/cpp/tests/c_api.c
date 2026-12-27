@@ -15,7 +15,7 @@ int main(void) {
     const uint8_t a[]={'a'};const glrmask_vocab_entry entries[]={{0,a,1},{31,a,1}};
     CHECK(glrmask_abi_version()==GLRMASK_ABI_VERSION);CHECK(strcmp(glrmask_version(),GLRMASK_TEST_EXPECTED_VERSION)==0);
     CHECK(GLRMASK_OK==0);CHECK(GLRMASK_ERROR_SYNTAX==1);CHECK(GLRMASK_ERROR_INVALID_INPUT==2);CHECK(GLRMASK_ERROR_COMPILATION==3);CHECK(GLRMASK_ERROR_RESOURCE_LIMIT==4);
-    CHECK(GLRMASK_ERROR_STRATEGY_UNSUPPORTED==5);CHECK(GLRMASK_ERROR_SERIALIZATION==6);CHECK(GLRMASK_ERROR_VOCAB_MISMATCH==7);CHECK(GLRMASK_ERROR_BUFFER_TOO_SMALL==8);CHECK(GLRMASK_ERROR_INTERNAL==9);
+    CHECK(GLRMASK_ERROR_STRATEGY_UNSUPPORTED==5);CHECK(GLRMASK_ERROR_SERIALIZATION==6);CHECK(GLRMASK_ERROR_VOCAB_MISMATCH==7);CHECK(GLRMASK_ERROR_BUFFER_TOO_SMALL==8);CHECK(GLRMASK_ERROR_INTERNAL==9);CHECK(GLRMASK_ERROR_UNBOUND_EXTERN==10);
     CHECK(GLRMASK_MASK_STRATEGY_AUTO==0);CHECK(GLRMASK_MASK_STRATEGY_FAST_COMPILE==1);CHECK(GLRMASK_MASK_STRATEGY_FAST_MASKS==2);
     CHECK(GLRMASK_EXTERN_TOKEN==0);CHECK(GLRMASK_EXTERN_GRAMMAR==1);
     CHECK(GLRMASK_PART_GRAMMAR==0);CHECK(GLRMASK_PART_MODULE==1);CHECK(GLRMASK_PART_EXPR==2);CHECK(GLRMASK_PART_TOKEN_SET==3);CHECK(GLRMASK_PART_CONSTRAINT==4);
@@ -186,7 +186,7 @@ int main(void) {
     CHECK(glrmask_module_bind_token_set(module,"missing",7,NULL)!=GLRMASK_OK);
     CHECK(glrmask_module_save(module,&saved)==GLRMASK_OK);
     const uint8_t* artifact=NULL;size_t artifact_len=0;CHECK(glrmask_bytes_data(saved,&artifact,&artifact_len)==GLRMASK_OK);
-    CHECK(glrmask_module_load(artifact,artifact_len,&loaded)==GLRMASK_OK);
+    CHECK(glrmask_module_load(artifact,artifact_len,vocab,&loaded)==GLRMASK_OK);
     glrmask_bytes_free(saved);glrmask_module_free(module);
     const glrmask_expr_part part={1,loaded};CHECK(glrmask_expr_choice(&part,1,&expr)==GLRMASK_OK);
     {
@@ -266,7 +266,8 @@ int main(void) {
                 case 4: CHECK(glrmask_module_bind_expr(a,"T",1,literal)==GLRMASK_OK);break;
             }
             CHECK(glrmask_expr_choice(&values[i],1,&e)==GLRMASK_OK);
-            CHECK(glrmask_module_bind_expr(b,"T",1,e)==GLRMASK_OK);
+            if(i%2) { glrmask_module_free(b); b=NULL; CHECK(glrmask_module_from_expr(e,&b)==GLRMASK_OK); }
+            else CHECK(glrmask_module_bind_expr(b,"T",1,e)==GLRMASK_OK);
             CHECK(glrmask_module_compile(a,vocab,NULL,&ca)==GLRMASK_OK);
             CHECK(glrmask_module_compile(b,vocab,NULL,&cb)==GLRMASK_OK);
             CHECK(glrmask_constraint_start(ca,&sa)==GLRMASK_OK && glrmask_constraint_start(cb,&sb)==GLRMASK_OK);
@@ -362,7 +363,7 @@ int main(void) {
         glrmask_expr_free(expr);
 
         glrmask_module *bad_m=NULL;
-        CHECK(glrmask_module_load((const uint8_t*)"bad",3,&bad_m)==GLRMASK_ERROR_SERIALIZATION && bad_m==NULL);
+        CHECK(glrmask_module_load((const uint8_t*)"bad",3,NULL,&bad_m)==GLRMASK_ERROR_SERIALIZATION && bad_m==NULL);
 
         const char *simple_lark="start: \"a\"";
         glrmask_grammar *sg=NULL; glrmask_module *sm=NULL; glrmask_constraint *sc=NULL; glrmask_state *ss=NULL;

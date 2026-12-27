@@ -4,7 +4,8 @@
 
 ### API surface
 
-- A Module is built from a grammar alone. `precompile` and `compile` take the vocabulary.
+- A Module is built from a grammar or an expression, `Module(expr)`, in Rust `Module::from_expr(&expr)`. `precompile` and `compile` take the vocabulary.
+- `Module.load` takes the vocabulary as an optional second argument, `Module::load(bytes, Some(&vocab))` in Rust. A saved module with compiled work can't be loaded without it. The vocabulary is checked and all compiled work is read in `load`, so a file for another model fails there and the first compile no longer pays for the reading.
 - Expressions and bindings accept tokens only as a `TokenSet`. Grammar bindings and expressions reject model-specific TokenSets, including nested expressions. Bind them on a Module.
 - Python `Expr.sequence` and `Expr.choice` take their parts as separate arguments.
 - Binding externs is exclusively a Module operation in all languages.
@@ -21,6 +22,8 @@
 - Starting a state no longer computes its first mask; the first `mask` or `fill_mask` call does.
 - Compiling a static constraint ends with one commit and two masks on a state that is thrown away, so that the first real step finds code and tables loaded. No result is kept.
 - FastMasks: constraints keep ready masks for the final token sets of the parser automaton. The median step on JavaScript falls from 15.58 to 7.06 µs. A loaded constraint takes up to 16 MB more memory and up to about 9 ms more to load; saved files don't grow.
+- FastMasks: large grammars build faster and need less memory. On one thread the JavaScript grammar goes from 11.2 to 9.2 seconds to its first mask, and from 775 to 703 MB at its peak.
+- FastMasks: on one thread the JavaScript grammar builds in another 16% less time, and its saved file gets 35% smaller.
 
 ### Python
 
@@ -29,7 +32,7 @@
 
 ### Errors
 
-- `ErrorKind` has no payloads. New kinds `Syntax`, `InvalidInput` and `Internal` replace `GrammarParse` and `InternalInvariant` and move caller mistakes from `Compilation` to `InvalidInput`. `kind()` returns it by value. Public `From` implementations for internal error types are removed.
+- `ErrorKind` has no payloads. New kinds `Syntax`, `InvalidInput`, `UnboundExtern` and `Internal` replace `GrammarParse` and `InternalInvariant` and move caller mistakes from `Compilation` to `InvalidInput`. `kind()` returns it by value. If a part bound to an extern can't be compiled, the message names the extern. Public `From` implementations for internal error types are removed.
 - Python raises `glrmask.GLRMaskError` (a `ValueError`) with `.kind`. Node's `GLRMaskError` has `.code` and a plain message. Caught Rust panics are reported as Internal in C and Node.
 
 ### Grammar languages
@@ -40,9 +43,9 @@
 
 ### C ABI and C++
 
-- C ABI revision 11. Batch token commitment is removed, the old hard-selector codes are rejected and the former tuning fields are reserved. C and C++ no longer expose direct Grammar token-set binding.
+- C ABI revision 12. `glrmask_module_load` takes the vocabulary, or NULL. Batch token commitment is removed, the old hard-selector codes are rejected and the former tuning fields are reserved. C and C++ no longer expose direct Grammar token-set binding.
 - C single-token and byte commits return `bool`, batch commits return a count, and `GLRMASK_REJECTED` is removed.
-- C status codes are 0 (OK), 1 (Syntax), 2 (InvalidInput), 3 (Compilation), 4 (ResourceLimit), 5 (StrategyUnsupported), 6 (Serialization), 7 (VocabMismatch), 8 (BufferTooSmall) and 9 (Internal).
+- C status codes are 0 (OK), 1 (Syntax), 2 (InvalidInput), 3 (Compilation), 4 (ResourceLimit), 5 (StrategyUnsupported), 6 (Serialization), 7 (VocabMismatch), 8 (BufferTooSmall), 9 (Internal) and 10 (UnboundExtern).
 
 ### Stability policy
 
@@ -50,11 +53,12 @@ From 1.0, GLRMask follows semantic versioning. A 1.x release won't break the pub
 
 ### Sub-crates
 
-- The grammar, vocabulary, lexer, GLR, JSON Schema, terminal-DWA, parser-DWA and DWA-merge sub-crates are at 0.6.0. The weight, weighted-automata and artifact crates are at 0.5.0, and the invariant and finite-automata crates at 0.4.0.
+- The grammar, vocabulary, lexer, GLR, JSON Schema, terminal-DWA, parser-DWA and DWA-merge sub-crates are at 0.7.0. The weight, weighted-automata and artifact crates are at 0.6.0, and the invariant and finite-automata crates at 0.5.0.
 
 ### Fixes
 
 - A repeat inside a choice no longer goes on after the other options: `"a" ("b" | "c"*)` accepted `abc`. Wherever a group with a bare `*` or `+` option was part of something longer, masks allowed too much.
+- Text that can be split into terminals in more than 64 ways is read right. GLRMask kept 64 of these readings and refused text that only another one allows. It now keeps up to 4,096. Text that needs more panics in Rust and raises an error in the other languages, when it is committed or in the next mask.
 - `x{2,}` no longer lifts the limit of every other bounded repeat of `x` in the grammar: next to it, `x{0,1}` accepted any number.
 - A counted group whose copies can have different lengths no longer loses texts when something follows it: `/(b+){2}a/` allowed nothing at all, and the JSON Schema pattern `^([A-Z]\w*){2}$` refused every string. Only a text that must be cut into shorter copies than the longest possible ones was affected. Groups with very irregular copies take longer to compile than before: `/(bbaa|aaa|aaba+|b){32}c/` takes 1 to 2 seconds. All versions since 0.1.0 have this fault.
 - FastMasks: a token that holds eight or more of the same terminal in a row no longer changes the masks of shorter ones. With `nt a = ("b" a "b")*` a right token like "bbc" was refused at the start and wrongly allowed after "b". It needs a terminal that can always be repeated while its number decides what may follow, such as `**` inside `**` in Markdown. FastCompile was right. All versions since 0.1.1 have this fault.
@@ -71,6 +75,8 @@ From 1.0, GLRMask follows semantic versioning. A 1.x release won't break the pub
 - JSON Schema: `multipleOf` allows negative numbers. This changes behaviour: they were refused on purpose, as llguidance does.
 - JSON Schema: A number may have fewer decimals than its limit: `{"maximum": 1.25, "multipleOf": 0.1}` allows `1.2`.
 - JSON Schema: Without a `type`, a number limit or an `anyOf` whose parts only have `required` allows values of every other type.
+- JSON Schema: a declared property can no longer get around its schema with an escaped name. With `{"properties": {"a": {"type": "integer"}}}`, `{"\u0061": null}` was accepted. It is refused now, as are such spellings of names that a pattern in `patternProperties` covers. Next to such patterns, other escapes like `"\u00e9"` are refused too.
+- JSON Schema: `propertyNames` with a pattern refused a name that another object of the schema declares.
 - JSON Schema: Next to an `anyOf` with one part, the declared properties come first, as they do with several parts.
 - A grammar that allows the empty text also accepts a text of ignored parts only, when such a part could begin a terminal too: `('-' 'q')?` with `t W = ' '+ | '-'` and `ignore W` accepts "-". FastMasks was right.
 - FastMasks: a build can no longer mix up two sets of tokens because one got the memory of another that had just been freed. Masks could have allowed or refused wrong tokens, above all in linked grammars. No such grammar is known: the fault showed only in tests of single functions. Version 0.5.0 has it too.
@@ -88,6 +94,9 @@ From 1.0, GLRMask follows semantic versioning. A 1.x release won't break the pub
 - FastMasks: some grammars of a few very ambiguous rules, such as `x = x x | x "a" y x`, now stop with a `resource_limit` error within seconds. They took minutes or ran out of memory before.
 - FastMasks: two builds of the same grammar give the same saved file far more often. Equal sets of tokens are saved once, and two steps no longer depend on which parallel part is ready first. Files can still differ with the number of threads. The masks are the same.
 - `compile` no longer waits for ever when two threads, or two parts of one grammar, use a new `Vocab` for the first time at once. Version 0.5.0 has this fault too.
+- The ignored terminal takes its longest match also when a token ends in the middle of it. With `/#[^\n]*/` ignored, a comment counted as over at the end of each token, so `a(a#)` was a complete text and what followed the "#" could be read as more of the grammar. The usual ignored spaces, and comments that include their line break, were not affected. Versions 0.4.0 and 0.5.0 have this fault too.
+- FastCompile: a token of more than 16 bytes can go on with a comment where the text before has two readings. The mask allowed it and `commit_token` returned false.
+- Node.js on Windows: a process could crash while it ended, after the right output, with `Assertion failed: !(handle->flags & UV_HANDLE_CLOSING)`. It happened when memory that `mask`, `forcedBytes` or `save` had lent to Node was freed at that moment (see Node's pull request 67417). These arrays belong to Node now.
 
 ## 0.5.0
 

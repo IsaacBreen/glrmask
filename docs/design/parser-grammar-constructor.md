@@ -45,7 +45,8 @@ table instead of being forced through determinization.
 string. These distinctions also hold for grammars with no emitting terminals.
 In a separated sequence, omitting an optional item omits its separator;
 `allow_empty` does not make a required nonempty item optional or permit trailing
-separators. A required nullable item is not equivalent to an omitted item.
+separators. A separated sequence never has an empty item: one that matches the
+empty string is left out with its separator, whether it is required or not.
 
 Lexical expressions, partitions, and exact vocabulary-token bindings remain on
 the GLRMask side. A nullable lexical expression is represented as epsilon plus

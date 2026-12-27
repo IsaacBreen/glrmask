@@ -939,6 +939,7 @@ pub(super) fn build_lalr_table(grammar: &AnalyzedGrammar) -> GLRTable {
         admission_policy: AdmissionPolicy::ExactSimulation,
         advance,
         unconditional_advance: Vec::new(),
+        sole_reduction: Vec::new(),
         forwarded_shifts: Default::default(),
         control_terminals: Default::default(),
         skip_terminals: Default::default(),

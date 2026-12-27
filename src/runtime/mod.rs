@@ -14,6 +14,7 @@ pub(crate) mod parser_backend;
 mod dynamic_mask;
 pub(crate) use dynamic_mask::dynamic_mask_profile_enabled;
 mod finalize;
+mod gaps;
 mod mask;
 mod mask_cache_payload;
 mod mask_cache_values;

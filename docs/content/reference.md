@@ -18,6 +18,8 @@ mask_on_device = bitmask.to(device, non_blocking=True)
 # Apply the packed mask on the device. Wait for the transfer before reusing the CPU buffer.
 ```
 
+Token `i` is bit `i % 32` of word `i // 32`. The buffer may be longer than the mask: `fill_mask` sets the extra words to 0, so the logits past the vocabulary are masked out too.
+
 ### Forced bytes
 
 `forced_bytes()` gives the bytes that must come next, stopping before a choice, an accepting position or a token-set item. To feed these bytes to a token-based model, tokenize them and commit the resulting tokens. Long forced runs may be returned in parts.
@@ -32,9 +34,11 @@ A grammar extern accepts a grammar, module, constraint, expression or token set.
 
 A bound token set holds token IDs only. Its IDs must mean the same tokens in every vocabulary you compile the module for.
 
-Modules can be saved with unbound externs and loaded later. A server loads a saved module and precompiles it once at start-up, then compiles from it.
+Modules can be saved with unbound externs and loaded later. Loading a module that has compiled work takes the vocabulary it was compiled with, and reads all of that work at once. A server loads a saved module at start-up, then compiles from it. A module without compiled work loads without a vocabulary.
 
-Combine parts using `Expr.choice`, `Expr.sequence` and `Expr.literal`. Use `Grammar.from_expr` for expressions made entirely of grammar and literal parts; bind expressions containing compiled parts or token sets on a module.
+A constraint can be bound to any grammar extern, with one exception. If it was compiled with `FAST_COMPILE` and its grammar can reduce in a circle, as in `nt s = s s "b"? | "a"`, `compile` fails with `strategy_unsupported`. Bind the grammar or a module instead.
+
+Combine parts using `Expr.choice`, `Expr.sequence` and `Expr.literal`. Use `Grammar.from_expr` for expressions made entirely of grammar and literal parts. An expression that contains modules, constraints or token sets makes a module: `Module(expr)`, in Rust `Module::from_expr(&expr)`. You can also bind it to an extern.
 
 ## Token sets
 
@@ -43,6 +47,8 @@ A `TokenSet` matches one of its token IDs, including special tokens with no byte
 ## Mask strategies
 
 `FAST_MASKS` (static) gives faster masks and slower compilation. `FAST_COMPILE` (dynamic) gives faster compilation and slower masks. `AUTO`, the default, currently resolves to `FAST_MASKS`.
+
+A strategy on `precompile` or `compile` covers what that call still has to compile. Finished static work is never rebuilt or replaced. `FAST_COMPILE` work is done again: `precompile` with it alone keeps nothing for later, and a bound constraint that was compiled with it is converted in every `compile`. Use `FAST_MASKS` for parts that you compile from often.
 
 ## Grammar formats
 
@@ -68,6 +74,7 @@ Fallible operations report an error category with the same meaning across all bi
 | --- | --- |
 | `syntax` | The grammar source (GLRM or Lark) or JSON Schema is malformed. |
 | `invalid_input` | An invalid argument, binding or token ID. |
+| `unbound_extern` | An extern is still unbound. |
 | `compilation` | A valid grammar that GLRMask can't compile, including unsupported JSON Schema features and rules that can never finish. |
 | `resource_limit` | A resource limit, such as a size, memory or work budget, was exceeded. |
 | `strategy_unsupported` | The chosen strategy can't handle this grammar; another strategy may work. |
@@ -76,7 +83,7 @@ Fallible operations report an error category with the same meaning across all bi
 | `buffer_too_small` | The supplied output buffer is too small. |
 | `internal` | A bug in GLRMask. |
 
-Later releases may add error kinds. Handle kinds you don't know.
+If a bound part can't be compiled, the message names the extern it is bound to. Later releases may add error kinds. Handle kinds you don't know.
 
 ## Environment variables
 

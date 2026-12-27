@@ -9,6 +9,7 @@
 use std::collections::BTreeMap;
 use glrmask_invariant::Instant;
 
+use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
@@ -299,6 +300,9 @@ fn profiles_match_on_domain(left: &BranchProfile, right: &BranchProfile, domain:
     }
 }
 
+/// Below this, `eliminate_acyclic_epsilons` stays on the thread it is called on.
+const PARALLEL_EPSILON_MIN_TRANSITIONS: usize = 4_096;
+
 /// Remove epsilon edges from an acyclic weighted NWA by folding each state's
 /// weighted epsilon closure into its final weight and labelled outgoing edges.
 /// The result accepts exactly the same weighted labelled language.
@@ -391,13 +395,13 @@ pub fn eliminate_acyclic_epsilons(nwa: &NWA) -> Result<NWA, GlrMaskError> {
         result
     }
 
-    // Reverse topological DP.  Once a target is processed it already contains
-    // its complete epsilon-free behaviour, so an epsilon edge can be folded by
-    // composing its weight directly with that target.  This avoids building a
-    // closure map and then walking the same closure again during materialization.
-    let mut states = vec![super::nwa::NWAState::default(); n];
-    let mut intersection_cache = FxHashMap::<(usize, usize), Weight>::default();
-    for &state_id in topo.iter().rev() {
+    // Once a target is expanded it contains its complete epsilon-free
+    // behaviour, so an epsilon edge can be folded by composing its weight
+    // directly with that target. This avoids building a closure map and then
+    // walking the same closure again during materialization.
+    let expand = |state_id: usize,
+                  states: &[super::nwa::NWAState],
+                  intersection_cache: &mut FxHashMap<(usize, usize), Weight>| {
         let source = &nwa.states()[state_id];
         let mut final_parts = SmallVec::<[Weight; 4]>::new();
         if let Some(final_weight) = &source.final_weight
@@ -424,7 +428,7 @@ pub fn eliminate_acyclic_epsilons(nwa: &NWA) -> Result<NWA, GlrMaskError> {
             let expanded_target = &states[*target as usize];
             if let Some(final_weight) = &expanded_target.final_weight {
                 let contribution =
-                    intersect_cached(&mut intersection_cache, epsilon_weight, final_weight);
+                    intersect_cached(intersection_cache, epsilon_weight, final_weight);
                 if !contribution.is_empty() {
                     final_parts.push(contribution);
                 }
@@ -432,7 +436,7 @@ pub fn eliminate_acyclic_epsilons(nwa: &NWA) -> Result<NWA, GlrMaskError> {
             for (&label, branches) in &expanded_target.transitions {
                 for (branch_target, branch_weight) in branches {
                     let contribution =
-                        intersect_cached(&mut intersection_cache, epsilon_weight, branch_weight);
+                        intersect_cached(intersection_cache, epsilon_weight, branch_weight);
                     if !contribution.is_empty() {
                         branch_parts
                             .entry((label, *branch_target))
@@ -458,7 +462,40 @@ pub fn eliminate_acyclic_epsilons(nwa: &NWA) -> Result<NWA, GlrMaskError> {
                     .push((target, weight));
             }
         }
-        states[state_id] = expanded;
+        expanded
+    };
+
+    // A layer holds the states whose epsilon targets are all in earlier layers.
+    let mut layer_of = vec![0usize; n];
+    let mut layers = Vec::<Vec<usize>>::new();
+    for &state_id in topo.iter().rev() {
+        let targets = nwa.states()[state_id].epsilons.iter();
+        let layer = targets.map(|(target, _)| layer_of[*target as usize] + 1).max().unwrap_or(0);
+        layer_of[state_id] = layer;
+        if layer == layers.len() {
+            layers.push(Vec::new());
+        }
+        layers[layer].push(state_id);
+    }
+
+    let mut states = vec![super::nwa::NWAState::default(); n];
+    let parallel = nwa.num_transitions() >= PARALLEL_EPSILON_MIN_TRANSITIONS
+        && rayon::current_num_threads() > 1;
+    let mut intersection_cache = FxHashMap::default();
+    for layer in layers {
+        if parallel && layer.len() > 1 {
+            let expanded = layer
+                .par_iter()
+                .map_init(FxHashMap::default, |cache, &state_id| expand(state_id, &states, cache))
+                .collect::<Vec<_>>();
+            for (state_id, state) in layer.into_iter().zip(expanded) {
+                states[state_id] = state;
+            }
+        } else {
+            for state_id in layer {
+                states[state_id] = expand(state_id, &states, &mut intersection_cache);
+            }
+        }
     }
 
     Ok(NWA::from_parts(states, nwa.start_states().to_vec()))
@@ -940,6 +977,52 @@ mod tests {
             .all(|state| state.epsilons.is_empty()));
         let candidate = determinize(&eliminated).unwrap();
         assert_eq!(find_difference(&reference, &candidate).unwrap(), None);
+    }
+
+    #[test]
+    fn epsilon_elimination_is_the_same_on_every_thread() {
+        let mut random = 0x9e37_79b9u32;
+        let mut below = |bound: u32| {
+            random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (random >> 8) % bound
+        };
+        const STATES: u32 = 60;
+        let mut nwa = NWA::new(0, 0);
+        for _ in 0..STATES {
+            nwa.add_state();
+        }
+        nwa.set_start_states(vec![0]);
+        for from in 0..STATES - 1 {
+            let mut edge = |labels: u32| {
+                let to = from + 1 + below(STATES - 1 - from);
+                let weight = tokens(&[below(12), below(12), below(12)]);
+                (below(labels) as i32, to, weight)
+            };
+            for _ in 0..90 {
+                let (label, to, weight) = edge(40);
+                nwa.add_transition(from, label, to, weight);
+            }
+            for _ in 0..from % 4 {
+                let (_, to, weight) = edge(1);
+                nwa.add_epsilon(from, to, weight);
+            }
+            if from % 3 == 0 {
+                nwa.set_final_weight(from, tokens(&[from % 12, 3]));
+            }
+        }
+        nwa.set_final_weight(STATES - 1, tokens(&[0, 1, 2, 3, 4, 5]));
+        assert!(nwa.num_transitions() >= PARALLEL_EPSILON_MIN_TRANSITIONS);
+        let build = |threads| {
+            let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().unwrap();
+            pool.install(|| eliminate_acyclic_epsilons(&nwa)).unwrap()
+        };
+        let (alone, together) = (build(1), build(4));
+        assert_eq!(alone.start_states(), together.start_states());
+        for (left, right) in alone.states().iter().zip(together.states()) {
+            assert!(right.epsilons.is_empty());
+            assert_eq!(left.final_weight, right.final_weight);
+            assert_eq!(left.transitions, right.transitions);
+        }
     }
 
     #[test]

@@ -115,12 +115,133 @@ impl ScopedWeightOpEntry {
     }
 }
 
+/// Operations of one kind on pairs of weights that are asked for first and done
+/// together: each distinct one once, on every thread. An answer keeps its
+/// number, so a later question for the same pair costs one lookup.
+pub struct WeightOpBatch {
+    operation: fn(&mut ScopedWeightOpCache, &Weight, &Weight) -> Weight,
+    numbers: FxHashMap<(usize, usize), usize>,
+    /// Kept for as long as `numbers`, which knows them by their address.
+    operands: Vec<(Weight, Weight)>,
+    answers: Vec<Weight>,
+    /// For each answer the number of the first one that is equal to it.
+    first_equal: Vec<usize>,
+    by_hash: FxHashMap<u64, SmallVec<[usize; 1]>>,
+}
+
+/// Does `work` and frees `finished` at the same time. A large automaton and its
+/// caches take as long to free as a step of the build.
+pub fn free_meanwhile<T: Send, R: Send>(finished: T, work: impl FnOnce() -> R + Send) -> R {
+    rayon::join(work, || drop(finished)).0
+}
+
+impl WeightOpBatch {
+    pub fn intersections() -> Self {
+        Self::new(ScopedWeightOpCache::intersection)
+    }
+
+    pub fn unions() -> Self {
+        Self::new(ScopedWeightOpCache::union)
+    }
+
+    fn new(operation: fn(&mut ScopedWeightOpCache, &Weight, &Weight) -> Weight) -> Self {
+        Self {
+            operation,
+            numbers: FxHashMap::default(),
+            operands: Vec::new(),
+            answers: Vec::new(),
+            first_equal: Vec::new(),
+            by_hash: FxHashMap::default(),
+        }
+    }
+
+    /// The number of the answer, which is there after the next [`Self::run`].
+    pub fn ask(&mut self, left: &Weight, right: &Weight) -> usize {
+        *self
+            .numbers
+            .entry((left.ptr_key(), right.ptr_key()))
+            .or_insert_with(|| {
+                self.operands.push((left.clone(), right.clone()));
+                self.operands.len() - 1
+            })
+    }
+
+    /// How many different pairs were asked for so far.
+    pub fn len(&self) -> usize {
+        self.operands.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.operands.is_empty()
+    }
+
+    /// Does everything that was asked for since the last time.
+    pub fn run(&mut self) {
+        let operation = self.operation;
+        let new = &self.operands[self.answers.len()..];
+        if self.in_parallel(new.len()) {
+            let answers = new
+                .par_iter()
+                .map_init(ScopedWeightOpCache::default, |cache, (left, right)| {
+                    operation(cache, left, right)
+                })
+                .collect::<Vec<_>>();
+            self.answers.extend(answers);
+        } else {
+            let mut cache = ScopedWeightOpCache::default();
+            self.answers.extend(
+                new.iter()
+                    .map(|(left, right)| operation(&mut cache, left, right)),
+            );
+        }
+    }
+
+    /// Finds the equal answers, for [`Self::first_equal`].
+    pub fn compare(&mut self) {
+        let new = &self.answers[self.first_equal.len()..];
+        let hashes = if self.in_parallel(new.len()) {
+            new.par_iter().map(cached_structural_weight_hash).collect::<Vec<_>>()
+        } else {
+            new.iter().map(cached_structural_weight_hash).collect()
+        };
+        for hash in hashes {
+            let number = self.first_equal.len();
+            let same_hash = self.by_hash.entry(hash).or_default();
+            let answers = &self.answers;
+            let equal = same_hash.iter().copied().find(|other| answers[*other] == answers[number]);
+            if equal.is_none() {
+                same_hash.push(number);
+            }
+            self.first_equal.push(equal.unwrap_or(number));
+        }
+    }
+
+    /// The number of the first answer that is equal to this one, after
+    /// [`Self::compare`]. Lookups by this number don't compare whole weights.
+    pub fn first_equal(&self, number: usize) -> usize {
+        self.first_equal[number]
+    }
+
+    fn in_parallel(&self, operations: usize) -> bool {
+        const PARALLEL_OPERATIONS: usize = 64;
+        operations >= PARALLEL_OPERATIONS && rayon::current_num_threads() > 1
+    }
+}
+
+impl std::ops::Index<usize> for WeightOpBatch {
+    type Output = Weight;
+
+    fn index(&self, number: usize) -> &Weight {
+        &self.answers[number]
+    }
+}
+
 #[derive(Default)]
 pub struct ScopedWeightOpCache {
     union_entries: FxHashMap<(usize, usize), ScopedWeightOpEntry>,
     intersection_entries: FxHashMap<(usize, usize), ScopedWeightOpEntry>,
     difference_entries: FxHashMap<(usize, usize), ScopedWeightOpEntry>,
-    bulk_token_union_entries: TokenUnionEntries,
+    token_unions: TokenUnionCache,
 }
 
 impl ScopedWeightOpCache {
@@ -203,7 +324,7 @@ impl ScopedWeightOpCache {
     #[cfg(feature = "internal-api")]
     #[doc(hidden)]
     pub fn bulk_token_union_entry_count(&self) -> usize {
-        self.bulk_token_union_entries.len()
+        self.token_unions.entries.len()
     }
 
     pub fn difference(&mut self, left: &Weight, right: &Weight) -> Weight {
@@ -298,7 +419,7 @@ impl ScopedWeightOpCache {
                 } else if meaningful.len() > 4 {
                     union_all_multiway_with_token_cache(
                         &meaningful,
-                        &mut self.bulk_token_union_entries,
+                        &mut self.token_unions,
                     )
                 } else {
                     let mut iter = meaningful.into_iter();
@@ -321,6 +442,30 @@ impl ScopedWeightOpCache {
                     acc
                 }
             }
+        }
+    }
+
+    /// [`Weight::union_all_direct`], with the token-set unions kept for later calls.
+    #[cfg(feature = "internal-api")]
+    #[doc(hidden)]
+    pub fn union_all_direct<'a>(&mut self, weights: impl IntoIterator<Item = &'a Weight>) -> Weight {
+        let mut meaningful = SmallVec::<[&Weight; 8]>::new();
+        for weight in weights {
+            if weight.is_full() {
+                return Weight::all();
+            }
+            if !weight.is_empty() {
+                meaningful.push(weight);
+            }
+        }
+        meaningful.sort_unstable_by_key(|weight| weight.ptr_key());
+        meaningful.dedup_by_key(|weight| weight.ptr_key());
+        match meaningful.len() {
+            0 => Weight::empty(),
+            1 => meaningful[0].clone(),
+            _ => union_all_single_tsid_entries(&meaningful).unwrap_or_else(|| {
+                union_all_multiway_with_token_cache(&meaningful, &mut self.token_unions)
+            }),
         }
     }
 
@@ -395,9 +540,6 @@ impl WeightAddressPins {
         }
     }
 }
-
-/// Token-set unions keyed by the addresses of their operands, which each entry keeps.
-type TokenUnionEntries = FxHashMap<Vec<usize>, (Box<[SharedTokenSet]>, SharedTokenSet)>;
 
 /// Defers expensive global interner sweeps until the last active compiler
 /// exits. Fresh interning remains exact; only the timing of weak-entry removal
@@ -500,8 +642,12 @@ fn interner_clear_all() {
 }
 
 fn interner_clear_stale() {
-    prune_dead_token_sets();
-    prune_dead_weights();
+    if rayon::current_thread_index().is_some() {
+        rayon::join(prune_dead_token_sets, prune_dead_weights);
+    } else {
+        prune_dead_token_sets();
+        prune_dead_weights();
+    }
     TOKEN_INSERTS_SINCE_CLEANUP.store(0, Ordering::Relaxed);
     WEIGHT_INSERTS_SINCE_CLEANUP.store(0, Ordering::Relaxed);
     TOKEN_CLEANUP_IN_PROGRESS.store(false, Ordering::Release);
@@ -669,39 +815,98 @@ fn union_token_ranges_once(left: &SharedTokenSet, right: &SharedTokenSet) -> Sha
     }
 }
 
-fn shared_token_union_many(tokens: &[SharedTokenSet]) -> Option<SharedTokenSet> {
-    match tokens.len() {
-        0 => None,
-        1 => Some(Arc::clone(&tokens[0])),
-        2 => Some(shared_token_union(&tokens[0], &tokens[1])),
-        _ => {
-            let mut ranges = Vec::<(u32, u32)>::new();
-            for token_set in tokens {
-                ranges.extend(
-                    token_set
-                        .ranges()
-                        .map(|range| (*range.start(), *range.end())),
-                );
-            }
-            if ranges.is_empty() {
-                return None;
-            }
-            ranges.sort_unstable();
+/// Unions of three or more token sets, by the identity of the operands.
+/// An entry keeps its operands alive, so its key can't come to name other sets.
+#[derive(Default)]
+struct TokenUnionCache {
+    entries: FxHashMap<Vec<usize>, (Box<[SharedTokenSet]>, SharedTokenSet)>,
+    key: Vec<usize>,
+    bits: Vec<u64>,
+}
 
-            let mut merged = Vec::with_capacity(ranges.len());
-            let mut current = ranges[0];
-            for (start, end) in ranges.into_iter().skip(1) {
-                if start <= current.1.saturating_add(1) {
-                    current.1 = current.1.max(end);
-                } else {
-                    merged.push(current.0..=current.1);
-                    current = (start, end);
-                }
-            }
-            merged.push(current.0..=current.1);
-
-            Some(shared_rangeset(RangeSetBlaze::from_iter(merged)))
+impl TokenUnionCache {
+    fn union(&mut self, sets: &[SharedTokenSet]) -> SharedTokenSet {
+        self.key.clear();
+        self.key.extend(sets.iter().map(|tokens| Arc::as_ptr(tokens) as usize));
+        if let Some((_, union)) = self.entries.get(self.key.as_slice()) {
+            return Arc::clone(union);
         }
+        let union = shared_token_union_many(sets, &mut self.bits);
+        self.entries.insert(self.key.clone(), (sets.into(), Arc::clone(&union)));
+        union
+    }
+}
+
+/// The union of `sets`. If one of them holds all the others, it is returned itself.
+fn shared_token_union_many(sets: &[SharedTokenSet], bits: &mut Vec<u64>) -> SharedTokenSet {
+    let bounds = sets.iter().filter_map(|tokens| Some((tokens.first()?, tokens.last()?)));
+    let Some((first, last)) = bounds.reduce(|a, b| (a.0.min(b.0), a.1.max(b.1))) else {
+        return Arc::clone(&EMPTY_RANGESET);
+    };
+    let range_count = sets.iter().map(|tokens| tokens.ranges_len()).sum::<usize>();
+    let first_word = first / 64;
+    let word_count = (last / 64 - first_word) as usize + 1;
+    let mut ranges = Vec::with_capacity(range_count);
+    // Bits cost one step a word, sorting several a range.
+    if word_count <= 4 * range_count {
+        bits.clear();
+        bits.resize(word_count, 0);
+        for range in sets.iter().flat_map(|tokens| tokens.ranges()) {
+            set_bit_range(bits, range.start() - first_word * 64, range.end() - first_word * 64);
+        }
+        push_bit_ranges(bits, first_word * 64, last, &mut ranges);
+    } else {
+        let mut sorted = sets.iter().flat_map(|tokens| tokens.ranges()).collect::<Vec<_>>();
+        sorted.sort_unstable_by_key(|range| *range.start());
+        for range in sorted {
+            match ranges.last_mut() {
+                Some(open) if *range.start() <= open.end().saturating_add(1) =>
+                    *open = *open.start()..=*open.end().max(range.end()),
+                _ => ranges.push(range),
+            }
+        }
+    }
+    let cardinality = ranges
+        .iter()
+        .map(|range| u64::from(*range.end()) - u64::from(*range.start()) + 1)
+        .sum::<u64>();
+    match sets.iter().find(|tokens| tokens.len() == cardinality) {
+        Some(whole) => Arc::clone(whole),
+        None => shared_rangeset(RangeSetBlaze::from_sorted_disjoint(CheckSortedDisjoint::new(ranges))),
+    }
+}
+
+fn set_bit_range(bits: &mut [u64], start: u32, end: u32) {
+    let (low, high) = (start as usize / 64, end as usize / 64);
+    let low_mask = u64::MAX << (start % 64);
+    let high_mask = u64::MAX >> (63 - end % 64);
+    if low == high {
+        bits[low] |= low_mask & high_mask;
+    } else {
+        bits[low] |= low_mask;
+        bits[low + 1..high].fill(u64::MAX);
+        bits[high] |= high_mask;
+    }
+}
+
+/// Appends the runs of set bits as ranges. `last` is the highest set bit, `base` that of bit 0.
+fn push_bit_ranges(bits: &[u64], base: u32, last: u32, ranges: &mut Vec<RangeInclusive<u32>>) {
+    let mut carry = 0;
+    let mut open = None;
+    for (index, &word) in bits.iter().enumerate() {
+        let mut changes = word ^ (word << 1 | carry);
+        carry = word >> 63;
+        while changes != 0 {
+            let at = base + index as u32 * 64 + changes.trailing_zeros();
+            changes &= changes - 1;
+            match open.take() {
+                None => open = Some(at),
+                Some(start) => ranges.push(start..=at - 1),
+            }
+        }
+    }
+    if let Some(start) = open {
+        ranges.push(start..=last);
     }
 }
 
@@ -1061,6 +1266,13 @@ impl PublicWeightIntersectionMemo {
     }
 }
 
+/// Says whether a memo should drop its dead entries now. A sweep walks every entry, so it waits
+/// until the inserts since the last one are half of them.
+#[inline]
+fn sweep_is_due(inserts: usize, entries: usize) -> bool {
+    inserts >= INTERNER_CLEANUP_INTERVAL.max(entries / 2)
+}
+
 #[derive(Default)]
 struct WeightOpMemo {
     results: FxHashMap<WeightOpKey, WeightOpMemoEntry>,
@@ -1072,7 +1284,7 @@ struct WeightOpMemo {
 
 impl WeightOpMemo {
     fn maybe_cleanup(&mut self) {
-        if self.inserts_since_cleanup < INTERNER_CLEANUP_INTERVAL {
+        if !sweep_is_due(self.inserts_since_cleanup, self.results.len() + self.token_set_results.len()) {
             return;
         }
         self.results.retain(|_, entry| entry.result.strong_count() > 0);
@@ -1198,7 +1410,7 @@ struct WeightHashMemo {
 
 impl WeightHashMemo {
     fn maybe_cleanup(&mut self) {
-        if self.inserts_since_cleanup < INTERNER_CLEANUP_INTERVAL {
+        if !sweep_is_due(self.inserts_since_cleanup, self.results.len()) {
             return;
         }
         self.results.retain(|_, entry| entry.weight.strong_count() > 0);
@@ -1864,7 +2076,7 @@ fn union_disjoint_tsid_ranges(left: &Weight, right: &Weight) -> Option<Weight> {
 /// boundary, which is quadratic for long overlapping ranges.  The event sweep
 /// maintains the active distinct token sets incrementally instead.
 fn union_all_multiway_impl(weights: &[&Weight], coalesce_repeated_token_ranges: bool) -> Weight {
-    let mut token_union_cache = FxHashMap::default();
+    let mut token_union_cache = TokenUnionCache::default();
     union_all_multiway_impl_with_token_cache(
         weights,
         coalesce_repeated_token_ranges,
@@ -1874,7 +2086,7 @@ fn union_all_multiway_impl(weights: &[&Weight], coalesce_repeated_token_ranges: 
 
 fn union_all_multiway_with_token_cache(
     weights: &[&Weight],
-    token_union_cache: &mut TokenUnionEntries,
+    token_union_cache: &mut TokenUnionCache,
 ) -> Weight {
     union_all_multiway_impl_with_token_cache(weights, false, token_union_cache)
 }
@@ -1882,7 +2094,7 @@ fn union_all_multiway_with_token_cache(
 fn union_all_multiway_impl_with_token_cache(
     weights: &[&Weight],
     coalesce_repeated_token_ranges: bool,
-    token_union_cache: &mut TokenUnionEntries,
+    token_union_cache: &mut TokenUnionCache,
 ) -> Weight {
     let total_entry_hint: usize = weights.iter().map(|w| w.0.range_values_len()).sum();
     let mut all_entries: Vec<WeightRangeEntry> = Vec::with_capacity(total_entry_hint);
@@ -1934,13 +2146,13 @@ fn union_all_multiway(weights: &[&Weight]) -> Weight {
 }
 
 fn union_all_multiway_rescan(all_entries: Vec<WeightRangeEntry>) -> Weight {
-    let mut token_union_cache = FxHashMap::default();
+    let mut token_union_cache = TokenUnionCache::default();
     union_all_multiway_rescan_with_cache(all_entries, &mut token_union_cache)
 }
 
 fn union_all_multiway_rescan_with_cache(
     all_entries: Vec<WeightRangeEntry>,
-    token_union_cache: &mut TokenUnionEntries,
+    token_union_cache: &mut TokenUnionCache,
 ) -> Weight {
     let mut boundaries = Vec::with_capacity(all_entries.len() * 2);
     for entry in &all_entries {
@@ -1991,13 +2203,13 @@ fn union_all_multiway_rescan_with_cache(
 }
 
 fn union_all_multiway_incremental(all_entries: Vec<WeightRangeEntry>) -> Weight {
-    let mut token_union_cache = FxHashMap::default();
+    let mut token_union_cache = TokenUnionCache::default();
     union_all_multiway_incremental_with_cache(all_entries, &mut token_union_cache)
 }
 
 fn union_all_multiway_incremental_with_cache(
     all_entries: Vec<WeightRangeEntry>,
-    token_union_cache: &mut TokenUnionEntries,
+    token_union_cache: &mut TokenUnionCache,
 ) -> Weight {
     // Entries are already sorted by start in `union_all_multiway_impl`.
     // End events are exclusive so entries ending at `boundary - 1` leave the
@@ -2085,27 +2297,13 @@ fn union_all_multiway_incremental_with_cache(
 
 fn union_active_token_sets(
     active_tokens: &[SharedTokenSet],
-    token_union_cache: &mut TokenUnionEntries,
+    token_union_cache: &mut TokenUnionCache,
 ) -> Option<SharedTokenSet> {
-    match active_tokens.len() {
-        0 => None,
-        1 => Some(Arc::clone(&active_tokens[0])),
-        2 => Some(shared_token_union(&active_tokens[0], &active_tokens[1])),
-        _ => {
-            let key: Vec<usize> = active_tokens
-                .iter()
-                .map(|tokens| Arc::as_ptr(tokens) as usize)
-                .collect();
-            if let Some((_, cached)) = token_union_cache.get(&key) {
-                Some(Arc::clone(cached))
-            } else {
-                let tokens = shared_token_union_many(active_tokens);
-                if let Some(tokens) = &tokens {
-                    token_union_cache.insert(key, (active_tokens.into(), Arc::clone(tokens)));
-                }
-                tokens
-            }
-        }
+    match active_tokens {
+        [] => None,
+        [only] => Some(Arc::clone(only)),
+        [left, right] => Some(shared_token_union(left, right)),
+        many => Some(token_union_cache.union(many)),
     }
 }
 
@@ -3091,18 +3289,20 @@ impl Weight {
     }
 
     pub fn is_full(&self) -> bool {
-        let mut entries = self.0.range_values();
-        let Some((range, tokens)) = entries.next() else {
+        // The full weight is one range, and the map knows its number of ranges.
+        if self.0.ranges_len() != 1 {
+            return false;
+        }
+        let Some((range, tokens)) = self.0.range_values().next() else {
             return false;
         };
-        entries.next().is_none()
-            && *range.start() == WEIGHT_ALL_SENTINEL
+        *range.start() == WEIGHT_ALL_SENTINEL
             && *range.end() == WEIGHT_ALL_SENTINEL
             && is_sentinel_token_set(tokens.as_ref())
     }
 
     pub fn is_empty(&self) -> bool {
-        self.0.ranges().next().is_none()
+        self.0.is_empty()
     }
 
     #[cfg(feature = "internal-api")]
@@ -3230,23 +3430,7 @@ impl Weight {
     #[cfg(feature = "internal-api")]
     #[doc(hidden)]
     pub fn union_all_direct<'a>(weights: impl IntoIterator<Item = &'a Self>) -> Self {
-        let mut meaningful = SmallVec::<[&Weight; 8]>::new();
-        for weight in weights {
-            if weight.is_full() {
-                return Self::all();
-            }
-            if !weight.is_empty() {
-                meaningful.push(weight);
-            }
-        }
-        meaningful.sort_unstable_by_key(|weight| weight.ptr_key());
-        meaningful.dedup_by_key(|weight| weight.ptr_key());
-        match meaningful.len() {
-            0 => Self::empty(),
-            1 => meaningful[0].clone(),
-            _ => union_all_single_tsid_entries(&meaningful)
-                .unwrap_or_else(|| union_all_multiway(&meaningful)),
-        }
+        ScopedWeightOpCache::default().union_all_direct(weights)
     }
 
     /// Exact multi-way union specialized for weighted-DWA reconstruction.
@@ -4029,6 +4213,35 @@ mod tests {
     }
 
     #[test]
+    fn memo_sweeps_cost_no_more_than_the_inserts() {
+        let total = 200_000;
+        let (mut inserts, mut walked) = (0, 0);
+        for entries in 0..total {
+            if sweep_is_due(inserts, entries) {
+                walked += entries;
+                inserts = 0;
+            }
+            inserts += 1;
+        }
+        assert!(walked > 0 && walked <= 3 * total, "walked {walked} entries for {total} inserts");
+    }
+
+    #[test]
+    fn memo_sweeps_drop_dead_entries() {
+        let mut memo = WeightOpMemo::default();
+        for i in 0..3 * INTERNER_CLEANUP_INTERVAL as u32 {
+            let set = Arc::new(RangeSetBlaze::from_iter([i]));
+            memo.store_token_set(
+                TokenSetOpKey::new(TokenSetOpKind::Union, i as usize, i as usize),
+                &set,
+                &set,
+                &set,
+            );
+            assert!(memo.token_set_results.len() <= INTERNER_CLEANUP_INTERVAL);
+        }
+    }
+
+    #[test]
     fn interner_cleanup_threshold_has_one_concurrent_claimant() {
         use std::sync::{Arc, Barrier};
 
@@ -4136,6 +4349,34 @@ mod tests {
             })
             .count();
         assert_eq!(wrong, 0, "wrong unions in 2000 rounds");
+    }
+
+    #[test]
+    fn token_union_of_many_sets_matches_plain_sets() {
+        let mut seed = 0x9e37_79b9_u32;
+        let mut next = |below: u32| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed % below
+        };
+        let mut cache = TokenUnionCache::default();
+        for (offset, span) in [(0, 200), (63, 130), (1000, 5000), (u32::MAX - 400, 400), (0, 4_000_000_000)] {
+            for _ in 0..200 {
+                let sets = (0..3 + next(4))
+                    .map(|_| {
+                        let ranges = (0..next(12)).map(|_| {
+                            let start = offset + next(span);
+                            start..=start.saturating_add(next(150))
+                        });
+                        shared_rangeset(ranges.collect::<Vec<_>>().into_iter().collect())
+                    })
+                    .collect::<Vec<_>>();
+                let expected = sets.iter().fold(RangeSetBlaze::new(), |all, set| all | set.as_ref());
+                assert_eq!(*cache.union(&sets), expected);
+                assert_eq!(*cache.union(&sets), expected);
+            }
+        }
     }
 
     #[test]

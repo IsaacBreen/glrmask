@@ -4,7 +4,7 @@
 
 GLRMask is a grammar-constrained decoding library for high-throughput LLM serving. It is optimized for fast mask computation with extremely low tail latency, even for complex grammars.
 
-GLRMask supports general context-free grammars, including ambiguous ones. It accepts JSON Schema, Lark and [GLRM](https://github.com/IsaacBreen/glrmask/blob/v1.0.0/docs/glrm-format.md).
+GLRMask supports general context-free grammars, including ambiguous ones. It accepts JSON Schema, Lark and [GLRM](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.4/docs/glrm-format.md).
 
 [Website](https://glrmask.com) · [GitHub](https://github.com/IsaacBreen/glrmask) · [Paper](https://doi.org/10.5281/zenodo.23273556)
 
@@ -127,7 +127,7 @@ std::cout << std::string(output.begin(), output.end()) << '\n';
 
 ## Learn more
 
-[Full guide](https://github.com/IsaacBreen/glrmask/blob/v1.0.0/GUIDE.md) · [C++ API reference](https://glrmask.com/api/cpp/) · [Benchmarks](https://glrmask.com/#benchmarks)
+[Full guide](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.4/GUIDE.md) · [C++ API reference](https://glrmask.com/api/cpp/) · [Benchmarks](https://glrmask.com/#benchmarks)
 
 ## Vocabularies and token sets
 
@@ -148,15 +148,15 @@ glrmask::Vocab vocab(
 
 `TokenSet(ids)` is a set of token IDs, and
 `TokenSet::from_ranges({{start, end}})` builds one from ranges that include `start` but not `end`. See [token
-sets](https://github.com/IsaacBreen/glrmask/blob/v1.0.0/docs/token-sets.md).
+sets](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.4/docs/token-sets.md).
 
 ## Grammars
 
 | Factory | Input |
 | --- | --- |
-| `Grammar::from_glrm(source)` | [GLRM](https://github.com/IsaacBreen/glrmask/blob/v1.0.0/docs/glrm-format.md) |
+| `Grammar::from_glrm(source)` | [GLRM](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.4/docs/glrm-format.md) |
 | `Grammar::from_json_schema(source)` | JSON Schema, as JSON text |
-| `Grammar::from_lark(source)` | [Lark](https://github.com/IsaacBreen/glrmask/blob/v1.0.0/docs/lark-dialect.md) |
+| `Grammar::from_lark(source)` | [Lark](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.4/docs/lark-dialect.md) |
 
 ## Composing grammars
 
@@ -239,13 +239,13 @@ auto reply = glrmask::Expr::choice(
 auto grammar = glrmask::Grammar::from_expr(glrmask::Expr::sequence({glrmask::Expr::literal("Answer: "), reply}));
 ```
 
-Grammar expressions must not contain modules, constraints or token sets, even indirectly. Bind model-specific values on a Module.
+An expression for `Grammar::from_expr` must not contain modules, constraints or token sets, even indirectly. Use `Module(expr)` for those, or bind the expression to an extern.
 
 `precompile(vocab)` compiles as much of a module as possible with its current bindings and ties the module to `vocab`, whatever the mask strategy. Binding a constraint, or a module that is already tied, ties the module the same way. After that, every `precompile` and `compile` must use the same vocabulary. `compile(vocab)` on a module that isn't tied leaves it untied, so one neutral module can compile for several vocabularies. `clone()` it before you precompile it for one of them.
 
 A bound token set holds token IDs only. Its IDs must mean the same tokens in every vocabulary you compile the module for.
 
-Modules can be saved with unbound externs and loaded later. A server loads a saved module and precompiles it once at start-up, then compiles from it.
+Modules can be saved with unbound externs and loaded later. Loading a module that has compiled work takes the vocabulary it was compiled with, and reads all of that work at once. A server loads a saved module at start-up, then compiles from it. A module without compiled work loads without a vocabulary.
 
 ## Mask strategies
 
@@ -258,7 +258,7 @@ Modules can be saved with unbound externs and loaded later. A server loads a sav
 | `FastMasks` | Faster masks, slower compilation. |
 
 These are preferences, not speed guarantees.
-See [mask strategies](https://github.com/IsaacBreen/glrmask/blob/v1.0.0/GUIDE.md#mask-strategies).
+See [mask strategies](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.4/GUIDE.md#mask-strategies).
 
 ```cpp
 glrmask::CompileOptions options;
@@ -277,7 +277,7 @@ bool allowed = (mask[id / 32] >> (id % 32)) & 1;
 ```
 
 A mask contains packed uint32 words: token i is bit i % 32 of word i / 32. `fill_mask` writes it
-into a buffer you reuse; `mask()` returns a new one.
+into a buffer you reuse, and sets any extra words to 0; `mask()` returns a new one.
 
 `commit_token` and `commit_bytes` consume the input. If the input isn't allowed, they return false and terminate the state. Commit special tokens and token sets with `commit_token`;
 bytes never match them.
@@ -285,7 +285,7 @@ bytes never match them.
 `is_accepting()` says whether the output so far could end here, and `is_terminated()` whether nothing more can be
 committed. `forced_bytes()` returns the bytes that must come next. Tokenize and commit them yourself; exact token-set items are not included.
 
-[examples/generate.cpp](https://github.com/IsaacBreen/glrmask/blob/v1.0.0/bindings/cpp/examples/generate.cpp) is a
+[examples/generate.cpp](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.4/bindings/cpp/examples/generate.cpp) is a
 complete generation loop.
 
 ## Saving
@@ -295,13 +295,12 @@ auto bytes = constraint.save();
 auto restored = glrmask::Constraint::load(bytes, vocab);
 
 auto module_bytes = call.save();
-auto module = glrmask::Module::load(module_bytes);
-module.precompile(vocab);
+auto module = glrmask::Module::load(module_bytes, vocab);
 ```
 
 Saved bytes are the same in every binding, so a constraint saved from Python loads in C++. A saved constraint doesn't
-include its vocabulary: pass the same vocabulary to `load`, which checks that it matches exactly. A saved module records
-the vocabulary its precompiled parts were built for; `compile` and `precompile` check it. Saved bytes are only guaranteed to load in
+include its vocabulary: pass the same vocabulary to `load`, which checks that it matches exactly. A saved module with
+compiled work needs its vocabulary in the same way; one without compiled work loads without a vocabulary. Saved bytes are only guaranteed to load in
 the same GLRMask version on the same architecture, so keep the grammar source to compile again after an upgrade. Don't
 load saved bytes from untrusted sources.
 
@@ -315,6 +314,7 @@ Operations that can fail throw `glrmask::Error`, a `std::runtime_error`. `what()
 | --- | --- | --- |
 | `ErrorKind::Syntax` | `GLRMASK_ERROR_SYNTAX` | The grammar source (GLRM or Lark) or JSON Schema is malformed. |
 | `ErrorKind::InvalidInput` | `GLRMASK_ERROR_INVALID_INPUT` | An invalid argument, binding or token ID. |
+| `ErrorKind::UnboundExtern` | `GLRMASK_ERROR_UNBOUND_EXTERN` | An extern is still unbound. |
 | `ErrorKind::Compilation` | `GLRMASK_ERROR_COMPILATION` | A valid grammar that GLRMask can't compile, including unsupported JSON Schema features and rules that can never finish. |
 | `ErrorKind::ResourceLimit` | `GLRMASK_ERROR_RESOURCE_LIMIT` | A resource limit, such as a size, memory or work budget, was exceeded. |
 | `ErrorKind::StrategyUnsupported` | `GLRMASK_ERROR_STRATEGY_UNSUPPORTED` | The chosen strategy can't handle this grammar; another strategy may work. |

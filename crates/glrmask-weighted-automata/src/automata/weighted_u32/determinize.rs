@@ -13,7 +13,9 @@ use smallvec::SmallVec;
 use super::dwa::DWA;
 use super::equivalence::find_difference;
 use super::nwa::NWA;
-use crate::ds::weight::{SharedTokenSet, ScopedWeightOpCache, Weight, WeightIntersectionIndex};
+use crate::ds::weight::{
+    ScopedWeightOpCache, SharedTokenSet, Weight, WeightIntersectionIndex, WeightOpBatch,
+};
 use crate::GlrMaskError;
 
 const MAX_INDEXED_FINAL_PATH_RANGES: usize = 8;
@@ -585,6 +587,13 @@ fn intern_determinized_singleton(
     (state, false)
 }
 
+/// Determinization expands its subsets in waves from this many NWA states on,
+/// or while this many subsets are waiting. A few states can carry most of the
+/// work: the merge of the terminal automata of a large grammar has ten states
+/// and thousands of subsets.
+const WAVE_MIN_STATES: usize = 128;
+const WAVE_MIN_SUBSETS: usize = 64;
+
 fn determinize_profile_enabled() -> bool {
     glrmask_invariant::env::var("GLRMASK_PROFILE_DETERMINIZE")
         .map(|value| value == "1")
@@ -761,6 +770,7 @@ fn determinize_impl_with_options(
     // for the lifetime of this determinization, so a local exact cache avoids
     // thread-local memo overhead on the heavily reused intersection pairs.
     let mut scoped_determinize_weight_cache = ScopedWeightOpCache::default();
+    let mut wave_intersections = WeightOpBatch::intersections();
     let mut profile_subset_entries = 0usize;
     let mut profile_max_subset_entries = 0usize;
     let mut profile_raw_transition_visits = 0usize;
@@ -794,7 +804,7 @@ fn determinize_impl_with_options(
     let mut profile_direct_general_single_dst_contributions = 0usize;
 
     // A large ready frontier benefits from preparing label aggregations in
-    // parallel, but forcing waves on tiny NWAs disables the very cheap direct
+    // parallel, but forcing waves on small NWAs disables the very cheap direct
     // singleton path and can be a net loss.  Make the proven large-NWA path
     // automatic while retaining the historical force-on knob and an explicit
     // production kill switch.
@@ -802,9 +812,8 @@ fn determinize_impl_with_options(
         glrmask_invariant::env::var_os("GLRMASK_DETERMINIZE_PARALLEL_DIRECT_WAVES").is_some();
     let parallel_direct_waves_disabled =
         glrmask_invariant::env::var_os("GLRMASK_DISABLE_DETERMINIZE_PARALLEL_DIRECT_WAVES").is_some();
-    let parallel_direct_waves = !parallel_direct_waves_disabled
-        && rayon::current_num_threads() > 1
-        && (parallel_direct_waves_forced || nwa.states().len() >= 128);
+    let waves_allowed = !parallel_direct_waves_disabled && rayon::current_num_threads() > 1;
+    let always_waves = parallel_direct_waves_forced || nwa.states().len() >= WAVE_MIN_STATES;
     let wave_max = glrmask_invariant::env::var("GLRMASK_DETERMINIZE_WAVE_MAX")
         .ok()
         .and_then(|value| value.trim().parse::<usize>().ok())
@@ -812,6 +821,8 @@ fn determinize_impl_with_options(
         .unwrap_or(1_000);
 
     while !worklist.is_empty() {
+        let parallel_direct_waves =
+            waves_allowed && (always_waves || worklist.len() >= WAVE_MIN_SUBSETS);
         // Only states already discovered at wave start are expanded. Newly
         // interned states are deferred to the next wave, preserving the exact
         // fixed point while exposing aggregation work across the whole ready
@@ -821,11 +832,33 @@ fn determinize_impl_with_options(
         } else {
             1
         };
+        let wave = worklist.drain(..wave_len).collect::<Vec<_>>();
+        // The intersections of a wave don't depend on each other. Do them
+        // together, and hand them out below in the order they are asked for.
+        let mut wave_numbers = Vec::new();
+        if parallel_direct_waves {
+            for (state, path_weight) in wave.iter().flat_map(|(_, entries)| entries.iter()) {
+                let mut ask = |weight| wave_numbers.push(wave_intersections.ask(path_weight, weight));
+                if let Some(weight_grouped_transitions) = &weight_grouped_transitions {
+                    for group in &weight_grouped_transitions[*state as usize] {
+                        ask(&group.weight);
+                    }
+                } else {
+                    for targets in nwa.states()[*state as usize].transitions.values() {
+                        targets.iter().for_each(|(_, weight)| ask(weight));
+                    }
+                }
+            }
+            wave_intersections.run();
+        }
+        let mut wave_numbers = wave_numbers.into_iter();
+        let mut intersection = |path_weight: &Weight, weight: &Weight| match wave_numbers.next() {
+            Some(number) => wave_intersections[number].clone(),
+            None => scoped_determinize_weight_cache.intersection(path_weight, weight),
+        };
+
         let mut raw_target_batches = Vec::new();
-        for _ in 0..wave_len {
-            let Some((from_state, subset_entries)) = worklist.pop_front() else {
-                break;
-            };
+        for (from_state, subset_entries) in wave {
             if profile {
                 profile_subset_entries += subset_entries.len();
                 profile_max_subset_entries = profile_max_subset_entries.max(subset_entries.len());
@@ -845,8 +878,7 @@ fn determinize_impl_with_options(
                             profile_weight_group_visits += 1;
                             profile_raw_transition_visits += group.edges.len();
                         }
-                        let next_weight = scoped_determinize_weight_cache
-                            .intersection(path_weight, &group.weight);
+                        let next_weight = intersection(path_weight, &group.weight);
                         if next_weight.is_empty() {
                             continue;
                         }
@@ -906,8 +938,7 @@ fn determinize_impl_with_options(
                                 profile_weight_group_visits += 1;
                                 profile_raw_transition_visits += group.edges.len();
                             }
-                            let next_weight = scoped_determinize_weight_cache
-                                .intersection(path_weight, &group.weight);
+                            let next_weight = intersection(path_weight, &group.weight);
                             if next_weight.is_empty() {
                                 continue;
                             }
@@ -928,8 +959,7 @@ fn determinize_impl_with_options(
                             if profile {
                                 profile_raw_transition_visits += 1;
                             }
-                            let next_weight = scoped_determinize_weight_cache
-                                .intersection(path_weight, trans_weight);
+                            let next_weight = intersection(path_weight, trans_weight);
                             if next_weight.is_empty() {
                                 continue;
                             }
@@ -1326,8 +1356,9 @@ fn determinize_impl_with_options(
 
     if profile {
         eprintln!(
-            "[glrmask/profile][determinize_scoped_weight_cache] intersections={}",
+            "[glrmask/profile][determinize_scoped_weight_cache] intersections={} wave_intersections={}",
             scoped_determinize_weight_cache.intersection_entry_count(),
+            wave_intersections.len(),
         );
     }
 
@@ -1655,6 +1686,94 @@ mod tests {
                 None,
                 "grouped case {case}",
             );
+        }
+    }
+
+    /// Pseudo-random numbers below a bound.
+    fn numbers(mut state: u32) -> impl FnMut(u32) -> u32 {
+        move |below: u32| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 8) % below
+        }
+    }
+
+    /// Layers of states with edges to the next two, enough for the waves.
+    fn layered_nwa(seed: u32) -> NWA {
+        let mut random = numbers(seed);
+        let mut bound = numbers(seed + 1_000);
+        let mut weight = || {
+            Weight::from_per_tsid_token_sets((0..12u32).filter_map(|tsid| {
+                let first = bound(20);
+                let last = first + 10 + bound(30);
+                (bound(4) != 0).then(|| (tsid, RangeSetBlaze::from_iter(std::iter::once(first..=last))))
+            }))
+        };
+        const WIDTH: u32 = 40;
+        let mut nwa = NWA::new(12, 64);
+        let states = (0..5 * WIDTH).map(|_| nwa.add_state()).collect::<Vec<_>>();
+        nwa.set_start_states(states[..8].to_vec());
+        for (index, &from) in states.iter().enumerate() {
+            let layer = index as u32 / WIDTH;
+            for _ in 0..if layer < 4 { 5 } else { 0 } {
+                let to = ((layer + 1 + random(2)).min(4) * WIDTH + random(WIDTH)) as usize;
+                nwa.add_transition(from, random(4) as i32, states[to], weight());
+            }
+            if layer == 4 || random(6) == 0 {
+                nwa.set_final_weight(from, weight());
+            }
+        }
+        nwa.add_epsilon(states[5], states[WIDTH as usize + 7], weight());
+        nwa
+    }
+
+    /// Ten states with enough subsets for the waves. The weights contain each
+    /// other, so that the subsets don't become too many.
+    fn wide_nwa(seed: u32) -> NWA {
+        let mut random = numbers(seed);
+        let weights = (1..=8u32)
+            .map(|size| {
+                Weight::from_per_tsid_token_sets(
+                    (0..size + 2).map(|tsid| (tsid, RangeSetBlaze::from_iter(std::iter::once(0..=7 * size)))),
+                )
+            })
+            .collect::<Vec<_>>();
+        let mut nwa = NWA::new(12, 64);
+        let states = (0..10).map(|_| nwa.add_state()).collect::<Vec<_>>();
+        nwa.set_start_states(states[..2].to_vec());
+        for (index, &from) in states[..8].iter().enumerate() {
+            let next = (index / 2 + 1) * 2;
+            for _ in 0..520 {
+                let label = index as u32 % 2 * 900 + random(1_000);
+                let to = states[next + random(2) as usize];
+                nwa.add_transition(from, label as i32, to, weights[random(8) as usize].clone());
+            }
+            nwa.set_final_weight(from, weights[random(8) as usize].clone());
+        }
+        nwa.set_final_weight(states[8], weights[3].clone());
+        nwa.set_final_weight(states[9], weights[6].clone());
+        nwa
+    }
+
+    #[test]
+    fn waves_on_several_threads_match_one_state_after_another() {
+        let layered = (0..12).map(layered_nwa);
+        let wide = (0..2).map(wide_nwa);
+        for (case, nwa) in layered.chain(wide).enumerate() {
+            let build = |threads: usize, grouped: bool| {
+                let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().unwrap();
+                let dwa = pool.install(|| {
+                    determinize_impl_with_options(&nwa, true, grouped, false, false)
+                });
+                dwa.unwrap()
+            };
+            let alone = build(1, false);
+            assert!(alone.num_states() > 100, "case {case}: {}", alone.num_states());
+            for grouped in [false, true] {
+                let waves = build(4, grouped);
+                assert_eq!(find_difference(&waves, &alone).unwrap(), None, "case {case}");
+                assert_eq!(waves.num_states(), alone.num_states(), "case {case}");
+                assert_eq!(waves.num_transitions(), alone.num_transitions(), "case {case}");
+            }
         }
     }
 
