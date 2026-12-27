@@ -17,7 +17,9 @@ jobs:
           - {sha: 59027a32783d98ef1bacf9027b6ea390d215a878, label: c-pool}
           - {sha: fd9ad94ea98b9ec6661c1f9911742c362a328087, label: d-before-join}
           - {sha: eaa3673104122c5e266804ca4eafe8af184a3d96, label: e-join}
-          - {sha: 9d7a35a481d80b3770985cd12bf5f25ba89cadb0, label: f-both}
+          - {sha: 4be92d481691206cce35c63362090938b5efa2bc, label: f-rc5}
+          - {sha: 9d7a35a481d80b3770985cd12bf5f25ba89cadb0, label: g-two-repairs}
+          - {sha: 92b0f31dca4243326531b2f673937d8fe3e1d9de, label: h-three-repairs}
     steps:
       - uses: actions/checkout@v6
         with:
