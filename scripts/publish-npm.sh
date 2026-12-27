@@ -5,15 +5,20 @@
 #
 # npm scans every new version before anyone can install it. That mostly takes minutes, but
 # can take hours. So all platform packages are uploaded first and waited for together. The root
-# comes last: installing it must find every platform package. Run it again after a stop:
-# versions that are already public are skipped.
+# comes last: installing it must find every platform package. Run it again after a stop, with
+# the same files: versions that are already public are skipped.
+#
+# With NPM_DRY_RUN=1 npm reads every file as for an upload, but sends nothing.
 set -euo pipefail
 version="$1"
-dist="$2"
+# As a full path: npm takes "dist/name.tgz" for a repository on GitHub.
+dist="$(cd "$2" && pwd)"
 shift 2
 registry=https://registry.npmjs.org/
 wait_minutes="${NPM_WAIT_MINUTES:-300}"
 pause="${NPM_PAUSE_SECONDS:-30}"
+end=$((SECONDS + wait_minutes * 60))
+taken='cannot publish over (the )?previously (published|staged)'
 npm_tag=latest
 if [[ "$version" == *-rc.* ]]; then npm_tag=next; fi
 platforms=(win32-x64-msvc win32-arm64-msvc darwin-x64 darwin-arm64 linux-x64-gnu linux-arm64-gnu linux-x64-musl linux-arm64-musl)
@@ -46,7 +51,7 @@ upload() {
       return 0
     fi
     # An earlier run uploaded it and npm is still scanning it. The wait compares its bytes.
-    if grep -qiE 'cannot publish over (the )?previously (published|staged)' "$log"; then
+    if grep -qiE "$taken" "$log"; then
       echo "npm already has $1@$version; waiting for it."
       return 0
     fi
@@ -58,7 +63,6 @@ upload() {
 
 wait_for() {
   local missing=("$@") still name
-  local end=$((SECONDS + wait_minutes * 60))
   while true; do
     still=()
     for name in "${missing[@]}"; do
@@ -67,7 +71,7 @@ wait_for() {
     if [ "${#still[@]}" -eq 0 ]; then return 0; fi
     missing=("${still[@]}")
     if [ "$SECONDS" -ge "$end" ]; then
-      echo "Not public after $wait_minutes minutes: ${missing[*]}. Run this again on the same tag later." >&2
+      echo "Not public after $wait_minutes minutes: ${missing[*]}. Later, choose \"Re-run failed jobs\" on this same run." >&2
       return 1
     fi
     echo "Waiting for npm: ${missing[*]}"
@@ -76,6 +80,14 @@ wait_for() {
 }
 
 names=("${platforms[@]/#/@glrmask/node-}")
+if [ "${NPM_DRY_RUN:-}" = 1 ]; then
+  for name in "${names[@]}" '@glrmask/node' "$@"; do
+    log="$(npm publish "$(tarball "$name")" --dry-run --tag "$npm_tag" --access public --registry="$registry" 2>&1)" ||
+      grep -qiE "$taken" <<< "$log" || { echo "$log" >&2; exit 1; }
+    echo "npm can read: $name@$version"
+  done
+  exit 0
+fi
 for name in "${names[@]}"; do upload "$name"; done
 wait_for "${names[@]}"
 for name in '@glrmask/node' "$@"; do

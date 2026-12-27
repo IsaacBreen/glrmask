@@ -44,6 +44,7 @@ on:
       - 'scripts/publish-crates.py'
       - 'scripts/check-cpp-release-archives.py'
       - 'scripts/check-npm-tarballs.sh'
+      - 'scripts/publish-npm.sh'
       - 'docs/design/releasing.md'
   release:
     types: [published]

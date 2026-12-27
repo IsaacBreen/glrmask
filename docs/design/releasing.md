@@ -64,7 +64,9 @@ to another registry; check each registry independently before retrying.
 **npm takes time.** npm scans every new version before anyone can install it. That mostly
 takes minutes, but it can take hours. `scripts/publish-npm.sh` uploads all platform packages
 first, waits up to five hours for them together, and publishes `@glrmask/node` last. If it
-stops because a package isn't public yet, run the same workflow again on the same tag.
+stops because a package isn't public yet, choose "Re-run failed jobs" on the same run, within
+14 days. Don't start a new run: it builds the packages again, and the script stops when a
+public package has other bytes than its own.
 Release npm early in the day, and start C++ first: it doesn't depend on npm.
 
 **Rust workspace crates.** GLRMask's internal crates (e.g. `glrmask-vocab`,
