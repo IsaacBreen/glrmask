@@ -48,3 +48,42 @@ fn threads_dont_change_the_saved_file() {
     let same = [1, 2, 2, 8, 8].map(|threads| (threads, save(threads) == first));
     assert!(same.iter().all(|(_, same)| *same), "threads and whether the file is the same: {same:?}");
 }
+
+pub(crate) static PIECES: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<std::thread::ThreadId, Vec<Vec<(&'static str, Vec<u8>)>>>>> =
+    std::sync::LazyLock::new(Default::default);
+
+#[test]
+fn which_piece_differs() {
+    let vocab = vocab();
+    let grammar = Grammar::from_json_schema(SCHEMA).unwrap();
+    let count = std::env::var("COUNT").ok().and_then(|n| n.parse().ok()).unwrap_or(300);
+    let mut first: Option<Vec<(&'static str, Vec<u8>)>> = None;
+    let mut variants = std::collections::BTreeMap::<String, usize>::new();
+    for threads in [2, 3, 4] {
+        for _ in 0..count {
+            let pool = rayon::ThreadPoolBuilder::new().num_threads(threads)
+                .stack_size(crate::compiler::pipeline::COMPILE_WORKER_STACK_SIZE).build().unwrap();
+            let options = CompileOptions::default().mask_strategy(MaskStrategy::FAST_MASKS);
+            let (a, b) = pool.install(|| {
+                let constraint = grammar.compile_with(&vocab, options).unwrap();
+                PIECES.lock().unwrap().clear();
+                let a = constraint.save();
+                (a, constraint.save())
+            });
+            drop(pool);
+            let mut taken = PIECES.lock().unwrap().drain().flat_map(|(_, pieces)| pieces).collect::<Vec<_>>();
+            let pieces = taken.pop().unwrap();
+            let first = first.get_or_insert_with(|| pieces.clone());
+            let mut key = format!("threads {threads} second save same {}", a == b);
+            for ((name, x), (_, y)) in first.iter().zip(&pieces) {
+                if x != y {
+                    let at = x.iter().zip(y).position(|(x, y)| x != y);
+                    let n = x.iter().zip(y).filter(|(x, y)| x != y).count();
+                    key += &format!(" | {name} {} {} first at {at:?} count {n} {}", x.len(), y.len(), &blake3::hash(y).to_hex()[..6]);
+                }
+            }
+            *variants.entry(key).or_default() += 1;
+        }
+    }
+    for (variant, count) in variants { println!("VARIANT {count} times: {variant}"); }
+}

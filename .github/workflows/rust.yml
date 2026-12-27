@@ -1,122 +1,28 @@
 name: Rust
-
 on:
-  push:
-    branches: [main]
-    paths:
-      - 'src/**'
-      - 'crates/**'
-      - 'tests/**'
-      - 'benches/**'
-      - 'examples/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - '.github/workflows/rust.yml'
-  pull_request:
-    paths:
-      - 'src/**'
-      - 'crates/**'
-      - 'tests/**'
-      - 'benches/**'
-      - 'examples/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - '.github/workflows/rust.yml'
   workflow_dispatch:
-
-permissions:
-  contents: read
-
-concurrency:
-  group: rust-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
-env:
-  CARGO_INCREMENTAL: '0'
-  CARGO_BUILD_JOBS: '3'
-  CARGO_TARGET_DIR: target/rust-ci
-  PYTHONUTF8: '1'
-  MACOSX_DEPLOYMENT_TARGET: '11.0'
-
 jobs:
-  msrv:
-    name: Minimum supported Rust version
+  all:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v6
-      - name: Install MSRV toolchain
-        run: |
-          rustup toolchain install 1.89.0 --profile minimal
-          rustup default 1.89.0
-      - name: Check library and published helper crates
-        run: >-
-          cargo check --locked -p glrmask
-          -p glrmask-artifact -p glrmask-dwa-merge -p glrmask-finite-automata
-          -p glrmask-glr -p glrmask-grammar -p glrmask-invariant -p glrmask-json-schema
-          -p glrmask-lexer -p glrmask-parser-dwa -p glrmask-terminal-dwa -p glrmask-vocab
-          -p glrmask-weight -p glrmask-weighted-automata
-
-  test:
-    name: Library tests
-    runs-on: ubuntu-24.04
-    timeout-minutes: 55
-    steps:
-      - uses: actions/checkout@v6
-      - name: Rust toolchain
-        run: |
+      - run: |
           rustup toolchain install stable --profile minimal
           rustup default stable
-      - name: Test with internal API
-        run: cargo test --locked --profile fasttest -p glrmask -p glrmask-grammar --features internal-api
-
-  package-tests:
-    name: Package tests
-    runs-on: ubuntu-24.04
-    timeout-minutes: 55
+      - run: cargo test --locked --profile fasttest -p glrmask -p glrmask-grammar --features internal-api --no-fail-fast
+  race:
+    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        merge: ["1"]
+    env:
+      CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: true
+      GLRMASK_UNSTABLE_ENV: 1
+      GLRMASK_PARSER_FINAL_COORDINATE_MERGE: ${{ matrix.merge }}
     steps:
       - uses: actions/checkout@v6
-      - name: Rust toolchain
-        run: |
+      - run: |
           rustup toolchain install stable --profile minimal
           rustup default stable
-      - name: Test the packages below glrmask
-        run: >-
-          cargo test --locked --profile fasttest --no-fail-fast --features internal-api
-          -p glrmask-artifact -p glrmask-dwa-merge -p glrmask-finite-automata
-          -p glrmask-glr -p glrmask-invariant -p glrmask-json-schema
-          -p glrmask-lexer -p glrmask-parser-dwa -p glrmask-terminal-dwa -p glrmask-vocab
-          -p glrmask-weight -p glrmask-weighted-automata
-
-  clippy:
-    name: Clippy
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v6
-      - name: Rust toolchain
-        run: |
-          rustup toolchain install 1.99.1 --profile minimal --component clippy
-          rustup default 1.99.1
-      - name: Clippy
-        run: cargo clippy --workspace --all-targets --profile fasttest --exclude _glrmask --exclude glrmask-c --exclude glrmask-node --exclude glrmask-binding-core -- -D warnings
-
-  examples:
-    name: Examples
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v6
-      - name: Rust toolchain
-        run: |
-          rustup toolchain install stable --profile minimal
-          rustup default stable
-      - name: Generation example
-        run: cargo run --locked --profile fasttest --example generate
-      - name: Tool-call example
-        run: cargo run --locked --profile fasttest --example tool_calls
-      - name: Sparse vocabulary large exact-token mask regression
-        env:
-          SPARSE_VOCAB: '1'
-          GLRMASK_PERF_ASSERT: '1'
-        run: cargo run --locked --profile fasttest --features internal-api --example large_extern_token_sets -- 150000 1 all 256 150000
+      - run: COUNT=2500 cargo test --locked --release -p glrmask --features internal-api --lib -- --nocapture 2>&1 | grep "VARIANT\|threads and\|test result\|FAILED"

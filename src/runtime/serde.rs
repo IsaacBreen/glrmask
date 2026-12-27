@@ -5615,6 +5615,13 @@ impl Constraint {
         let internal_token_buf_masks_wire = internal_token_buf_masks.as_slice();
         let token_mask_cache_wire = token_mask_cache.as_slice();
         let composition_metadata_wire = composition_metadata.as_slice();
+        #[cfg(test)]
+        crate::saved_file_tests::PIECES.lock().unwrap().entry(std::thread::current().id()).or_default().push(vec![
+            ("weights", weight_pool_wire.to_vec()), ("dwa", parallel_dwa.unwrap_or(&[]).to_vec()), ("table", table_wire.to_vec()),
+            ("core", core.to_vec()), ("runtime", runtime_wire.to_vec()), ("token_map", original_token_map_wire.to_vec()),
+            ("tokenizer", tokenizer.to_vec()), ("buf_masks", internal_token_buf_masks_wire.to_vec()),
+            ("cache", token_mask_cache_wire.to_vec()), ("composition", composition_metadata_wire.to_vec()),
+        ]);
         let internal_token_buf_masks_absolute_start = CONSTRAINT_HEADER_LEN
             + V30_SECTION_HEADER_LEN
             + weight_pool_wire.len()
