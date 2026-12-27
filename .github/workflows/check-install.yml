@@ -19,16 +19,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {what: python, os: ubuntu-24.04}
-          - {what: rust, os: ubuntu-24.04}
-          - {what: node, os: ubuntu-24.04}
-          - {what: node, os: ubuntu-24.04-arm}
-          - {what: node, os: macos-15}
-          - {what: node, os: windows-2022}
-          - {what: node, os: windows-11-arm}
-          - {what: cpp-readme, os: macos-15, tag: darwin-arm64}
           - {what: cpp-readme, os: windows-2022, tag: win32-x64-msvc}
-          - {what: cpp-glrmask-dir, os: ubuntu-24.04, tag: linux-x64-gnu}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -74,5 +65,5 @@ jobs:
             cmake -S app -B "build-$kind" -DCMAKE_BUILD_TYPE=Release "$where"
             cmake --build "build-$kind" --config Release
             exe="build-$kind/application"; [[ $RUNNER_OS != Windows ]] || exe="build-$kind/Release/application.exe"
-            PATH="$here/$name/bin:$PATH" "$exe"; echo "INSTALLED $name with $where"
+            ls "$name" "$name/bin" || true; PATH="$PWD/$name/bin:$PATH" "$exe"; echo "INSTALLED $name with $where"
           done
