@@ -65,7 +65,10 @@ def main() -> None:
             raise RuntimeError(f'Validation destination already exists: {moved} or {source}; use a fresh --work-dir')
         run('cmake','-S',str(root/'bindings/cpp'),'-B',str(build),'-G','Ninja',
             f'-DCMAKE_BUILD_TYPE={args.config}',f'-DGLRMASK_LIBRARY_DIR={args.library_dir.resolve()}',
-            f'-DGLRMASK_SHARED={"ON" if shared else "OFF"}', '-DGLRMASK_BUILD_TESTS=ON')
+            f'-DGLRMASK_SHARED={"ON" if shared else "OFF"}', '-DGLRMASK_BUILD_TESTS=ON',
+            # The archives are packed from this install. CMake searches lib everywhere,
+            # and lib64 only outside Debian and Ubuntu.
+            '-DCMAKE_INSTALL_LIBDIR=lib')
         run('cmake','--build',str(build),'--config',args.config)
         run_source_tests(build,args.config)
         run('cmake','--install',str(build),'--config',args.config,'--prefix',str(installed))
