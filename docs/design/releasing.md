@@ -8,6 +8,21 @@ Release workflow: [`.github/workflows/release.yml`](../../.github/workflows/rele
 
 - [x] Remove the release-candidate installation notes from the module documentation and shared guide sources, then regenerate the guides.
 
+## Before every tag
+
+1. Put the release commit on a branch called `release/...` and push it. This starts
+   [`release-rehearsal.yml`](../../.github/workflows/release-rehearsal.yml). It builds and
+   checks everything that a release publishes: each Rust crate by itself, all Python wheels
+   and the source, the npm packages, the browser package and the C++ archives. It can't
+   publish anything.
+2. Merge when the rehearsal and all other checks are green on that commit.
+3. Tag only a commit on main with the same files as the rehearsed one: both must give the
+   same `git rev-parse COMMIT^{tree}`. If they differ, start the rehearsal on main by hand.
+4. If any part of the rehearsal fails, tag nothing. A tag and a published version can't be
+   taken back.
+
+Signing in to the registries is the one step that only a real release does.
+
 ## What publishes, and what does not
 
 Publishing a GitHub Release with a stable tag (`vMAJOR.MINOR.PATCH`) or a release-candidate
