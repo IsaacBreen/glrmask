@@ -1,57 +1,21 @@
-name: First-mask times
+name: Builds after a fork
 on:
   push:
-    branches: ["check/times"]
+    branches: ["check/fork"]
 permissions:
   contents: read
 jobs:
-  build:
-    strategy:
-      matrix:
-        include:
-          - {name: a-words, ref: ef1333a5d}
-          - {name: b-names, ref: bb41e8575}
-          - {name: c-threads, ref: c645b28cdb73e74886e185767639320609efa455}
-          - {name: d-groups, ref: 6c135edf150601f8758ed6f38be875cb2ebca11d}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          ref: fix/first-mask
-          fetch-depth: 20
-      - run: |
-          git checkout -q ${{ matrix.ref }}; git log -1 --oneline
-          pip install -q "maturin>=1.14,<2.0"
-          cd python && maturin build --release -i python3.12 --compatibility linux -o ../dist
-      - uses: actions/upload-artifact@v7
-        with:
-          name: ${{ matrix.name }}
-          path: dist/*.whl
   run:
-    needs: build
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        threads: [1, 4, 31]
+        version: ["1.0.0rc5", "0.5.0"]
     steps:
       - uses: actions/checkout@v6
-      - uses: actions/download-artifact@v8
-        with:
-          path: wheels
       - run: |
-          lscpu | grep "Model name"; nproc
-          git clone -q --depth 1 https://github.com/guidance-ai/jsonschemabench bench
-          curl -sSfL -o tokenizer.json https://huggingface.co/unsloth/Meta-Llama-3.1-8B-Instruct/resolve/main/tokenizer.json
-          V="0.3.1 1.0.0rc5 a-words b-names c-threads d-groups"; echo $V | tr " " "\n" > probe/versions; mkdir out
-          for v in $V; do python3 -m venv v/$v; v/$v/bin/pip install -q $([ -d wheels/$v ] && ls wheels/$v/*.whl || echo glrmask==$v) numpy tokenizers==0.22.1 || echo "NO $v"; done
-          export OPENBLAS_NUM_THREADS=1 RAYON_NUM_THREADS=${{ matrix.threads }}
-          for k in 0 1 2 3; do for v in $([ $((k % 2)) = 0 ] && cat probe/versions || tac probe/versions); do v/$v/bin/python -I probe/ttfm.py out/$v-$k.json $v || echo "FAILED $v"; done; done
-          echo "=== threads $RAYON_NUM_THREADS"; v/a-words/bin/python probe/show.py
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: raw-${{ matrix.threads }}
-          path: out
+          python3 -m venv v; v/bin/pip install -q glrmask==${{ matrix.version }} numpy
+          v/bin/python probe/fork.py
+          RAYON_NUM_THREADS=2 v/bin/python probe/fork.py
+          GLRMASK_COMPILE_THREADS=2 v/bin/python probe/fork.py
