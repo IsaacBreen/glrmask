@@ -25,6 +25,19 @@ jobs:
       - run: cp new/tests/many_constraints.rs side/tests/; cp new/Cargo.toml side/Cargo.toml
       - run: cd side && cargo test --locked --profile fasttest -p glrmask --features internal-api --test many_constraints -- --nocapture 2>&1 | grep -v "^ *Compiling\|^ *Download"
         shell: bash
+  unit:
+    name: test new, state and commit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+        with: {path: here}
+      - id: w
+        run: echo "c=$(cut -d' ' -f2 here/probe/pair)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v6
+        with: {ref: "${{ steps.w.outputs.c }}", path: side}
+      - run: cd side && cargo test --locked --profile fasttest -p glrmask --features internal-api --lib -- runtime:: 2>&1 | grep -v "^ *Compiling\|^ *Download\|\.\.\. ok"
+        shell: bash
   wheel:
     strategy:
       matrix:
