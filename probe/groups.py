@@ -9,7 +9,7 @@ for x in range(256):
     if x not in b: b.append(x); c.append(256 + n); n += 1
 back = {chr(y): x for x, y in zip(b, c)}; special = set(t.get_added_tokens_decoder())
 vocab = g.Vocab({i: bytes(back[ch] for ch in s) for s, i in names.items() if i not in special})
-files = sorted(pathlib.Path("bench/maskbench/data").glob("*.json")); random.Random(7).shuffle(files); files = files[:count]
+files = sorted(pathlib.Path("bench/maskbench/data").glob("*.json")); random.Random(7).shuffle(files); files = files[700:700 + count]
 files += [pathlib.Path(f"bench/maskbench/data/{x}.json") for x in ("Github_hard---o83026", "Github_hard---o82811", "Github_ultra---o21304", "Github_ultra---o21328", "Github_medium---o21142", "Github_ultra---o21135")]
 jobs = [(f.stem, lambda f=f: g.Grammar.from_json_schema(json.loads(f.read_text(encoding="utf-8"))["schema"])) for f in files][shard::shards]
 if shard == 0: jobs.insert(0, ("javascript", lambda: g.Grammar.from_glrm(pathlib.Path("tree/src/programmatic_js/javascript.glrm").read_text(encoding="utf-8"))))

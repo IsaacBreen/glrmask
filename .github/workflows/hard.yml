@@ -29,7 +29,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
         threads: [4, 1]
     steps:
       - uses: actions/checkout@v6
@@ -46,7 +46,7 @@ jobs:
           git clone -q --depth 1 https://github.com/guidance-ai/jsonschemabench bench
           curl -sSfL -o tokenizer.json https://huggingface.co/unsloth/Meta-Llama-3.1-8B-Instruct/resolve/main/tokenizer.json
           python3 -m venv v; v/bin/pip install -q whl/*.whl tokenizers==0.22.1
-          RAYON_NUM_THREADS=${{ matrix.threads }} v/bin/python probe/groups.py groups-${{ matrix.shard }}-${{ matrix.threads }}.json ${{ matrix.shard }} 4 700
+          RAYON_NUM_THREADS=${{ matrix.threads }} v/bin/python probe/groups.py groups-${{ matrix.shard }}-${{ matrix.threads }}.json ${{ matrix.shard }} 8 1500
       - uses: actions/upload-artifact@v7
         with:
           name: groups-${{ matrix.shard }}-${{ matrix.threads }}
