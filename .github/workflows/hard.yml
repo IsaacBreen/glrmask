@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        side: [2, 3, 4]
+        side: [2]
     name: test ${{ matrix.side == 4 && 'growth' || matrix.side == 3 && 'without the size limit' || 'new' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -31,7 +31,11 @@ jobs:
       - run: cd side && timeout 900 cargo test --locked --profile fasttest -p glrmask --features internal-api --test many_constraints -- --nocapture 2>&1 | grep -v "^ *Compiling\|^ *Download"
         shell: bash
   unit:
-    name: test new, state and commit
+    strategy:
+      fail-fast: false
+      matrix:
+        limit: [4096, none]
+    name: test new, state and commit, limit ${{ matrix.limit }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -42,7 +46,9 @@ jobs:
       - uses: actions/checkout@v6
         with: {ref: "${{ steps.w.outputs.c }}", path: side}
       - run: |
-          cd side && cargo test --locked --profile fasttest -p glrmask --features internal-api --lib -- runtime:: 2>&1 | grep -v "^ *Compiling\|^ *Download\|\.\.\. ok"
+          cd side
+          if [ ${{ matrix.limit }} = none ]; then sed -i 's/LARGEST_KEPT_CAPACITY: usize = 4096;/LARGEST_KEPT_CAPACITY: usize = usize::MAX;/' src/runtime/state.rs; git diff | cat; fi
+          cargo test --locked --profile fasttest -p glrmask --features internal-api --lib -- runtime:: 2>&1 | grep -v "^ *Compiling\|^ *Download\|\.\.\. ok"
         shell: bash
   wheel:
     strategy:
@@ -73,3 +79,6 @@ jobs:
           for s in 1 2; do python3 -m venv v$s; v$s/bin/pip install -q numpy w$s/*.whl; md5sum w$s/*.whl; done
           export RAYON_NUM_THREADS=1
           for round in 1 2; do for s in 1 2; do echo "== $([ $s = 1 ] && echo main || echo new), round $round"; v$s/bin/python -I probe/ninth.py; done; done
+          sed 's/^import json, time/import gc, json, time; gc.disable()/' probe/ninth.py > probe/ninth-nogc.py; grep -c 'gc.disable' probe/ninth-nogc.py
+          for round in 1 2; do for s in 1 2; do echo "== $([ $s = 1 ] && echo main || echo new), no garbage collection, round $round"; v$s/bin/python -I probe/ninth-nogc.py; done; done
+          for s in 1 2; do echo "== $([ $s = 1 ] && echo main || echo new), mixed"; v$s/bin/python -I probe/ninth2.py gc; done
