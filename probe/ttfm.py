@@ -25,4 +25,4 @@ for m in modes:
         s = json.loads(f.read_text(encoding="utf-8"))["schema"]
         try: out[f"{m} {f.stem}"] = one(s, m)
         except Exception as e: out[f"{m} {f.stem}"] = None
-json.dump({"version": v, "times": out}, open(sys.argv[1], "w"))
+json.dump({"version": sys.argv[2], "times": out}, open(sys.argv[1], "w"))

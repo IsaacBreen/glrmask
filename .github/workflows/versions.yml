@@ -1,20 +1,70 @@
-name: First mask by version
+name: First mask by commit
 on:
   push:
     branches: ["check/versions"]
 permissions:
   contents: read
 jobs:
-  run:
+  build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {sha: 0ad030ee76d0b312ab2c0865af5efaa6420e5547, label: a-rc1}
+          - {sha: 092b7065baf361a9cd3022998c9b591ee517f924, label: b-before-cold-vocab}
+          - {sha: fe905a06ef65273ea54dc179500c7d6c97423dd3, label: c-cold-vocab}
+          - {sha: 1f8b9cb0afa20ba78e1a3c26595b16099afa4dcf, label: d-before-coldstart}
+          - {sha: 2f72fa5a7b9da8bc724e3c98849931f85c0e0ff5, label: e-coldstart}
+          - {sha: 1534601d585771e1b5849cf2c8c51fc93ca0fc10, label: f-tokensets-end}
+          - {sha: a0a53a04c2900d879e8876b525c4900a90e48b84, label: g-api-side}
+          - {sha: c48dc7fa4f3979d50a3a656ec59721e373d4d2c5, label: h-merged}
+          - {sha: 6c24a7b0024c6c2c32cd7bbb72409303d0a3a2f6, label: i-first-bytes}
+          - {sha: b839d351a0cb36a0c6a220f5e2f0a49ac8682a27, label: j-before-match-nothing}
+          - {sha: 3af892e60e55c13f8d10cfe67a72d588cbc4e64f, label: k-match-nothing}
+          - {sha: 78da0ef6e8e6b22b86c7894385c7677e4df751ae, label: l-rc2}
+          - {sha: f423b586768f53c9ed2e438e96882fef2bb1086b, label: m-rc3}
+          - {sha: 821059012601b731745adc6379f78b3505e07c2c, label: n-40}
+          - {sha: 62b8df9f412e7b56c1e5f446bee77f9399e7b22e, label: o-41}
+          - {sha: 51947462f6fc6cad9f2eb295c90625326dcbd0df, label: p-42}
+          - {sha: b9891d32987f4dacd8a49f8c96cf8b07d78fd311, label: q-before-ready-masks}
+          - {sha: f3fd1721211eb1f7a5efa2e9f4e2fb90a0c8c2ef, label: r-ready-masks}
+          - {sha: f3fd1721211eb1f7a5efa2e9f4e2fb90a0c8c2ef, label: s-before-two-masks}
+          - {sha: df839f27b2ca0b9ea5ac35c9238de4bd73082080, label: t-two-masks}
+          - {sha: b5941ae8341f90de1220fb31e9b21a08ecbbd643, label: u-43}
+          - {sha: ec5fd03de82f5c11af75ecea1b4061a999bc3695, label: v-44}
+          - {sha: ffb2be434c3f5a3f4a03100d501f7ad2e8bd1a34, label: w-56}
+          - {sha: 26ba6c89e16490ae2895b9a449195920f252ed98, label: x-64}
+          - {sha: 7c2ecf37bd9722027920554b93ebb5abb0d043ec, label: y-70}
+          - {sha: 4be92d481691206cce35c63362090938b5efa2bc, label: z-rc5}
     steps:
       - uses: actions/checkout@v6
+        with:
+          ref: ${{ matrix.sha }}
+      - run: |
+          pip install -q "maturin>=1.14,<2.0"
+          cd python && maturin build --release -i python3.12 --compatibility linux -o ../dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.label }}
+          path: dist/*.whl
+  run:
+    needs: build
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v8
+        with:
+          path: wheels
       - run: |
           lscpu | grep "Model name"; nproc
           git clone -q --depth 1 https://github.com/guidance-ai/jsonschemabench bench
           curl -sSfL -o tokenizer.json https://huggingface.co/unsloth/Meta-Llama-3.1-8B-Instruct/resolve/main/tokenizer.json
-          mkdir out; for v in $(cat probe/versions); do python3 -m venv v$v; v$v/bin/pip install -q glrmask==$v numpy tokenizers==0.22.1 || echo "NO $v"; done
+          mkdir out; ls wheels > probe/versions
+          for v in $(cat probe/versions); do python3 -m venv v/$v; v/$v/bin/pip install -q wheels/$v/*.whl numpy tokenizers==0.22.1 || echo "NO $v"; done
           export RAYON_NUM_THREADS=4
-          for r in 1 2 3; do for v in $(cat probe/versions); do v$v/bin/python -I probe/ttfm.py out/$v-$r.json || echo "FAILED $v"; done; done
-          v1.0.0rc5/bin/python probe/show.py
+          for r in 1 2 3; do for v in $(cat probe/versions); do v/$v/bin/python -I probe/ttfm.py out/$v-$r.json $v || echo "FAILED $v"; done; done
+          v/$(tail -1 probe/versions)/bin/python probe/show.py
