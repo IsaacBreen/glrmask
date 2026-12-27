@@ -15,8 +15,8 @@ ids = lambda text: t.encode(text, add_special_tokens=False).ids
 files = sorted(pathlib.Path(data).glob("*.json")); random.Random(1).shuffle(files)
 # The large ones cost the most and hold the tails: a third of the sample are the largest schemas.
 large = sorted(files, key=lambda p: -p.stat().st_size)[: count // 3]; rest = [p for p in files if p not in set(large)][: count - len(large)]
-chosen = set(large + rest); named = [p for p in files if p not in chosen and '"patternProperties"' in p.read_text(encoding="utf-8")]
-print(len(named), "more with patternProperties"); mine = sorted([*chosen, *named])[shard::shards]; out = []
+chosen = set(large + rest); grouped = set(open("probe/names.txt").read().split()); named = [p for p in files if p not in chosen and (p.stem in grouped or '"patternProperties"' in p.read_text(encoding="utf-8"))]
+print(len(named), "more with patternProperties or token groups"); mine = sorted([*chosen, *named])[shard::shards]; out = []
 for p in mine:
     d = json.loads(p.read_text(encoding="utf-8"))
     out.append({"name": p.stem, "kind": "json", "source": json.dumps(d["schema"], ensure_ascii=False), "tests": [{"valid": x["valid"], "tokens": ids(json.dumps(x["data"], ensure_ascii=False))} for x in d["tests"]][:12]})
