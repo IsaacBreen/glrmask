@@ -24,7 +24,8 @@ jobs:
         with: {ref: "${{ steps.w.outputs.c }}", path: side}
       - run: cp new/tests/many_constraints.rs side/tests/; cp new/Cargo.toml side/Cargo.toml
       - if: matrix.side == 3
-        run: cd side && sed -i 's/LARGEST_KEPT_CAPACITY. usize = 4096;/LARGEST_KEPT_CAPACITY: usize = usize::MAX;/' src/runtime/state.rs && git diff --stat && grep -n 'KEPT_CAPACITY. usize = usize::MAX' src/runtime/state.rs
+        run: |
+          cd side && sed -i 's/LARGEST_KEPT_CAPACITY. usize = 4096;/LARGEST_KEPT_CAPACITY: usize = usize::MAX;/' src/runtime/state.rs && git diff --stat && grep -n 'KEPT_CAPACITY. usize = usize::MAX' src/runtime/state.rs
       - run: cd side && cargo test --locked --profile fasttest -p glrmask --features internal-api --test many_constraints -- --nocapture 2>&1 | grep -v "^ *Compiling\|^ *Download"
         shell: bash
   unit:
