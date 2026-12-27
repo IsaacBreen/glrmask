@@ -36,7 +36,8 @@ jobs:
         run: echo "c=$(cut -d' ' -f2 here/probe/pair)" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v6
         with: {ref: "${{ steps.w.outputs.c }}", path: side}
-      - run: cd side && cargo test --locked --profile fasttest -p glrmask --features internal-api --lib -- runtime:: 2>&1 | grep -v "^ *Compiling\|^ *Download\|\.\.\. ok"
+      - run: |
+          cd side && cargo test --locked --profile fasttest -p glrmask --features internal-api --lib -- runtime:: 2>&1 | grep -v "^ *Compiling\|^ *Download\|\.\.\. ok"
         shell: bash
   wheel:
     strategy:
