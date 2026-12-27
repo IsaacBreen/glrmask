@@ -345,7 +345,7 @@ fn too_many_readings_are_reported() {
             .expect_err("a step with too many readings");
             let message = panic.downcast_ref::<String>().expect("a message");
             assert!(message.contains("more than 4096 readings"), "{strategy:?}: {message}");
-            assert_eq!(taken, if token == 0 { 12 } else { 0 }, "{strategy:?}");
+            assert_eq!(taken, if token == 0 { 13 } else { 0 }, "{strategy:?}");
             assert!(!state.is_accepting() && !state.commit_token(0), "{strategy:?}");
         }
     }

@@ -31,6 +31,8 @@ fn vocab() -> Vocab {
 
 #[test]
 fn threads_dont_change_the_saved_file() {
+    // Other tests change settings that count here.
+    let _lock = crate::TEST_ENV_LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
     let vocab = vocab();
     let grammar = Grammar::from_json_schema(SCHEMA).unwrap();
     let save = |threads| {

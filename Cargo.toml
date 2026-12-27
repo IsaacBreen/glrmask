@@ -295,6 +295,10 @@ name = "json_schema_importer_faults"
 path = "tests/regressions/json_schema/importer_faults.rs"
 
 [[test]]
+name = "json_schema_every_spelling_test"
+path = "tests/regressions/json_schema/every_spelling_test.rs"
+
+[[test]]
 name = "json_schema_unicode_class_pattern"
 path = "tests/json_schema/unicode_class_pattern.rs"
 

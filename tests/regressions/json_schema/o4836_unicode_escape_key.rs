@@ -54,8 +54,9 @@ fn token_allowed(mask: &[u32], id: usize) -> bool {
         .unwrap_or(false)
 }
 
+/// As in every other name. It was allowed as an undeclared one, whose value nothing checked.
 #[test]
-fn o4836_pattern_property_key_allows_partial_unicode_escape_token() {
+fn o4836_pattern_property_key_rejects_partial_unicode_escape_token() {
     let _compat = EnvVarGuard::set("GLRMASK_LLGUIDANCE_COMPAT", "1");
     let schema = r#"{
         "type": "object",
@@ -74,8 +75,8 @@ fn o4836_pattern_property_key_allows_partial_unicode_escape_token() {
 
     let mut token_state = constraint.start();
     assert!(token_state.commit_bytes(prefix));
-    assert!(token_allowed(&token_state.mask(), 0));
-    assert!(token_state.commit_token(0));
+    assert!(!token_allowed(&token_state.mask(), 0));
+    assert!(!token_state.commit_token(0));
 }
 
 #[test]
