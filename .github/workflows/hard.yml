@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        side: [1, 2]
+        side: [2]
     name: test ${{ matrix.side == 1 && 'main' || 'new' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -53,7 +53,7 @@ jobs:
         run: echo "c=$(cut -d' ' -f${{ matrix.side }} here/probe/pair)" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v6
         with: {ref: "${{ steps.w.outputs.c }}", path: side}
-      - run: pip install -q "maturin==1.14.1" && cd side && maturin build --release --locked --out ../w --manifest-path python/Cargo.toml 2>&1 | tail -3
+      - run: pip install -q "maturin==1.14.1" && cd side && maturin build --release --locked --out ../w --manifest-path python/Cargo.toml 2>&1 | tail -3; ls ../w/*.whl
       - uses: actions/upload-artifact@v6
         with: {name: "w${{ matrix.side }}", path: w}
   time:
