@@ -269,7 +269,7 @@ const DEFAULT_COMPILE_THREAD_CAP: usize = 6;
 const DEFAULT_COMPILE_THREAD_CAP: usize = 10;
 
 #[cfg(target_os = "windows")]
-fn configure_compile_worker_thread() {
+pub(crate) fn configure_compile_worker_thread() {
     // Windows may dynamically put long-lived worker threads into execution-speed
     // throttling (EcoQoS) after sustained CPU work. A compile pool is latency
     // sensitive, so explicitly opt its owned worker threads out. StateMask=0
@@ -312,7 +312,7 @@ fn configure_compile_worker_thread() {
 }
 
 #[cfg(not(target_os = "windows"))]
-fn configure_compile_worker_thread() {}
+pub(crate) fn configure_compile_worker_thread() {}
 
 thread_local! {
     // Construction-only state. Ordinary token masking never reads this flag.
