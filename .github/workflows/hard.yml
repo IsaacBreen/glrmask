@@ -12,11 +12,11 @@ jobs:
       - uses: actions/checkout@v6
       - uses: actions/checkout@v6
         with:
-          ref: c645b28cdb73e74886e185767639320609efa455
+          ref: 6c135edf150601f8758ed6f38be875cb2ebca11d
           path: tree
       - run: |
           pip install -q "maturin>=1.14,<2.0"
-          cd tree && python3 ../probe/patch_groups.py && git diff --stat
+          cd tree && sed -i 's/\r$//' crates/glrmask-terminal-dwa/src/terminal_dwa/token_groups.rs && python3 ../probe/patch_groups.py && git diff --stat
           cd python && maturin build --release -i python3.12 --compatibility linux -o ../../dist
       - uses: actions/upload-artifact@v7
         with:
@@ -35,7 +35,7 @@ jobs:
       - uses: actions/checkout@v6
       - uses: actions/checkout@v6
         with:
-          ref: c645b28cdb73e74886e185767639320609efa455
+          ref: 6c135edf150601f8758ed6f38be875cb2ebca11d
           path: tree
       - uses: actions/download-artifact@v8
         with:
