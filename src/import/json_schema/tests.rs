@@ -9766,3 +9766,20 @@ fn unbounded_string_length_lowering_respects_generic_quote_merge_policy() {
         assert!(!accepts(br#"{"value": "///////////////////"}"#));
     }
 }
+
+/// Each exclusion around another costs an automaton of its own.
+#[test]
+fn exclusions_do_not_nest_deeper_with_more_declared_names() {
+    let exclusions = |names: usize| {
+        let properties: serde_json::Map<_, _> =
+            (0..names).map(|name| (format!("name{name}"), json!({"type": "integer"}))).collect();
+        let schema = json!({
+            "type": "object", "properties": properties, "additionalProperties": false,
+            "patternProperties": {"^/": {"type": "null"}, "^[^/]": {"type": "boolean"}},
+        });
+        let grammar = schema_to_named_grammar(&schema).unwrap();
+        grammar.rules.iter().map(|rule| format!("{:?}", rule.expr).matches("Exclude {").count()).sum::<usize>()
+    };
+    assert!(exclusions(3) > 0);
+    assert_eq!(exclusions(3), exclusions(30));
+}
