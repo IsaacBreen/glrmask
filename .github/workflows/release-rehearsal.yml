@@ -1,4 +1,4 @@
-# Everything a release builds and checks, without publishing: no registry, no tag, no upload.
+# Everything a release builds and checks, without publishing: no registry, no tag, no GitHub Release.
 name: Release rehearsal (publishes nothing)
 
 on:

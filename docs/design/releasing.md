@@ -21,7 +21,8 @@ Release workflow: [`.github/workflows/release.yml`](../../.github/workflows/rele
 4. If any part of the rehearsal fails, tag nothing. A tag and a published version can't be
    taken back.
 
-Signing in to the registries is the one step that only a real release does.
+Only a real release signs in to the registries, publishes, adds the C++ archives to the
+GitHub Release, and checks that main is green.
 
 ## What publishes, and what does not
 
