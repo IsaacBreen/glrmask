@@ -1,67 +1,29 @@
-name: Phases of pull request 43
+name: Phase profile
 on:
   push:
-    branches: ["check/pr43"]
+    branches: ["check/prof"]
 permissions:
   contents: read
+  actions: read
 jobs:
-  build:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 40
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - {sha: b9891d32987f4dacd8a49f8c96cf8b07d78fd311, label: a-ready-masks-parent}
-          - {sha: df839f27b2ca0b9ea5ac35c9238de4bd73082080, label: b-throwaway-step}
-          - {sha: a09f40859f0814544436a03d9a3a77df7e14d9ec, label: c-union-one-pass}
-          - {sha: 3531364c3bedc76ddaaf070b76ad3adbe1e4ec11, label: d-token-groups}
-          - {sha: 708cc0c89ba919c38608106fa967d71dc9c8027e, label: e-dynamic-next}
-          - {sha: 041758c756cfb1b790c2d98f20d6ffa8b6e60c9b, label: f-groups-where-useful}
-          - {sha: ec7605a0f631e06b9e4e8b17405e3edb808b815d, label: g-pr43-end}
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          ref: ${{ matrix.sha }}
-      - run: |
-          pip install -q "maturin>=1.14,<2.0"
-          cd python && maturin build --release -i python3.12 --compatibility linux -o ../dist
-      - uses: actions/upload-artifact@v7
-        with:
-          name: ${{ matrix.label }}
-          path: dist/*.whl
-  run:
-    needs: build
-    if: always()
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v6
-      - uses: actions/download-artifact@v8
-        with:
-          path: wheels
-      - run: |
-          lscpu | grep "Model name"; nproc
-          git clone -q --depth 1 https://github.com/guidance-ai/jsonschemabench bench
-          curl -sSfL -o tokenizer.json https://huggingface.co/unsloth/Meta-Llama-3.1-8B-Instruct/resolve/main/tokenizer.json
-          V="a-ready-masks-parent b-throwaway-step c-union-one-pass d-token-groups e-dynamic-next f-groups-where-useful g-pr43-end"
-          for v in $V; do python3 -m venv v/$v; v/$v/bin/pip install -q $([ -d wheels/$v ] && ls wheels/$v/*.whl || echo glrmask==$v) numpy tokenizers==0.22.1 || echo "NO $v"; done
-          export OPENBLAS_NUM_THREADS=1
-          N=Github_hard---o83026,Github_hard---o82811,Github_hard---o82831,Github_ultra---o21304,Github_ultra---o21328
-          for t in 4; do export RAYON_NUM_THREADS=$t; for k in 0 1; do for v in $V; do echo "$v $(timeout 300 v/$v/bin/python -I probe/loop.py FAST_MASKS $N 6 2>&1 | tail -1)"; done; done; done
   phases:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v8
+        with:
+          path: wheels
+          run-id: 52080196094
+          github-token: ${{ github.token }}
       - run: |
           lscpu | grep "Model name"
           git clone -q --depth 1 https://github.com/guidance-ai/jsonschemabench bench
           curl -sSfL -o tokenizer.json https://huggingface.co/unsloth/Meta-Llama-3.1-8B-Instruct/resolve/main/tokenizer.json
           mkdir prof
-          for v in 1.0.0rc3 1.0.0rc5; do python3 -m venv v/$v; v/$v/bin/pip install -q glrmask==$v numpy tokenizers==0.22.1; done
-          export OPENBLAS_NUM_THREADS=1
-          for t in 4 1; do for v in 1.0.0rc3 1.0.0rc5; do GLRMASK_PROFILE_COMPILE=1 RAYON_NUM_THREADS=$t v/$v/bin/python -I probe/loop.py FAST_MASKS Github_hard---o83026 3 > prof/$v-$t.txt 2>&1; wc prof/$v-$t.txt; done; done
+          for v in c-pr42 d-pr43 h-repaired; do python3 -m venv v/$v; v/$v/bin/pip install -q wheels/$v/*.whl numpy tokenizers==0.22.1; done
+          export OPENBLAS_NUM_THREADS=1 GLRMASK_UNSTABLE_ENV=1 GLRMASK_PROFILE_COMPILE=1
+          for k in 1 2; do for t in 4 1; do for v in c-pr42 d-pr43 h-repaired; do RAYON_NUM_THREADS=$t v/$v/bin/python -I probe/loop.py FAST_MASKS Github_hard---o83026 6 > prof/$v-$t-$k.txt 2>&1; tail -1 prof/$v-$t-$k.txt; done; done; done
       - uses: actions/upload-artifact@v7
         with:
           name: prof
