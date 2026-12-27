@@ -4,6 +4,7 @@ on:
     branches: ["check/versions"]
 permissions:
   contents: read
+  actions: read
 jobs:
   build:
     runs-on: ubuntu-24.04
@@ -12,17 +13,15 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {sha: 26cf6ed4b6de6526ea109da793ac524ec1cd4d43, label: a-before}
-          - {sha: fbe12cfa3e12a76579af9db2cd11caadc1eecab3, label: b-after}
-          - {sha: 0ad030ee76d0b312ab2c0865af5efaa6420e5547, label: c-rc1}
-          - {sha: 4be92d481691206cce35c63362090938b5efa2bc, label: z-rc5}
+          - {sha: 8cece1418983e89708e00fd1113e619857f51b15, label: s-before}
+          - {sha: 8e81a06360718d4e7753b8686491bec2f5022ff0, label: t-after}
     steps:
       - uses: actions/checkout@v6
         with:
           ref: ${{ matrix.sha }}
       - run: |
           pip install -q "maturin>=1.14,<2.0"
-          export CARGO_PROFILE_RELEASE_STRIP=none CARGO_PROFILE_RELEASE_DEBUG=1 RUSTFLAGS="-C force-frame-pointers=yes"; cd python && maturin build --release -i python3.12 --compatibility linux -o ../dist
+          export CARGO_PROFILE_RELEASE_STRIP=none RUSTFLAGS="-C force-frame-pointers=yes"; cd python && maturin build --release -i python3.12 --compatibility linux -o ../dist
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.label }}
@@ -37,6 +36,11 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           path: wheels
+      - uses: actions/download-artifact@v8
+        with:
+          path: wheels
+          run-id: 52070569552
+          github-token: ${{ github.token }}
       - run: |
           lscpu | grep "Model name"; nproc
           git clone -q --depth 1 https://github.com/guidance-ai/jsonschemabench bench
@@ -47,8 +51,8 @@ jobs:
           sudo sysctl -q -w kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
           export OPENBLAS_NUM_THREADS=1
           N=Github_medium---o60874,Glaiveai2K---calculate_area_9861dcfd,Glaiveai2K---generate_invoice_723cbb8b,Github_medium---o60863,Glaiveai2K---calculate_area_a8de2aa7,Github_medium---o64886
+          rec() { perf record -q -F 2000 --call-graph fp -o p.data v/$1/bin/python -I probe/loop.py $2 $3 $4 2>&1 | grep FAST; timeout 200 perf script --no-inline -i p.data -F comm,tid,ip,sym 2>/dev/null > $1.txt; rm p.data; ls -s $1.txt; }
           for t in 1 4; do export RAYON_NUM_THREADS=$t; echo "=== threads $t"
-          for v in a-before b-after c-rc1 z-rc5; do
-            perf record -q -F 4000 --call-graph fp -o p.data v/$v/bin/python -I probe/loop.py FAST_MASKS $N 60 2>&1 | grep FAST
-            perf script -i p.data -F comm,tid,ip,sym 2>/dev/null > $v.txt; rm p.data; done
-          python3 probe/perms.py 4000 378 a-before.txt b-after.txt; python3 probe/perms.py 4000 378 c-rc1.txt z-rc5.txt; done
+          for v in a-before b-after c-rc1 z-rc5; do rec $v FAST_MASKS $N 40; done
+          python3 probe/perms.py 2000 258 a-before.txt b-after.txt; python3 probe/perms.py 2000 258 c-rc1.txt z-rc5.txt; done
+          echo "=== spelling"; for v in s-before t-after; do rec $v FAST_COMPILE Github_hard---o60038 40; done; python3 probe/perms.py 2000 43 s-before.txt t-after.txt
