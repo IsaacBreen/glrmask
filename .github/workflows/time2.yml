@@ -1,0 +1,22 @@
+name: Commit times without Python's garbage collection
+on:
+  push:
+    branches: ["check/many-time"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  time:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v7
+        with:
+          run-id: 52119809141
+          github-token: ${{ github.token }}
+      - run: |
+          lscpu | grep "Model name"
+          for s in 1 2; do python3 -m venv v$s; v$s/bin/pip install -q numpy w$s/*.whl; md5sum w$s/*.whl; done
+          export RAYON_NUM_THREADS=1
+          for gc in gc nogc nogc; do for s in 1 2; do echo "== $([ $s = 1 ] && echo main || echo new), $gc"; v$s/bin/python -I probe/ninth2.py $gc; done; done
