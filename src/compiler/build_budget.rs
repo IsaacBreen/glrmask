@@ -75,7 +75,7 @@ impl BuildThreads {
         let settings = Self::settings();
         let idle = IDLE.try_lock().ok().and_then(|mut idle| idle.take());
         match idle {
-            Some(threads) if threads.process != std::process::id() => {
+            Some(threads) if threads.process != super::pipeline::process_id() => {
                 // A fork has the memory of the pool, but none of its threads.
                 std::mem::forget(threads);
             }
@@ -97,7 +97,7 @@ impl BuildThreads {
             builder = builder.num_threads(threads);
         }
         let pool = builder.build().ok()?;
-        Some(Self { pool, budget, settings, process: std::process::id() })
+        Some(Self { pool, budget, settings, process: super::pipeline::process_id() })
     }
 
     /// Frees the caches of the build on every thread before it returns. Later
@@ -305,7 +305,7 @@ mod tests {
     fn the_threads_of_another_process_are_never_used() {
         let mut threads = BuildThreads::take(64).unwrap();
         let ids = threads.pool.broadcast(|_| std::thread::current().id());
-        threads.process = std::process::id().wrapping_add(1);
+        threads.process = crate::compiler::pipeline::process_id().wrapping_add(1);
         threads.put_back();
         let scope = BuildBudgetScope::enter_with_limit(64);
         assert_eq!(scope.install(charge_and_count), 5);
