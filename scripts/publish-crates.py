@@ -5,6 +5,8 @@ Without --publish this only checks: it packages and verifies every publishable c
 (so unpublished internal dependencies resolve locally), then fails if a version that is already
 on crates.io has different sources here, which means a changed crate was not version-bumped.
 
+With --package-only it stops before looking at crates.io, so CI can run it between releases.
+
 With --publish it runs `cargo publish` for each crate version missing from crates.io, skipping
 versions that already exist, so a rerun after a partial failure is safe.
 """
@@ -100,13 +102,17 @@ def crate_files(data: bytes) -> dict[str, bytes]:
     return files
 
 
-def check(crates: list[dict], target_dir: Path) -> None:
-    """Package and verify all crates together, then compare already-published versions."""
+def package(crates: list[dict]) -> None:
+    """Package all crates together and build each one alone, as a user of it would."""
     command = ["cargo", "package", "--locked"]
     for crate in crates:
         command += ["-p", f"{crate['name']}@{crate['version']}"]
     subprocess.run(command, cwd=ROOT, check=True)
 
+
+def check(crates: list[dict], target_dir: Path) -> None:
+    """Package and verify all crates together, then compare already-published versions."""
+    package(crates)
     stale = []
     for crate in crates:
         name, version = crate["name"], crate["version"]
@@ -149,6 +155,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--publish", action="store_true",
                         help="publish missing versions (otherwise only package and check)")
+    parser.add_argument("--package-only", action="store_true",
+                        help="only package the crates and build each one alone")
     parser.add_argument("--github-output", action="store_true",
                         help="write pending=true|false to $GITHUB_OUTPUT after checking")
     args = parser.parse_args()
@@ -158,6 +166,9 @@ def main() -> None:
           flush=True)
     if args.publish:
         publish(crates)
+        return
+    if args.package_only:
+        package(crates)
         return
 
     target_dir = Path(json.loads(subprocess.check_output(
