@@ -1,36 +1,56 @@
-name: First-mask times
+name: Where several threads got slower
 on:
   push:
-    branches: ["check/times"]
+    branches: ["check/threads"]
 permissions:
   contents: read
-  actions: read
 jobs:
-  run:
+  build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
-        threads: [4, 31]
+        include:
+          - {sha: 62b8df9f412e7b56c1e5f446bee77f9399e7b22e, label: b-pr41}
+          - {sha: 51947462f6fc6cad9f2eb295c90625326dcbd0df, label: c-pr42}
+          - {sha: b5941ae8341f90de1220fb31e9b21a08ecbbd643, label: d-pr43}
+          - {sha: fdbd6b4e6578616336c02ac484f42a00d0f87616, label: e-main-before-rc4}
+          - {sha: db4bb8357d8acf3d666c0d97daae07d4c89b5e4d, label: f-large-grammars-2}
+          - {sha: c645b28cdb73e74886e185767639320609efa455, label: h-repaired}
+          - {sha: c645b28cdb73e74886e185767639320609efa455, label: i-repaired-no-wait}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ matrix.sha }}
+      - if: matrix.label == 'i-repaired-no-wait'
+        run: |
+          sed -i 's/let waits_for_id_map = state.possible_matches_id_map.is_none()/let waits_for_id_map = rayon::current_num_threads() == 1 \&\& state.possible_matches_id_map.is_none()/' src/compiler/pipeline.rs
+          git diff --stat; test -n "$(git diff --name-only)"
+      - run: |
+          pip install -q "maturin>=1.14,<2.0"
+          cd python && maturin build --release -i python3.12 --compatibility linux -o ../dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.label }}
+          path: dist/*.whl
+  run:
+    needs: build
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v6
       - uses: actions/download-artifact@v8
         with:
           path: wheels
-          run-id: 52076266138
-          github-token: ${{ github.token }}
       - run: |
           lscpu | grep "Model name"; nproc
           git clone -q --depth 1 https://github.com/guidance-ai/jsonschemabench bench
           curl -sSfL -o tokenizer.json https://huggingface.co/unsloth/Meta-Llama-3.1-8B-Instruct/resolve/main/tokenizer.json
-          V="0.3.1 b-before-pool c-pool d-before-join e-join f-rc5 g-two-repairs h-three-repairs"; echo $V | tr " " "\n" > probe/versions; mkdir out
+          V="1.0.0rc3 b-pr41 c-pr42 d-pr43 e-main-before-rc4 f-large-grammars-2 1.0.0rc4 1.0.0rc5 h-repaired i-repaired-no-wait"
           for v in $V; do python3 -m venv v/$v; v/$v/bin/pip install -q $([ -d wheels/$v ] && ls wheels/$v/*.whl || echo glrmask==$v) numpy tokenizers==0.22.1 || echo "NO $v"; done
-          export OPENBLAS_NUM_THREADS=1 RAYON_NUM_THREADS=${{ matrix.threads }}
-          for k in 0 1 2 3; do for v in $([ $((k % 2)) = 0 ] && cat probe/versions || tac probe/versions); do v/$v/bin/python -I probe/ttfm.py out/$v-$k.json $v || echo "FAILED $v"; done; done
-          echo "=== threads $RAYON_NUM_THREADS"; v/f-rc5/bin/python probe/show.py
-      - uses: actions/upload-artifact@v6
-        if: always()
-        with:
-          name: raw-${{ matrix.threads }}
-          path: out
+          export OPENBLAS_NUM_THREADS=1
+          N=Github_hard---o83026,Github_hard---o82811,Github_hard---o82831,Github_ultra---o21304,Github_ultra---o21328
+          for t in 4 16; do export RAYON_NUM_THREADS=$t; for k in 0 1; do for v in $V; do echo "$v $(timeout 300 v/$v/bin/python -I probe/loop.py FAST_MASKS $N 6 2>&1 | tail -1)"; done; done; done
+          GLRMASK_PROFILE_COMPILE=1 RAYON_NUM_THREADS=4 v/1.0.0rc5/bin/python -I probe/loop.py FAST_MASKS Github_hard---o83026 1 2>&1 | grep parser_waits | tail -2
