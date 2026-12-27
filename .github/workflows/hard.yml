@@ -9,15 +9,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        side: [2]
-    name: test ${{ matrix.side == 4 && 'growth' || matrix.side == 3 && 'without the size limit' || 'new' }}
+        side: [1, 2]
+    name: test ${{ matrix.side == 1 && 'main' || 'new' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v6
         with: {path: here}
       - id: w
-        run: echo "c=$(cut -d' ' -f2 here/probe/pair)" >> "$GITHUB_OUTPUT"; echo "n=$(cut -d' ' -f2 here/probe/pair)" >> "$GITHUB_OUTPUT"
+        run: echo "c=$(cut -d' ' -f${{ matrix.side }} here/probe/pair)" >> "$GITHUB_OUTPUT"; echo "n=$(cut -d' ' -f2 here/probe/pair)" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v6
         with: {ref: "${{ steps.w.outputs.n }}", path: new}
       - uses: actions/checkout@v6
