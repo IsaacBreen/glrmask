@@ -1496,6 +1496,13 @@ pub fn clear_weight_op_caches() {
     WEIGHT_HASH_MEMO_GENERATION.fetch_add(1, Ordering::Release);
 }
 
+/// Free the weight-operation and structural-hash memo caches of this thread.
+pub fn free_weight_op_caches_of_this_thread() {
+    drop(WEIGHT_OP_MEMO.take());
+    drop(PUBLIC_WEIGHT_INTERSECTION_MEMO.take());
+    drop(WEIGHT_HASH_MEMO.take());
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 pub struct WeightCacheStats {
     pub token_set_entries: usize,

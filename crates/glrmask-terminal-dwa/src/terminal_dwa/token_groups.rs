@@ -20,6 +20,13 @@ const UNSEEN: u32 = u32::MAX - 1;
 /// Below this many tokens or lexer states the stages are quick enough without groups.
 const MIN_TOKENS: usize = 512;
 const MIN_STATES: u32 = 700;
+/// Larger lexers nearly always reach a limit below before they have groups.
+const MAX_STATES: u32 = 1 << 16;
+/// After this many tokens, the walk only goes on if a token reaches at least so many lexer states
+/// at once on average, whatever state it began in. With fewer the later stages are quick, as for
+/// names and literals; with more they are slow, as for strings of limited length.
+const TOKENS_BEFORE_CHECK: usize = 4096;
+const MIN_STATES_PER_SET: usize = 12;
 /// The most lexer states that all sets together may list, 64 MB.
 const MAX_LISTED: usize = 16 << 20;
 /// The same for the first eighth of the tokens: lexers past this one reach the other in the end.
@@ -103,6 +110,8 @@ struct Reached {
 struct Walker<'a> {
     tokenizer: &'a Tokenizer,
     transitions: &'a [u32],
+    /// For each byte class of all states together, the target of every state; empty until a step asks.
+    targets: Vec<Vec<u32>>,
     /// Lexer states as bits: those with an edge that takes no byte, those that end a match,
     /// those of a fresh start, and the set being put together.
     epsilon: Vec<u64>,
@@ -141,6 +150,7 @@ impl<'a> Walker<'a> {
         let mut walker = Self {
             tokenizer,
             transitions,
+            targets: Vec::new(),
             epsilon: bits(kind_of_state.len(), |state| tokenizer.state_has_epsilon_transitions(state)),
             matching: bits(kind_of_state.len(), |state| !tokenizer.matched_terminals_slice(state).is_empty()),
             start: vec![0; kind_of_state.len().div_ceil(64)],
@@ -216,7 +226,7 @@ impl<'a> Walker<'a> {
         id
     }
 
-    /// The states after one byte of `class`; `DEAD` if none are left.
+    /// The states after one byte of `class`; `DEAD` if none are left. The first set is that of all states.
     fn step(&mut self, from: u32, class: u8) -> u32 {
         let reached = &self.reached[from as usize];
         let known = reached.next[class as usize];
@@ -224,9 +234,15 @@ impl<'a> Walker<'a> {
             return known;
         }
         let byte = reached.classes.byte_of[class as usize] as usize;
+        let all = &self.reached[0].classes;
+        self.targets.resize_with(all.byte_of.len(), Vec::new);
+        let targets = &mut self.targets[all.class_of[byte] as usize];
+        if targets.is_empty() {
+            targets.extend(self.transitions.as_chunks::<256>().0.iter().map(|row| row[byte]));
+        }
         let mut any = false;
         for &state in reached.states.iter() {
-            let target = self.transitions[state as usize * 256 + byte];
+            let target = targets[state as usize];
             if target != DEAD {
                 self.set[target as usize / 64] |= 1 << (target % 64);
                 any = true;
@@ -251,10 +267,10 @@ struct Prefix {
 }
 
 impl TokenGroups {
-    /// `None` when groups would cost more than they save: few tokens or lexer states, sets of
-    /// states that take too much memory, or less than half of the tokens saved.
+    /// `None` when groups would cost more than they save: few tokens, few or very many lexer states,
+    /// small sets of states or too large ones, or less than half of the tokens saved.
     pub fn new(tokenizer: &Tokenizer, vocab: &Vocab, transitions: &[u32]) -> Option<Self> {
-        if vocab.len() < MIN_TOKENS || tokenizer.num_states() < MIN_STATES
+        if vocab.len() < MIN_TOKENS || !(MIN_STATES..=MAX_STATES).contains(&tokenizer.num_states())
             || transitions.len() != tokenizer.num_states() as usize * 256
         {
             return None;
@@ -307,7 +323,10 @@ impl TokenGroups {
             // Tokens in byte order show early that they stay apart.
             let useless = groups * 2 > vocab.len() || seen * 4 > vocab.len() && groups * 20 > seen * 11;
             let max_listed = if seen * 8 < vocab.len() { MAX_LISTED_EARLY } else { MAX_LISTED };
-            if useless || walker.listed > max_listed {
+            // The first set is that of all states and says nothing about the tokens.
+            let small_sets = seen == TOKENS_BEFORE_CHECK
+                && walker.listed - (tokenizer.num_states() as usize) < (walker.reached.len() - 1) * MIN_STATES_PER_SET;
+            if useless || small_sets || walker.listed > max_listed {
                 return None;
             }
         }
@@ -387,9 +406,9 @@ mod tests {
         }).take_while(|states| !states.is_empty()).collect()
     }
 
-    fn vocab() -> Vocab {
+    fn vocab(tokens: u32) -> Vocab {
         let mut seed = 1u64;
-        Vocab::from_entries_unchecked((0..2_000).map(|id| {
+        Vocab::from_entries_unchecked((0..tokens).map(|id| {
             let bytes = (0..1 + id % 9).map(|_| {
                 seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
                 b"abcxyz\"\", 1"[(seed >> 40) as usize % 11]
@@ -403,7 +422,7 @@ mod tests {
         let exprs = vec![letters(MIN_STATES as usize + 20), Expr::U8Seq(b"\"abc\"".to_vec()), Expr::U8Seq(b", ".to_vec())];
         let tokenizer = build_regex(&exprs).into_tokenizer(3, Some(Arc::from(exprs)));
         let transitions = super::super::l1::build_flat_transition_table(&tokenizer);
-        let vocab = vocab();
+        let vocab = vocab(2_000);
         let groups = TokenGroups::new(&tokenizer, &vocab, &transitions).expect("groups for a large lexer");
         assert!(groups.vocab.len() * 2 <= vocab.len());
         for id in 0..vocab.len() as u32 {
@@ -422,6 +441,20 @@ mod tests {
         let small = vec![letters(20)];
         let small = build_regex(&small).into_tokenizer(1, Some(Arc::from(small)));
         let transitions = super::super::l1::build_flat_transition_table(&small);
-        assert!(TokenGroups::new(&small, &vocab(), &transitions).is_none());
+        assert!(TokenGroups::new(&small, &vocab(2_000), &transitions).is_none());
+    }
+
+    #[test]
+    fn small_sets_of_states_give_no_groups() {
+        // Only the first letter of these 800 names occurs in tokens, and it leads to one state.
+        let names = (0..800).map(|name| {
+            Expr::U8Seq(format!("a{name:04}").bytes().map(|byte| if byte == b'a' { byte } else { byte + 16 }).collect())
+        }).collect::<Vec<_>>();
+        let tokenizer = build_regex(&names).into_tokenizer(names.len() as u32, Some(Arc::from(names)));
+        assert!(tokenizer.num_states() >= MIN_STATES);
+        let transitions = super::super::l1::build_flat_transition_table(&tokenizer);
+        let tokens = TOKENS_BEFORE_CHECK as u32;
+        assert!(TokenGroups::new(&tokenizer, &vocab(tokens - 1), &transitions).is_some());
+        assert!(TokenGroups::new(&tokenizer, &vocab(tokens), &transitions).is_none());
     }
 }

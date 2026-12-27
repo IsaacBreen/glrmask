@@ -54,6 +54,7 @@ def main() -> None:
             str(repo_root / "python" / "tests" / "test_python_compatibility.py"),
             str(repo_root / "python" / "tests" / "test_core_batch.py"),
             str(repo_root / "python" / "tests" / "test_forcing_semantics.py"),
+            str(repo_root / "python" / "tests" / "test_fork.py"),
             str(repo_root / "python" / "tests" / "test_module_expr.py"),
             str(repo_root / "python" / "tests" / "test_module_integration_contract.py"), cwd=Path(tmp))
 

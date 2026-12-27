@@ -100,6 +100,12 @@ impl TemplateBuildBudget {
         })
     }
 
+    /// Starts over with no units, for the next build on the same threads.
+    pub fn restart(&self, limit: u64) {
+        self.units.store(0, std::sync::atomic::Ordering::Relaxed);
+        self.limit.store(limit, std::sync::atomic::Ordering::Relaxed);
+    }
+
     pub fn units(&self) -> u64 {
         self.units.load(std::sync::atomic::Ordering::Relaxed)
     }
