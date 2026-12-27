@@ -22,7 +22,7 @@ jobs:
         with: {ref: "${{ steps.w.outputs.n }}", path: new}
       - uses: actions/checkout@v6
         with: {ref: "${{ steps.w.outputs.c }}", path: side}
-      - run: cp new/tests/many_constraints.rs side/tests/
+      - run: cp new/tests/many_constraints.rs side/tests/; cp new/Cargo.toml side/Cargo.toml
       - run: cd side && cargo test --locked --profile fasttest -p glrmask --features internal-api --test many_constraints -- --nocapture 2>&1 | grep -v "^ *Compiling\|^ *Download"
         shell: bash
   wheel:
