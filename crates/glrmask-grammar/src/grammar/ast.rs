@@ -23,6 +23,7 @@ use crate::grammar::expr_nfa::ExprNFA;
 mod expr_numbers;
 pub mod parser_grammar;
 
+#[cfg(feature = "internal-api")]
 pub use expr_numbers::number_terminal_exprs;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
