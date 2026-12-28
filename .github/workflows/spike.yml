@@ -1,0 +1,55 @@
+name: Where the slow step comes from
+on:
+  push:
+    branches: ["check/many-spike"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  repeats:
+    strategy:
+      fail-fast: false
+      matrix:
+        side: [1, 2]
+    name: repeats ${{ matrix.side == 1 && 'main' || 'new' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v7
+        with:
+          run-id: 52124278331
+          github-token: ${{ github.token }}
+      - run: |
+          lscpu | grep "Model name"
+          python3 -m venv v; v/bin/pip install -q numpy w${{ matrix.side }}/*.whl
+          export RAYON_NUM_THREADS=1
+          for i in 1 2 3 4 5 6; do
+            echo "== as before, $i"; v/bin/python -I probe/spike.py 0 FAST_MASKS,FAST_COMPILE
+            echo "== memory never given back, $i"; MIMALLOC_PURGE_DELAY=-1 v/bin/python -I probe/spike.py 0 FAST_MASKS,FAST_COMPILE
+          done
+  calls:
+    strategy:
+      fail-fast: false
+      matrix:
+        side: [1, 2]
+    name: calls ${{ matrix.side == 1 && 'main' || 'new' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v7
+        with:
+          run-id: 52124278331
+          github-token: ${{ github.token }}
+      - run: |
+          sudo apt-get install -y -q strace > /dev/null
+          python3 -m venv v; v/bin/pip install -q numpy w${{ matrix.side }}/*.whl
+          export RAYON_NUM_THREADS=1
+          for i in 1 2; do
+            echo "== round $i"
+            strace -f -T -ttt -e trace=madvise,munmap,mmap,mprotect -o t$i v/bin/python -I probe/spike.py 0 FAST_MASKS,FAST_COMPILE
+            echo "system calls over 0.3 ms:"
+            awk '{x=$NF; gsub(/[<>]/,"",x); if (x+0 > 0.0003) print}' t$i | tail -60 | cut -c1-200
+            echo "calls by name:"; awk '{print $3}' t$i | cut -d'(' -f1 | sort | uniq -c
+          done
