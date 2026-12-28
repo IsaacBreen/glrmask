@@ -1,0 +1,28 @@
+name: Schemas that stay slower
+on:
+  push:
+    branches: ["check/left"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  versions:
+    strategy:
+      matrix:
+        threads: [1, 4]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v7
+        with: {run-id: 52124278331, github-token: "${{ github.token }}"}
+      - run: |
+          lscpu | grep "Model name"
+          git init -q bench; git -C bench fetch -q --depth 1 https://github.com/guidance-ai/jsonschemabench 9a94995b9279ae3af3aed4b2629172790b968d14; git -C bench checkout -q FETCH_HEAD
+          curl -sSfL --retry 5 -o tokenizer.json https://huggingface.co/unsloth/Meta-Llama-3.1-8B-Instruct/resolve/a2856192dd7c25b842431f39c179a6c2c2f627d1/tokenizer.json
+          export RAYON_NUM_THREADS=${{ matrix.threads }}
+          V="$(cat probe/versions)"
+          for v in $V; do python3 -m venv v$v; v$v/bin/pip install -q numpy $([ $v = main ] && ls w2/*.whl || echo glrmask==$v) || echo "no $v"; done
+          for r in 1 2; do for v in $V; do v$v/bin/python -I probe/left.py $v 3 >> left.jsonl || echo "stopped $v"; done; done
+      - uses: actions/upload-artifact@v6
+        with: {name: "left-${{ matrix.threads }}", path: left.jsonl}
