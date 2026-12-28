@@ -1,7 +1,7 @@
 name: Which change made them slower
 on:
   push:
-    branches: ["check/walk"]
+    branches: ["check/walk2"]
 permissions:
   contents: read
 jobs:
@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: [{"id":"on","commit":"3bf74d71b2e7cb3d95206d8b96e94f1f5c783abc","patch":"time"},{"id":"off","commit":"3bf74d71b2e7cb3d95206d8b96e94f1f5c783abc","patch":"nogroups"}]
+        include: [{"id":"on","commit":"11f47876e5153568db72df7a4c20c68adf7b6d45","patch":"time"},{"id":"off","commit":"efca768d7f536729349cf4cbb9f78da685746cc0","patch":"-"}]
     name: build ${{ matrix.id }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -32,7 +32,7 @@ jobs:
   times:
     needs: build
     name: times ${{ matrix.threads }}
-    strategy: {matrix: {threads: ["4", "1"]}}
+    strategy: {matrix: {threads: ["4"]}}
     env: {RAYON_NUM_THREADS: "${{ matrix.threads }}"}
     runs-on: ubuntu-24.04
     timeout-minutes: 40

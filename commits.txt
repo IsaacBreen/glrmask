@@ -1,2 +1,2 @@
 on main
-off main without token groups
+off earlier stop
