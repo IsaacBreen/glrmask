@@ -31,6 +31,9 @@ jobs:
         with: {name: "${{ matrix.id }}", path: side/scripts/first-mask/target/release/first-mask, retention-days: 14}
   times:
     needs: build
+    name: times ${{ matrix.threads }}
+    strategy: {matrix: {threads: ["4", "1"]}}
+    env: {RAYON_NUM_THREADS: "${{ matrix.threads }}"}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -45,4 +48,4 @@ jobs:
           python3 -c "
           import json
           for n in open('left.txt').read().split(): print(json.dumps({'name': n, 'schema': json.load(open(f'bench/maskbench/data/{n}.json'))['schema']}))" > left.jsonl
-          python3 probe_walk.py
+          python3 probe_walk.py ${{ matrix.threads == '1' && 4 || 7 }}
