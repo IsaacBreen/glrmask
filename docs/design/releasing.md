@@ -61,6 +61,14 @@ C++ assets are never overwritten: a rerun verifies their recorded SHA-256 digest
 fails if they differ. Failure of a registry publish does not undo a successful publish
 to another registry; check each registry independently before retrying.
 
+**npm takes time.** npm scans every new version before anyone can install it. That mostly
+takes minutes, but it can take hours. `scripts/publish-npm.sh` uploads all platform packages
+first, waits up to five hours for them together, and publishes `@glrmask/node` last. If it
+stops because a package isn't public yet, choose "Re-run failed jobs" on the same run, within
+14 days. Don't start a new run: it builds the packages again, and the script stops when a
+public package has other bytes than its own.
+Release npm early in the day, and start C++ first: it doesn't depend on npm.
+
 **Rust workspace crates.** GLRMask's internal crates (e.g. `glrmask-vocab`,
 `glrmask-grammar`) have their own versions. `scripts/publish-crates.py` publishes every
 workspace crate whose version is not yet on crates.io, dependencies first, after

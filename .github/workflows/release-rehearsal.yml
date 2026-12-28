@@ -87,6 +87,7 @@ jobs:
           package-manager-cache: false
       - run: npm install --global npm@12.2.0
       - run: bash scripts/check-npm-tarballs.sh "${{ needs.versions.outputs.version }}"
+      - run: NPM_DRY_RUN=1 bash scripts/publish-npm.sh "${{ needs.versions.outputs.version }}" dist @glrmask/web
 
   cpp:
     name: C++ - check the archives
