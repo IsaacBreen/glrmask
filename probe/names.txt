@@ -372,3 +372,6 @@ Snowplow---sp_83_Normalized
 Snowplow---sp_85_Normalized
 Snowplow---sp_92_Normalized
 Snowplow---sp_94_Normalized
+Github_hard---o82680
+Github_hard---o9794
+Github_hard---o82738
