@@ -1,0 +1,48 @@
+name: Which change made them slower
+on:
+  push:
+    branches: ["check/left3"]
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include: [{"id": "a00", "commit": "b9891d32987f4dacd8a49f8c96cf8b07d78fd311", "patch": "-"}, {"id": "a01", "commit": "f3fd1721211eb1f7a5efa2e9f4e2fb90a0c8c2ef", "patch": "-"}, {"id": "a02", "commit": "df839f27b2ca0b9ea5ac35c9238de4bd73082080", "patch": "-"}, {"id": "a03", "commit": "d413726be2a0a8180f1ef723ec04bd00b312a139", "patch": "-"}, {"id": "a04", "commit": "6072886240a20f7d156998010a3d7d27efd10c66", "patch": "-"}, {"id": "a05", "commit": "bb840e3d068391380fd7d4611126c8fa35462949", "patch": "-"}, {"id": "a06", "commit": "a09f40859f0814544436a03d9a3a77df7e14d9ec", "patch": "-"}, {"id": "a07", "commit": "3531364c3bedc76ddaaf070b76ad3adbe1e4ec11", "patch": "-"}, {"id": "a08", "commit": "d28934fe353d3df5fd5b62eeecac349ab03797d6", "patch": "-"}, {"id": "a09", "commit": "8f5e7d0ea5f598fdd6b76e0dbbba2826ef2defab", "patch": "-"}, {"id": "a10", "commit": "daf185fa8bf1330d2f56e2ca11ec7f4db6d94565", "patch": "-"}, {"id": "a11", "commit": "708cc0c89ba919c38608106fa967d71dc9c8027e", "patch": "-"}, {"id": "a12", "commit": "c819dcaf3f43bbc639018d999ed63cedf8276388", "patch": "-"}, {"id": "a13", "commit": "041758c756cfb1b790c2d98f20d6ffa8b6e60c9b", "patch": "-"}, {"id": "a14", "commit": "5591d04d7d4feea27ef23737f037a6d322d9c1a4", "patch": "-"}, {"id": "a15", "commit": "0848aceaf9505e3c6aba0f58c51d9e0505976d20", "patch": "-"}, {"id": "a16", "commit": "9cbc84db6b1726b2257b47819773b6a4e544218e", "patch": "-"}, {"id": "a17", "commit": "ec7605a0f631e06b9e4e8b17405e3edb808b815d", "patch": "-"}, {"id": "b0", "commit": "8cece1418983e89708e00fd1113e619857f51b15", "patch": "-"}, {"id": "b1", "commit": "8e81a06360718d4e7753b8686491bec2f5022ff0", "patch": "-"}, {"id": "m0", "commit": "3bf74d71b2e7cb3d95206d8b96e94f1f5c783abc", "patch": "-"}, {"id": "m1", "commit": "3bf74d71b2e7cb3d95206d8b96e94f1f5c783abc", "patch": "names"}, {"id": "m2", "commit": "3bf74d71b2e7cb3d95206d8b96e94f1f5c783abc", "patch": "nogroups"}]
+    name: build ${{ matrix.id }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with: {path: tool}
+      - uses: actions/checkout@v6
+        with: {ref: "${{ matrix.commit }}", path: side}
+      - run: |
+          mkdir -p side/scripts/first-mask && cp tool/scripts/first-mask/* side/scripts/first-mask/ && cd side
+          cp Cargo.lock scripts/first-mask/
+          case ${{ matrix.patch }} in
+            names) sed -i 's/json_key_regex_with(key, json_string_compat_mode() == JsonStringCompatMode::LlGuidanceNative)/json_key_regex_with(key, false)/' crates/glrmask-json-schema/src/json_schema/string.rs; git diff --exit-code && exit 1 ;;
+            nogroups) sed -i 's/^const MIN_STATES: u32 = 700;/const MIN_STATES: u32 = u32::MAX;/; s/^const MAX_STATES: u32 = 1 << 16;/const MAX_STATES: u32 = u32::MAX;/' crates/glrmask-terminal-dwa/src/terminal_dwa/token_groups.rs; git diff --exit-code && exit 1 ;;
+          esac
+          cargo build --release --manifest-path scripts/first-mask/Cargo.toml
+      - uses: actions/upload-artifact@v6
+        with: {name: "${{ matrix.id }}", path: side/scripts/first-mask/target/release/first-mask, retention-days: 14}
+  times:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v7
+        with: {path: builds}
+      - run: |
+          lscpu | grep "Model name"; chmod +x builds/*/first-mask
+          git init -q bench; git -C bench fetch -q --depth 1 https://github.com/guidance-ai/jsonschemabench 9a94995b9279ae3af3aed4b2629172790b968d14; git -C bench checkout -q FETCH_HEAD
+          curl -sSfL --retry 5 -o tokenizer.json https://huggingface.co/unsloth/Meta-Llama-3.1-8B-Instruct/resolve/a2856192dd7c25b842431f39c179a6c2c2f627d1/tokenizer.json
+          python3 scripts/first-mask/first_mask.py prepare tokenizer.json bench/maskbench/data data
+          python3 -c "
+          import json
+          for n in open('left.txt').read().split(): print(json.dumps({'name': n, 'schema': json.load(open(f'bench/maskbench/data/{n}.json'))['schema']}))" > left.jsonl
+          python3 probe_left.py 5
+          python3 probe_order.py

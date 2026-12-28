@@ -11,4 +11,4 @@ for r in range(int(sys.argv[1])):
 names = [json.loads(l)["name"] for l in open("left.jsonl")]
 for m in ("static", "dynamic"):
     print(m, " ".join(f"{n.split('---')[1][:9]:>9}" for n in names))
-    for c in order: print(f"{c[:9]}", " ".join(f"{T[m, n, c]:9.1f}" for n in names), label[c].strip())
+    for c in order: print(f"{c:9}", " ".join(f"{T[m, n, c]:9.1f}" for n in names), label[c].strip())

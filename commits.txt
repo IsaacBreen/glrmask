@@ -1,12 +1,23 @@
-f423b586768f53c9ed2e438e96882fef2bb1086b rc.3
-821059012601b731745adc6379f78b3505e07c2c #40
-62b8df9f412e7b56c1e5f446bee77f9399e7b22e #41
-51947462f6fc6cad9f2eb295c90625326dcbd0df #42
-b5941ae8341f90de1220fb31e9b21a08ecbbd643 #43
-ec5fd03de82f5c11af75ecea1b4061a999bc3695 #44
-b3d76e69ef9a5a8e43e9d6d34591283900440da7 #46
-ffb2be434c3f5a3f4a03100d501f7ad2e8bd1a34 #59,#56
-6b67c6bd42f31a3356b4a13a3149231f4a707140 #64,#67
-7c2ecf37bd9722027920554b93ebb5abb0d043ec #70
-4e05ecfa81f5ca63c23fa75085fd6e62ac0838c0 rc.4
-3bf74d71b2e7cb3d95206d8b96e94f1f5c783abc main
+a00 before #43's commits
+a01 perf: keep ready masks for the final sets of the packed parser DWA
+a02 perf: take one thrown-away step at the end of a static build
+a03 perf: convert only the token groups that are set
+a04 perf: clear only the commit queue buckets in use
+a05 perf: keep the few visited pairs of a template step in a list
+a06 perf: union and subtract token sets in one pass
+a07 perf: build the terminal DWA over groups of tokens
+a08 perf: check the size of the residual machine for a small p2 as well
+a09 perf: let go of stacks that several lexer states share after a commit
+a10 perf: count plain text on across the pieces of a string
+a11 perf: compute the next dynamic mask instead of proving it unchanged
+a12 perf: find possible matches over the whole vocabulary again
+a13 perf: group tokens only where it saves time and memory
+a14 perf: keep at most 16 MB of ready masks
+a15 perf: stop grouping tokens as soon as they show that they stay apart
+a16 perf: follow equal deep pops once in the unit reductions
+a17 perf: hold the 16 MB of ready masks in real memory
+b0 before the spelling fix
+b1 the spelling fix
+m0 main
+m1 main, declared names in one spelling only
+m2 main without token groups
