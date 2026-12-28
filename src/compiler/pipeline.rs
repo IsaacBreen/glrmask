@@ -6403,6 +6403,7 @@ fn compile_prepared_with_profile_and_table_construction(
         let mut constraint = Constraint::from_data(crate::runtime::ConstraintData {
             cached_mask_bit_len: std::sync::OnceLock::new(),
             first_mask: std::sync::OnceLock::new(),
+            first_parts: std::sync::OnceLock::new(),
             token_mask_domain: Default::default(),
             end_tokens: std::sync::Arc::from([]),
             end_token_words: std::sync::Arc::from([]),

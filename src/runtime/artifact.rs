@@ -10805,6 +10805,7 @@ impl std::ops::DerefMut for Constraint {
         let data = Arc::make_mut(&mut self.data);
         data.cached_mask_bit_len.take();
         data.first_mask.take();
+        data.first_parts.take();
         data
     }
 }
@@ -10841,6 +10842,8 @@ pub struct ConstraintData {
     pub(crate) cached_mask_bit_len: OnceLock<usize>,
     /// The mask at the start, kept for the constraints this one is linked into.
     pub(crate) first_mask: OnceLock<Arc<[u32]>>,
+    /// The first state and mask of each linked part.
+    pub(crate) first_parts: OnceLock<Arc<dyn crate::runtime::state::FirstParts>>,
     /// Runtime-only valid-ID bitset for intersecting component masks.
     pub(crate) token_mask_domain: Arc<TokenMaskDomain>,
     /// Final generation policy, not part of the embeddable compiled body.
@@ -11223,6 +11226,8 @@ pub(crate) struct ConstraintSerde {
     pub(crate) cached_mask_bit_len: OnceLock<usize>,
     #[serde(skip, default)]
     pub(crate) first_mask: OnceLock<Arc<[u32]>>,
+    #[serde(skip, default)]
+    pub(crate) first_parts: OnceLock<Arc<dyn crate::runtime::state::FirstParts>>,
     #[serde(skip, default)]
     pub(crate) token_mask_domain: Arc<TokenMaskDomain>,
     #[serde(skip, default)]

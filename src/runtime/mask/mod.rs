@@ -4432,6 +4432,7 @@ impl Constraint {
         let data = Arc::make_mut(&mut self.data);
         data.cached_mask_bit_len.take();
         data.first_mask.take();
+        data.first_parts.take();
         data.token_mask_domain = Arc::new(TokenMaskDomain {
             max_id, max_byte_len, mapped_internal_count,
             known: known.into_boxed_slice(), byte_words, empty: empty.into_boxed_slice(),
@@ -5078,11 +5079,8 @@ impl ConstraintState {
             }
             let component_started_at = profile.then(Instant::now);
             let reused_initial = {
-                match (
-                    scratch.segmented_component_initial_states.get(component_index),
-                    scratch.segmented_component_initial_masks.get(component_index),
-                ) {
-                    (Some(initial_state), Some(initial_mask))
+                match scratch.first_parts.get(component_index) {
+                    Some((initial_state, initial_mask))
                         if state.held.is_empty() && initial_state == &state.own =>
                     {
                         self.or_segmented_component_mask(buf, initial_mask);

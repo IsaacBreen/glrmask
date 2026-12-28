@@ -1509,6 +1509,24 @@ impl<T: Clone + Eq + Hash + Ord, A: Merge + Clone + Eq + Hash>
         self.exhausted
     }
 
+    /// The most entries that one of its tables has room for.
+    pub fn largest_capacity(&self) -> usize {
+        [
+            self.nodes.capacity(),
+            self.interned.capacity(),
+            self.lower_memo.capacity(),
+            self.upper_memo.capacity(),
+            self.union_memo.capacity(),
+            self.reconstructed.capacity(),
+            self.union_pending.capacity(),
+            self.union_unseen.capacity(),
+            self.union_order.capacity(),
+        ]
+        .into_iter()
+        .max()
+        .unwrap_or(0)
+    }
+
     /// Reset semantic contents while retaining scratch allocations and the
     /// configured work budgets.
     pub fn clear(&mut self) {
