@@ -268,7 +268,7 @@ struct Prefix {
 
 impl TokenGroups {
     /// `None` when groups would cost more than they save: few tokens, few or very many lexer states,
-    /// small sets of states or too large ones, or less than half of the tokens saved.
+    /// small sets of states or too large ones, or too many tokens that stay apart.
     pub fn new(tokenizer: &Tokenizer, vocab: &Vocab, transitions: &[u32]) -> Option<Self> {
         if vocab.len() < MIN_TOKENS || !(MIN_STATES..=MAX_STATES).contains(&tokenizer.num_states())
             || transitions.len() != tokenizer.num_states() as usize * 256
@@ -321,7 +321,7 @@ impl TokenGroups {
             *first = (*first).min(order.ids[index]);
             let seen = index + 1;
             // Tokens in byte order show early that they stay apart.
-            let useless = groups * 2 > vocab.len() || seen * 4 > vocab.len() && groups * 20 > seen * 11;
+            let useless = seen * 4 > vocab.len() && groups * 20 > seen * 9;
             let max_listed = if seen * 8 < vocab.len() { MAX_LISTED_EARLY } else { MAX_LISTED };
             // The first set is that of all states and says nothing about the tokens.
             let small_sets = seen == TOKENS_BEFORE_CHECK
