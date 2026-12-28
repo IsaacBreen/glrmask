@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scene: [small, keep, drop]
+        scene: [keep, drop]
     name: ${{ matrix.scene }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -22,7 +22,7 @@ jobs:
           lscpu | grep "Model name"
           git init -q bench; git -C bench fetch -q --depth 1 https://github.com/guidance-ai/jsonschemabench 9a94995b9279ae3af3aed4b2629172790b968d14; git -C bench checkout -q FETCH_HEAD
           curl -sSfL --retry 5 -o tokenizer.json https://huggingface.co/unsloth/Meta-Llama-3.1-8B-Instruct/resolve/a2856192dd7c25b842431f39c179a6c2c2f627d1/tokenizer.json
-          python3 -m venv v; v/bin/pip install -q numpy tokenizers w2/*.whl
+          python3 -m venv v; v/bin/pip install -q numpy "tokenizers==0.22.1" w2/*.whl
           for r in 1 2 3; do for m in static dynamic; do for x in as_is give_back never; do
             if [ $x = never ]; then export MIMALLOC_PURGE_DELAY=-1; else unset MIMALLOC_PURGE_DELAY; fi
             v/bin/python -I probe/purge.py $x $m ${{ matrix.scene }} >> purge.jsonl || echo "stopped: $x $m"
