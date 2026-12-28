@@ -505,6 +505,10 @@ name = "load_cost"
 path = "tests/load_cost.rs"
 
 [[test]]
+name = "many_constraints"
+path = "tests/many_constraints.rs"
+
+[[test]]
 name = "integer_multiple_exact"
 path = "tests/regressions/json_schema/integer_multiple_exact.rs"
 

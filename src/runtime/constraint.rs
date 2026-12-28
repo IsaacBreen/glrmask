@@ -12753,6 +12753,19 @@ impl Constraint {
         Arc::clone(self.first_mask.get().expect("the loop ends with it"))
     }
 
+    /// The first state and mask of each part in `parts_with_first_masks`. They are
+    /// kept, so that work buffers can change hands without making them again.
+    pub(crate) fn first_parts(&self) -> Arc<dyn super::state::FirstParts> {
+        if self.first_parts.get().is_none() {
+            // Not inside `get_or_init`: a mask may wait for other threads.
+            let parts: Vec<super::state::FirstPart> = self.parts_with_first_masks().iter()
+                .map(|part| (part.constraint.initial_state_map(), part.constraint.first_mask()))
+                .collect();
+            let _ = self.first_parts.set(Arc::new(parts));
+        }
+        Arc::clone(self.first_parts.get().expect("just set"))
+    }
+
     pub(crate) fn start_dynamic(&self) -> ConstraintState {
         let state = self.start_dynamic_unwarmed();
         super::state::warm_scratch(self);
@@ -12808,6 +12821,7 @@ impl Constraint {
         data.end_token_words = Arc::from([]);
         data.cached_mask_bit_len.take();
         data.first_mask.take();
+        data.first_parts.take();
     }
 
     /// Root controls are not part of the body vocabulary. Compile their

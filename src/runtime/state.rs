@@ -267,25 +267,45 @@ impl<'a> IntoIterator for &'a ParserStateMap {
 }
 
 
-// A bounded, per-thread cache of idle scratch leases, scoped to the exact
-// immutable compiled constraint. Weak identity prevents pointer ABA without
-// retaining a compiled grammar. A checkout removes the slot before invoking
-// any parser or mask code, so nested/reentrant calls obtain independent
-// storage and no RefCell borrow or synchronization guard spans runtime work.
-// The lease is !Send; a public state contains no lease and can move freely
-// between threads. On unwind discard the affected scratch.
+// Each thread keeps a few sets of idle work buffers. A step finds the set that
+// the same compiled constraint used last. A thread that takes turns between more
+// constraints than there are sets empties the one that was idle the longest and
+// uses that: a step doesn't build a new set, and memory doesn't grow with the
+// number of constraints. Weak identity prevents pointer ABA without retaining a
+// compiled grammar. A checkout removes the slot before invoking any parser or
+// mask code, so nested/reentrant calls obtain independent storage and no RefCell
+// borrow or synchronization guard spans runtime work. The lease is !Send; a
+// public state contains no lease and can move freely between threads. On unwind
+// discard the affected scratch.
 type ScratchSlot<T> = (Weak<ConstraintData>, Box<T>);
-type ScratchPool<T> = RefCell<Vec<ScratchSlot<T>>>;
-const SCRATCH_POOL_LIMIT: usize = 8;
+struct ScratchPool<T> {
+    /// The slot that was idle the longest comes first.
+    idle: Vec<ScratchSlot<T>>,
+    leased: usize,
+}
+type ThreadScratch<T> = LocalKey<RefCell<ScratchPool<T>>>;
+const SCRATCH_SETS: usize = 8;
+
+impl<T> ScratchPool<T> {
+    const fn new() -> Self { Self { idle: Vec::new(), leased: 0 } }
+}
 
 thread_local! {
-    static COMMIT_SCRATCH: ScratchPool<CommitBuffers> = const { RefCell::new(Vec::new()) };
-    static MASK_SCRATCH: ScratchPool<MaskScratch> = const { RefCell::new(Vec::new()) };
+    static COMMIT_SCRATCH: RefCell<ScratchPool<CommitBuffers>> = const { RefCell::new(ScratchPool::new()) };
+    static MASK_SCRATCH: RefCell<ScratchPool<MaskScratch>> = const { RefCell::new(ScratchPool::new()) };
+}
+
+/// Work buffers that one constraint can take over from another.
+pub(crate) trait Scratch: 'static {
+    fn for_constraint(constraint: &Constraint) -> Self;
+    /// Forgets the last constraint and prepares for this one. Allocates only what is too small.
+    fn take_over(&mut self, constraint: &Constraint);
 }
 
 pub(crate) struct ScratchLease<T: 'static> {
     slot: Option<ScratchSlot<T>>,
-    pool: &'static LocalKey<ScratchPool<T>>,
+    pool: &'static ThreadScratch<T>,
+    counted: bool,
     _thread_bound: PhantomData<Rc<()>>,
 }
 
@@ -302,65 +322,75 @@ impl<T: 'static> DerefMut for ScratchLease<T> {
 
 impl<T: 'static> Drop for ScratchLease<T> {
     fn drop(&mut self) {
-        if std::thread::panicking() { return; }
-        let mut slot = self.slot.take();
-        // Drop any displaced value outside the TLS borrow. TLS destruction
+        // What isn't returned is dropped outside the TLS borrow. TLS destruction
         // and reentrant acquisition must not panic in Drop.
-        let mut displaced = None;
+        let mut slot = self.slot.take();
         let _ = self.pool.try_with(|cell| {
-            let Ok(mut slots) = cell.try_borrow_mut() else { return; };
+            let Ok(mut pool) = cell.try_borrow_mut() else { return; };
+            pool.leased -= usize::from(self.counted);
             // Retain nested leases too, so subsequent reentrant work does
-            // not have to rebuild scratch for the same constraint.
-            if slots.len() >= SCRATCH_POOL_LIMIT {
-                displaced = Some(slots.remove(0));
+            // not have to rebuild scratch.
+            if !std::thread::panicking() {
+                pool.idle.extend(slot.take());
             }
-            slots.push(slot.take().expect("live scratch lease"));
         });
-        drop(displaced);
     }
 }
 
 #[inline]
-fn checkout_scratch<T: 'static>(
-    pool: &'static LocalKey<ScratchPool<T>>,
-    constraint: &Constraint,
-    make: impl FnOnce(&Constraint) -> T,
-) -> ScratchLease<T> {
+fn checkout_scratch<T: Scratch>(pool: &'static ThreadScratch<T>, constraint: &Constraint) -> ScratchLease<T> {
     let ptr = Arc::as_ptr(&constraint.data);
+    // First, so that a panic below still gives back what was counted.
+    let mut lease = ScratchLease { slot: None, pool, counted: false, _thread_bound: PhantomData };
     let slot = pool.try_with(|cell| {
-        let mut slots = cell.try_borrow_mut().ok()?;
-        let index = slots.iter().rposition(|(key, _)| key.as_ptr() == ptr)?;
-        Some(slots.remove(index))
-    }).ok().flatten().unwrap_or_else(|| (Arc::downgrade(&constraint.data), Box::new(make(constraint))));
-    ScratchLease { slot: Some(slot), pool, _thread_bound: PhantomData }
+        let mut pool = cell.try_borrow_mut().ok()?;
+        let own = pool.idle.iter().rposition(|(key, _)| key.as_ptr() == ptr);
+        let all_made = pool.leased + pool.idle.len() >= SCRATCH_SETS;
+        lease.counted = true;
+        pool.leased += 1;
+        match own {
+            Some(index) => Some((pool.idle.remove(index), true)),
+            None if all_made && !pool.idle.is_empty() => Some((pool.idle.remove(0), false)),
+            None => None,
+        }
+    }).ok().flatten();
+    lease.slot = Some(match slot {
+        Some((slot, true)) => slot,
+        Some(((_, mut scratch), false)) => {
+            scratch.take_over(constraint);
+            (Arc::downgrade(&constraint.data), scratch)
+        }
+        None => (Arc::downgrade(&constraint.data), Box::new(T::for_constraint(constraint))),
+    });
+    lease
 }
 
 #[inline]
 pub(crate) fn commit_scratch(constraint: &Constraint) -> ScratchLease<CommitBuffers> {
-    checkout_scratch(&COMMIT_SCRATCH, constraint, CommitBuffers::for_constraint)
+    checkout_scratch(&COMMIT_SCRATCH, constraint)
 }
 
 #[inline]
 pub(crate) fn mask_scratch(constraint: &Constraint) -> ScratchLease<MaskScratch> {
-    checkout_scratch(&MASK_SCRATCH, constraint, MaskScratch::for_constraint)
+    checkout_scratch(&MASK_SCRATCH, constraint)
 }
 
 pub(crate) fn warm_scratch(constraint: &Constraint) {
     purge_dead_scratch(&COMMIT_SCRATCH);
     purge_dead_scratch(&MASK_SCRATCH);
-    // Mask scratch first: its component masks may lease scratch that would evict this commit slot.
+    // Mask scratch first: its component masks may lease scratch and take over this commit slot.
     drop(mask_scratch(constraint));
     drop(commit_scratch(constraint));
 }
 
 /// Drops this thread's idle scratch of one constraint.
 pub(crate) fn drop_scratch(constraint: &Constraint) {
-    fn drop_slots<T: 'static>(pool: &'static LocalKey<ScratchPool<T>>, constraint: &Constraint) {
+    fn drop_slots<T: 'static>(pool: &'static ThreadScratch<T>, constraint: &Constraint) {
         let ptr = Arc::as_ptr(&constraint.data);
         let dropped = pool.try_with(|cell| {
-            let Ok(mut slots) = cell.try_borrow_mut() else { return Vec::new(); };
-            let (dropped, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut *slots).into_iter().partition(|(key, _)| key.as_ptr() == ptr);
-            *slots = kept;
+            let Ok(mut pool) = cell.try_borrow_mut() else { return Vec::new(); };
+            let (dropped, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut pool.idle).into_iter().partition(|(key, _)| key.as_ptr() == ptr);
+            pool.idle = kept;
             dropped
         }).unwrap_or_default();
         drop(dropped);
@@ -369,12 +399,12 @@ pub(crate) fn drop_scratch(constraint: &Constraint) {
     drop_slots(&MASK_SCRATCH, constraint);
 }
 
-/// Drops idle slots of freed constraints, so pool eviction never displaces live scratch.
-fn purge_dead_scratch<T: 'static>(pool: &'static LocalKey<ScratchPool<T>>) {
+/// Drops idle slots of freed constraints, so that live ones keep theirs.
+fn purge_dead_scratch<T: 'static>(pool: &'static ThreadScratch<T>) {
     let dead = pool.try_with(|cell| {
-        let Ok(mut slots) = cell.try_borrow_mut() else { return Vec::new(); };
-        let (dead, live): (Vec<_>, Vec<_>) = std::mem::take(&mut *slots).into_iter().partition(|(key, _)| key.strong_count() == 0);
-        *slots = live;
+        let Ok(mut pool) = cell.try_borrow_mut() else { return Vec::new(); };
+        let (dead, live): (Vec<_>, Vec<_>) = std::mem::take(&mut pool.idle).into_iter().partition(|(key, _)| key.strong_count() == 0);
+        pool.idle = live;
         dead
     }).unwrap_or_default();
     drop(dead);
@@ -487,7 +517,6 @@ impl Drop for StateMaskCache {
 }
 
 
-#[derive(Default)]
 pub(crate) struct MaskScratch {
     pub merged_dense: Vec<u64>,
     pub chain_merged_dense: Vec<u64>,
@@ -504,8 +533,21 @@ pub(crate) struct MaskScratch {
     /// composed projection frequently lands exactly at a component entry; in
     /// that case reuse the component's already-cached initial mask rather than
     /// invoking its uncached mask engine through a synthetic shadow state.
-    pub segmented_component_initial_states: Vec<ParserStateMap>,
-    pub segmented_component_initial_masks: Vec<Arc<[u32]>>,
+    pub first_parts: Arc<dyn FirstParts>,
+}
+
+/// Where a linked part starts, and its mask there.
+pub(crate) type FirstPart = (ParserStateMap, Arc<[u32]>);
+
+/// The first state and mask of each linked part. A trait object, because a crate
+/// that shares a `Constraint` between threads would otherwise have to prove that
+/// parser states are `Sync`, which takes more than Rust's default recursion limit.
+pub(crate) trait FirstParts: std::fmt::Debug + Send + Sync + std::panic::UnwindSafe + std::panic::RefUnwindSafe {
+    fn get(&self, index: usize) -> Option<&FirstPart>;
+}
+
+impl FirstParts for Vec<FirstPart> {
+    fn get(&self, index: usize) -> Option<&FirstPart> { self.as_slice().get(index) }
 }
 
 /// How many mask scratches this thread made, and how many of them it was making at once.
@@ -525,8 +567,8 @@ fn count_mask_scratch(change: impl FnOnce(&mut ScratchesMade)) {
     MASK_SCRATCHES_MADE.set(made);
 }
 
-impl MaskScratch {
-    pub(crate) fn for_constraint(constraint: &Constraint) -> Self {
+impl Scratch for MaskScratch {
+    fn for_constraint(constraint: &Constraint) -> Self {
         #[cfg(test)]
         count_mask_scratch(|made| {
             made.all += 1;
@@ -534,9 +576,7 @@ impl MaskScratch {
             made.nested = made.nested.max(made.open);
         });
         let dense_words = constraint.internal_token_dense_words;
-        let parts = constraint.parts_with_first_masks();
-        let segmented_component_initial_states = parts.iter().map(|part| part.constraint.initial_state_map()).collect();
-        let segmented_component_initial_masks = parts.iter().map(|part| part.constraint.first_mask()).collect();
+        let first_parts = constraint.first_parts();
         #[cfg(test)]
         count_mask_scratch(|made| made.open -= 1);
         Self {
@@ -548,9 +588,25 @@ impl MaskScratch {
             single_path_aux_dense: vec![0; dense_words],
             single_path_acc_dense: vec![0; dense_words],
             indexed_dag_mask: crate::runtime::mask::IndexedDagMaskRuntime::default(),
-            segmented_component_initial_states,
-            segmented_component_initial_masks,
+            first_parts,
         }
+    }
+
+    fn take_over(&mut self, constraint: &Constraint) {
+        let dense_words = constraint.internal_token_dense_words;
+        for dense in [
+            &mut self.merged_dense,
+            &mut self.chain_merged_dense,
+            &mut self.single_path_aux_dense,
+            &mut self.single_path_acc_dense,
+        ] {
+            dense.clear();
+            dense.reserve(dense_words);
+        }
+        self.output_buf.clear();
+        self.output_buf.reserve(constraint.body_mask_len());
+        self.indexed_dag_mask = Default::default();
+        self.first_parts = constraint.first_parts();
     }
 }
 
@@ -673,16 +729,61 @@ impl CommitBuffers {
         }
     }
 
-    pub(crate) fn for_constraint(constraint: &Constraint) -> Self {
-        const ORDINARY_DYNAMIC_PREALLOCATED_GSS: usize = 32;
+    const LARGEST_KEPT_CAPACITY: usize = 4096;
+
+    /// The most entries that one of the growing tables has room for.
+    fn largest_capacity(&self) -> usize {
+        [
+            self.semantic_frontier_keys.largest_capacity(),
+            self.advance_result_cache.capacity(),
+            self.pending_state.capacity(),
+            self.seen_matches.capacity(),
+            self.terminal_result_cache.capacity(),
+            self.exec_results.capacity(),
+            self.small_exec_result.matches.capacity(),
+            self.reusable_tokenizer_exec.states.capacity(),
+            self.reusable_tokenizer_exec.matches.capacity(),
+            self.prune_tokenizer_exec.states.capacity(),
+            self.prune_tokenizer_exec.matches.capacity(),
+            self.linear_stack_original.capacity(),
+            self.linear_stack_work.capacity(),
+            self.processing_queue.capacity(),
+            self.processing_queue.iter().map(FxHashMap::capacity).sum(),
+        ]
+        .into_iter()
+        .max()
+        .unwrap_or(0)
+    }
+
+    fn preallocated_gss(constraint: &Constraint) -> usize {
         let ordinary_dynamic = constraint.uses_dynamic_runtime()
             && constraint.static_dynamic_overlay.is_none()
             && !constraint.table_has_ambiguity()
             && !constraint.tokenizer_has_epsilon_transitions;
-        if ordinary_dynamic {
-            Self::with_flat_frontier_preallocation(ORDINARY_DYNAMIC_PREALLOCATED_GSS)
-        } else {
-            Self::default()
+        if ordinary_dynamic { 32 } else { 256 }
+    }
+}
+
+impl Scratch for CommitBuffers {
+    fn for_constraint(constraint: &Constraint) -> Self {
+        Self::with_flat_frontier_preallocation(Self::preallocated_gss(constraint))
+    }
+
+    fn take_over(&mut self, constraint: &Constraint) {
+        // One large step mustn't leave its memory to every later constraint. Growing
+        // this far took longer than making a new set does.
+        if self.largest_capacity() > Self::LARGEST_KEPT_CAPACITY {
+            *self = Self::for_constraint(constraint);
+            return;
+        }
+        // Every commit walks through this queue, which is as long as the longest one so far.
+        self.processing_queue.truncate(64);
+        self.reset_all();
+        if let Some(frontier) = self.flat_frontier.as_mut() {
+            // Computing a dynamic mask makes the GSS it looked at unfit for reuse, so dynamic
+            // steps use spare ones up, and making new ones costs more than doing without.
+            let spare = if constraint.uses_dynamic_runtime() { 0 } else { Self::preallocated_gss(constraint) };
+            frontier.take_over(spare);
         }
     }
 }
@@ -1181,6 +1282,33 @@ mod clone_and_scratch_tests {
     }
 
     #[test]
+    fn more_constraints_than_scratch_sets_take_turns_with_clean_sets() {
+        let constraints: Vec<_> = (0..3 * SCRATCH_SETS).map(|_| constraint("start root; nt root = 'a'+;")).collect();
+        let sets = || (COMMIT_SCRATCH.with_borrow(|pool| (pool.idle.len(), pool.leased)), MASK_SCRATCH.with_borrow(|pool| (pool.idle.len(), pool.leased)));
+        for _ in 0..3 {
+            for c in &constraints {
+                let mut outer = commit_scratch(c);
+                assert!(outer.linear_stack_original.is_empty());
+                outer.linear_stack_original.push(98765);
+                let mut inner = commit_scratch(c);
+                assert!(inner.linear_stack_original.is_empty());
+                inner.linear_stack_original.push(98765);
+                let mut mask = mask_scratch(c);
+                assert!(mask.output_buf.is_empty());
+                mask.output_buf.push(98765);
+            }
+        }
+        assert_eq!(sets(), ((SCRATCH_SETS, 0), (SCRATCH_SETS, 0)));
+        // More at once than there are sets: all of them stay, and the next round finds them.
+        for _ in 0..2 {
+            let open: Vec<_> = constraints.iter().map(commit_scratch).collect();
+            assert_eq!(sets().0, (0, constraints.len()));
+            drop(open);
+            assert_eq!(sets().0, (constraints.len(), 0));
+        }
+    }
+
+    #[test]
     fn scratch_is_not_reused_after_unwind() {
         let c = constraint("start root; nt root = 'a'+;");
         let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1190,6 +1318,93 @@ mod clone_and_scratch_tests {
         }));
         assert!(failed.is_err());
         assert!(!commit_scratch(&c).linear_stack_original.contains(&98765));
+        assert_eq!(COMMIT_SCRATCH.with_borrow(|pool| pool.leased), 0);
+    }
+
+    #[test]
+    fn a_commit_scratch_that_grew_large_is_small_after_a_handover() {
+        std::thread::spawn(|| {
+            let constraints: Vec<_> = (0..=SCRATCH_SETS).map(|_| constraint("start root; nt root = 'a'+;")).collect();
+            let growths: [fn(&mut CommitBuffers); 3] = [
+                |set| set.seen_matches.reserve(100_000),
+                |set| set.processing_queue.resize_with(100_000, Default::default),
+                |set| set.processing_queue.resize_with(1_000, Default::default),
+            ];
+            for grow in growths {
+                for constraint in &constraints[..SCRATCH_SETS] { grow(&mut commit_scratch(constraint)); }
+                let set = commit_scratch(&constraints[SCRATCH_SETS]);
+                assert!(set.largest_capacity() <= 4096, "room for {}", set.largest_capacity());
+                assert!(set.processing_queue.len() <= 64);
+            }
+        }).join().unwrap();
+    }
+
+    /// Grammars, texts and vocabularies that have little in common take turns, and
+    /// each gets the masks that it gets alone on a new thread.
+    #[test]
+    fn work_buffers_carry_nothing_from_one_constraint_to_the_next() {
+        use crate::{CompileOptions, Expr, MaskStrategy, Module};
+        const JAVASCRIPT: &str = include_str!("../programmatic_js/javascript.glrm");
+        const SCHEMA: &str = r#"{"type":"object","properties":{"n":{"type":"number"},"s":{"type":"string","maxLength":9}},"required":["n","s"],"additionalProperties":false}"#;
+        const WORDS: &str = r#"start start; ignore WS;
+            pragma glrmask { lexer group ws = WS; lexer group a = A; lexer group b = B; lexer group c = C; }
+            t WS = " "+; t A = "a"+; t B = "b"; t C = "c"; nt item = A | B | C; nt start = item item? item?;"#;
+        let bytes = || (0..=255u8).map(|byte| (u32::from(byte), vec![byte]));
+        let small = Vocab::new(bytes().collect::<Vec<_>>()).unwrap();
+        let large = Vocab::new(bytes().chain((256..9000u32).map(|id| {
+            (id, (0..4).map(|place| b" abcxyz{}()\"':;,=+01"[(id / 20u32.pow(place) % 20) as usize]).collect())
+        })).collect::<Vec<_>>()).unwrap();
+        let mut cases: Vec<(String, Constraint, &[u8])> = Vec::new();
+        for (size, vocab) in [("small", &small), ("large", &large)] {
+            let words = crate::grammar::ast::lower(&crate::grammar::glrm::from_glrm(WORDS).unwrap()).unwrap();
+            let words = crate::compiler::pipeline::compile_owned_with_lexer_adaptive(words, vocab, false);
+            assert!(words.tokenizer_has_epsilon_transitions);
+            cases.push((format!("lexer groups, {size}"), words, b"aaa  b c"));
+            for strategy in [MaskStrategy::FAST_MASKS, MaskStrategy::FAST_COMPILE] {
+                let options = CompileOptions::default().mask_strategy(strategy.clone());
+                let mut part = Module::new(&Grammar::json_schema(SCHEMA));
+                part.precompile_with(vocab, options.clone()).unwrap();
+                let mut host = Module::new(&Grammar::glrm("extern grammar E; start s; nt s = '(' E ')';"));
+                host.bind("E", Expr::sequence([part.into(), Expr::literal(";")])).unwrap();
+                let mut add = |name: &str, constraint: Constraint, text: &'static [u8]| {
+                    cases.push((format!("{name}, {size}, {strategy:?}"), constraint, text));
+                };
+                add("linked", host.compile_with(vocab, options.clone()).unwrap().__into_inner(), br#"({"n": -1.25, "s": "abc"};)"#);
+                for (name, grammar, text) in [
+                    ("schema", Grammar::json_schema(SCHEMA), br#"{"n": -20.75, "s": "xyz  abc"}"#.as_slice()),
+                    ("ambiguous", Grammar::glrm("start e; nt e = e '+' e | e e | 'x' | '(' e ')';"), b"xx+x(x+xx)+xxx".as_slice()),
+                    ("JavaScript", Grammar::glrm(JAVASCRIPT), b"if(a)if(b);else x=(y,z)=>{return y+z;};label:while(0)f(1,'c');".as_slice()),
+                ] {
+                    add(name, grammar.compile_with(vocab, options.clone()).unwrap().__into_inner(), text);
+                }
+            }
+        }
+        assert!(cases.len() > 2 * SCRATCH_SETS);
+        let step = |name: &str, state: &mut ConstraintState, byte: u8| {
+            assert!(state.commit_token(u32::from(byte)), "{name}: {:?}", char::from(byte));
+            (state.mask(), state.is_accepting(), state.has_parser_ambiguity())
+        };
+        let alone: Vec<Vec<_>> = cases.iter().map(|(name, constraint, text)| {
+            std::thread::scope(|scope| scope.spawn(|| {
+                let mut state = constraint.start();
+                text.iter().map(|&byte| step(name, &mut state, byte)).collect()
+            }).join().unwrap())
+        }).collect();
+        assert!(alone.iter().flatten().any(|(_, _, ambiguous)| *ambiguous));
+        for round in 0..4 {
+            // A remembered mask would hide a wrong one.
+            crate::runtime::clear_mask_memos();
+            let mut states: Vec<_> = cases.iter().map(|(_, constraint, _)| constraint.start()).collect();
+            for at in 0..cases.iter().map(|(_, _, text)| text.len()).max().unwrap() {
+                for place in 0..cases.len() {
+                    // Other neighbours in every round.
+                    let case = place * [1, 5, 7, 11][round] % cases.len();
+                    let (name, _, text) = &cases[case];
+                    let Some(&byte) = text.get(at) else { continue };
+                    assert_eq!(step(name, &mut states[case], byte), alone[case][at], "{name}, round {round}, byte {at}");
+                }
+            }
+        }
     }
 
     #[test]

@@ -7,7 +7,7 @@ use crate::test_modes::MaskMode;
 use super::{advance_special_terminal_paths, commit_bytes_impl, expand_runtime_product_states};
 use crate::automata::lexer::Lexer;
 use crate::runtime::constraint::Constraint;
-use crate::runtime::state::{frontier_is_accepting, CommitBuffers, ConstraintState, ParserStateMap};
+use crate::runtime::state::{frontier_is_accepting, CommitBuffers, ConstraintState, ParserStateMap, Scratch};
 
 #[cfg(any(test, feature="internal-api"))]
 const MAX_FORCED_TOKENS: usize = 1_000;

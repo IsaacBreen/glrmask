@@ -327,8 +327,22 @@ impl FlatFrontierScratch {
     }
 
     fn with_reservation_policy(preallocated_gss: usize, stack_capacity: usize) -> Self {
-        let mut gss_pool = SmallVec::new();
-        for _ in 0..preallocated_gss.min(FLAT_FRONTIER_GSS_POOL_CAPACITY) {
+        let mut scratch = Self {
+            branches: std::array::from_fn(|_| FlatBranchScratch::with_stack_capacity(stack_capacity)),
+            len: 0,
+            action: FlatActionScratch::default(),
+            continuation_cache: [FlatContinuationDecision::default();
+                FLAT_CONTINUATION_CACHE_CAPACITY],
+            continuation_cache_len: 0,
+            gss_pool: SmallVec::new(),
+            retired_gss: SmallVec::new(),
+        };
+        scratch.fill_gss_pool(preallocated_gss);
+        scratch
+    }
+
+    fn fill_gss_pool(&mut self, preallocated_gss: usize) {
+        while self.gss_pool.len() < preallocated_gss.min(FLAT_FRONTIER_GSS_POOL_CAPACITY) {
             let mut gss = ParserGSS::from_single_stack(
                 vec![0],
                 TerminalsDisallowed::new(),
@@ -337,17 +351,16 @@ impl FlatFrontierScratch {
                 crate::runtime::state::LINEAR_STACK_RESERVE,
             );
             debug_assert!(reserved, "fresh flat-frontier GSS must be reservable");
-            gss_pool.push(gss);
+            self.gss_pool.push(gss);
         }
-        Self {
-            branches: std::array::from_fn(|_| FlatBranchScratch::with_stack_capacity(stack_capacity)),
-            len: 0,
-            action: FlatActionScratch::default(),
-            continuation_cache: [FlatContinuationDecision::default();
-                FLAT_CONTINUATION_CACHE_CAPACITY],
-            continuation_cache_len: 0,
-            gss_pool,
-            retired_gss: SmallVec::new(),
+    }
+
+    /// Prepares a cleared scratch for another constraint. The spare GSSs fit any
+    /// grammar; they are only filled up when less than half of `spare` are left.
+    pub(crate) fn take_over(&mut self, spare: usize) {
+        self.retired_gss.clear();
+        if self.gss_pool.len() < spare / 2 {
+            self.fill_gss_pool(spare);
         }
     }
 
@@ -9014,6 +9027,7 @@ impl ConstraintState {
 
 #[cfg(test)]
 mod tests {
+    use crate::runtime::state::Scratch;
     use glrmask_vocab::__private::VocabExt as _;
     use super::*;
     use crate::{runtime::Constraint as Constraint, DynamicConstraint, Grammar, Vocab};
