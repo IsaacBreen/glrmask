@@ -7,7 +7,7 @@
 use std::cell::RefCell;
 
 use super::*;
-use crate::ds::leveled_gss::Nodes;
+use crate::ds::leveled_gss::{Nodes, within};
 use crate::glr::stacks::{Set, Stacks};
 
 /// With fewer top states the steps on the graph itself are as fast.
@@ -16,6 +16,29 @@ const MANY_TOPS: usize = 8;
 /// Whether these steps are worth it for `gss`.
 pub(super) fn pays(gss: &ParserGSS) -> bool {
     gss.top_value_count() >= MANY_TOPS
+}
+
+/// With fewer top states, a step that branches is still faster on sets if the
+/// stacks have no more states than this. On deeper ones the graph can be far
+/// better: the sets are made from all of it, and forget what its parts know of
+/// each other. But where the parts know little, it can also be far worse.
+const SHALLOW: u32 = 8;
+
+/// So on deep stacks the graph goes first, for this many steps of its joins and
+/// comparisons. With HTML tags that may stay open, 40 aren't always enough. More
+/// than needed only delay the sets where the graph is the worse one.
+const TRY: usize = 64;
+
+/// A step that branches.
+pub(super) fn advance_where_it_branches(table: &GLRTable, gss: ParserGSS, token: TerminalID) -> ParserGSS {
+    let deep = gss.max_depth() > SHALLOW && gss.max_depth() <= MAX_DEPTH;
+    if deep
+        && !pays(&gss)
+        && let Some(shifted) = within(TRY, || advance_nondeterministically(table, gss.clone(), token))
+    {
+        return shifted;
+    }
+    advance(table, &gss, token).unwrap_or_else(|| advance_nondeterministically(table, gss, token))
 }
 
 /// With more sets than this the steps on the graph itself take over.
@@ -151,6 +174,7 @@ mod tests {
         let sums = ["S->E", "E->EbE", "E->EcE", "E->dEe", "E->a", "E->Ef"];
         let same = ["S->IS", "S->", "I->a", "I->A", "A->aA", "A->a", "I->Ib", "I->cSd"];
         let mut compared = 0;
+        let mut given_up = 0;
         let mut most_tops = 0;
         for rules in [&readings[..], &sums, &same] {
             for construction in [
@@ -181,8 +205,18 @@ mod tests {
                         }
                         takes.set(token as usize);
                         if let Some(expected) = stacks(&expected) {
-                            assert_eq!(stacks(&after), Some(expected));
+                            assert_eq!(stacks(&after).as_ref(), Some(&expected));
                             compared += 1;
+                            let either = advance_where_it_branches(&table, gss.clone(), token);
+                            assert_eq!(stacks(&either).as_ref(), Some(&expected));
+                            // A step that is given up says so, wherever it is.
+                            for steps in [1, 2, 3, 5, 8, 13, 21, 34, 55] {
+                                let step = || advance_nondeterministically(&table, gss.clone(), token);
+                                match within(steps, step) {
+                                    Some(after) => assert_eq!(stacks(&after).as_ref(), Some(&expected)),
+                                    None => given_up += 1,
+                                }
+                            }
                         }
                         // Alternately, so that later steps start from either.
                         known.push(if token % 2 == 0 { after } else { expected });
@@ -194,6 +228,7 @@ mod tests {
             }
         }
         assert!(compared > 300, "{compared}");
+        assert!(given_up > 300, "{given_up}");
         assert!(most_tops >= MANY_TOPS, "{most_tops}");
     }
 

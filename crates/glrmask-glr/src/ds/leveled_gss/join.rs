@@ -18,6 +18,7 @@
 //! what it finds, see `known`. One is careful where a value had several children,
 //! where a part knows something already, and where it is long.
 
+use super::budget::{at_most, give_up, spend};
 use super::keep_once::{KeepOnce, count_work, segment_on};
 use super::known::{known_join, knows, write_down};
 use super::*;
@@ -46,7 +47,11 @@ pub(super) fn merge_lower<T>(a: &Arc<Lower<T>>, b: &Arc<Lower<T>>) -> Arc<Lower<
 where
     T: Clone + Eq + Hash,
 {
-    merge_unless_very_long(a, b).unwrap_or_else(|| KeepOnce::<T, ()>::default().merge_lower(a, b))
+    match merge_unless_very_long(a, b) {
+        Some(joined) => joined,
+        None if give_up() => a.clone(),
+        None => KeepOnce::<T, ()>::default().merge_lower(a, b),
+    }
 }
 
 /// Joins two parts, but gives up where the join gets very long.
@@ -56,11 +61,13 @@ where
 {
     let mut joins = LowerJoins::default();
     let joined = joins.join(a, b);
+    spend(1 + joins.steps);
     if !joins.stopped {
         return Some(joined);
     }
     let mut joins = LowerJoins::long();
     let joined = joins.join(a, b);
+    spend(1 + joins.steps);
     (!joins.stopped).then_some(joined)
 }
 
@@ -71,6 +78,7 @@ pub(super) fn join_early<T: Clone + Eq + Hash>(kids: &mut CompactOrdMap<Arc<Lowe
     }
     let mut joins = LowerJoins { limit: EARLY, careful: true, ..Default::default() };
     let one = kids.values().cloned().reduce(|a, b| joins.join(&a, &b)).expect("several children");
+    spend(1 + joins.steps);
     if !joins.stopped {
         *kids = CompactOrdMap::unit(one.max_depth(), one);
     }
@@ -97,6 +105,9 @@ pub(super) fn for_each_below<T: Clone + Eq + Hash>(
             Some(_) => None,
         };
         let below = joined.unwrap_or_else(|| {
+            if give_up() {
+                return children.get(value).and_then(|kids| kids.values().next()).expect("a value has a child").clone();
+            }
             let rebuilt = rebuilt.get_or_insert_with(|| KeepOnce::<T, ()>::default().keep(node));
             match &**rebuilt {
                 Lower::Segment(_) => rebuilt.segment_rest_arc(),
@@ -118,14 +129,19 @@ where
 {
     let mut joins = UpperJoins::default();
     let joined = joins.join(a, b);
+    spend(1 + joins.lower.steps);
     if !joins.lower.stopped {
         return joined;
     }
     let lower = LowerJoins::long();
     let mut joins = UpperJoins { done: FxHashMap::default(), lower };
     let joined = joins.join(a, b);
+    spend(1 + joins.lower.steps);
     if !joins.lower.stopped {
         return joined;
+    }
+    if give_up() {
+        return a.clone();
     }
     KeepOnce::default().merge_upper(a, b)
 }
@@ -243,7 +259,7 @@ impl<T: Clone + Eq + Hash> Default for LowerJoins<T> {
     fn default() -> Self {
         Self {
             steps: 0,
-            limit: FEW,
+            limit: at_most(FEW),
             stopped: false,
             careful: false,
             long: false,
@@ -255,7 +271,7 @@ impl<T: Clone + Eq + Hash> Default for LowerJoins<T> {
 
 impl<T: Clone + Eq + Hash> LowerJoins<T> {
     fn long() -> Self {
-        Self { limit: MANY, careful: true, long: true, ..Default::default() }
+        Self { limit: at_most(MANY), careful: true, long: true, ..Default::default() }
     }
 
     /// Counts a step, and says whether to go on.
@@ -576,7 +592,7 @@ impl<T: Clone + Eq + Hash, A: Merge + Clone + Eq + Hash> UpperJoins<T, A> {
 
 impl<T: Clone + Eq + Hash> PartialEq for Lower<T> {
     fn eq(&self, other: &Self) -> bool {
-        Comparison::default().lower(self, other)
+        Comparison::of(|comparison| comparison.lower(self, other))
     }
 }
 
@@ -584,7 +600,7 @@ impl<T: Clone + Eq + Hash> Eq for Lower<T> {}
 
 impl<T: Clone + Eq + Hash, A: Merge + Clone + Eq + Hash> PartialEq for Upper<T, A> {
     fn eq(&self, other: &Self) -> bool {
-        Comparison::default().upper(self, other)
+        Comparison::of(|comparison| comparison.upper(self, other))
     }
 }
 
@@ -592,18 +608,29 @@ impl<T: Clone + Eq + Hash, A: Merge + Clone + Eq + Hash> Eq for Upper<T, A> {}
 
 /// One comparison of two graphs. It stops at the first difference, so all the
 /// pairs it is done with are the same.
-#[derive(Default)]
 struct Comparison {
     steps: usize,
+    /// More steps end it, in a step that is given up then.
+    limit: usize,
     same: FxHashSet<(usize, usize)>,
 }
 
 impl Comparison {
+    fn of(compare: impl FnOnce(&mut Self) -> bool) -> bool {
+        let mut comparison = Self { steps: 0, limit: at_most(usize::MAX), same: FxHashSet::default() };
+        let same = compare(&mut comparison);
+        spend(comparison.steps);
+        same
+    }
+
     fn shared(&mut self, a: usize, b: usize, compare: impl FnOnce(&mut Self) -> bool) -> bool {
         if a == b {
             return true;
         }
         self.steps += 1;
+        if self.steps > self.limit {
+            return false;
+        }
         if self.steps <= FEW {
             return compare(self);
         }

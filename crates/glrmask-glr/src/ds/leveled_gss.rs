@@ -6,6 +6,7 @@ use std::collections::{HashMap as StdHashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, OnceLock};
 
+mod budget;
 mod fold;
 mod join;
 mod keep_once;
@@ -13,10 +14,11 @@ mod known;
 mod place;
 mod prefix_projection;
 
+pub use budget::{give_up, given_up, within};
 pub use fold::{Nodes, StackFold, StackSource};
 pub use place::{Place, PlaceId};
 #[cfg(feature = "count-work")]
-pub use keep_once::take_work;
+pub use {budget::take_given_up, keep_once::take_work};
 use known::Known;
 use join::{change_once, for_each_below, join_early, merge_lower, merge_upper, put_back};
 

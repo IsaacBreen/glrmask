@@ -14,7 +14,7 @@ use super::table::row::{ActionRow, GotoRow};
 use crate::ds::bitset::BitSet;
 use crate::ds::leveled_gss::{
     GssFrontierKey, GssFrontierKeyInterner, GssSemanticKeyInterner, LeveledGSS, Merge, Place,
-    PlaceId, VirtualStack,
+    PlaceId, VirtualStack, give_up, given_up,
 };
 use crate::grammar::flat::TerminalID;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -1712,11 +1712,7 @@ fn advance_stacks_core(table: &GLRTable, mut gss: ParserGSS, token: TerminalID) 
         return shifted;
     }
 
-    if let Some(shifted) = by_sets::advance(table, &gss, token) {
-        return shifted;
-    }
-
-    advance_nondeterministically(table, gss, token)
+    by_sets::advance_where_it_branches(table, gss, token)
 }
 
 fn try_collapse_small_reduce_fanout(
@@ -4111,7 +4107,8 @@ impl FrontierRepeatGuard {
         if self.seen == SEMANTIC_REPEAT_AFTER + 1 {
             self.structural = SmallVec::new();
         }
-        !self.keys.insert(self.interner.key(frontier))
+        // The key is made from the whole graph.
+        give_up() || !self.keys.insert(self.interner.key(frontier))
     }
 }
 
@@ -5605,6 +5602,10 @@ fn advance_nondeterministically(
             return shifted;
         }
 
+        // Then the result is thrown away.
+        if given_up() {
+            return shifted;
+        }
         let mut next = ParserGSS::empty();
 
         for state in closure.peek_values() {

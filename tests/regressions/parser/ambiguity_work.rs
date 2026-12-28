@@ -2,7 +2,7 @@
 //! The parts of stack graphs that commits and masks visit are counted, so a
 //! busy machine changes nothing. Twice the text may cost eight times the work.
 use glrmask::{CompileOptions, Constraint, Grammar, MaskStrategy, Vocab};
-use glrmask_glr::__private::ds::leveled_gss::take_work;
+use glrmask_glr::__private::ds::leveled_gss::{take_given_up, take_work};
 
 const GRAMMARS: [(&str, &str, &str); 7] = [
     ("sss", "s s | s s s | 'a'", "a"),
@@ -59,12 +59,29 @@ fn settled_operators_take_no_more_work_in_a_long_text() {
     }
 }
 
+const TAGS: &str = "i*\nnt i = 'a' | 'a' s 'A' | 'b' | 'b' s 'B' | 'c' | 'c' s 'C' | '.'";
+
 /// A tag may stay open, so after n tags the stacks are all that leave some of
 /// them out: 2^n. A step used to take longer with every tag.
 #[test]
 fn tags_that_may_stay_open_take_as_long_in_a_long_text() {
-    let rule = "i*\nnt i = 'a' | 'a' s 'A' | 'b' | 'b' s 'B' | 'c' | 'c' s 'C' | '.'";
-    take_as_long_in_a_long_text(rule, &["a", "abc", "abaAacaA", "ab.B"]);
+    take_as_long_in_a_long_text(TAGS, &["a", "abc", "abaAacaA", "ab.B"]);
+}
+
+/// A commit in dynamic makes sets of all the stacks where joining takes too
+/// long. That gets slow in a long text, so with tags it should hardly happen.
+#[test]
+fn commits_in_dynamic_stay_on_the_graph_with_tags() {
+    let constraint = compile(TAGS, MaskStrategy::FAST_COMPILE);
+    for text in ["a", "abc", "abaAacaA", "ab.B"] {
+        let mut state = constraint.start();
+        take_given_up();
+        for byte in text.bytes().cycle().take(900) {
+            assert!(state.commit_token(u32::from(byte)));
+        }
+        let given_up = take_given_up();
+        assert!(given_up <= 9, "{text}: {given_up}");
+    }
 }
 
 /// The set of stacks holds the one before, all the way down, and beside it a few
