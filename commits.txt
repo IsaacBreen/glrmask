@@ -1,23 +1,2 @@
-a00 before #43's commits
-a01 perf: keep ready masks for the final sets of the packed parser DWA
-a02 perf: take one thrown-away step at the end of a static build
-a03 perf: convert only the token groups that are set
-a04 perf: clear only the commit queue buckets in use
-a05 perf: keep the few visited pairs of a template step in a list
-a06 perf: union and subtract token sets in one pass
-a07 perf: build the terminal DWA over groups of tokens
-a08 perf: check the size of the residual machine for a small p2 as well
-a09 perf: let go of stacks that several lexer states share after a commit
-a10 perf: count plain text on across the pieces of a string
-a11 perf: compute the next dynamic mask instead of proving it unchanged
-a12 perf: find possible matches over the whole vocabulary again
-a13 perf: group tokens only where it saves time and memory
-a14 perf: keep at most 16 MB of ready masks
-a15 perf: stop grouping tokens as soon as they show that they stay apart
-a16 perf: follow equal deep pops once in the unit reductions
-a17 perf: hold the 16 MB of ready masks in real memory
-b0 before the spelling fix
-b1 the spelling fix
-m0 main
-m1 main, declared names in one spelling only
-m2 main without token groups
+on main
+off main without token groups
