@@ -1,7 +1,7 @@
 name: Which change made them slower
 on:
   push:
-    branches: ["check/walk"]
+    branches: ["check/qwen"]
 permissions:
   contents: read
 jobs:
@@ -43,7 +43,7 @@ jobs:
       - run: |
           lscpu | grep "Model name"; chmod +x builds/*/first-mask
           git init -q bench; git -C bench fetch -q --depth 1 https://github.com/guidance-ai/jsonschemabench 9a94995b9279ae3af3aed4b2629172790b968d14; git -C bench checkout -q FETCH_HEAD
-          curl -sSfL --retry 5 -o tokenizer.json https://huggingface.co/unsloth/Meta-Llama-3.1-8B-Instruct/resolve/a2856192dd7c25b842431f39c179a6c2c2f627d1/tokenizer.json
+          curl -sSfL --retry 5 -o tokenizer.json https://huggingface.co/Qwen/Qwen2.5-7B-Instruct/resolve/main/tokenizer.json
           python3 scripts/first-mask/first_mask.py prepare tokenizer.json bench/maskbench/data data
           python3 -c "
           import json
