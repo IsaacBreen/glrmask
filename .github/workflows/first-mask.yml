@@ -1,0 +1,75 @@
+name: First mask
+
+# Builds 100 schemas with a pull request and with the commit it goes onto, and
+# fails if the first mask takes more than 10% longer (median or p90).
+on:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'crates/**'
+      - 'scripts/first-mask/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/first-mask.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: first-mask-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build (${{ matrix.side }})
+    strategy:
+      matrix:
+        side: [before, after]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 2
+      # The checkout is the merge with main; its first parent is main.
+      - if: matrix.side == 'before'
+        run: |
+          cp -r scripts/first-mask ../first-mask
+          git checkout -q HEAD^1
+          mkdir -p scripts/first-mask
+          cp ../first-mask/* scripts/first-mask/
+      - run: |
+          cp Cargo.lock scripts/first-mask/
+          cargo build --release --manifest-path scripts/first-mask/Cargo.toml
+      - uses: actions/upload-artifact@v6
+        with:
+          name: first-mask-${{ matrix.side }}
+          path: scripts/first-mask/target/release/first-mask
+          retention-days: 3
+
+  compare:
+    name: Time to first mask
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      SCHEMAS: 9a94995b9279ae3af3aed4b2629172790b968d14
+      TOKENIZER: a2856192dd7c25b842431f39c179a6c2c2f627d1
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/cache@v5
+        id: data
+        with:
+          path: data
+          key: first-mask-${{ env.SCHEMAS }}-${{ env.TOKENIZER }}-${{ hashFiles('scripts/first-mask/first_mask.py') }}
+      - if: steps.data.outputs.cache-hit != 'true'
+        run: |
+          git init -q bench
+          git -C bench fetch -q --depth 1 https://github.com/guidance-ai/jsonschemabench "$SCHEMAS"
+          git -C bench checkout -q FETCH_HEAD
+          curl -sSfL --retry 5 -o tokenizer.json "https://huggingface.co/unsloth/Meta-Llama-3.1-8B-Instruct/resolve/$TOKENIZER/tokenizer.json"
+          python3 scripts/first-mask/first_mask.py prepare tokenizer.json bench/maskbench/data data
+      - uses: actions/download-artifact@v7
+      - run: |
+          chmod +x first-mask-*/first-mask
+          python3 scripts/first-mask/first_mask.py compare first-mask-before/first-mask first-mask-after/first-mask data 5
