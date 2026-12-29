@@ -1073,7 +1073,10 @@ impl Module {
 
     pub(crate) fn compile_inner_with(&self, vocab: &Vocab, options: CompileOptions) -> Result<RuntimeConstraint> {
         let limits = options.clone();
-        limits.within_limits(|| self.compiled(vocab, options))
+        let constraint = limits.within_limits(|| self.compiled(vocab, options))?;
+        // Not on a thread of the build: this one probably asks for the first mask.
+        constraint.take_a_step_ahead();
+        Ok(constraint)
     }
 
     fn compiled(&self, vocab: &Vocab, options: CompileOptions) -> Result<RuntimeConstraint> {
@@ -1090,7 +1093,6 @@ impl Module {
         constraint.mask_bit_len();
         constraint.rebuild_token_mask_domain();
         constraint.prepare_boundary_mask_vocabularies().map_err(Error::Compilation)?;
-        constraint.take_a_step_ahead();
         Ok(constraint)
     }
 

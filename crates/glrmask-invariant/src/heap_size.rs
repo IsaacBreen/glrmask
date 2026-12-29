@@ -266,7 +266,9 @@ mod tests {
             Self::Neither => [],
         });
         assert_eq!(size(&Either::Left(vec![1; 3])), 3);
-        assert_eq!(size(&Either::Right { table: [1, 2].into(), len: 9 }), 4);
+        let right = Either::Right { table: [1, 2].into(), len: 9 };
+        assert!(matches!(right, Either::Right { len: 9, .. }));
+        assert_eq!(size(&right), 4);
         assert_eq!(size(&Either::Neither), 0);
     }
 }
