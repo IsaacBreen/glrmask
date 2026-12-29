@@ -1,0 +1,11 @@
+trace static 1000000
+trace static 231
+trace static 244
+trace static 605
+trace static 84
+trace static 1470
+trace static 1137
+trace static 365
+trace static 1451
+trace static 749
+trace static 312

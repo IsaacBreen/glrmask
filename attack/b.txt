@@ -1,0 +1,11 @@
+main:
+now:early=16
+c1:count=1
+s8:step=8
+s32:step=32
+s128:step=128
+s0e2:step=0,each=2
+s8e2:step=8,each=2
+s32e2:step=32,each=2
+s128e2:step=128,each=2
+s32e2c1:step=32,each=2,count=1

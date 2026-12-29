@@ -163,6 +163,7 @@ fn facts<T: Clone + Eq + Hash>(node: &Lower<T>) -> Option<&Facts<T>> {
 
 /// Whether one of two parts knows something, so that their join should too.
 pub(super) fn knows<T: Clone + Eq + Hash>(a: &Lower<T>, b: &Lower<T>) -> bool {
+    if KNOBS.known == 0 { return false; }
     facts(a).is_some() || facts(b).is_some()
 }
 
@@ -174,6 +175,8 @@ fn grew_into<T: Clone + Eq + Hash>(node: &Lower<T>, later: &Lower<T>) -> bool {
 
 /// The join of two parts, if they know it.
 pub(super) fn known_join<T: Clone + Eq + Hash>(a: &Arc<Lower<T>>, b: &Arc<Lower<T>>) -> Option<Arc<Lower<T>>> {
+    if KNOBS.known == 0 { return None; }
+    if KNOBS.pairs > 0 { spend(KNOBS.pairs); }
     if grew_into(a, b) {
         return Some(b.clone());
     }
@@ -193,6 +196,7 @@ pub(super) fn known_join<T: Clone + Eq + Hash>(a: &Arc<Lower<T>>, b: &Arc<Lower<
 
 /// Writes down that `a` and `b` give `joined`, which may be one of them.
 pub(super) fn write_down<T: Clone + Eq + Hash>(a: &Arc<Lower<T>>, b: &Arc<Lower<T>>, joined: &Arc<Lower<T>>) {
+    if KNOBS.known == 0 { return; }
     let id = lower_node_id(joined);
     let parts = [(a, b), (b, a)];
     if let Some((_, less)) = parts.iter().find(|(all, _)| lower_node_id(all) == id) {

@@ -1629,6 +1629,7 @@ fn advance_stacks_profiled_core(
 /// pure shift, fall back to the GLR path: build the reduce closure to a
 /// fixpoint and return the shifted next frontier.
 fn advance_stacks_core(table: &GLRTable, mut gss: ParserGSS, token: TerminalID) -> ParserGSS {
+    crate::ds::leveled_gss::begin_step();
     if let Some(state) = gss.single_exclusive_top_value() {
         if let Some(Action::Shift(target, is_replace)) = table.action(state, token) {
             return if *is_replace {
@@ -5612,6 +5613,10 @@ fn advance_nondeterministically(
             let Some(action) = table.action(state, token) else {
                 continue;
             };
+            if crate::ds::leveled_gss::KNOBS.count > 0 {
+                if given_up() { return shifted; }
+                crate::ds::leveled_gss::spend(crate::ds::leveled_gss::KNOBS.count);
+            }
             let pure_reduce = matches!(action, Action::Reduce(..));
             let mut isolated = closure.isolate(Some(state));
             match action {
@@ -5677,6 +5682,10 @@ fn advance_nondeterministically(
                 for (base, target, is_replace) in
                     reduce_branches_from_isolated(table, reduce_base, nt, len as usize)
                 {
+                    if crate::ds::leveled_gss::KNOBS.count > 0 {
+                        if given_up() { break; }
+                        crate::ds::leveled_gss::spend(crate::ds::leveled_gss::KNOBS.count);
+                    }
                     let (branch, det_ok) = advance_reduce_branch(table, base, target, is_replace, token);
                     if det_ok {
                         match branch {
