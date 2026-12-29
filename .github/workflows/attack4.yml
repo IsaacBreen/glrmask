@@ -1,0 +1,21 @@
+name: Review 81, long texts without the 64 tried steps
+on:
+  push:
+    branches: ["check/review-81h"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  long:
+    strategy:
+      fail-fast: false
+      matrix:
+        side: [new, try0, trymax]
+        mode: [static, dynamic]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v7
+        with: { run-id: 52459132926, name: "${{ matrix.side }}", path: bin, github-token: "${{ github.token }}" }
+      - run: chmod +x bin/attack; export RAYON_NUM_THREADS=1; timeout 1500 ./bin/attack long ${{ matrix.mode }}
