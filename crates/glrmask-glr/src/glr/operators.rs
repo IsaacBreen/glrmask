@@ -54,15 +54,11 @@ pub fn settle_operators(rules: &mut Vec<Rule>, start: NonterminalID) {
     }
     symbols.sort_unstable();
 
-    let mut of = rules_of(rules);
-    let mut uses = uses_of(rules, start);
+    let mut all = Rules::of(rules, start);
     for symbol in symbols {
-        let Some((own, taken)) = rules_with_operators(rules, &of, &uses, symbol) else { continue };
-        let ids = rules.iter().flat_map(|rule| {
-            let inside = rule.rhs.iter().filter_map(|symbol| end(Some(symbol)));
-            inside.chain([rule.lhs])
-        });
-        let operand = ids.max().unwrap_or(start).max(start) + 1;
+        let Some((own, taken)) = rules_with_operators(&mut all, symbol) else { continue };
+        let operand = all.next;
+        all.next += 1;
         let operand_symbol = Symbol::Nonterminal(operand);
 
         let mut settled = vec![Rule { lhs: symbol, rhs: vec![operand_symbol.clone()] }];
@@ -79,34 +75,81 @@ pub fn settle_operators(rules: &mut Vec<Rule>, start: NonterminalID) {
             }
         }
         settled.append(&mut operands);
-
-        // They go where the first of the old rules was.
-        let before = &rules[..of[&symbol][0]];
-        let place = before.iter().filter(|rule| !taken.contains(&rule.lhs)).count();
-        rules.retain(|rule| !taken.contains(&rule.lhs));
-        rules.splice(place..place, settled);
-        of = rules_of(rules);
-        uses = uses_of(rules, start);
+        all.replace(symbol, &taken, settled);
     }
+    *rules = all.places.into_iter().flatten().collect();
 }
 
-fn rules_of(rules: &[Rule]) -> FxHashMap<NonterminalID, Vec<usize>> {
-    let mut of = FxHashMap::<_, Vec<usize>>::default();
-    for (at, rule) in rules.iter().enumerate() {
-        of.entry(rule.lhs).or_default().push(at);
-    }
-    of
+/// The rules, and what is asked of them for each symbol. Grammars can have
+/// thousands of symbols to settle, so this is changed and not made anew.
+struct Rules {
+    /// The rules in order. What a symbol becomes goes where its first rule was.
+    places: Vec<Vec<Rule>>,
+    /// Where the rules of a symbol are.
+    of: FxHashMap<NonterminalID, Vec<usize>>,
+    /// How often each symbol stands in a rule. The start has one use more.
+    uses: FxHashMap<NonterminalID, usize>,
+    /// The symbols with an empty text, once somebody asked.
+    nullable: Option<FxHashSet<NonterminalID>>,
+    /// The first number that no symbol has.
+    next: NonterminalID,
 }
 
-/// How often each symbol stands in a rule. The start has one use more.
-fn uses_of(rules: &[Rule], start: NonterminalID) -> FxHashMap<NonterminalID, usize> {
-    let mut uses = FxHashMap::from_iter([(start, 1)]);
-    for symbol in rules.iter().flat_map(|rule| &rule.rhs) {
-        if let &Symbol::Nonterminal(symbol) = symbol {
-            *uses.entry(symbol).or_default() += 1;
+fn symbols_in(rule: &Rule) -> impl DoubleEndedIterator<Item = NonterminalID> {
+    rule.rhs.iter().filter_map(|symbol| match symbol {
+        &Symbol::Nonterminal(symbol) => Some(symbol),
+        _ => None,
+    })
+}
+
+impl Rules {
+    fn of(rules: &mut Vec<Rule>, start: NonterminalID) -> Self {
+        let last = rules.iter().flat_map(|rule| symbols_in(rule).chain([rule.lhs])).max();
+        let mut all = Self {
+            places: std::mem::take(rules).into_iter().map(|rule| vec![rule]).collect(),
+            of: FxHashMap::default(),
+            uses: FxHashMap::from_iter([(start, 1)]),
+            nullable: None,
+            next: last.unwrap_or(start).max(start) + 1,
+        };
+        for (place, rule) in all.places.iter().enumerate() {
+            all.of.entry(rule[0].lhs).or_default().push(place);
+            symbols_in(&rule[0]).for_each(|symbol| *all.uses.entry(symbol).or_default() += 1);
         }
+        all
     }
-    uses
+
+    fn rules_of(&self, symbol: NonterminalID) -> impl Iterator<Item = &Rule> {
+        let places = self.of.get(&symbol).into_iter().flatten();
+        places.flat_map(|&place| &self.places[place]).filter(move |rule| rule.lhs == symbol)
+    }
+
+    /// Puts `settled` in the place of all rules of the symbols in `taken`.
+    fn replace(&mut self, symbol: NonterminalID, taken: &FxHashSet<NonterminalID>, settled: Vec<Rule>) {
+        let place = self.of[&symbol][0];
+        let ahead = self.places[place].iter().take_while(|rule| rule.lhs != symbol);
+        let ahead = ahead.filter(|rule| !taken.contains(&rule.lhs)).count();
+        for place in taken.iter().filter_map(|symbol| self.of.remove(symbol)).flatten() {
+            let old = self.places[place].extract_if(.., |rule| taken.contains(&rule.lhs));
+            for symbol in old.flat_map(|rule| symbols_in(&rule).collect::<Vec<_>>()) {
+                *self.uses.get_mut(&symbol).expect("a symbol in use") -= 1;
+            }
+        }
+        for rule in &settled {
+            symbols_in(rule).for_each(|symbol| *self.uses.entry(symbol).or_default() += 1);
+            let places = self.of.entry(rule.lhs).or_default();
+            if places.is_empty() {
+                places.push(place);
+            }
+            // The texts of all the other symbols stay the same.
+            if let Some(nullable) = &mut self.nullable
+                && is_empty(rule, nullable)
+            {
+                nullable.insert(rule.lhs);
+            }
+        }
+        self.places[place].splice(ahead..ahead, settled);
+    }
 }
 
 /// All rules of `symbol`, if its operators leave the grouping open. An operator
@@ -115,12 +158,10 @@ fn uses_of(rules: &[Rule], start: NonterminalID) -> FxHashMap<NonterminalID, usi
 /// it is used elsewhere too, it stays as it is, so that no rule is copied. Also
 /// gives the symbols whose rules these were.
 fn rules_with_operators(
-    rules: &[Rule],
-    of: &FxHashMap<NonterminalID, Vec<usize>>,
-    uses: &FxHashMap<NonterminalID, usize>,
+    all: &mut Rules,
     symbol: NonterminalID,
 ) -> Option<(Vec<Rule>, FxHashSet<NonterminalID>)> {
-    let rules_of = |symbol| of.get(&symbol).into_iter().flatten().map(|&at| &rules[at]);
+    let rules_of = |symbol| all.rules_of(symbol);
 
     // The symbols that only `symbol` passes on to, and from where.
     let mut reached = vec![symbol];
@@ -131,7 +172,7 @@ fn rules_with_operators(
         for to in rules_of(here).filter_map(passes_on).filter(|&to| to != symbol) {
             let from = from.entry(to).or_default();
             from.push(here);
-            if from.len() == uses[&to] {
+            if from.len() == all.uses[&to] {
                 reached.push(to);
             }
         }
@@ -178,20 +219,18 @@ fn rules_with_operators(
             _ => own.push(rule.clone()),
         }
     }
+    drop(open);
     // Without a plain operand there is no text at all.
     let operand = own.iter().any(|rule| sides(rule, symbol) == (false, false));
-    (operand && !leads_back(rules, of, &own, symbol)).then_some((own, taken))
+    (operand && !leads_back(all, &own, symbol)).then_some((own, taken))
 }
 
 /// Whether a text of `symbol` can begin or end with another, other than by the
 /// rules in `own` that begin or end with `symbol` themselves.
-fn leads_back(
-    rules: &[Rule],
-    of: &FxHashMap<NonterminalID, Vec<usize>>,
-    own: &[Rule],
-    symbol: NonterminalID,
-) -> bool {
-    let mut nullable = None;
+fn leads_back(all: &mut Rules, own: &[Rule], symbol: NonterminalID) -> bool {
+    all.nullable.get_or_insert_with(|| nullable_symbols(&all.places));
+    let all = &*all;
+    let nullable = all.nullable.as_ref().expect("just made");
     [false, true].into_iter().any(|at_end| {
         let direct = |rule: &&Rule| if at_end { sides(rule, symbol).1 } else { sides(rule, symbol).0 };
         let mut open: Vec<&Rule> = own.iter().filter(|rule| !direct(rule)).collect();
@@ -204,9 +243,9 @@ fn leads_back(
                     return true;
                 }
                 if met.insert(at) {
-                    open.extend(of.get(&at).into_iter().flatten().map(|&at| &rules[at]));
+                    open.extend(all.rules_of(at));
                 }
-                if !nullable.get_or_insert_with(|| nullable_symbols(rules)).contains(&at) {
+                if !nullable.contains(&at) {
                     break;
                 }
             }
@@ -215,13 +254,17 @@ fn leads_back(
     })
 }
 
-fn nullable_symbols(rules: &[Rule]) -> FxHashSet<NonterminalID> {
+/// Whether every symbol of a rule can be empty.
+fn is_empty(rule: &Rule, nullable: &FxHashSet<NonterminalID>) -> bool {
+    rule.rhs.iter().all(|symbol| matches!(symbol, Symbol::Nonterminal(symbol) if nullable.contains(symbol)))
+}
+
+fn nullable_symbols(rules: &[Vec<Rule>]) -> FxHashSet<NonterminalID> {
     let mut nullable = FxHashSet::default();
     loop {
         let before = nullable.len();
-        for rule in rules {
-            let empty = |symbol: &Symbol| matches!(symbol, Symbol::Nonterminal(symbol) if nullable.contains(symbol));
-            if rule.rhs.iter().all(empty) {
+        for rule in rules.iter().flatten() {
+            if is_empty(rule, &nullable) {
                 nullable.insert(rule.lhs);
             }
         }

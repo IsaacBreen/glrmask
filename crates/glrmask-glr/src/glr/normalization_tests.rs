@@ -867,3 +867,49 @@ fn settling_operators_keeps_every_bounded_text() {
     }
     assert!(changed > 200, "only {changed} grammars had operators");
 }
+
+/// Every symbol used to take a look at all rules, so this took minutes.
+#[test]
+fn thousands_of_symbols_with_operators_are_settled_quickly() {
+    // x = x + x | a | ( y ), y = y + y | a | ( z ), and so on
+    const SYMBOLS: u32 = 20_000;
+    let rules = (0..SYMBOLS).flat_map(|symbol| {
+        let next = (symbol + 1) % SYMBOLS;
+        [vec![nt(symbol), t(1), nt(symbol)], vec![t(0)], vec![t(2), nt(next), t(3)]].map(|rhs| rule(symbol, rhs))
+    });
+    let started = std::time::Instant::now();
+    let settled = settled(rules.collect(), 0);
+    assert_eq!(settled.len(), 4 * SYMBOLS as usize);
+    assert_eq!(settled[..2], [rule(0, vec![nt(SYMBOLS)]), rule(0, vec![nt(0), t(1), nt(SYMBOLS)])]);
+    assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
+}
+
+#[test]
+fn same_rules_as_before() {
+    let mut seed = 0x1234_5678_9abc_def1_u64;
+    let mut next = |below: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed >> 20) % below
+    };
+    let mut changed = 0;
+    for at in 0..400_000u64 {
+        let symbols = 2 + at % 6;
+        let mut rules: Vec<Rule> = (0..3 + next(4 + symbols * 2)).map(|_| {
+            let lhs = next(symbols) as u32;
+            let mut rhs: Vec<Symbol> = (0..next(4)).map(|_| if next(5) < 2 { nt(next(symbols) as u32) } else { t(next(3) as u32) }).collect();
+            if next(3) == 0 { rhs.insert(0, nt(lhs)); }
+            if next(3) == 0 { rhs.push(nt(lhs)); }
+            rule(lhs, rhs)
+        }).collect();
+        let before = rules.clone();
+        let mut old = rules.clone();
+        crate::glr::operators_old::settle_operators(&mut old, 0);
+        crate::glr::operators::settle_operators(&mut rules, 0);
+        assert_eq!(rules, old, "{before:?}");
+        changed += (rules != before) as u32;
+    }
+    println!("changed {changed}");
+    assert!(changed > 20_000, "{changed}");
+}
