@@ -1,8 +1,12 @@
-//! A step on the graph that is given up where it takes too long.
+//! Limits for one step of the parser on the graph.
 //!
 //! What the parts know keeps most joins short. Where it doesn't, a step can take
 //! far longer than the same step on numbered sets of stacks, see `by_sets`. How
-//! long shows only on the way. Joins and comparisons of parts are counted.
+//! long shows only on the way. So joins and comparisons of parts are counted, and
+//! the step is given up where it takes too long, see `within`.
+//!
+//! Joins that could be left out bring new parts, see `join`. A step may add only
+//! a few, see `limited`. Then a graph grows slowly even where these don't pay.
 
 use std::cell::Cell;
 
@@ -35,6 +39,39 @@ pub fn within<R>(steps: usize, step: impl FnOnce() -> R) -> Option<R> {
     Some(result)
 }
 
+/// The parts that a step may add by joins that could be left out. With 8, two of
+/// six ambiguous grammars weren't always settled after a few thousand tokens.
+const ADDED: usize = 16;
+
+thread_local! {
+    /// What is left of `ADDED`. Between steps no parts are added: a mask throws
+    /// its parts away.
+    static MORE: Cell<usize> = const { Cell::new(0) };
+}
+
+/// One step of the parser, with a limit for the parts that it may add.
+pub fn limited<R>(step: impl FnOnce() -> R) -> R {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            MORE.set(0);
+        }
+    }
+    let _reset = Reset;
+    MORE.set(ADDED);
+    step()
+}
+
+/// Whether a join that could be left out may add parts.
+pub(super) fn may_add() -> bool {
+    MORE.get() > 0
+}
+
+/// To call after such a join.
+pub(super) fn added(parts: usize) {
+    MORE.set(MORE.get().saturating_sub(parts));
+}
+
 #[cfg(any(test, feature = "count-work"))]
 thread_local! {
     static GIVEN_UP: Cell<u64> = const { Cell::new(0) };
@@ -61,6 +98,13 @@ pub(super) fn spend(steps: usize) {
     if left != NONE {
         LEFT.set(left.saturating_sub(steps));
     }
+}
+
+/// Counts what a step does for one top state or one way to reduce, and says
+/// whether to go on.
+pub fn goes_on() -> bool {
+    spend(1);
+    !given_up()
 }
 
 /// To call before a walk without a limit of its own: whether to leave it out.

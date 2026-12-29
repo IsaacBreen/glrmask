@@ -1,6 +1,8 @@
 //! Seven ambiguous grammars, each on a text with exponentially many parses.
 //! The parts of stack graphs that commits and masks visit are counted, so a
 //! busy machine changes nothing. Twice the text may cost eight times the work.
+use std::time::{Duration, Instant};
+
 use glrmask::{CompileOptions, Constraint, Grammar, MaskStrategy, Vocab};
 use glrmask_glr::__private::ds::leveled_gss::{take_given_up, take_work};
 
@@ -15,8 +17,12 @@ const GRAMMARS: [(&str, &str, &str); 7] = [
 ];
 
 fn compile(rule: &str, strategy: MaskStrategy) -> Constraint {
+    compile_glrm(&format!("start s\nnt s = {rule}"), strategy)
+}
+
+fn compile_glrm(grammar: &str, strategy: MaskStrategy) -> Constraint {
     let vocab = Vocab::new((0..128u32).map(|byte| (byte, vec![byte as u8]))).unwrap();
-    let grammar = Grammar::from_glrm(&format!("start s\nnt s = {rule}")).unwrap();
+    let grammar = Grammar::from_glrm(grammar).unwrap();
     grammar.compile_with(&vocab, CompileOptions::default().mask_strategy(strategy)).unwrap()
 }
 
@@ -90,6 +96,60 @@ fn commits_in_dynamic_stay_on_the_graph_with_tags() {
 fn other_growing_sets_of_stacks_take_as_long_in_a_long_text() {
     for rule in ["s s s | s s | 'a'", "s s s | 'a' s | 'a'", "'a' s s | 'a'", "'a' s | 'a' s 'b' s | 'c'"] {
         take_as_long_in_a_long_text(rule, &["a"]);
+    }
+}
+
+/// Random grammars on which joining children of a value early doesn't pay. Every step
+/// brought new parts, until each join was a very long one: 3,400,000 parts for a letter.
+/// How many it takes depends on the order of hash tables, so the limits leave room.
+#[test]
+fn early_joins_stay_few_where_they_do_not_pay() {
+    let grammars = [
+        (
+            "nt n0 = n1 n0 | 'b' n0 n1 | 'b' n1 'a' n1 | n0 | 'a'\n\
+             nt n1 = n0 'a' n0 n1 | 'c' 'a' | n1 | 'b' 'c' 'b' | 'b'",
+            "bbbbbabbbbbbabbbbbbabbbbbbabbbbbbabbbbbbabbbbbbabbbbbbabbbbbbabbbbbbabbbbbbabbbb",
+            40 * MANY,
+        ),
+        (
+            "nt n0 = n0 n2 | 'a'\n\
+             nt n1 = 'b' n0 'c' n0 | n2 n2 n0 'b' | n2 n1 n0 n1 | 'a'\n\
+             nt n2 = n0 | 'b' n0 'a' n2 | 'b' n1 | n0 n0 n2 'a' | 'b'",
+            "abaaaabbbbacabbbbbbbbbbbbbbbbbbbbbbacaaaaaaabbbbbbbbbbbbbbbbbbbbbbbbbabbbbbbbbbbbb",
+            300 * MANY,
+        ),
+        (
+            "nt n0 = 'c' n1 | n0 | n0 n1 'c' 'c' | 'c' | 'b'\n\
+             nt n1 = n1 'a' 'a' | n2 n1 | n2 n0 n2 | 'a'\n\
+             nt n2 = 'c' n1 'b' | 'a' | 'b' 'c' | 'c' | 'b'",
+            "bacbabacaacaababababcababababbaaabcaabbbbbbbbbbbbbbbbbbbbacbbbbbbb",
+            40 * MANY,
+        ),
+        (
+            "nt n0 = 'a' | n1 n2 'b'\n\
+             nt n1 = 'b' | n2 n2 n1 'b'\n\
+             nt n2 = 'a' | n1 | 'a' n0",
+            "abaaabaababaaaaaababbbaabaaababaabaaaaabbaaabaabbaaaaabaabb",
+            40 * MANY,
+        ),
+    ];
+    for (rules, text, most) in grammars {
+        let grammar = format!("start n0\n{rules}");
+        let (one, two) = (compile_glrm(&grammar, MaskStrategy::FAST_MASKS), compile_glrm(&grammar, MaskStrategy::FAST_COMPILE));
+        let (mut one, mut two) = (one.start(), two.start());
+        let started = Instant::now();
+        take_work();
+        for (step, byte) in text.bytes().enumerate() {
+            let [first, second] = [&mut one, &mut two].map(|state| {
+                assert!(state.commit_token(u32::from(byte)));
+                let mask = state.mask();
+                let work = take_work();
+                assert!(work <= most, "{grammar}\n{step}: {work}");
+                assert!(started.elapsed() < Duration::from_secs(60), "{grammar}\n{step}: {:?}", started.elapsed());
+                mask
+            });
+            assert_eq!(first, second, "{grammar}\n{step}");
+        }
     }
 }
 
