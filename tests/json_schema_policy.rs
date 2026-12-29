@@ -100,7 +100,9 @@ fn formats_combine_with_pattern_length_and_type() {
     matches_nothing(json!({"type":"string","format":"uuid","pattern":"^abc$"}));
     matches_nothing(json!({"type":"string","format":"uuid","maxLength":35}));
     matches_nothing(json!({"type":"string","format":"date","minLength":11}));
-    refuses(json!({"allOf":[{"type":"string","format":"date"},{"type":"string","format":"ipv4"}]}), "#/allOf");
+    // Two formats: both hold.
+    check(json!({"allOf":[{"type":"string","format":"date"},{"type":"string","format":"hostname"}]}), &[("\"2024-10-01\"",true),("\"2024-13-01\"",false),("\"a.b\"",false)]);
+    matches_nothing(json!({"allOf":[{"type":"string","format":"date"},{"type":"string","format":"ipv4"}]}));
 }
 #[test]
 fn unknown_formats_are_refused_where_a_string_is_possible() {
