@@ -1,0 +1,6 @@
+1112 aba|aa|ab|bbb|aca|bb|bbbbbbbbbbbbbbbbbbbb|aca|aaa|aaa|b|bbbbbbbbbbbbbbbbbbbb|bb|bba|bbbbbbbbbbbb
+1064 aaa|abb|bbc|aba|bbbbbbbbbbbbbbbbbbbb|bca|bca|bbbbbbbbbbbbbbbbbbbb|cba|bbbbbbbbbbbbbbbbbbbb
+280 bac|ba|ba|ca|aca|abababab|c|abababab|ba|a|ab|caa|bbbbbbbbbbbbbbbbbbbb|acb|bbbbbbbbbbbb
+1000000 abaaabaababaaaaaababbbaabaaababaabaaaaabbaaabaabbaaaaabaabb
+1000000 aaaabbaababaaaaaababaaaabababbaababbbaaababbaaabaabbaaababba
+1000000 bbbbbbbbbbbbbbbbbbbb|bba|ba|b|a|aa|bab|aaaaaaaa|aba|bbbbbbbbbbbbbbbbbbbb
