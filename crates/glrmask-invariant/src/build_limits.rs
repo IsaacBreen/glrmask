@@ -61,6 +61,7 @@ struct ThreadSum(AtomicU64);
 pub struct BuildLimits {
     memory: Option<u64>,
     time: Option<Duration>,
+    steps: Option<u64>,
     started: Instant,
     sums: Box<[ThreadSum]>,
     next_sum: AtomicUsize,
@@ -75,6 +76,7 @@ impl BuildLimits {
         Arc::new(Self {
             memory,
             time,
+            steps: None,
             started: Instant::now(),
             sums: (0..threads.max(1)).map(|_| ThreadSum::default()).collect(),
             next_sum: AtomicUsize::new(0),
@@ -174,6 +176,7 @@ struct ThreadCount {
     slot: usize,
     bytes: u64,
     next_look: u64,
+    steps: u64,
     calls_left: u32,
     calls_between: u32,
     last_clock: Instant,
@@ -183,7 +186,7 @@ impl ThreadCount {
     fn new(limits: Arc<BuildLimits>) -> Self {
         // More threads than expected share the last sum. They add to it instead of storing.
         let slot = limits.next_sum.fetch_add(1, Ordering::Relaxed);
-        Self { limits, slot, bytes: 0, next_look: 0, calls_left: 1, calls_between: 16, last_clock: Instant::now() }
+        Self { limits, slot, bytes: 0, next_look: 0, steps: 0, calls_left: 1, calls_between: 16, last_clock: Instant::now() }
     }
 
     fn add(&mut self, stage: &'static str, bytes: u64) {
@@ -207,6 +210,19 @@ impl ThreadCount {
         if self.calls_left == 0 {
             self.look_at_clock(stage);
         }
+    }
+
+    fn step(&mut self, stage: &'static str) {
+        self.steps += 1;
+        if self.limits.steps.is_some_and(|most| self.steps > most) {
+            self.limits.reached.get_or_init(|| Reached {
+                stage,
+                after: self.limits.started.elapsed(),
+                message: format!("more than {} steps while {stage}", self.steps - 1),
+            });
+            self.limits.stop();
+        }
+        self.add(stage, 0);
     }
 
     /// Reads the clock and guesses how many calls make half a millisecond.
@@ -260,6 +276,40 @@ pub fn check_build_time(stage: &'static str) {
     if is_counting() {
         count(stage, 0);
     }
+}
+
+/// One step of work that a small input can repeat without end. [`try_small`] counts them.
+#[inline]
+pub fn count_build_step(stage: &'static str) {
+    if is_counting() {
+        COUNT.with(|count| {
+            if let Ok(mut count) = count.try_borrow_mut()
+                && let Some(count) = count.as_mut()
+            {
+                count.step(stage);
+            }
+        });
+    }
+}
+
+/// Runs `work` unless it takes more than `bytes` or `steps` on this thread; then it's `None`, and
+/// the same every time. A thread that builds already has its limits and always finishes `work`.
+pub fn try_small<T>(bytes: u64, steps: u64, work: impl FnOnce() -> T) -> Option<T> {
+    struct Back;
+    impl Drop for Back {
+        fn drop(&mut self) {
+            set_thread_limits(None);
+        }
+    }
+    // WebAssembly can't unwind.
+    if is_counting() || cfg!(target_arch = "wasm32") {
+        return Some(work());
+    }
+    let mut limits = BuildLimits::new(Some(bytes), None, 1);
+    Arc::get_mut(&mut limits).expect("nobody else has it yet").steps = Some(steps);
+    set_thread_limits(Some(limits));
+    let _back = Back;
+    crate::catch_compilation_resource_limit(work).ok()
 }
 
 /// The same for work that a template build is charged for, under the name of the charge.
@@ -424,6 +474,23 @@ mod tests {
             scope.spawn(|| with(&limits, || (0..1000).for_each(|_| count_build_bytes(stage::LEXER, 8))));
         });
         assert_eq!(limits.bytes(), 5 * 8000);
+    }
+
+    #[test]
+    fn a_small_try_ends_after_its_bytes_or_steps() {
+        let count = |bytes, steps| move || {
+            (0..steps).for_each(|_| count_build_step(stage::GRAMMAR));
+            count_build_bytes(stage::GRAMMAR, bytes);
+            7
+        };
+        assert_eq!(try_small(1 << 20, 100, count(1 << 20, 100)), Some(7));
+        assert_eq!(try_small(1 << 20, 100, count((1 << 20) + 1, 0)), None);
+        assert_eq!(try_small(1 << 20, 100, count(0, 101)), None);
+        assert!(!is_counting());
+        // A build's own limits stay.
+        let limits = BuildLimits::new(Some(1 << 30), None, 1);
+        assert_eq!(with(&limits, || try_small(1, 1, count(1 << 20, 100))), Some(7));
+        assert_eq!(limits.bytes(), 1 << 20);
     }
 
     #[test]

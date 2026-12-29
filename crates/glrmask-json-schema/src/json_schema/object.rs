@@ -540,13 +540,15 @@ impl<'a> Lowerer<'a> {
         // non-recursive payloads whose generated rules are fully self-contained.
         let can_parallelize = !cfg!(test)
             && cases.len() >= Self::PARALLEL_DISCRIMINATOR_PAYLOAD_MIN_CASES
+            && crate::grammar::may_share_work_here()
             && !cases
                 .iter()
                 .any(|(_, payload_schema)| Self::schema_contains_any_ref(payload_schema));
-        let worker_count = rayon::current_num_threads()
+        // Asking for the number of threads would start them.
+        let worker_count = if can_parallelize { rayon::current_num_threads() } else { 1 }
             .min(Self::PARALLEL_DISCRIMINATOR_PAYLOAD_MAX_WORKERS)
             .min(cases.len());
-        if !can_parallelize || worker_count < 2 {
+        if worker_count < 2 {
             return cases
                 .iter()
                 .map(|(_, payload_schema)| self.lower_value_schema(payload_schema))

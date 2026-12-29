@@ -9,9 +9,14 @@ use crate::automata::unweighted_u32::minimize_acyclic::{
     minimize_acyclic, reindex_minimized_acyclic_dfa,
 };
 use crate::automata::unweighted_u32::minimize_cyclic::minimize_cyclic;
-use crate::automata::unweighted_u32::nfa::NFA;
+use crate::automata::unweighted_u32::nfa::{NFA, NFAState};
 
 use super::ast::GrammarExpr;
+
+/// About how much the transitions of one state take: the tree's first node, then the rest.
+fn transition_bytes(transitions: usize) -> usize {
+    250 + 70 * transitions
+}
 
 /// An NFA whose transition labels are indices into `symbols`.
 ///
@@ -86,6 +91,7 @@ impl ExprNFA {
             if state.is_accepting {
                 nfa.set_accepting(state_id as u32);
             }
+            count_build_bytes(stage::GRAMMAR, size_of::<NFAState>() + transition_bytes(state.transitions.len()));
             for (&label, &target) in &state.transitions {
                 nfa.add_transition(state_id as u32, label, target);
             }
@@ -214,6 +220,7 @@ impl ExprNfaBuilder {
     }
 
     pub fn add_state(&mut self) -> u32 {
+        count_build_bytes(stage::GRAMMAR, size_of::<NFAState>());
         self.nfa.add_state()
     }
 
@@ -232,6 +239,7 @@ impl ExprNfaBuilder {
     }
 
     pub fn add_epsilon(&mut self, from: u32, to: u32) {
+        count_build_bytes(stage::GRAMMAR, 8);
         self.nfa.add_epsilon(from, to);
     }
 
@@ -253,6 +261,8 @@ impl ExprNfaBuilder {
     }
 
     pub fn add_labeled_transition(&mut self, from: u32, label: Label, to: u32) {
+        let first = self.nfa.states[from as usize].transitions.is_empty();
+        count_build_bytes(stage::GRAMMAR, transition_bytes(1) - if first { 0 } else { transition_bytes(0) });
         self.nfa.add_transition(from, label, to);
     }
 

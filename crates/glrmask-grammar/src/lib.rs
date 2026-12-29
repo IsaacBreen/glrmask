@@ -76,6 +76,7 @@ pub use import::lark::{parse_lark_to_named, parse_lark_to_named_uncompressed, pa
 #[doc(hidden)]
 pub mod __private {
     pub mod grammar {
+        pub use crate::grammar::may_share_work_here;
         pub mod ast {
             pub use crate::grammar::ast::*;
         }

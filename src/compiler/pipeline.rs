@@ -345,8 +345,7 @@ fn explicit_parallel_compile_budget() -> bool {
 
 /// Whether `GLRMASK_COMPILE_THREADS` says how many threads all builds may have.
 pub(crate) fn compile_threads_are_set() -> bool {
-    crate::env::var("GLRMASK_COMPILE_THREADS")
-        .is_ok_and(|value| value.trim().parse::<usize>().is_ok_and(|threads| threads > 0))
+    crate::env::compile_threads_are_set()
 }
 
 /// A deliberate CPU budget applies to small builds too. Otherwise they get a thread of their own.

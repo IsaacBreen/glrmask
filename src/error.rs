@@ -200,11 +200,11 @@ pub(crate) fn from_grammar(error: glrmask_grammar::Error) -> Error {
 /// `Syntax`. The front ends word every unsupported-feature error with "unsupported"
 /// or "not supported". Input that is nested too deep is `ResourceLimit`. The front
 /// ends word that with "nesting exceeds", and the regex parser says it in its last
-/// line, below the pattern.
+/// line, below the pattern. A JSON Schema with too many parts starts with "resource limit: ".
 fn syntax_or_unsupported(message: String) -> Error {
     const TOO_DEEP: [&str; 2] = ["nesting exceeds", "maximum number of nested parentheses/brackets"];
     let last = message.lines().last().unwrap_or_default();
-    if TOO_DEEP.iter().any(|words| last.contains(words)) {
+    if TOO_DEEP.iter().any(|words| last.contains(words)) || message.starts_with("resource limit: ") {
         return Error::ResourceLimit(message);
     }
     let lower = message.to_ascii_lowercase();

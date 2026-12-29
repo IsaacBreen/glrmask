@@ -188,12 +188,12 @@ pub(super) struct PyGrammar {
 }
 
 impl PyGrammar {
-    fn new(source: String, kind: SourceKind) -> PyResult<Self> {
-        let inner = super::catch_python_panic(|| match kind {
+    fn new(py: Python<'_>, source: String, kind: SourceKind) -> PyResult<Self> {
+        let inner = super::catch_python_panic(|| py.detach(|| match kind {
             SourceKind::Glrm => glrmask::Grammar::from_glrm(&source),
             SourceKind::JsonSchema => glrmask::Grammar::from_json_schema(&source),
             SourceKind::Lark => glrmask::Grammar::from_lark(&source),
-        })?
+        }))?
         .map_err(api_error)?;
         Ok(Self { inner })
     }
@@ -217,8 +217,8 @@ impl PyGrammar {
     /// Parses [GLRM](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.5/docs/glrm-format.md) source.
     #[staticmethod]
     #[pyo3(signature = (source, /))]
-    fn from_glrm(source: String) -> PyResult<Self> {
-        Self::new(source, SourceKind::Glrm)
+    fn from_glrm(py: Python<'_>, source: String) -> PyResult<Self> {
+        Self::new(py, source, SourceKind::Glrm)
     }
 
     /// Parses a [JSON Schema](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.5/GUIDE.md#grammar-formats), given as JSON text, a bool or a dict.
@@ -235,14 +235,14 @@ impl PyGrammar {
                 .extract()?,
             Err(_) => return Err(PyTypeError::new_err("JSON Schema must be str, bool or dict")),
         };
-        Self::new(source, SourceKind::JsonSchema)
+        Self::new(schema.py(), source, SourceKind::JsonSchema)
     }
 
     /// Parses [Lark](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.5/GUIDE.md#grammar-formats) source.
     #[staticmethod]
     #[pyo3(signature = (source, /))]
-    fn from_lark(source: String) -> PyResult<Self> {
-        Self::new(source, SourceKind::Lark)
+    fn from_lark(py: Python<'_>, source: String) -> PyResult<Self> {
+        Self::new(py, source, SourceKind::Lark)
     }
 
     /// Builds a grammar from an `Expr`.
