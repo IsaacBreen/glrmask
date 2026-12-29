@@ -1196,7 +1196,8 @@ pub(crate) fn parse_json_schema_to_named_dynamic(schema_json: &str) -> crate::Re
 #[derive(Debug)]
 pub(crate) struct ValidatedJsonSchema {
     loaded: glrmask_json_schema::__private::LoadedSchema,
-    lowered: std::sync::Mutex<Option<glrmask_json_schema::__private::LoweredSchema>>,
+    /// With the bytes that a build counts if it lowers the schema itself.
+    lowered: std::sync::Mutex<Option<(glrmask_json_schema::__private::LoweredSchema, u64)>>,
 }
 
 impl ValidatedJsonSchema {
@@ -1216,6 +1217,7 @@ impl ValidatedJsonSchema {
         let lowered = glrmask_invariant::build_limits::try_small(MOST_BYTES, MOST_STEPS, || {
             glrmask_json_schema::__private::lower_loaded_schema(&loaded)
         })
+        .map(|(lowered, bytes)| lowered.map(|lowered| (lowered, bytes)))
         .transpose()
         .map_err(crate::error::from_grammar)?;
         emit_import_phase_end("schema_to_named_grammar", schema_to_named_started_at);
@@ -1226,10 +1228,14 @@ impl ValidatedJsonSchema {
         &self,
         fits: impl Fn(&glrmask_json_schema::__private::LoweredSchema) -> bool,
     ) -> Option<glrmask_json_schema::__private::LoweredSchema> {
-        self.lowered
+        let (lowered, bytes) = self.lowered
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take_if(|lowered| fits(lowered))
+            .take_if(|(lowered, _)| fits(lowered))?;
+        // The first build counts as much as all others.
+        glrmask_invariant::build_limits::count_build_bytes(
+            glrmask_invariant::build_limits::stage::GRAMMAR, bytes as usize);
+        Some(lowered)
     }
 
     /// Same result as `parse_json_schema_to_named` on the validated source.

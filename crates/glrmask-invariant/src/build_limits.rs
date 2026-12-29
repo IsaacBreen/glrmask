@@ -37,7 +37,8 @@ pub mod stage {
     }
 }
 
-/// A thread compares the sum of all threads with the limit after counting this much itself.
+/// A thread compares the sum of all threads with the limit, and looks at the clock, after
+/// counting this much itself.
 const BYTES_BETWEEN_SUMS: u64 = 256 << 10;
 const TIME_BETWEEN_CLOCK_READS: Duration = Duration::from_micros(500);
 const MAX_CALLS_BETWEEN_CLOCK_READS: u32 = 1 << 12;
@@ -204,6 +205,8 @@ impl ThreadCount {
             if self.bytes >= self.next_look {
                 self.next_look = self.bytes.saturating_add(BYTES_BETWEEN_SUMS);
                 self.limits.look_at_memory(stage);
+                // Each call can count twice as much as the last one, so few calls can take long.
+                self.limits.look_at_time(stage);
             }
         }
         self.calls_left -= 1;
@@ -292,9 +295,10 @@ pub fn count_build_step(stage: &'static str) {
     }
 }
 
-/// Runs `work` unless it takes more than `bytes` or `steps` on this thread; then it's `None`, and
-/// the same every time. A thread that builds already has its limits and always finishes `work`.
-pub fn try_small<T>(bytes: u64, steps: u64, work: impl FnOnce() -> T) -> Option<T> {
+/// Runs `work` and says how many bytes it counted, for a build that uses the result later. `None`
+/// if it takes more than `bytes` or `steps` on this thread, and the same every time. A thread that
+/// builds already has its limits, counts for its build and always finishes `work`.
+pub fn try_small<T>(bytes: u64, steps: u64, work: impl FnOnce() -> T) -> Option<(T, u64)> {
     struct Back;
     impl Drop for Back {
         fn drop(&mut self) {
@@ -303,13 +307,13 @@ pub fn try_small<T>(bytes: u64, steps: u64, work: impl FnOnce() -> T) -> Option<
     }
     // WebAssembly can't unwind.
     if is_counting() || cfg!(target_arch = "wasm32") {
-        return Some(work());
+        return Some((work(), 0));
     }
     let mut limits = BuildLimits::new(Some(bytes), None, 1);
     Arc::get_mut(&mut limits).expect("nobody else has it yet").steps = Some(steps);
-    set_thread_limits(Some(limits));
+    set_thread_limits(Some(Arc::clone(&limits)));
     let _back = Back;
-    crate::catch_compilation_resource_limit(work).ok()
+    crate::catch_compilation_resource_limit(work).ok().map(|result| (result, limits.bytes()))
 }
 
 /// The same for work that a template build is charged for, under the name of the charge.
@@ -422,6 +426,19 @@ mod tests {
     }
 
     #[test]
+    fn a_loop_whose_steps_double_ends_soon_after_its_time() {
+        let limits = BuildLimits::new(None, Some(Duration::from_millis(20)), 1);
+        let mut rounds = 0;
+        with(&limits, || caught(|| loop {
+            rounds += 1;
+            count_build_bytes(stage::GRAMMAR, 1 << (18 + rounds));
+            // 5 ms are over, however short the first rounds were.
+            std::thread::sleep(Duration::from_millis(5));
+        })).unwrap_err();
+        assert!(rounds < 8, "{rounds}");
+    }
+
+    #[test]
     fn a_finished_stage_leaves_only_its_result() {
         let limits = BuildLimits::new(Some(10 << 20), None, 1);
         with(&limits, || caught(|| for _ in 0..100 {
@@ -483,13 +500,13 @@ mod tests {
             count_build_bytes(stage::GRAMMAR, bytes);
             7
         };
-        assert_eq!(try_small(1 << 20, 100, count(1 << 20, 100)), Some(7));
+        assert_eq!(try_small(1 << 20, 100, count(1 << 20, 100)), Some((7, 1 << 20)));
         assert_eq!(try_small(1 << 20, 100, count((1 << 20) + 1, 0)), None);
         assert_eq!(try_small(1 << 20, 100, count(0, 101)), None);
         assert!(!is_counting());
-        // A build's own limits stay.
+        // A build's own limits stay, and the bytes are counted there.
         let limits = BuildLimits::new(Some(1 << 30), None, 1);
-        assert_eq!(with(&limits, || try_small(1, 1, count(1 << 20, 100))), Some(7));
+        assert_eq!(with(&limits, || try_small(1, 1, count(1 << 20, 100))), Some((7, 0)));
         assert_eq!(limits.bytes(), 1 << 20);
     }
 
