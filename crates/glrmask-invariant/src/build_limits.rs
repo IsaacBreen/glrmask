@@ -124,6 +124,17 @@ impl BuildLimits {
         }
     }
 
+    /// Looks at the exact sum when the build is done, so that the answer never depends on when
+    /// its threads looked.
+    pub fn look_at_the_end(&self) {
+        if self.memory.is_some_and(|limit| self.bytes() > limit) {
+            self.reached.get_or_init(|| Reached {
+                stage: "",
+                message: format!("the build reached memory_limit ({})", bytes(self.memory.unwrap_or_default())),
+            });
+        }
+    }
+
     /// Unwinds to the start of the build.
     fn stop(&self) {
         if let Some(reached) = self.reached.get()

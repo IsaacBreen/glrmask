@@ -301,6 +301,7 @@ pub(crate) fn run_build<T: Send>(
     let result = glrmask_invariant::__private::catch_compilation_resource_limit(|| {
         run_on_build_threads(false, work)
     });
+    limits.look_at_the_end();
     if crate::env::var_os("GLRMASK_PROFILE_BUILD_LIMITS").is_some() {
         eprintln!("[glrmask/profile][build_limits] bytes={} reached={:?}", limits.bytes(), limits.reached());
     }

@@ -8,6 +8,7 @@
 mod plain;
 mod settle;
 
+use glrmask_invariant::build_limits::{check_build_time, count_build_bytes, stage};
 use rayon::prelude::*;
 use smallvec::SmallVec;
 
@@ -359,6 +360,7 @@ impl Clock {
     }
 
     fn lap(&mut self, what: &str) {
+        check_build_time(stage::VOCABULARY);
         if let Some(last) = &mut self.last {
             let us = last.elapsed().as_secs_f64() * 1e6;
             self.laps += &format!(" {what}_us={us:.1}");
@@ -569,6 +571,7 @@ impl Part {
         let (mut scalar, mut fits) = (true, true);
         for number in numbers {
             let state = renumber(number, initial);
+            let known = rows.targets.len();
             if number != RESET
                 && !counters.lexers.iter().any(|lexer| lexer.root_state() == state)
             {
@@ -584,6 +587,7 @@ impl Part {
                 break;
             }
             let (shape, targets) = rows.end();
+            count_build_bytes(stage::VOCABULARY, std::mem::size_of::<Stored>() + 4 * (rows.targets.len() - known));
             let ended = tokenizer.matched_terminal_bitset(state).words();
             let ahead = tokenizer.possible_future_terminals(state).words();
             let (ended, ends_ignored) = sets.store(ended, ignored);
