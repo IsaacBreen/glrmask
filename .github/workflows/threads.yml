@@ -1,0 +1,40 @@
+name: Count build threads
+# How many threads run when three builds start together. Nothing is published.
+on:
+  push:
+    branches: ["check/build-threads"]
+permissions:
+  contents: read
+jobs:
+  count:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: main, commit: 11f47876e5153568db72df7a4c20c68adf7b6d45}
+          - {name: rc5, commit: 4be92d481691206cce35c63362090938b5efa2bc}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ matrix.commit }}
+          path: side
+      - run: cp side/Cargo.lock count/Cargo.lock && cd count && cargo build --release
+      - run: |
+          pip install -q "tokenizers==0.22.1"
+          curl -sSfL -o tokenizer.json https://huggingface.co/unsloth/Meta-Llama-3.1-8B-Instruct/resolve/main/tokenizer.json
+          python count/vocab.py tokenizer.json
+          git clone -q --depth 1 https://github.com/guidance-ai/jsonschemabench bench
+          python - <<'P'
+          import json, pathlib
+          for name in ("Github_hard---o83026", "Github_easy---o9939"):
+              f = next(pathlib.Path("bench/maskbench/data").rglob(name + ".json")); d = json.load(open(f))
+              json.dump(d.get("schema", d), open(name + ".schema", "w"))
+          json.dump({"type": "object", "properties": {"a": {"type": "integer"}}, "required": ["a"]}, open("small.schema", "w"))
+          P
+          nproc; C=count/target/release/count
+          for t in "" 2 8; do [ -n "$t" ] && export RAYON_NUM_THREADS=$t; echo "#### ${{ matrix.name }}, RAYON_NUM_THREADS=${t:-not set}"
+          for f in "glrm side/src/programmatic_js/javascript.glrm" "json Github_hard---o83026.schema" "json small.schema"; do echo "## $f"
+          for m in static dynamic; do for n in 1 3; do ./$C $m $n vocab.bin $f; done; done; done; done

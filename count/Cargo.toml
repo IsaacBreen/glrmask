@@ -1,0 +1,9 @@
+[package]
+name = "count"
+version = "0.0.0"
+edition = "2024"
+
+[workspace]
+
+[dependencies]
+glrmask = { path = "../side" }
