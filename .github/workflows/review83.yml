@@ -1,7 +1,7 @@
 name: Review 83
 on:
   push:
-    branches: ["check/review-83b"]
+    branches: ["check/review-83c"]
 permissions:
   contents: read
   actions: read
@@ -11,16 +11,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { job: "over 0 4" }
-          - { job: "over 1 4" }
-          - { job: "over 2 4" }
-          - { job: "over 3 4" }
-          - { job: "server 15" }
-          - { job: "link" }
-          - { job: "steps" }
-          - { job: "read" }
-          - { job: "read", side: main }
-          - { job: "server 15", side: main }
+          - { job: "sizes 1" }
+          - { job: "sizes none", side: main }
+          - { job: "stacks" }
     name: "${{ matrix.job }} ${{ matrix.side }}"
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -34,4 +27,4 @@ jobs:
       - run: |
           pip install -q numpy wheel/*.whl
           cp attack83/*.py . && curl -sfL -o vocab.json https://huggingface.co/openai-community/gpt2/resolve/main/vocab.json
-          python more.py ${{ matrix.job }}
+          sudo apt-get install -qq -y gdb >/dev/null; python where.py ${{ matrix.job }}
