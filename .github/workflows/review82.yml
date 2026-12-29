@@ -1,0 +1,45 @@
+name: Review 82
+on:
+  push:
+    branches: ["check/review-82"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  run:
+    strategy:
+      fail-fast: false
+      matrix:
+        job: ["suite", "oracle 120", "combos", "other", "times"]
+    name: "${{ matrix.job }}"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with: { python-version: "3.12" }
+      - uses: actions/download-artifact@v7
+        with: { run-id: "52478501488", name: wheel-manylinux-x86_64, path: wheel, github-token: "${{ github.token }}" }
+      - run: |
+          pip install -q numpy rfc3987-syntax wheel/*.whl
+          cp attack82/r82.py . && curl -sfL -o vocab.json https://huggingface.co/openai-community/gpt2/resolve/main/vocab.json
+          git clone -q --depth 1 https://github.com/json-schema-org/JSON-Schema-Test-Suite suite
+          python r82.py ${{ matrix.job }}
+  real:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with: { python-version: "3.12" }
+      - uses: actions/download-artifact@v7
+        with: { run-id: "52478501488", name: wheel-manylinux-x86_64, path: new, github-token: "${{ github.token }}" }
+      - uses: actions/download-artifact@v7
+        with: { run-id: "52197840295", name: wheel-manylinux-x86_64, path: old, github-token: "${{ github.token }}" }
+      - run: |
+          git clone -q --depth 1 https://github.com/guidance-ai/jsonschemabench bench
+          cp attack82/r82.py .
+          for v in old new; do python -m venv v$v; v$v/bin/pip install -q numpy $v/*.whl; v$v/bin/python r82.py schemas $v.jsonl; done
+          vnew/bin/python r82.py compare old.jsonl new.jsonl
+      - uses: actions/upload-artifact@v7
+        with: { name: real, path: "*.jsonl" }
