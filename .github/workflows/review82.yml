@@ -1,0 +1,27 @@
+name: Review 82
+on:
+  push:
+    branches: ["check/review-82c"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  run:
+    strategy:
+      fail-fast: false
+      matrix:
+        job: ["oracle 60"]
+    name: "${{ matrix.job }}"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with: { python-version: "3.12" }
+      - uses: actions/download-artifact@v7
+        with: { run-id: "52478501488", name: wheel-manylinux-x86_64, path: wheel, github-token: "${{ github.token }}" }
+      - run: |
+          pip install -q numpy rfc3986-validator wheel/*.whl
+          cp attack82/r82.py . && curl -sfL -o vocab.json https://huggingface.co/openai-community/gpt2/resolve/main/vocab.json
+          git clone -q --depth 1 https://github.com/json-schema-org/JSON-Schema-Test-Suite suite
+          python r82.py ${{ matrix.job }}
