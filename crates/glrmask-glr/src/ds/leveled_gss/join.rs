@@ -207,7 +207,7 @@ fn one_each<T: Clone + Eq + Hash, N>(
 
 /// How many of its siblings a child asks for a known result, the nearest in depth.
 /// A value can have a child at each depth, and then all pairs are too many.
-const ASKED: usize = 8;
+const ASKED: usize = usize::MAX;
 
 /// Joins the children of each value where they know the result.
 fn join_known<T: Clone + Eq + Hash>(children: &mut Children<T, Lower<T>>) {
