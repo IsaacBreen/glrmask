@@ -2,6 +2,8 @@
 
 #[doc(hidden)]
 pub mod env;
+#[doc(hidden)]
+pub mod build_limits;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use std::time::Instant;
@@ -90,6 +92,7 @@ fn catch_internal_invariant_message<T>(f: impl FnOnce() -> T) -> Result<T, Strin
 pub struct TemplateBuildBudget {
     units: std::sync::atomic::AtomicU64,
     limit: std::sync::atomic::AtomicU64,
+    in_use: std::sync::atomic::AtomicBool,
 }
 
 impl TemplateBuildBudget {
@@ -97,13 +100,31 @@ impl TemplateBuildBudget {
         std::sync::Arc::new(Self {
             units: std::sync::atomic::AtomicU64::new(0),
             limit: std::sync::atomic::AtomicU64::new(limit),
+            in_use: std::sync::atomic::AtomicBool::new(true),
         })
+    }
+
+    /// For threads that no template build uses yet.
+    pub fn unused() -> std::sync::Arc<Self> {
+        let budget = Self::new(u64::MAX);
+        budget.rest();
+        budget
     }
 
     /// Starts over with no units, for the next build on the same threads.
     pub fn restart(&self, limit: u64) {
         self.units.store(0, std::sync::atomic::Ordering::Relaxed);
         self.limit.store(limit, std::sync::atomic::Ordering::Relaxed);
+        self.in_use.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Ends the template build. Work on the same threads is free until the next one.
+    pub fn rest(&self) {
+        self.in_use.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn in_use(&self) -> bool {
+        self.in_use.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     pub fn units(&self) -> u64 {
@@ -158,7 +179,12 @@ pub fn clear_template_build_budget_handle() {
 }
 
 pub fn template_build_budget_present() -> bool {
-    TEMPLATE_BUILD_BUDGET_HANDLE.with(|slot| slot.borrow().is_some())
+    TEMPLATE_BUILD_BUDGET_HANDLE.with(|slot| slot.borrow().as_ref().is_some_and(|handle| handle.in_use()))
+}
+
+/// The budget of this thread, whether a template build uses it now or not.
+pub fn template_build_budget_handle() -> Option<std::sync::Arc<TemplateBuildBudget>> {
+    TEMPLATE_BUILD_BUDGET_HANDLE.with(|slot| slot.borrow().clone())
 }
 
 pub fn template_build_budget_units() -> u64 {
@@ -168,7 +194,7 @@ pub fn template_build_budget_units() -> u64 {
 
 pub fn charge_template_build_budget(stage: &'static str, units: u64) {
     TEMPLATE_BUILD_BUDGET_HANDLE.with(|slot| {
-        if let Some(handle) = slot.borrow().as_ref() {
+        if let Some(handle) = slot.borrow().as_ref().filter(|handle| handle.in_use()) {
             handle.charge(stage, units);
         }
     });
@@ -179,7 +205,7 @@ pub fn charge_template_build_budget(stage: &'static str, units: u64) {
 /// the same time, what is left for the others depends on their order.
 pub fn leave_template_build_budget(units: u64) {
     TEMPLATE_BUILD_BUDGET_HANDLE.with(|slot| {
-        if let Some(handle) = slot.borrow().as_ref() {
+        if let Some(handle) = slot.borrow().as_ref().filter(|handle| handle.in_use()) {
             handle.leave(units);
         }
     });

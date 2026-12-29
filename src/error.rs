@@ -12,6 +12,16 @@ pub(crate) fn with_fast_compile_hint(error: Error) -> Error {
     error_internal::with_message(error, message)
 }
 
+/// The error of a build that reached the limit its caller set.
+pub(crate) fn build_limit(reached: &glrmask_invariant::build_limits::Reached) -> Error {
+    let hint = if glrmask_invariant::build_limits::stage::is_static_only(reached.stage) {
+        "; try MaskStrategy::FAST_COMPILE"
+    } else {
+        ""
+    };
+    Error::ResourceLimit(format!("{}{hint}", reached.message))
+}
+
 pub(crate) fn unbound_extern(name: impl AsRef<str>) -> Error {
     let name = name.as_ref();
     error_internal::new_error(ErrorKind::UnboundExtern, format!(

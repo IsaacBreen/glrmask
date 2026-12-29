@@ -6331,6 +6331,16 @@ impl Constraint {
                     )
                 })
                 .collect::<Vec<_>>()
+        } else if crate::compiler::build_threads::has_only_its_own_threads() {
+            candidates
+                .into_par_iter()
+                .map(|(source_state, future_terminals, probe)| {
+                    let built = build_one(
+                        self, projection_tokenizer, vocab, fast_transitions, source_state, &future_terminals,
+                    );
+                    (built, probe)
+                })
+                .collect()
         } else {
             std::thread::scope(|scope| {
             candidates

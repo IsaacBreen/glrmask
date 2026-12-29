@@ -130,6 +130,11 @@ where
     #[cfg(windows)]
     {
         if source_len >= LARGE_IMPORT_SOURCE_BYTES {
+            // Another thread wouldn't be one of the build's.
+            if crate::compiler::pipeline::is_compile_worker() {
+                return stacker::maybe_grow(
+                    WINDOWS_LARGE_IMPORT_STACK_BYTES / 2, WINDOWS_LARGE_IMPORT_STACK_BYTES, compile);
+            }
             return std::thread::scope(|scope| {
                 let thread = std::thread::Builder::new()
                     .name("glrmask-grammar-compile".to_owned())

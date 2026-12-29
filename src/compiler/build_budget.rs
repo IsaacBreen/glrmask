@@ -6,24 +6,20 @@
 //! builds, so a declining template attempt stops deterministically instead of
 //! exhausting CPU or memory. TokenTrie itself is never charged.
 //!
-//! Each top-level template attempt owns one [`glrmask_invariant::TemplateBuildBudget`]
-//! and a Rayon pool whose workers hold it, so every worker that performs work for
-//! that attempt observes the same handle and no concurrent compile can reset or
-//! share it. When the attempt ends, the pool waits for the next one, because
-//! starting many threads takes milliseconds. Nested scopes (for example a
-//! composed child compile) reuse the enclosing attempt's handle instead of
-//! starting a new one.
+//! Each top-level template attempt restarts the budget of the threads it runs on
+//! ([`super::build_threads`]), so every worker that performs work for that
+//! attempt charges the same one and no concurrent compile can reset or share it.
+//! Nested scopes (for example a composed child compile) charge the enclosing
+//! attempt's budget instead of starting a new one.
 
 use std::cell::Cell;
-use std::ffi::OsString;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use glrmask_invariant::__private::{
     charge_template_build_budget, clear_template_build_budget_handle,
     set_template_build_budget_handle, template_build_budget_present,
-    template_build_budget_units,
 };
-use glrmask_invariant::TemplateBuildBudget;
+use glrmask_invariant::{template_build_budget_handle, TemplateBuildBudget};
 
 pub(crate) const DEFAULT_LIMIT: u64 = glrmask_invariant::DEFAULT_TEMPLATE_BUILD_BUDGET;
 
@@ -54,71 +50,13 @@ pub(crate) fn charge(stage: &'static str, units: u64) {
     charge_template_build_budget(stage, units);
 }
 
-/// Threads for one build at a time, and the budget that all of them charge.
-struct BuildThreads {
-    pool: rayon::ThreadPool,
-    budget: Arc<TemplateBuildBudget>,
-    settings: (Option<usize>, Option<OsString>),
-    process: u32,
-}
-
-/// The threads of the last build, for the next one.
-static IDLE: Mutex<Option<BuildThreads>> = Mutex::new(None);
-
-impl BuildThreads {
-    /// What decides the number of threads.
-    fn settings() -> (Option<usize>, Option<OsString>) {
-        (super::pipeline::compile_thread_count(), std::env::var_os("RAYON_NUM_THREADS"))
-    }
-
-    fn take(limit: u64) -> Option<Self> {
-        let settings = Self::settings();
-        let idle = IDLE.try_lock().ok().and_then(|mut idle| idle.take());
-        match idle {
-            Some(threads) if threads.process != super::pipeline::process_id() => {
-                // A fork has the memory of the pool, but none of its threads.
-                std::mem::forget(threads);
-            }
-            Some(threads) if threads.settings == settings => {
-                threads.budget.restart(limit);
-                return Some(threads);
-            }
-            _ => {}
-        }
-        let budget = TemplateBuildBudget::new(limit);
-        let worker_budget = Arc::clone(&budget);
-        let mut builder = rayon::ThreadPoolBuilder::new()
-            .stack_size(super::pipeline::COMPILE_WORKER_STACK_SIZE)
-            .start_handler(move |_| {
-                super::pipeline::configure_compile_worker_thread();
-                set_template_build_budget_handle(Arc::clone(&worker_budget));
-            });
-        if let Some(threads) = settings.0 {
-            builder = builder.num_threads(threads);
-        }
-        let pool = builder.build().ok()?;
-        Some(Self { pool, budget, settings, process: super::pipeline::process_id() })
-    }
-
-    /// Frees the caches of the build on every thread before it returns. Later
-    /// they would take that time from the first tokens.
-    fn put_back(self) {
-        self.pool.broadcast(|_| crate::ds::weight::free_weight_op_caches_of_this_thread());
-        if let Ok(mut idle) = IDLE.try_lock() {
-            *idle = Some(self);
-        }
-    }
-}
-
-/// Owns one top-level template attempt's budget and the pool that runs it.
+/// One template attempt and its budget.
 ///
-/// [`BuildBudgetScope::install`] must wrap the attempt itself. Entering a scope
-/// from inside an already-budgeted thread (a nested compose) shares the outer
-/// handle and runs inline.
+/// [`BuildBudgetScope::install`] must wrap the attempt itself. A scope inside
+/// another one (a nested compose) shares the budget of the outer one.
 pub(crate) struct BuildBudgetScope {
-    handle: Option<Arc<TemplateBuildBudget>>,
-    threads: Option<BuildThreads>,
-    owns_caller_handle: bool,
+    /// `None` for a scope inside another one.
+    limit: Option<u64>,
     /// Test-only experiment override captured on the caller thread and
     /// propagated to pool workers, whose thread-locals are separate.
     #[cfg(test)]
@@ -131,99 +69,69 @@ impl BuildBudgetScope {
     }
 
     fn enter_with_limit(limit: u64) -> Self {
-        if template_build_budget_present() {
-            // Nested scope: share the enclosing compile's budget.
-            return Self {
-                handle: None,
-                threads: None,
-                owns_caller_handle: false,
-                #[cfg(test)]
-                epsfree_prepass_override:
-                    crate::compiler::grammar::transforms::epsfree_prepass_override_value(),
-            };
-        }
-        let threads = BuildThreads::take(limit);
-        let handle = threads
-            .as_ref()
-            .map_or_else(|| TemplateBuildBudget::new(limit), |threads| Arc::clone(&threads.budget));
-        // Install on the caller as well: the pool's workers are the only place
-        // template work normally runs, but an inline fallback or a nested
-        // scope must still see the handle.
-        set_template_build_budget_handle(Arc::clone(&handle));
-        if crate::env::var_os("GLRMASK_PROFILE_TEMPLATE_BUILD_BUDGET").is_some() {
-            eprintln!(
-                "[glrmask/profile][template_build_budget] limit={} units=0",
-                handle.limit()
-            );
-        }
         Self {
-            handle: Some(handle),
-            threads,
-            owns_caller_handle: true,
+            limit: (!template_build_budget_present()).then_some(limit),
             #[cfg(test)]
             epsfree_prepass_override:
                 crate::compiler::grammar::transforms::epsfree_prepass_override_value(),
         }
     }
 
-    /// Run the template attempt on this scope's pool, with the budget visible
-    /// to every worker that participates.
+    /// Runs the template attempt on the threads of its build. All of them see the budget.
     pub(crate) fn install<F, R>(&self, f: F) -> R
     where
         F: FnOnce() -> R + Send,
         R: Send,
     {
-        match self.threads.as_ref().map(|threads| &threads.pool) {
-            Some(pool) => {
-                #[cfg(test)]
-                {
-                    let override_value = self.epsfree_prepass_override;
-                    pool.install(move || {
-                        crate::compiler::grammar::transforms::with_epsfree_prepass_override(
-                            override_value,
-                            f,
-                        )
-                    })
-                }
-                #[cfg(not(test))]
-                {
-                    pool.install(f)
-                }
-            }
-            None => f(),
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn enter_inline_for_test(limit: u64) -> Self {
-        let handle = TemplateBuildBudget::new(limit);
-        set_template_build_budget_handle(Arc::clone(&handle));
-        Self {
-            handle: Some(handle),
-            threads: None,
-            owns_caller_handle: true,
-            #[cfg(test)]
-            epsfree_prepass_override:
-                crate::compiler::grammar::transforms::epsfree_prepass_override_value(),
-        }
+        #[cfg(test)]
+        let f = {
+            let value = self.epsfree_prepass_override;
+            move || crate::compiler::grammar::transforms::with_epsfree_prepass_override(value, f)
+        };
+        let Some(limit) = self.limit else { return f() };
+        super::build_threads::run_on_build_threads(false, move || {
+            let _budget = BudgetInUse::start(limit);
+            f()
+        })
     }
 }
 
-impl Drop for BuildBudgetScope {
-    fn drop(&mut self) {
-        if self.owns_caller_handle {
-            if crate::env::var_os("GLRMASK_PROFILE_TEMPLATE_BUILD_BUDGET").is_some() {
-                eprintln!(
-                    "[glrmask/profile][template_build_budget] complete limit={} units={}",
-                    self.handle.as_ref().map_or(0, |handle| handle.limit()),
-                    template_build_budget_units()
-                );
-            }
-            clear_template_build_budget_handle();
+/// While it lives, the threads of this build charge one budget.
+struct BudgetInUse {
+    budget: Arc<TemplateBuildBudget>,
+    /// Without threads of its own, the build runs on the thread of its caller.
+    on_the_callers_thread: bool,
+}
+
+impl BudgetInUse {
+    fn start(limit: u64) -> Self {
+        let own = template_build_budget_handle();
+        let on_the_callers_thread = own.is_none();
+        let budget = own.unwrap_or_else(|| {
+            let budget = TemplateBuildBudget::unused();
+            set_template_build_budget_handle(Arc::clone(&budget));
+            budget
+        });
+        budget.restart(limit);
+        if crate::env::var_os("GLRMASK_PROFILE_TEMPLATE_BUILD_BUDGET").is_some() {
+            eprintln!("[glrmask/profile][template_build_budget] limit={limit} units=0");
         }
-        let _ = self.handle.take();
-        if let Some(threads) = self.threads.take() {
-            threads.put_back();
+        Self { budget, on_the_callers_thread }
+    }
+}
+
+impl Drop for BudgetInUse {
+    fn drop(&mut self) {
+        if crate::env::var_os("GLRMASK_PROFILE_TEMPLATE_BUILD_BUDGET").is_some() {
+            eprintln!(
+                "[glrmask/profile][template_build_budget] complete limit={} units={}",
+                self.budget.limit(),
+                self.budget.units()
+            );
+        }
+        self.budget.rest();
+        if self.on_the_callers_thread {
+            clear_template_build_budget_handle();
         }
     }
 }
@@ -251,10 +159,11 @@ mod tests {
     use super::*;
     use crate::error::catch_internal_invariant;
     use crate::ErrorExt as _;
+    use glrmask_invariant::__private::template_build_budget_units;
 
     #[test]
     fn charge_under_limit_is_fine() {
-        let _scope = BuildBudgetScope::enter_inline_for_test(64);
+        let _budget = BudgetInUse::start(64);
         charge("unit_test", 10);
         charge("unit_test", 20);
         assert_eq!(template_build_budget_units(), 30);
@@ -263,7 +172,7 @@ mod tests {
     #[test]
     fn charge_over_limit_returns_a_resource_limit_error() {
         let error = catch_internal_invariant(|| {
-            let _scope = BuildBudgetScope::enter_inline_for_test(10);
+            let _budget = BudgetInUse::start(10);
             charge("unit_test", 11);
         })
         .expect_err("the budget must decline");
@@ -273,48 +182,6 @@ mod tests {
             }
             other => panic!("expected a resource-limit error, got {other:?}"),
         }
-    }
-
-    /// The threads of a build serve the next one, but its caches and its units are gone.
-    #[test]
-    fn nothing_of_a_build_is_left_in_its_threads() {
-        use crate::ds::weight::{weight_cache_stats, Weight};
-        let entries = || {
-            let stats = weight_cache_stats();
-            stats.current_thread_weight_ops + stats.current_thread_public_intersections + stats.current_thread_weight_hashes
-        };
-        let threads = BuildThreads::take(64).unwrap();
-        let ids = threads.pool.broadcast(|_| std::thread::current().id());
-        threads.pool.broadcast(|_| {
-            charge("unit_test", 1);
-            let weight = |tokens: &[u32]| {
-                Weight::from_per_tsid_token_sets((0..4).map(|state| (state, tokens.iter().copied().collect())))
-            };
-            assert!(!weight(&[1, 2, 5]).intersection(&weight(&[2, 5, 9])).is_empty());
-            assert!(entries() > 0);
-        });
-        assert_eq!(threads.budget.units(), ids.len() as u64);
-        threads.pool.broadcast(|_| crate::ds::weight::free_weight_op_caches_of_this_thread());
-        threads.budget.restart(32);
-        assert_eq!((threads.budget.units(), threads.budget.limit()), (0, 32));
-        assert!(threads.pool.broadcast(|_| entries()).iter().all(|&left| left == 0));
-        assert_eq!(threads.pool.broadcast(|_| std::thread::current().id()), ids);
-    }
-
-    #[test]
-    fn the_threads_of_another_process_are_never_used() {
-        let mut threads = BuildThreads::take(64).unwrap();
-        let ids = threads.pool.broadcast(|_| std::thread::current().id());
-        threads.process = crate::compiler::pipeline::process_id().wrapping_add(1);
-        threads.put_back();
-        let scope = BuildBudgetScope::enter_with_limit(64);
-        assert_eq!(scope.install(charge_and_count), 5);
-        assert!(!ids.contains(&scope.install(|| std::thread::current().id())));
-    }
-
-    fn charge_and_count() -> u64 {
-        charge("unit_test", 5);
-        template_build_budget_units()
     }
 
     /// All parts of a linked grammar share one budget. A part that could be built
@@ -330,8 +197,10 @@ mod tests {
             let mut module = Module::new(&Grammar::from_glrm(host).unwrap());
             module.bind("P", Module::new(&Grammar::from_glrm(part).unwrap())).unwrap();
             let options = CompileOptions::default().mask_strategy(MaskStrategy::FAST_MASKS);
-            scope.install(|| module.compile_with(&vocab, options).unwrap());
-            scope.handle.as_ref().unwrap().limit()
+            scope.install(|| {
+                module.compile_with(&vocab, options).unwrap();
+                template_build_budget_handle().unwrap().limit()
+            })
         };
         assert_eq!(limit_after(r#"start n0
 nt n0 = "b" | n2 n3
