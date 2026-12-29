@@ -25,13 +25,15 @@ fn prepare(schema: Value, path: &Place<'_>) -> ImportResult<Value> {
         let value = prepare_keyword(&key, value, &Place::Key(path, &key))?;
         out.insert(key, value);
     }
+    // A format only concerns strings, so one like "int32" on an integer has no effect.
+    if excludes_type(&out, "string") { out.remove("format"); }
+    if let Some(format) = out.get("format").and_then(Value::as_str)
+        && super::format::body_regex(format).is_none() {
+            return Err(unsupported(&Place::Key(path, "format"), &format!("unknown format {format:?}")));
+        }
     if let Some(unique) = out.remove("uniqueItems") {
         let unique = unique.as_bool().ok_or_else(|| SchemaImportError::at(Place::Key(path, "uniqueItems"), "malformed uniqueItems: expected boolean"))?;
-        let no_arrays = out.get("type").is_some_and(|t| match t {
-            Value::String(t) => t != "array",
-            Value::Array(ts) => ts.iter().all(|t| t.as_str().is_some_and(|t| t != "array")),
-            _ => false,
-        });
+        let no_arrays = excludes_type(&out, "array");
         let at_most_one = out.get("maxItems").and_then(Value::as_u64).is_some_and(|m| m <= 1)
             || (out.get("items") == Some(&Value::Bool(false))
                 && out.get("prefixItems").and_then(Value::as_array).is_none_or(|p| p.len() <= 1));
@@ -80,6 +82,15 @@ fn prepare(schema: Value, path: &Place<'_>) -> ImportResult<Value> {
     if out.get("dependentSchemas") == Some(&json!({})) { out.remove("dependentSchemas"); }
     // Orphan then/else have no validation effect.
     Ok(Value::Object(out))
+}
+
+/// Whether the schema's own `type` rules out every value of one type.
+fn excludes_type(schema: &Map<String, Value>, name: &str) -> bool {
+    schema.get("type").is_some_and(|t| match t {
+        Value::String(t) => t != name,
+        Value::Array(ts) => ts.iter().all(|t| t.as_str().is_some_and(|t| t != name)),
+        _ => false,
+    })
 }
 
 /// Prepares the schemas under one keyword.
@@ -138,6 +149,16 @@ mod tests {
             assert!(err.message().contains("unsupported assertion"), "{err:?}");
         }
         assert!(prepare_document(json!({"properties":{"a/b":{"uniqueItems":true}}})).unwrap_err().message().contains("#/properties/a~1b/uniqueItems"));
+    }
+    #[test]
+    fn unknown_formats_are_errors_where_a_string_is_possible() {
+        for schema in [json!({"format":"color"}), json!({"type":"string","format":"color"}), json!({"type":["integer","string"],"format":"color"}), json!({"enum":["a"],"format":"color"}), json!({"not":{"format":"color"}})] {
+            let err = prepare_document(schema.clone()).unwrap_err();
+            assert!(err.message().contains("/format: unsupported assertion: unknown format \"color\""), "{err:?}");
+        }
+        assert_eq!(prepare_document(json!({"type":"integer","format":"int32"})).unwrap(), json!({"type":"integer"}));
+        assert_eq!(prepare_document(json!({"type":["number","null"],"format":"date"})).unwrap(), json!({"type":["number","null"]}));
+        assert_eq!(prepare_document(json!({"type":"string","format":"date"})).unwrap(), json!({"type":"string","format":"date"}));
     }
     #[test]
     fn exact_redundant_uniqueness_and_constant_conditionals() {

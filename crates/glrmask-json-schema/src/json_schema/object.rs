@@ -3962,7 +3962,7 @@ impl<'a> Lowerer<'a> {
                     .all(|schema_type| *schema_type == SchemaType::String)
         });
         let string_branch_needs_isolation = string.pattern.is_some()
-            || super::string::recognized_string_format_body_regex_for_lowering(
+            || super::string::recognized_string_format_body_regex(
                 string.format.as_deref(),
             )
             .is_some();

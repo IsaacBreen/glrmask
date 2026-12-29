@@ -6,6 +6,7 @@ pub(crate) mod ast;
 pub(crate) mod combinators;
 pub(crate) mod config;
 pub(crate) mod error;
+mod format;
 pub(crate) mod load;
 pub(crate) mod lower;
 pub(crate) mod number;
