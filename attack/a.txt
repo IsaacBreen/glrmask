@@ -1,0 +1,11 @@
+main:
+now:early=16
+early0:early=0
+new0:new=0
+new2:new=2
+new8:new=8
+new0e1:new=0,each=1
+new2e1:new=2,each=1
+new8e1:new=8,each=1
+from64:from=64
+from64e1:from=64,each=1
