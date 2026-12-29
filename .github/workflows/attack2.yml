@@ -1,32 +1,43 @@
-name: Review 81, static with limits
+name: Review 81, without early joins
 on:
   push:
-    branches: ["check/review-81b"]
+    branches: ["check/review-81f"]
 permissions:
   contents: read
   actions: read
 jobs:
+  long:
+    strategy:
+      fail-fast: false
+      matrix:
+        side: [new, early0]
+        mode: [static, dynamic]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v7
+        with: { run-id: "${{ matrix.side == 'new' && 52459132926 || 52461773720 }}", name: "${{ matrix.side }}", path: bin, github-token: "${{ github.token }}" }
+      - run: chmod +x bin/attack; export RAYON_NUM_THREADS=1; timeout 1500 ./bin/attack long ${{ matrix.mode }}
   fuzz:
     strategy:
       fail-fast: false
       matrix:
         shard: [0, 1, 2, 3, 4, 5, 6, 7]
+        mode: [static, dynamic]
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v6
       - uses: actions/download-artifact@v7
-        with:
-          run-id: 52449453364
-          github-token: ${{ github.token }}
+        with: { run-id: 52459132926, name: main, path: main, github-token: "${{ github.token }}" }
+      - uses: actions/download-artifact@v7
+        with: { run-id: 52459132926, name: new, path: new, github-token: "${{ github.token }}" }
+      - uses: actions/download-artifact@v7
+        with: { run-id: 52461773720, name: early0, path: early0, github-token: "${{ github.token }}" }
       - run: |
-          chmod +x */attack; mkdir result
-          for k in 0 1; do for part in 0 1 2 3; do from=$(( ${{ matrix.shard }} * 200 + part * 50 ))
-            for s in main new nosettle onlysettle; do python3 attack/drive.py $s static $from $((from + 50)) result/static-$s-$k.jsonl; done
-          done; echo "round $k done"; done
+          chmod +x */attack; mkdir result; M=${{ matrix.mode }}
+          for part in 0 1 2 3; do from=$(( ${{ matrix.shard }} * 100 + part * 25 )); for s in main new early0; do python3 attack/drive.py $s $M $from $((from + 25)) result/$M-$s-0.jsonl; done; done
       - uses: actions/upload-artifact@v6
         if: always()
-        with:
-          name: result-static-${{ matrix.shard }}
-          path: result
-          retention-days: 14
+        with: { name: "result-${{ matrix.mode }}-${{ matrix.shard }}", path: result, retention-days: 14 }
