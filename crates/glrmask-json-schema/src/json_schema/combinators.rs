@@ -402,7 +402,8 @@ impl<'a> Lowerer<'a> {
                 if !visiting.insert(normalized.clone()) {
                     return Ok(OneOfValueBounds::any());
                 }
-                let result = self.one_of_value_bounds(self.resolve_ref_target(pointer)?, visiting);
+                let target = self.resolve_ref_target(pointer)?;
+                let result = self.in_ref(|| self.one_of_value_bounds(target, visiting));
                 visiting.remove(&normalized);
                 result
             }
@@ -638,8 +639,10 @@ impl<'a> Lowerer<'a> {
         branch: &Schema,
     ) -> ImportResult<Option<ObjectSchema>> {
         match &branch.kind {
-            SchemaKind::Ref(pointer) => self
-                .resolve_singleton_string_discriminator_one_of_object(self.resolve_ref_target(pointer)?),
+            SchemaKind::Ref(pointer) => {
+                let target = self.resolve_ref_target(pointer)?;
+                self.in_ref(|| self.resolve_singleton_string_discriminator_one_of_object(target))
+            }
             SchemaKind::Assertions(assertions) => {
                 if assertions.const_value.is_some()
                     || assertions.enum_values.is_some()
@@ -764,11 +767,11 @@ impl<'a> Lowerer<'a> {
                     return Ok(false);
                 }
                 let target = self.resolve_ref_target(pointer)?;
-                let result = self.schema_definitely_excludes_primitive_type(
+                let result = self.in_ref(|| self.schema_definitely_excludes_primitive_type(
                     target,
                     primitive_type,
                     visiting_refs,
-                );
+                ));
                 visiting_refs.remove(pointer);
                 result
             }
@@ -1150,7 +1153,7 @@ impl<'a> Lowerer<'a> {
                     return Ok(false);
                 }
                 let target = self.resolve_ref_target(pointer)?;
-                self.schema_transitively_refs_pointer(target, wanted, seen_refs)
+                self.in_ref(|| self.schema_transitively_refs_pointer(target, wanted, seen_refs))
             }
             SchemaKind::Assertions(assertions) => {
                 if let Some(object) = &assertions.object {
@@ -1224,7 +1227,7 @@ impl<'a> Lowerer<'a> {
             ))
         } else if let Some(rewritten) = self.try_rewrite_all_of_object_choice_target(target)? {
             Ok(rewritten)
-        } else if let Some(merged) = self.try_inline_object_like_all_of_target(target)? {
+        } else if let Some(merged) = self.in_ref(|| self.try_inline_object_like_all_of_target(target))? {
             Ok(merged)
         } else {
             Ok(target.clone())
@@ -1534,7 +1537,10 @@ impl<'a> Lowerer<'a> {
         schema: &'schema Schema,
     ) -> ImportResult<Option<&'schema ObjectSchema>> {
         match &schema.kind {
-            SchemaKind::Ref(pointer) => self.object_branch_resolved(self.resolve_ref_target(pointer)?),
+            SchemaKind::Ref(pointer) => {
+                let target = self.resolve_ref_target(pointer)?;
+                self.in_ref(|| self.object_branch_resolved(target))
+            }
             _ => Ok(object_branch(schema)),
         }
     }
@@ -1610,10 +1616,12 @@ impl<'a> Lowerer<'a> {
 
         let result = match (&superset.kind, &subset.kind) {
             (SchemaKind::Ref(pointer), _) => {
-                self.schema_subsumes(self.resolve_ref_target(pointer)?, subset, seen_pairs)?
+                let target = self.resolve_ref_target(pointer)?;
+                self.in_ref(|| self.schema_subsumes(target, subset, seen_pairs))?
             }
             (_, SchemaKind::Ref(pointer)) => {
-                self.schema_subsumes(superset, self.resolve_ref_target(pointer)?, seen_pairs)?
+                let target = self.resolve_ref_target(pointer)?;
+                self.in_ref(|| self.schema_subsumes(superset, target, seen_pairs))?
             }
             (SchemaKind::Assertions(superset_assertions), _)
                 if pure_any_of_assertions(superset_assertions) =>
