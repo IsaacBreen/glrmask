@@ -7,7 +7,7 @@
 use std::cell::RefCell;
 
 use super::*;
-use crate::ds::leveled_gss::{Nodes, within};
+use crate::ds::leveled_gss::{KNOBS, Nodes, within};
 use crate::glr::stacks::{Set, Stacks};
 
 /// With fewer top states the steps on the graph itself are as fast.
@@ -27,18 +27,23 @@ const SHALLOW: u32 = 8;
 /// So on deep stacks the graph goes first, for this many steps of its joins and
 /// comparisons. With HTML tags that may stay open, 40 aren't always enough. More
 /// than needed only delay the sets where the graph is the worse one.
+#[allow(dead_code)]
 const TRY: usize = 64;
+
+pub fn tidied(gss: ParserGSS) -> ParserGSS {
+    if crate::ds::leveled_gss::untidy() { gss.tidied() } else { gss }
+}
 
 /// A step that branches.
 pub(super) fn advance_where_it_branches(table: &GLRTable, gss: ParserGSS, token: TerminalID) -> ParserGSS {
-    let deep = gss.max_depth() > SHALLOW && gss.max_depth() <= MAX_DEPTH;
+    let deep = KNOBS.tries > 0 && gss.max_depth() > SHALLOW && gss.max_depth() <= MAX_DEPTH;
     if deep
         && !pays(&gss)
-        && let Some(shifted) = within(TRY, || advance_nondeterministically(table, gss.clone(), token))
+        && let Some(shifted) = within(KNOBS.tries, || advance_nondeterministically(table, gss.clone(), token))
     {
-        return shifted;
+        return tidied(shifted);
     }
-    advance(table, &gss, token).unwrap_or_else(|| advance_nondeterministically(table, gss, token))
+    advance(table, &gss, token).unwrap_or_else(|| tidied(advance_nondeterministically(table, gss, token)))
 }
 
 /// With more sets than this the steps on the graph itself take over.
