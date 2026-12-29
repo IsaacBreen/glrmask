@@ -509,6 +509,10 @@ name = "many_constraints"
 path = "tests/many_constraints.rs"
 
 [[test]]
+name = "build_limits"
+path = "tests/build_limits.rs"
+
+[[test]]
 name = "large_schemas"
 path = "tests/large_schemas.rs"
 

@@ -1,6 +1,8 @@
 //! Grammar analysis helpers: terminal coloring, follow-set computations.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
+
+use glrmask_invariant::build_limits::{check_build_time, count_build_bytes, stage};
 
 use crate::compiler::glr::analysis::AnalyzedGrammar;
 use crate::compiler::glr::table::GLRTable;
@@ -319,7 +321,7 @@ pub fn compute_ever_allowed_follows(grammar: &AnalyzedGrammar) -> Vec<Vec<Termin
     if let Some((ever, _)) = direct_regular_follow_sets(grammar) {
         return ever;
     }
-    let mut ever_allowed = vec![BTreeSet::new(); grammar.num_terminals as usize];
+    let mut ever_allowed = vec![None::<BitSet>; grammar.num_terminals as usize];
 
     for rule in &grammar.rules {
         for (index, symbol) in rule.rhs.iter().enumerate() {
@@ -329,14 +331,25 @@ pub fn compute_ever_allowed_follows(grammar: &AnalyzedGrammar) -> Vec<Vec<Termin
             if *terminal >= grammar.num_terminals {
                 continue;
             }
-            ever_allowed[*terminal as usize]
-                .extend(occurrence_follow_set(grammar, rule.lhs, &rule.rhs, index));
+            let follows = occurrence_follow_set(grammar, rule.lhs, &rule.rhs, index);
+            match &mut ever_allowed[*terminal as usize] {
+                None => ever_allowed[*terminal as usize] = Some(follows),
+                Some(existing) => existing.union_with(&follows),
+            }
         }
     }
 
-    ever_allowed
-        .into_iter()
-        .map(|set| set.into_iter().collect())
+    follow_lists(ever_allowed, grammar.num_terminals)
+}
+
+/// Leaves out the end of the text, which is a bit after the terminals.
+fn follow_lists(sets: Vec<Option<BitSet>>, num_terminals: u32) -> Vec<Vec<TerminalID>> {
+    sets.into_iter()
+        .map(|set| {
+            let Some(set) = set else { return Vec::new() };
+            count_build_bytes(stage::MASKS, set.count_ones() * std::mem::size_of::<TerminalID>());
+            set.iter_ones().map(|bit| bit as TerminalID).filter(|&terminal| terminal < num_terminals).collect()
+        })
         .collect()
 }
 
@@ -346,7 +359,7 @@ pub fn compute_always_allowed_follows(grammar: &AnalyzedGrammar) -> Vec<Vec<Term
         return always;
     }
 
-    let mut always_allowed = vec![None::<BTreeSet<TerminalID>>; grammar.num_terminals as usize];
+    let mut always_allowed = vec![None::<BitSet>; grammar.num_terminals as usize];
 
     for rule in &grammar.rules {
         for (index, symbol) in rule.rhs.iter().enumerate() {
@@ -360,15 +373,12 @@ pub fn compute_always_allowed_follows(grammar: &AnalyzedGrammar) -> Vec<Vec<Term
             let follows = occurrence_follow_set(grammar, rule.lhs, &rule.rhs, index);
             match &mut always_allowed[*terminal as usize] {
                 None => always_allowed[*terminal as usize] = Some(follows),
-                Some(existing) => existing.retain(|follow| follows.contains(follow)),
+                Some(existing) => existing.intersect_with(&follows),
             }
         }
     }
 
-    always_allowed
-        .into_iter()
-        .map(|set| set.unwrap_or_default().into_iter().collect())
-        .collect()
+    follow_lists(always_allowed, grammar.num_terminals)
 }
 
 fn occurrence_follow_set(
@@ -376,52 +386,39 @@ fn occurrence_follow_set(
     lhs: u32,
     rhs: &[Symbol],
     index: usize,
-) -> BTreeSet<TerminalID> {
-    let mut follows = BTreeSet::new();
-    let mut suffix_nullable = true;
+) -> BitSet {
+    check_build_time(stage::MASKS);
+    let mut follows = BitSet::new(grammar.num_terminals as usize + 1);
 
     for symbol in &rhs[index + 1..] {
         match symbol {
             Symbol::Terminal(terminal) => {
                 if *terminal < grammar.num_terminals {
-                    follows.insert(*terminal);
+                    follows.set(*terminal as usize);
                 }
-                suffix_nullable = false;
-                break;
+                return follows;
             }
             Symbol::Nonterminal(nonterminal) => {
                 if let Some(first) = grammar.first.get(*nonterminal as usize) {
-                    follows.extend(
-                        first
-                            .iter_ones()
-                            .filter(|bit| *bit < grammar.num_terminals as usize)
-                            .map(|bit| bit as TerminalID),
-                    );
+                    follows.union_with_prefix(first);
                 }
                 if !grammar.nullable.contains(nonterminal) {
-                    suffix_nullable = false;
-                    break;
+                    return follows;
                 }
             }
         }
     }
 
-    if suffix_nullable
-        && let Some(follow) = grammar.follow.get(lhs as usize) {
-            follows.extend(
-                follow
-                    .iter_ones()
-                    .filter(|bit| *bit < grammar.num_terminals as usize)
-                    .map(|bit| bit as TerminalID),
-            );
-        }
-
+    if let Some(follow) = grammar.follow.get(lhs as usize) {
+        follows.union_with_prefix(follow);
+    }
     follows
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeSet;
     use crate::compiler::glr::table::testing::build_test_table;
     use crate::compiler::glr::table::Action;
 

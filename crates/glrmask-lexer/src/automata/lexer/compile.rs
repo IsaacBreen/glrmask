@@ -1327,12 +1327,17 @@ fn factor_regex_expr_impl(
     expr: Expr,
     shared_cache: Option<&FxHashMap<usize, Arc<Expr>>>,
 ) -> Expr {
+    // Parts that are shared are read again in each place, so a few can take very long.
+    check_build_time(stage::LEXER);
     match expr {
         Expr::Seq(parts) => {
             let mut out = Vec::new();
             for part in parts {
                 match factor_regex_expr_impl(part, shared_cache) {
-                    Expr::Seq(inner) => out.extend(inner),
+                    Expr::Seq(inner) => {
+                        count_build_bytes(stage::LEXER, std::mem::size_of_val(&inner[..]));
+                        out.extend(inner);
+                    }
                     Expr::Epsilon => {}
                     other => out.push(other),
                 }
@@ -15448,6 +15453,7 @@ pub fn expression_may_support_bounded_code_residual_runtime(expr: &Expr) -> bool
 /// proportion to the declared bound.
 #[doc(hidden)]
 pub fn expression_contains_large_bounded_repeat(expr: &Expr) -> bool {
+    check_build_time(stage::LEXER);
     match unwrap_shared(expr) {
         Expr::Repeat { expr, max, .. } => {
             max.is_some_and(|max| max >= VIRTUAL_BINARY_REPEAT_MIN_BOUND)

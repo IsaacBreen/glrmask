@@ -1,8 +1,10 @@
 //! The threads of all builds in this process, and the limits of each build.
 //!
 //! A build has its threads for itself, so a thread always knows what it is counting for.
-//! `GLRMASK_COMPILE_THREADS` is how many threads all builds have together. A build that finds
-//! none free waits its turn, and builds that wait together share what gets free.
+//! A build alone gets all of them. The next one starts anyway with fewer, so a long build never
+//! holds up the others. Only where `GLRMASK_COMPILE_THREADS` says how many threads all builds
+//! may have together, a build that finds none free waits its turn. Builds that wait together
+//! share what gets free.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicPtr, Ordering};
@@ -75,8 +77,28 @@ struct State {
     /// Builds that wait, first come first served.
     waiting: VecDeque<u64>,
     next: u64,
+    /// Builds that run, and their threads.
+    builds: usize,
     busy: usize,
     idle: Vec<Pool>,
+}
+
+/// How many threads builds have together.
+#[derive(Clone, Copy)]
+enum Cap {
+    /// Never more. A build waits for its turn.
+    AtMost(usize),
+    /// What a build alone gets. With `n` others running it gets what is free of that, or one
+    /// part in `n + 1` if that is more.
+    Alone(usize),
+}
+
+impl Cap {
+    fn threads(self) -> usize {
+        match self {
+            Self::AtMost(threads) | Self::Alone(threads) => threads,
+        }
+    }
 }
 
 impl State {
@@ -92,31 +114,19 @@ struct Threads {
 }
 
 impl Threads {
-    /// Waits for threads, at most `cap` with those of all other builds. `None` where threads
-    /// can't be started. Stops the build if its time ends first.
-    fn take(&'static self, cap: usize, limits: Option<Arc<BuildLimits>>) -> Option<Lease> {
-        let mut state = locked(&self.state);
-        let ticket = state.next;
-        state.next += 1;
-        state.waiting.push_back(ticket);
-        while state.waiting.front() != Some(&ticket) || state.busy >= cap {
-            state = match limits.as_ref().and_then(|limits| limits.time_left()) {
-                None => self.changed.wait(state).unwrap_or_else(PoisonError::into_inner),
-                Some(left) if left.is_zero() => {
-                    state.waiting.retain(|&other| other != ticket);
-                    self.changed.notify_all();
-                    drop(state);
-                    let limits = limits.expect("only a limit has an end");
-                    let message = limits.out_of_time(stage::THREADS).message.clone();
-                    glrmask_invariant::__private::fail_compilation_resource_limit(message)
-                }
-                Some(left) => {
-                    self.changed.wait_timeout(state, left).unwrap_or_else(PoisonError::into_inner).0
-                }
-            };
-        }
-        let threads = ((cap - state.busy) / state.waiting.len()).max(1);
-        state.waiting.pop_front();
+    /// The threads for one build. `None` where threads can't be started. Stops the build if its
+    /// time ends while it waits.
+    fn take(&'static self, cap: Cap, limits: Option<Arc<BuildLimits>>) -> Option<Lease> {
+        let (mut state, threads) = match cap {
+            Cap::AtMost(cap) => self.wait_for_a_turn(cap, limits.as_ref()),
+            Cap::Alone(cap) => {
+                let state = locked(&self.state);
+                let threads = cap.saturating_sub(state.busy).max(cap / (state.builds + 1)).max(1);
+                (state, threads)
+            }
+        };
+        let cap = cap.threads();
+        state.builds += 1;
         state.busy += threads;
         let found = state.idle.iter().position(|pool| pool.threads == threads);
         let pool = found.map(|index| state.idle.remove(index));
@@ -136,14 +146,45 @@ impl Threads {
         self.changed.notify_all();
         drop(state);
         let Some(pool) = pool.or_else(|| Pool::start(threads)) else {
-            locked(&self.state).busy -= threads;
+            let mut state = locked(&self.state);
+            state.builds -= 1;
+            state.busy -= threads;
+            drop(state);
             self.changed.notify_all();
             return None;
         };
         if limits.is_some() {
             pool.rayon().broadcast(|_| set_thread_limits(limits.clone()));
         }
-        Some(Lease { pool: Some(pool), limited: limits.is_some(), of: self })
+        Some(Lease { pool: Some(pool), cap, limited: limits.is_some(), of: self })
+    }
+
+    /// Waits until this build is the first in the queue and fewer than `cap` threads are busy.
+    /// Returns how many it may have.
+    fn wait_for_a_turn(&self, cap: usize, limits: Option<&Arc<BuildLimits>>) -> (MutexGuard<'_, State>, usize) {
+        let mut state = locked(&self.state);
+        let ticket = state.next;
+        state.next += 1;
+        state.waiting.push_back(ticket);
+        while state.waiting.front() != Some(&ticket) || state.busy >= cap {
+            state = match limits.and_then(|limits| limits.time_left()) {
+                None => self.changed.wait(state).unwrap_or_else(PoisonError::into_inner),
+                Some(left) if left.is_zero() => {
+                    state.waiting.retain(|&other| other != ticket);
+                    self.changed.notify_all();
+                    drop(state);
+                    let limits = limits.expect("only a limit has an end");
+                    let message = limits.out_of_time(stage::THREADS).message.clone();
+                    glrmask_invariant::__private::fail_compilation_resource_limit(message)
+                }
+                Some(left) => {
+                    self.changed.wait_timeout(state, left).unwrap_or_else(PoisonError::into_inner).0
+                }
+            };
+        }
+        let threads = ((cap - state.busy) / state.waiting.len()).max(1);
+        state.waiting.pop_front();
+        (state, threads)
     }
 }
 
@@ -186,13 +227,15 @@ impl<T: Default + Sync> PerProcess<T> {
 }
 
 static ALL: PerProcess<Threads> = PerProcess::new();
-/// One more thread for small dynamic builds, so that they don't wait behind large ones. Whoever
-/// sets the number of threads doesn't get it.
+/// One thread for small dynamic builds, which more would only delay. Whoever sets the number of
+/// threads doesn't get it.
 static SMALL: PerProcess<Threads> = PerProcess::new();
 
 /// The threads that a build has while it runs.
 pub(super) struct Lease {
     pool: Option<Pool>,
+    /// Of all builds.
+    cap: usize,
     limited: bool,
     of: &'static Threads,
 }
@@ -202,10 +245,11 @@ impl Lease {
     pub(super) fn take(small: bool) -> Option<Self> {
         let limits = thread_limits();
         if small && pipeline::small_builds_have_a_thread() {
-            SMALL.get().take(1, limits)
-        } else {
-            ALL.get().take(pipeline::process_thread_count(), limits)
+            return SMALL.get().take(Cap::Alone(1), limits);
         }
+        let threads = pipeline::process_thread_count();
+        let set = pipeline::compile_threads_are_set();
+        ALL.get().take(if set { Cap::AtMost(threads) } else { Cap::Alone(threads) }, limits)
     }
 
     pub(super) fn budget(&self) -> &Arc<TemplateBuildBudget> {
@@ -239,10 +283,17 @@ impl Drop for Lease {
         }
         pool.budget.rest();
         let mut state = locked(&self.of.state);
+        state.builds -= 1;
         state.busy -= pool.threads;
+        // Where builds ran at the same time there can be more than one build ever needs.
+        let mut ending = Vec::new();
+        while !state.idle.is_empty() && state.idle_threads() + pool.threads > self.cap {
+            ending.push(state.idle.remove(0));
+        }
         state.idle.push(pool);
         drop(state);
         self.of.changed.notify_all();
+        drop(ending);
     }
 }
 
@@ -343,12 +394,12 @@ mod tests {
     #[test]
     fn a_build_alone_gets_all_threads_and_the_next_one_the_same() {
         let threads = threads();
-        let first = threads.take(4, None).unwrap();
+        let first = threads.take(Cap::AtMost(4), None).unwrap();
         let before = ids(&first);
         assert_eq!(before.len(), 4);
         drop(first);
-        assert_eq!(ids(&threads.take(4, None).unwrap()), before);
-        assert_eq!(ids(&threads.take(2, None).unwrap()).len(), 2);
+        assert_eq!(ids(&threads.take(Cap::AtMost(4), None).unwrap()), before);
+        assert_eq!(ids(&threads.take(Cap::AtMost(2), None).unwrap()).len(), 2);
         assert_eq!(locked(&threads.state).idle_threads(), 2);
     }
 
@@ -358,7 +409,7 @@ mod tests {
             let (threads, now, most) = (threads(), AtomicUsize::new(0), AtomicUsize::new(0));
             std::thread::scope(|scope| for _ in 0..16 {
                 scope.spawn(|| for _ in 0..8 {
-                    let lease = threads.take(cap, None).unwrap();
+                    let lease = threads.take(Cap::AtMost(cap), None).unwrap();
                     let own = lease.pool().threads;
                     most.fetch_max(now.fetch_add(own, Ordering::SeqCst) + own, Ordering::SeqCst);
                     lease.install(|| std::thread::sleep(Duration::from_micros(200)));
@@ -374,10 +425,10 @@ mod tests {
     #[test]
     fn builds_that_wait_share_what_gets_free() {
         let threads = threads();
-        let all = threads.take(6, None).unwrap();
+        let all = threads.take(Cap::AtMost(6), None).unwrap();
         std::thread::scope(|scope| {
             let builds = (0..3).map(|_| scope.spawn(|| {
-                let lease = threads.take(6, None).unwrap();
+                let lease = threads.take(Cap::AtMost(6), None).unwrap();
                 std::thread::sleep(Duration::from_millis(50));
                 lease.pool().threads
             })).collect::<Vec<_>>();
@@ -390,12 +441,27 @@ mod tests {
     }
 
     #[test]
+    fn a_long_build_holds_up_nobody_unless_the_number_of_threads_is_set() {
+        let threads = threads();
+        let long = threads.take(Cap::Alone(6), None).unwrap();
+        // With a limit that has no time to wait.
+        let limits = BuildLimits::new(None, Some(Duration::ZERO), 1);
+        let others = (0..7).map(|_| threads.take(Cap::Alone(6), Some(Arc::clone(&limits))).unwrap()).collect::<Vec<_>>();
+        assert_eq!(others.iter().map(|lease| lease.pool().threads).collect::<Vec<_>>(), [3, 2, 1, 1, 1, 1, 1]);
+        drop(others);
+        assert!(locked(&threads.state).idle_threads() <= 6);
+        drop(long);
+        let state = locked(&threads.state);
+        assert_eq!((state.builds, state.busy, state.idle_threads()), (0, 0, 6));
+    }
+
+    #[test]
     fn a_build_that_waits_too_long_stops_and_leaves_the_queue() {
         let threads = threads();
-        let _all = threads.take(1, None).unwrap();
+        let _all = threads.take(Cap::AtMost(1), None).unwrap();
         let limits = BuildLimits::new(None, Some(Duration::from_millis(10)), 1);
         let result = glrmask_invariant::__private::catch_compilation_resource_limit(|| {
-            threads.take(1, Some(limits)).is_some()
+            threads.take(Cap::AtMost(1), Some(limits)).is_some()
         });
         assert_eq!(result.unwrap_err(), "the build reached time_limit (10 ms) while waiting for a compile thread");
         assert!(locked(&threads.state).waiting.is_empty());
@@ -406,11 +472,11 @@ mod tests {
         use glrmask_invariant::build_limits::count_build_bytes;
         let threads = threads();
         let limits = BuildLimits::new(Some(u64::MAX), None, 4);
-        let lease = threads.take(3, Some(Arc::clone(&limits))).unwrap();
+        let lease = threads.take(Cap::AtMost(3), Some(Arc::clone(&limits))).unwrap();
         lease.pool().rayon().broadcast(|_| count_build_bytes(stage::LEXER, 5));
         assert_eq!(limits.bytes(), 15);
         drop(lease);
-        let lease = threads.take(3, None).unwrap();
+        let lease = threads.take(Cap::AtMost(3), None).unwrap();
         lease.pool().rayon().broadcast(|_| count_build_bytes(stage::LEXER, 5));
         assert_eq!(limits.bytes(), 15);
     }
@@ -424,7 +490,7 @@ mod tests {
             stats.current_thread_weight_ops + stats.current_thread_public_intersections + stats.current_thread_weight_hashes
         };
         let threads = threads();
-        let lease = threads.take(3, None).unwrap();
+        let lease = threads.take(Cap::AtMost(3), None).unwrap();
         lease.budget().restart(64);
         lease.pool().rayon().broadcast(|_| {
             glrmask_invariant::charge_template_build_budget("unit_test", 1);
@@ -436,7 +502,7 @@ mod tests {
         });
         assert_eq!(lease.budget().units(), 3);
         drop(lease);
-        let lease = threads.take(3, None).unwrap();
+        let lease = threads.take(Cap::AtMost(3), None).unwrap();
         assert!(lease.pool().rayon().broadcast(|_| entries()).iter().all(|&left| left == 0));
         assert!(!lease.install(glrmask_invariant::template_build_budget_present));
     }
