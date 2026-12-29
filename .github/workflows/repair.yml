@@ -1,0 +1,22 @@
+name: Repair
+on:
+  push:
+    branches: ["check/repair-alone"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  repair:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with: { python-version: "3.12" }
+      - uses: actions/download-artifact@v7
+        with: { run-id: "52487534398", name: wheel-manylinux-x86_64, path: new, github-token: "${{ github.token }}" }
+      - uses: actions/download-artifact@v7
+        with: { run-id: "52197840295", name: wheel-manylinux-x86_64, path: old, github-token: "${{ github.token }}" }
+      - run: |
+          for v in old new; do python -m venv v$v; v$v/bin/pip install -q numpy $v/*.whl; done
+          python repair/r.py
