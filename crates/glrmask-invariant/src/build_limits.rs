@@ -47,6 +47,8 @@ const MAX_CALLS_BETWEEN_CLOCK_READS: u32 = 1 << 12;
 pub struct Reached {
     pub stage: &'static str,
     pub message: String,
+    /// Since the build started.
+    pub after: Duration,
 }
 
 /// One thread's sum on its own cache line, so that threads don't fight over it.
@@ -102,6 +104,7 @@ impl BuildLimits {
     pub fn out_of_time(&self, stage: &'static str) -> &Reached {
         self.reached.get_or_init(|| Reached {
             stage,
+            after: self.started.elapsed(),
             message: format!("the build reached time_limit ({}) while {stage}", duration(self.time.unwrap_or_default())),
         })
     }
@@ -111,6 +114,7 @@ impl BuildLimits {
         if self.bytes() > limit {
             self.reached.get_or_init(|| Reached {
                 stage,
+                after: self.started.elapsed(),
                 message: format!("the build reached memory_limit ({}) while {stage}", bytes(limit)),
             });
             self.stop();
@@ -130,6 +134,7 @@ impl BuildLimits {
         if self.memory.is_some_and(|limit| self.bytes() > limit) {
             self.reached.get_or_init(|| Reached {
                 stage: "",
+                after: self.started.elapsed(),
                 message: format!("the build reached memory_limit ({})", bytes(self.memory.unwrap_or_default())),
             });
         }
