@@ -176,6 +176,18 @@ fn taking_a_wide_graph_apart_rebuilds_it_once() {
     assert!(most < 40_000, "{most}");
 }
 
+/// Here a value has a child at each second depth. Asking all pairs of them for
+/// known results took 8 ms at 320 letters, and 13 times as long as leaving it.
+#[test]
+fn many_children_of_a_value_ask_only_their_neighbors() {
+    for strategy in [MaskStrategy::FAST_MASKS, MaskStrategy::FAST_COMPILE] {
+        let constraint = compile("'a' s 'a' | 'a'", strategy);
+        let most = work(&constraint, std::iter::repeat_n(b'a', 320)).into_iter().max().unwrap();
+        println!("ASKED {most}");
+        assert!(most < 20_000, "{most}");
+    }
+}
+
 /// In dynamic it used to join as much as the commit and the mask together.
 #[test]
 fn asking_whether_a_text_is_complete_joins_nothing() {

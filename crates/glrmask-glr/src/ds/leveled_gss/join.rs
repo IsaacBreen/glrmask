@@ -205,6 +205,10 @@ fn one_each<T: Clone + Eq + Hash, N>(
     }
 }
 
+/// How many of its siblings a child asks for a known result, the nearest in depth.
+/// A value can have a child at each depth, and then all pairs are too many.
+const ASKED: usize = 8;
+
 /// Joins the children of each value where they know the result.
 fn join_known<T: Clone + Eq + Hash>(children: &mut Children<T, Lower<T>>) {
     let several = children.iter().filter(|(_, kids)| kids.len() > 1);
@@ -212,7 +216,10 @@ fn join_known<T: Clone + Eq + Hash>(children: &mut Children<T, Lower<T>>) {
     for value in several {
         let mut kept = SmallVec::<[Arc<Lower<T>>; 4]>::new();
         for kid in children.get(&value).expect("a value just seen").values() {
-            let known = (0..kept.len()).find_map(|at| Some((at, known_join(&kept[at], kid)?)));
+            let known = (kept.len().saturating_sub(ASKED)..kept.len()).find_map(|at| {
+                count_work();
+                Some((at, known_join(&kept[at], kid)?))
+            });
             match known {
                 Some((at, joined)) => kept[at] = joined,
                 None => kept.push(kid.clone()),
