@@ -60,7 +60,7 @@ constraint = grammar.compile(vocab, memory_limit=1 << 30, time_limit=5.0)
 
 `compile` and `precompile` take both. A build that reaches one fails with `resource_limit`, and the message says which limit and at what step. Its memory is freed, and other builds carry on. There are no limits by default.
 
-- `memory_limit` is in bytes. GLRMask counts what its own tables take, so the process can use somewhat more. The vocabulary isn't counted. The same grammar gets the same answer every time, whatever the number of threads.
+- `memory_limit` is in bytes. GLRMask counts what its own tables take, without the vocabulary. The process can use more: with a limit of 1 GiB, the worst grammar we tried had a real peak of 1.9 GiB. The same grammar gets the same answer every time, whatever the number of threads.
 - `time_limit` is in seconds, from the call until it returns. Waiting for a compile thread counts. A build that takes about as long as the limit can pass once and fail the next time.
 
 `FAST_COMPILE` needs less of both, so it can succeed where `FAST_MASKS` reaches a limit. `AUTO` doesn't switch over by itself.
