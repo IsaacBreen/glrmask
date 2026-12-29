@@ -5364,7 +5364,7 @@ fn unknown_format_is_unsupported() {
     let error = schema_to_named_grammar(&json!({"type": "string", "format": "made-up"}))
         .unwrap_err()
         .to_string();
-    assert!(error.contains("#/format: unsupported assertion: unknown format \"made-up\""), "{error}");
+    assert!(error.contains("#/format: unsupported assertion: format \"made-up\""), "{error}");
 }
 
 #[test]

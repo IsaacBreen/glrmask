@@ -110,6 +110,9 @@ macro_rules! uri {
     };
 }
 
+/// Every format that `body_regex` knows, for the error about another one.
+pub(super) const SUPPORTED: &str = "date-time, date, time, duration, email, hostname, ipv4, ipv6, uuid, uri";
+
 /// The regex for the whole string under `format`, or `None` if GLRMask doesn't know the name.
 pub(super) fn body_regex(format: &str) -> Option<&'static str> {
     Some(match format {
@@ -185,6 +188,16 @@ mod tests {
                 assert!(!regex.is_match(text), "{format} should refuse {text:?}");
             }
         }
+    }
+
+    #[test]
+    fn supported_lists_every_format() {
+        let mut listed: Vec<_> = SUPPORTED.split(", ").collect();
+        assert!(listed.iter().all(|format| body_regex(format).is_some()));
+        let mut tested: Vec<_> = CASES.iter().map(|case| case.0).collect();
+        listed.sort_unstable();
+        tested.sort_unstable();
+        assert_eq!(listed, tested);
     }
 
     #[test]

@@ -29,7 +29,10 @@ fn prepare(schema: Value, path: &Place<'_>) -> ImportResult<Value> {
     if excludes_type(&out, "string") { out.remove("format"); }
     if let Some(format) = out.get("format").and_then(Value::as_str)
         && super::format::body_regex(format).is_none() {
-            return Err(unsupported(&Place::Key(path, "format"), &format!("unknown format {format:?}")));
+            return Err(unsupported(&Place::Key(path, "format"), &format!(
+                "format {format:?}. Supported formats: {}. Remove \"format\" to accept every string that the rest of the schema allows",
+                super::format::SUPPORTED,
+            )));
         }
     if let Some(unique) = out.remove("uniqueItems") {
         let unique = unique.as_bool().ok_or_else(|| SchemaImportError::at(Place::Key(path, "uniqueItems"), "malformed uniqueItems: expected boolean"))?;
@@ -154,7 +157,8 @@ mod tests {
     fn unknown_formats_are_errors_where_a_string_is_possible() {
         for schema in [json!({"format":"color"}), json!({"type":"string","format":"color"}), json!({"type":["integer","string"],"format":"color"}), json!({"enum":["a"],"format":"color"}), json!({"not":{"format":"color"}})] {
             let err = prepare_document(schema.clone()).unwrap_err();
-            assert!(err.message().contains("/format: unsupported assertion: unknown format \"color\""), "{err:?}");
+            assert!(err.message().contains("/format: unsupported assertion: format \"color\". Supported formats: date-time, "), "{err:?}");
+            assert!(err.message().contains("Remove \"format\""), "{err:?}");
         }
         assert_eq!(prepare_document(json!({"type":"integer","format":"int32"})).unwrap(), json!({"type":"integer"}));
         assert_eq!(prepare_document(json!({"type":["number","null"],"format":"date"})).unwrap(), json!({"type":["number","null"]}));
