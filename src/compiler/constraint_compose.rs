@@ -19398,7 +19398,7 @@ fn finalize_owned_composed_constraint_runtime_single_thread(
 ) -> f64 {
     // Caller-owned Rayon pools already define the application's CPU budget.
     // Independent links must not queue behind our process-wide serial helper.
-    if super::pipeline::caller_pool_is_active() {
+    if super::pipeline::caller_pool_is_active() || super::build_threads::has_only_its_own_threads() {
         return finalize_owned_composed_constraint_runtime(
             constraint, structural_terminal_aliases, components_have_no_runtime_product,
         );

@@ -816,7 +816,7 @@ impl Module {
         }
 
         let root = &*self;
-        let results = jobs.par_iter().map(|&(m, plan)| {
+        let build = || jobs.par_iter().map(|&(m, plan)| {
             #[cfg(test)]
             let _probe = preparation_probe::enter(m);
             let source = local_preparation_key(m);
@@ -824,7 +824,8 @@ impl Module {
                 m.prepare_local_for(vocab, plan.engine, target_b, build_boundary, backend_of(plan))
             }).map_err(|error| root.locate(m, error))?;
             Ok((source, plan.engine, retain_local(prepared)))
-        }).collect::<Result<Vec<_>>>()?;
+        }).collect::<Result<Vec<_>>>();
+        let results = glrmask_invariant::build_limits::parallel_build_parts(jobs.len(), build)?;
 
         for (source, engine, prepared) in results {
             locals.insert(source, (engine, prepared));
