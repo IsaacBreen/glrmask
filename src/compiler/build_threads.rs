@@ -222,18 +222,22 @@ impl Lease {
 }
 
 impl Drop for Lease {
-    /// Frees the caches of the build on every thread before it returns. Later they would take
-    /// that time from the first tokens.
+    /// Frees the caches of a build with templates or limits on every thread before it returns.
+    /// Later they would take that time from the first tokens. Other builds have next to nothing
+    /// in them, and waking every thread would take a tenth of a small build's time.
     fn drop(&mut self) {
         let Some(pool) = self.pool.take() else { return };
         let limited = self.limited;
+        if limited || pool.budget.units() > 0 {
+            pool.budget.restart(u64::MAX);
+            pool.rayon().broadcast(|_| {
+                crate::ds::weight::free_weight_op_caches_of_this_thread();
+                if limited {
+                    set_thread_limits(None);
+                }
+            });
+        }
         pool.budget.rest();
-        pool.rayon().broadcast(|_| {
-            crate::ds::weight::free_weight_op_caches_of_this_thread();
-            if limited {
-                set_thread_limits(None);
-            }
-        });
         let mut state = locked(&self.of.state);
         state.busy -= pool.threads;
         state.idle.push(pool);
