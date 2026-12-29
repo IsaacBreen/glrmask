@@ -5495,6 +5495,13 @@ fn compile_prepared_with_profile_and_table_construction(
                     None => AnalyzedGrammar::from_grammar_def(prepared_grammar_ref),
                 });
                 let analyze_grammar_ms = elapsed_ms(analyze_grammar_started_at);
+                if analyzed_grammar.rules.len() > crate::runtime::parser_backend::link_grammar::MAX_RULES {
+                    *table_build_error_ref
+                        .lock()
+                        .expect("table-build error slot poisoned") =
+                        Some(crate::Error::ResourceLimit(crate::error::TOO_MANY_RULES.into()));
+                    return;
+                }
                 let precondition = match policy {
                     PreparedGrammarPolicy::Ordinary => {
                         analyzed_grammar.check_table_build_normal_form()

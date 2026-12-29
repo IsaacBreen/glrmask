@@ -18,6 +18,7 @@
 //! so it is dropped; this makes the node a true function of its residual
 //! language and lets equivalent states intern to one node.
 
+use glrmask_invariant::build_limits::{count_build_bytes, stage};
 use std::collections::{BTreeSet, VecDeque};
 
 use glrmask_invariant::__private::charge_template_build_budget as charge_build_budget;
@@ -99,6 +100,7 @@ impl Builder {
         if self.nodes.len() >= self.node_budget {
             return None;
         }
+        count_build_bytes(stage::TEMPLATES, 128 + 16 * key.2.len());
         let id = self.nodes.len() as u32;
         self.nodes.push(Node {
             accepting: key.0,

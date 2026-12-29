@@ -193,6 +193,7 @@ pub fn template_build_budget_units() -> u64 {
 }
 
 pub fn charge_template_build_budget(stage: &'static str, units: u64) {
+    build_limits::check_time_of_charge(stage);
     TEMPLATE_BUILD_BUDGET_HANDLE.with(|slot| {
         if let Some(handle) = slot.borrow().as_ref().filter(|handle| handle.in_use()) {
             handle.charge(stage, units);

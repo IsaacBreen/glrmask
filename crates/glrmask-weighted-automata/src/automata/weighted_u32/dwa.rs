@@ -1,3 +1,4 @@
+use glrmask_invariant::build_limits::{count_build_bytes, stage};
 use std::collections::{BTreeMap, BTreeSet};
 use std::cell::{Cell, RefCell};
 use std::hash::{Hash, Hasher};
@@ -8672,6 +8673,7 @@ impl DWA {
     }
 
     pub fn add_state(&mut self) -> u32 {
+        count_build_bytes(stage::MASKS, std::mem::size_of::<DWAState>());
         let id = self.states.len() as u32;
         self.states.push(DWAState::default());
         id

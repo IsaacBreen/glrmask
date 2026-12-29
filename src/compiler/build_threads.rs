@@ -13,6 +13,7 @@ use glrmask_invariant::build_limits::{set_thread_limits, stage, thread_limits, B
 use glrmask_invariant::TemplateBuildBudget;
 
 use super::pipeline;
+use crate::error::ErrorExt;
 use crate::{Error, Result};
 
 /// The threads of one build, or of none while they wait for the next.

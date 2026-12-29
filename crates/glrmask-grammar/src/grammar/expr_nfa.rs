@@ -1,3 +1,4 @@
+use glrmask_invariant::build_limits::{check_build_time, count_build_bytes, stage};
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::hash::{Hash, Hasher};
 
@@ -385,6 +386,8 @@ fn get_or_create_subset_state(
     if let Some(&state) = subset_map.get(&subset) {
         return state;
     }
+    // The state, and its set in the map and in the list.
+    count_build_bytes(stage::GRAMMAR, 128 + 8 * subset.len());
     let state = dfa.add_state();
     subset_map.insert(subset.clone(), state);
     worklist.push_back(subset);
@@ -540,6 +543,7 @@ fn determinize_general_nfa(nfa: &NFA) -> DFA {
     worklist.push_back(start_key);
 
     while let Some(subset_key) = worklist.pop_front() {
+        check_build_time(stage::GRAMMAR);
         let dfa_state = subset_map[&subset_key];
         if subset_is_accepting(nfa, &subset_key) {
             dfa.set_accepting(dfa_state, true);

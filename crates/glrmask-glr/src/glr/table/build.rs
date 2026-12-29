@@ -1,3 +1,4 @@
+use glrmask_invariant::build_limits::{count_build_bytes, stage};
 use super::*;
 use super::row::SparseRow;
 use std::sync::Arc;
@@ -2379,6 +2380,10 @@ fn build_lr1_item_sets_impl<const CACHE_EMISSIONS: bool>(
                         new_successor_count += 1;
                         let new_id = item_sets.len() as u32;
                         candidates.push(new_id);
+                        // Each item has a set of terminals that may follow it.
+                        let item = std::mem::size_of::<LR1ItemCore>() + std::mem::size_of::<BitSet>()
+                            + grammar.num_terminals.div_ceil(64) as usize * 8;
+                        count_build_bytes(stage::PARSER_TABLE, 128 + target_items.len() * item);
                         item_sets.push(target_items);
                         transitions.push(BTreeMap::new());
                         next_frontier.push(new_id);

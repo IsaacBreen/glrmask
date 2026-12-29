@@ -2,6 +2,7 @@
 //!
 //! Cyclic inputs are rejected and must be handled by the caller.
 
+use glrmask_invariant::build_limits::{check_build_time, count_build_bytes, stage};
 use std::collections::{BTreeMap, VecDeque, hash_map::Entry as HashMapEntry};
 use glrmask_invariant::Instant;
 use std::sync::Arc;
@@ -556,6 +557,7 @@ fn intern_determinized_subset(
     }
 
     let new_id = dwa.add_state();
+    count_build_bytes(stage::MASKS, 80 + 16 * next_key.len());
     let shared_key: Arc<[(u32, Weight)]> = next_key.into();
     subset_map.insert(Arc::clone(&shared_key), new_id);
     worklist.push_back((new_id, shared_key));
@@ -821,6 +823,7 @@ fn determinize_impl_with_options(
         .unwrap_or(1_000);
 
     while !worklist.is_empty() {
+        check_build_time(stage::MASKS);
         let parallel_direct_waves =
             waves_allowed && (always_waves || worklist.len() >= WAVE_MIN_SUBSETS);
         // Only states already discovered at wave start are expanded. Newly

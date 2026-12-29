@@ -1,3 +1,4 @@
+use glrmask_invariant::build_limits::{count_build_bytes, stage};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
@@ -100,6 +101,7 @@ impl NWA {
     }
 
     pub fn add_state(&mut self) -> u32 {
+        count_build_bytes(stage::MASKS, std::mem::size_of::<NWAState>());
         let id = self.states.len() as u32;
         self.states.push(NWAState::default());
         id
@@ -118,6 +120,7 @@ impl NWA {
     pub fn add_transition(&mut self, from: u32, label: Label, to: u32, weight: Weight) {
         self.invalidate_graph_caches();
         if let Some(entry) = self.states.get_mut(from as usize) {
+            count_build_bytes(stage::MASKS, 48);
             entry.transitions.entry(label).or_default().push((to, weight));
         }
     }
@@ -125,6 +128,7 @@ impl NWA {
     pub fn add_epsilon(&mut self, from: u32, to: u32, weight: Weight) {
         self.invalidate_graph_caches();
         if let Some(entry) = self.states.get_mut(from as usize) {
+            count_build_bytes(stage::MASKS, 16);
             entry.epsilons.push((to, weight));
         }
     }

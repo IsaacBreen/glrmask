@@ -17,6 +17,7 @@ use rustc_hash::FxHashSet;
 use crate::grammar::flat::{NonterminalID, Rule, Symbol};
 
 use glrmask_invariant::__private::charge_template_build_budget;
+use glrmask_invariant::build_limits::{count_build_bytes, stage};
 
 use super::left_corner_closure::{Room, TooLarge, repair_within};
 use super::normalization_reference as reference;
@@ -27,6 +28,7 @@ use super::normalization_reference as reference;
 /// template attempt this is a no-op.
 fn charge_rule(rhs_len: usize) {
     charge_template_build_budget("grammar_normalization", 1 + rhs_len as u64);
+    count_build_bytes(stage::GRAMMAR, std::mem::size_of::<Rule>() + rhs_len * std::mem::size_of::<Symbol>());
 }
 
 const NO_COMPONENT: usize = usize::MAX;

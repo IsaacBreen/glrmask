@@ -3,6 +3,9 @@
 pub(crate) const BOUNDARY_DWA_DECLINE: &str =
     "the parser DWA for a grammar boundary would be too large; try MaskStrategy::FAST_COMPILE";
 
+/// A grammar with more rules than a constraint for static masks can hold.
+pub(crate) const TOO_MANY_RULES: &str = "the grammar has more than 1,000,000 rules";
+
 /// Adds a pointer to `FAST_COMPILE` to a static-masking decline.
 pub(crate) fn with_fast_compile_hint(error: Error) -> Error {
     if !is_soft_strategy_decline(&error) || error.message().contains("FAST_COMPILE") {
@@ -39,6 +42,7 @@ pub(crate) fn is_soft_strategy_decline(error: &Error) -> bool {
             let m = error.message();
             m.ends_with(" build budget exhausted")
                 || m == "the grammar is too large to normalize"
+                || m == TOO_MANY_RULES
                 || (m.starts_with("projected L1 partition ") && m.contains("exceeding the single-partition state limit"))
         }
         _ => false,

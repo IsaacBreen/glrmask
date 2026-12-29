@@ -15,6 +15,7 @@ use crate::ds::bitset::BitSet;
 use crate::glr::analysis::{AnalyzedGrammar, EOF};
 use crate::grammar::flat::{NonterminalID, Symbol, TerminalID};
 use glrmask_invariant::__private::charge_template_build_budget as charge_build_budget;
+use glrmask_invariant::build_limits::{check_build_time, count_build_bytes, stage};
 
 #[cfg(test)]
 pub(super) mod reference;
@@ -317,6 +318,8 @@ impl States {
                 states.steps.push(Step { symbol: (group[0].key >> 32) as u32, target, replace });
             }
             states.step_starts.push(states.steps.len() as u32);
+            // What was read in this state, and a link for every nonterminal opened.
+            count_build_bytes(stage::PARSER_TABLE, 64 + 32 * (read.len() + opened.len()));
             source += 1;
         }
         states
@@ -731,6 +734,7 @@ fn merge_equal(states: &States, ends: &Ends) -> (Vec<u32>, usize) {
     let mut queued = vec![true; count];
 
     while let Some(state) = queue.pop() {
+        check_build_time(stage::PARSER_TABLE);
         queued[state as usize] = false;
         if group[state as usize] != state {
             continue;
@@ -909,6 +913,7 @@ pub(super) fn build_lalr_table(grammar: &AnalyzedGrammar) -> GLRTable {
     let mut goto = Vec::with_capacity(groups);
     let mut advance = Vec::with_capacity(groups);
     for (actions, gotos, terminals) in rows {
+        count_build_bytes(stage::PARSER_TABLE, 256 + 32 * actions.len());
         action.push(actions);
         goto.push(gotos);
         advance.push(terminals);

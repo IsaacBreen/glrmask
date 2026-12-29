@@ -19,12 +19,21 @@ pub mod stage {
     pub const PARSER_TABLE: &str = "building the parser table";
     pub const VOCABULARY: &str = "matching the vocabulary to the lexer";
     pub const TEMPLATES: &str = "building the parser templates";
-    pub const TERMINAL_AUTOMATON: &str = "building the terminal automaton";
-    pub const PARSER_AUTOMATON: &str = "building the parser automaton";
+    pub const MASKS: &str = "building the masks";
 
     /// Only a build that prepares masks ahead gets here.
     pub fn is_static_only(stage: &str) -> bool {
-        [TEMPLATES, TERMINAL_AUTOMATON, PARSER_AUTOMATON].contains(&stage)
+        [TEMPLATES, MASKS].contains(&stage)
+    }
+
+    /// The stage of work that is charged to the budget of a template build under `name`.
+    pub(crate) fn of_charge(name: &str) -> &'static str {
+        match name {
+            _ if name.starts_with("grammar") => GRAMMAR,
+            _ if name.starts_with("glr_table") => PARSER_TABLE,
+            _ if name.starts_with("template") => TEMPLATES,
+            _ => MASKS,
+        }
     }
 }
 
@@ -127,9 +136,9 @@ impl BuildLimits {
 
 fn bytes(bytes: u64) -> String {
     match bytes {
-        _ if bytes >= 1 << 30 && bytes % (1 << 30) == 0 => format!("{} GiB", bytes >> 30),
-        _ if bytes >= 1 << 20 && bytes % (1 << 20) == 0 => format!("{} MiB", bytes >> 20),
-        _ if bytes >= 1 << 10 && bytes % (1 << 10) == 0 => format!("{} KiB", bytes >> 10),
+        _ if bytes >= 1 << 30 && bytes.is_multiple_of(1 << 30) => format!("{} GiB", bytes >> 30),
+        _ if bytes >= 1 << 20 && bytes.is_multiple_of(1 << 20) => format!("{} MiB", bytes >> 20),
+        _ if bytes >= 1 << 10 && bytes.is_multiple_of(1 << 10) => format!("{} KiB", bytes >> 10),
         1 => "1 byte".to_owned(),
         _ => format!("{bytes} bytes"),
     }
@@ -234,6 +243,14 @@ pub fn count_build_bytes(stage: &'static str, bytes: usize) {
 pub fn check_build_time(stage: &'static str) {
     if is_counting() {
         count(stage, 0);
+    }
+}
+
+/// The same for work that a template build is charged for, under the name of the charge.
+#[inline]
+pub(crate) fn check_time_of_charge(name: &str) {
+    if is_counting() {
+        count(stage::of_charge(name), 0);
     }
 }
 
