@@ -140,7 +140,7 @@ pub(super) fn body_regex(format: &str) -> Option<&'static str> {
 
 #[cfg(test)]
 mod tests {
-    use super::body_regex;
+    use super::{SUPPORTED, body_regex};
     use regex::Regex;
 
     // Mostly from the official JSON Schema test suite.
