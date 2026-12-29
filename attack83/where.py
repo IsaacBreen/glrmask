@@ -22,7 +22,7 @@ def sizes(limit="1"):
                 except subprocess.TimeoutExpired: r = "over 100 s"
                 print(what, n, mode, "limit", limit, r, flush=True)
 def stacks():
-    for what, n, mode in (("words", 20000, "FAST_MASKS"), ("words", 20000, "FAST_COMPILE"), ("doubling", 26, "FAST_COMPILE")):
+    for what, n, mode in (("doubling", 26, "FAST_COMPILE"), ("doubling", 26, "FAST_MASKS"), ("words", 20000, "FAST_COMPILE")):
         p = subprocess.Popen([sys.executable, __file__, "one", what, str(n), mode, "5"])
         for wait in (14, 10, 15):
             time.sleep(wait); print("=====", what, n, mode, flush=True)
@@ -30,4 +30,16 @@ def stacks():
             for block in o.split("\nThread ")[1:]:
                 if "glrmask" in block and block.count("\n") > 6 and not ("futex" in block.split("\n")[1] ): print("\n".join(l[:230] for l in block.split("\n")[:36]), flush=True)
         p.kill()
+def memory():
+    """A list of words with a memory limit: the real memory, looked at from outside."""
+    for n in (5000, 10000, 20000):
+        for mode in ("FAST_MASKS", "FAST_COMPILE"):
+            code = "import glrmask;from where import *;g=make(*words(%d));v=vocab();print('go',flush=True)\ntry: g.compile(v,mask_strategy=glrmask.MaskStrategy.%s,memory_limit=256<<20,time_limit=5.0);print('ok')\nexcept Exception as e: print(str(e)[43:110])" % (n, mode)
+            p = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True); p.stdout.readline(); t = time.time(); peak = 0
+            while p.poll() is None and time.time() - t < 90 and peak < 11 << 20:
+                try: peak = max(peak, next(int(l.split()[1]) for l in open("/proc/%d/status" % p.pid) if l.startswith("VmRSS")))
+                except (StopIteration, OSError): break
+                time.sleep(0.02)
+            took = time.time() - t; done = p.poll() is not None; p.kill()
+            print("memory", n, mode, "limit 256 MiB + 5 s: real peak", peak >> 10, "MiB after", round(took, 2), "s", p.stdout.read().strip() if done else "STOPPED BY ME", flush=True)
 if __name__ == "__main__": globals()[sys.argv[1]](*sys.argv[2:])

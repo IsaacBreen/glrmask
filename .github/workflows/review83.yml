@@ -1,7 +1,7 @@
 name: Review 83
 on:
   push:
-    branches: ["check/review-83c"]
+    branches: ["check/review-83d"]
 permissions:
   contents: read
   actions: read
@@ -11,9 +11,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { job: "sizes 1" }
-          - { job: "sizes none", side: main }
           - { job: "stacks" }
+          - { job: "memory" }
     name: "${{ matrix.job }} ${{ matrix.side }}"
     runs-on: ubuntu-24.04
     timeout-minutes: 45
