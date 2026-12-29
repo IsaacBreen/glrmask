@@ -1,0 +1,26 @@
+name: Review 82
+on:
+  push:
+    branches: ["check/review-82e"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  real:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with: { python-version: "3.12" }
+      - uses: actions/download-artifact@v7
+        with: { run-id: "52478501488", name: wheel-manylinux-x86_64, path: new, github-token: "${{ github.token }}" }
+      - uses: actions/download-artifact@v7
+        with: { run-id: "52197840295", name: wheel-manylinux-x86_64, path: old, github-token: "${{ github.token }}" }
+      - run: |
+          git clone -q --depth 1 https://github.com/guidance-ai/jsonschemabench bench
+          cp attack82/r82.py .
+          for v in old new; do python -m venv v$v; v$v/bin/pip install -q numpy $v/*.whl; v$v/bin/python r82.py schemas $v.jsonl; done
+          vnew/bin/python r82.py compare old.jsonl new.jsonl
+      - uses: actions/upload-artifact@v7
+        with: { name: real, path: "*.jsonl" }
