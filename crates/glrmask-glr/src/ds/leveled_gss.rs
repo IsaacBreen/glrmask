@@ -14,7 +14,7 @@ mod known;
 mod place;
 mod prefix_projection;
 
-pub use budget::{give_up, given_up, within};
+pub use budget::{KNOBS, STATS, begin_step, untidy, stat, take_stats, give_up, given_up, spend, within};
 pub use fold::{Nodes, StackFold, StackSource};
 pub use place::{Place, PlaceId};
 #[cfg(feature = "count-work")]
@@ -5828,6 +5828,11 @@ impl<T: Clone + Eq + Hash, A: Merge + Clone + Eq + Hash> LeveledGSS<T, A> {
             items = next;
         }
         items.into_iter().next().unwrap()
+    }
+
+    /// The same stacks, each set of them kept once.
+    pub fn tidied(&self) -> Self {
+        LeveledGSS { inner: keep_once::KeepOnce::default().whole(&self.inner) }
     }
 
     pub fn fuse(&self, levels: Option<isize>) -> Self {
