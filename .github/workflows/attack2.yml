@@ -1,7 +1,7 @@
-name: Review 81, static with limits
+name: Review 81, dynamic with limits
 on:
   push:
-    branches: ["check/review-81b"]
+    branches: ["check/review-81e"]
 permissions:
   contents: read
   actions: read
@@ -10,9 +10,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v6
       - uses: actions/download-artifact@v7
@@ -21,12 +21,12 @@ jobs:
           github-token: ${{ github.token }}
       - run: |
           chmod +x */attack; mkdir result
-          for k in 0 1; do for part in 0 1 2 3; do from=$(( ${{ matrix.shard }} * 200 + part * 50 ))
-            for s in main new nosettle onlysettle; do python3 attack/drive.py $s static $from $((from + 50)) result/static-$s-$k.jsonl; done
+          for k in 0 1; do for part in 0 1 2 3; do from=$(( ${{ matrix.shard }} * 100 + part * 25 ))
+            for s in main new nosettle try0 trymax; do python3 attack/drive.py $s dynamic $from $((from + 25)) result/dynamic-$s-$k.jsonl; done
           done; echo "round $k done"; done
       - uses: actions/upload-artifact@v6
         if: always()
         with:
-          name: result-static-${{ matrix.shard }}
+          name: result-dynamic-${{ matrix.shard }}
           path: result
           retention-days: 14
