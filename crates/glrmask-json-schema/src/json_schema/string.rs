@@ -966,14 +966,8 @@ impl<'a> Lowerer<'a> {
                 )?))
             }
         } else {
-            // A format's strings are plain ASCII, so its length bounds need no escapes.
-            let string_char = if format_body_regex.is_some() {
-                r"[ !#-\[\]-~]".to_string()
-            } else {
-                self.json_string_char_regex()
-            };
             GrammarExpr::RawRegex(quoted_string_body_regex(&bounded_json_string_body_regex(
-                &string_char,
+                &self.json_string_char_regex(),
                 schema.min_length,
                 schema.max_length,
             )))

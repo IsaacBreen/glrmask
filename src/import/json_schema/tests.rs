@@ -880,7 +880,7 @@ fn typed_const_rejects_literal_that_conflicts_with_sibling_assertions() {
 }
 
 #[test]
-fn llguidance_compat_treats_untyped_format_as_typed_string() {
+fn untyped_format_allows_other_types_with_llguidance_compat() {
     let _lock = ENV_LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
     let schema = json!({"format": "uri"});
 
@@ -893,7 +893,8 @@ fn llguidance_compat_treats_untyped_format_as_typed_string() {
 
     {
         let _guard = EnvVarGuard::set("GLRMASK_LLGUIDANCE_COMPAT", "1");
-        assert!(!schema_accepts_bytes(&schema, br#"true"#));
+        assert!(schema_accepts_bytes(&schema, br#"true"#));
+        assert!(!schema_accepts_bytes(&schema, br#""not a uri""#));
         assert!(schema_accepts_bytes(&schema, br#""https://example.com""#));
     }
 }

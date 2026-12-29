@@ -1168,20 +1168,6 @@ impl<'a> Lowerer<'a> {
         if assertions.types.is_none() {
             let inferred = self.inferred_constrained_types(assertions);
             if inferred.len() == 1 {
-                if self.llguidance_compat_enabled() {
-                    if matches!(inferred[0], SchemaType::Object | SchemaType::Array | SchemaType::Number)
-                        || (matches!(inferred[0], SchemaType::String)
-                            && !assertions.string.as_ref().is_some_and(|string| {
-                                string.format.is_some()
-                                    && string.pattern.is_none()
-                                    && string.min_length == 0
-                                    && string.max_length.is_none()
-                            }))
-                    {
-                        return self.lower_untyped_single_family_assertions(inferred[0], assertions);
-                    }
-                    return self.lower_for_type(inferred[0], assertions);
-                }
                 return self.lower_untyped_single_family_assertions(inferred[0], assertions);
             }
         }
