@@ -43,7 +43,7 @@ fn long_chains_of_references_fit_on_a_small_stack() {
         r#"{"type":"object","properties":{"x":NEXT}}"#,
         r#"{"type":"array","items":NEXT}"#,
         NEXT_AND_NULL,
-        r#"{"oneOf":[NEXT,{"type":"null"}]}"#,
+        r#"{"type":"array","items":{"oneOf":[NEXT,{"type":"null"}]}}"#,
         "NEXT",
     ] {
         read(chain(1500, link)).unwrap_or_else(|error| panic!("{link}: {error}"));
