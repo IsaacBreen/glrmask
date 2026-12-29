@@ -11,5 +11,9 @@ repository = "https://github.com/IsaacBreen/glrmask"
 default = []
 internal-api = []
 
+[dependencies]
+range-set-blaze = "0.8.0"
+smallvec = "1"
+
 [lints]
 workspace = true

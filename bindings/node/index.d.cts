@@ -129,6 +129,8 @@ export declare class Constraint implements Disposable {
   start(): ConstraintState;
   /** The mask's length in bits (max token ID plus one). */
   readonly maskBitLength: number;
+  /** About how many bytes the constraint takes in memory, without the vocabulary. */
+  readonly memorySize: number;
 
   /** Serializes the constraint. */
   save(): Promise<Uint8Array>;

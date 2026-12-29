@@ -33,6 +33,11 @@ pub enum SingletonEpsilonClosures {
     },
 }
 
+glrmask_invariant::heap_size!(match SingletonEpsilonClosures {
+    Self::Dense(rows) => [rows],
+    Self::IdentityWithOverrides { identities, overrides } => [identities, overrides],
+});
+
 impl SingletonEpsilonClosures {
     #[inline]
     pub fn len(&self) -> usize {
@@ -234,6 +239,8 @@ pub(super) struct DFAState {
     pub(super) epsilon_transitions: Vec<u32>,
 }
 
+glrmask_invariant::heap_size!(DFAState { transitions, finalizers, possible_future_group_ids, epsilon_transitions });
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct DfaDerivedStats {
     byte_transition_count: usize,
@@ -249,6 +256,8 @@ pub struct DFA {
     min_match_byte_len_cache: OnceLock<Option<usize>>,
     structural_hash_cache: OnceLock<u64>,
 }
+
+glrmask_invariant::heap_size!(DFA { states, group_id_to_u8set });
 
 impl PartialEq for DFA {
     fn eq(&self, other: &Self) -> bool {

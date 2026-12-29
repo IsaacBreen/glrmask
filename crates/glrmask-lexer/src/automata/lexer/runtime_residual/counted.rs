@@ -69,6 +69,10 @@ pub struct CountedLexer {
     same_until: usize,
 }
 
+glrmask_invariant::heap_size!(flat CountedState);
+
+glrmask_invariant::heap_size!(CountedLexer { stepper, classes, open });
+
 impl CountedLexer {
     /// `None` when the runtime is not of this kind.
     pub(in super::super) fn new(runtime: &VirtualResidualRuntime) -> Option<Self> {

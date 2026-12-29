@@ -176,6 +176,9 @@ clone_handle!(glrmask_constraint_clone, glrmask_constraint);
 #[unsafe(no_mangle)] pub unsafe extern "C" fn glrmask_constraint_mask_bit_len(p: *const glrmask_constraint, out: *mut usize) -> i32 {
     ffi(|| unsafe { let out = write(out)?; *out = 0; *out = read(p)?.0.mask_bit_len(); Ok(()) })
 }
+#[unsafe(no_mangle)] pub unsafe extern "C" fn glrmask_constraint_memory_size(p: *const glrmask_constraint, out: *mut usize) -> i32 {
+    ffi(|| unsafe { let out = write(out)?; *out = 0; *out = read(p)?.0.memory_size(); Ok(()) })
+}
 #[unsafe(no_mangle)] pub unsafe extern "C" fn glrmask_constraint_save(p: *const glrmask_constraint, out: *mut *mut glrmask_bytes) -> i32 {
     ffi(|| unsafe { produce(out, || Ok(glrmask_bytes(read(p)?.0.save()))) })
 }

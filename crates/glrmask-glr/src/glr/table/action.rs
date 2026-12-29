@@ -9,11 +9,15 @@ pub struct StackShift {
     pub pushes: Vec<u32>,
 }
 
+glrmask_invariant::heap_size!(StackShift { pushes });
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct StackShiftGuard {
     pub pop: u32,
     pub states: Vec<u32>,
 }
+
+glrmask_invariant::heap_size!(StackShiftGuard { states });
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct GuardedStackShift {
@@ -22,6 +26,8 @@ pub struct GuardedStackShift {
     pub pop: u32,
     pub pushes: Vec<u32>,
 }
+
+glrmask_invariant::heap_size!(GuardedStackShift { guards, pushes });
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Action {
@@ -44,6 +50,14 @@ pub enum Action {
     /// parser-table action.
     Skip,
 }
+
+glrmask_invariant::heap_size!(match Action {
+    Self::StackShifts(shifts) => [shifts],
+    Self::GuardedStackShifts(shifts) => [shifts],
+    Self::Split { reduces, .. } => [reduces],
+    Self::ReplaceShifts(targets) => [targets],
+    Self::Shift(..) | Self::Reduce(..) | Self::Accept | Self::Skip => [],
+});
 
 impl Action {
     #[inline]

@@ -22,6 +22,8 @@ pub(crate) struct PreparedInputCursor {
     productive: [Box<[bool]>; 3],
 }
 
+glrmask_invariant::heap_size!(PreparedInputCursor { productive });
+
 pub(super) struct InputCursorResult {
     pub(super) output: ParserGSS,
     pub(super) residual: SmallVec<[(usize, u32, ParserGSS); 8]>,

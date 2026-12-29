@@ -65,6 +65,8 @@ constraint = grammar.compile(vocab, memory_limit=1 << 30, time_limit=5.0)
 
 `FAST_COMPILE` needs less of both, so it can succeed where `FAST_MASKS` reaches a limit. `AUTO` doesn't switch over by itself.
 
+A finished constraint says how much it keeps: `constraint.memory_size` is about how many bytes it takes, for a cache that has a limit in bytes. What constraints share through the vocabulary isn't counted.
+
 ## Grammar formats
 
 JSON Schema supports drafts 4, 6, 7, 2019-09 and 2020-12. Valid features that GLRMask doesn't support fail with `compilation`, with the exception of `format`, which is ignored.
@@ -104,4 +106,4 @@ If a bound part can't be compiled, the message names the extern it is bound to. 
 
 GLRMask ignores environment variables unless `GLRMASK_UNSTABLE_ENV=1` is set. Those variables are for debugging and can change in any release.
 
-The exception is `GLRMASK_COMPILE_THREADS`, the most threads that all builds in the process use together (10 by default, 6 on Windows). A build that runs alone gets all of them. Builds that start while none is free wait their turn.
+The exception is `GLRMASK_COMPILE_THREADS`, the most threads that all builds in the process use together. A build that runs alone gets all of them. Builds that start while none is free wait their turn. Without it, builds share 10 threads (6 on Windows), and `FAST_COMPILE` builds also use Rayon's global pool.

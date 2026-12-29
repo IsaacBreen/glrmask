@@ -28,6 +28,10 @@ pub(crate) struct LinkGrammar {
     pub(crate) entry_prefix_cover: OnceLock<crate::compiler::boundary_tail::EntryPrefixCoverProof>,
 }
 
+glrmask_invariant::heap_size!(LinkGrammar {
+    control_terminals, embedded_end_token_ids, source, flat,
+});
+
 #[cfg(test)]
 mod forest_tests {
     use super::*;
@@ -135,6 +139,10 @@ struct CompositionRecipe {
     state_count: u32,
     effect_links: Vec<(u32, u32, u32, u32, u32, bool)>,
 }
+
+glrmask_invariant::heap_size!(CompositionRecipe {
+    sources, terminal_offsets, slots, state_offsets,
+});
 
 /// The most rules a constraint can hold.
 pub(crate) const MAX_RULES: usize = 1_000_000;
@@ -321,6 +329,11 @@ pub(crate) struct FlatLinkGrammar {
     pub(crate) scoped_ignores: Vec<Vec<u32>>,
     pub(crate) stack_effects: Option<crate::compiler::boundary_stack_support::CompilerEffects>,
 }
+
+glrmask_invariant::heap_size!(FlatLinkGrammar {
+    rules, nonterminal_names, control_terminals, embedded_end_token_ids, component_nonterminals,
+    scoped_ignores,
+});
 
 impl FlatLinkGrammar {
     pub(crate) fn from_compiler_table(table: &crate::compiler::glr::table::GLRTable,

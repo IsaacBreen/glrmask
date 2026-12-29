@@ -218,6 +218,8 @@ GLRMASK_API void glrmask_constraint_free(glrmask_constraint* constraint);
 GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_constraint_start(const glrmask_constraint* constraint,glrmask_state** out);
 /// The mask's length in bits (max token ID plus one).
 GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_constraint_mask_bit_len(const glrmask_constraint* constraint,size_t* out);
+/// About how many bytes the constraint takes in memory, without the vocabulary.
+GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_constraint_memory_size(const glrmask_constraint* constraint,size_t* out);
 
 /// Serializes the constraint.
 GLRMASK_NODISCARD GLRMASK_API glrmask_status glrmask_constraint_save(const glrmask_constraint* constraint,glrmask_bytes** out);

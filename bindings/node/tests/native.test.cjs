@@ -268,6 +268,7 @@ test('mask bit extent includes gaps, empty and non-word-aligned domains',async()
     const c=(await Grammar.fromLark('start: "a"').compile(v));
     const s=c.start(), w=Math.ceil(n/32);
     assert.equal(c.maskBitLength,n);assert.equal(s.maskBitLength,n);
+    assert.ok(c.memorySize>1000);
     const packed=s.mask();
     assert.equal(packed.length,w);
     if(n)assert.ok(allowed(packed,n-1));

@@ -1,11 +1,18 @@
 use std::fmt;
 use std::ops::{Index, IndexMut};
 
+use glrmask_invariant::heap_size::{HeapSize, Seen};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize)]
 pub struct CharTransitions<T> {
     entries: Vec<(u8, T)>,
+}
+
+impl<T: HeapSize> HeapSize for CharTransitions<T> {
+    fn heap_size(&self, seen: &mut Seen) -> usize {
+        self.entries.heap_size(seen)
+    }
 }
 
 impl<T> CharTransitions<T> {

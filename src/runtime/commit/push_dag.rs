@@ -27,6 +27,8 @@ struct State {
     edges: Box<[(u32, u32)]>,
 }
 
+glrmask_invariant::heap_size!(State { edges });
+
 #[derive(Clone, Debug)]
 pub(crate) struct PreparedPushDag {
     states: Box<[State]>,
@@ -34,6 +36,8 @@ pub(crate) struct PreparedPushDag {
     /// evaluator. Small ordinary parser actions retain their cheaper path.
     entries: Box<[Option<u32>]>,
 }
+
+glrmask_invariant::heap_size!(PreparedPushDag { states, entries });
 
 impl PreparedPushDag {
     pub(crate) fn prepare(template: &CommitTemplateDfas) -> Option<Self> {

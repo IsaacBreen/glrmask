@@ -249,7 +249,7 @@ Modules can be saved with unbound externs and loaded later. Loading a module tha
 
 ## Mask strategies
 
-`compile` and `precompile` take a `CompileOptions` with `mask_strategy`.
+`compile` and `precompile` take a `CompileOptions` with `mask_strategy`, `memory_limit` and `time_limit`.
 
 | `MaskStrategy` | Preference |
 | --- | --- |

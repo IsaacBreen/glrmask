@@ -53,6 +53,8 @@ int main(void) {
             requested.mask_strategy=modes[i];
             CHECK(glrmask_grammar_compile(grammar,vocab,&requested,&constraint)==GLRMASK_OK);
             size_t n=0,m=0;glrmask_state* probe=NULL;uint32_t words[2]={0xffffffff,0xffffffff};
+            CHECK(glrmask_constraint_memory_size(constraint,&n)==GLRMASK_OK && n>1000);
+            CHECK(glrmask_constraint_memory_size(NULL,&n)==GLRMASK_ERROR_INVALID_INPUT && n==0);
             CHECK(glrmask_constraint_mask_bit_len(constraint,&n)==GLRMASK_OK && n==32);
             CHECK(glrmask_constraint_start(constraint,&probe)==GLRMASK_OK);
             CHECK(glrmask_state_mask_bit_len(probe,&m)==GLRMASK_OK && n==m);

@@ -75,6 +75,15 @@ enum ResidualNode {
     },
 }
 
+glrmask_invariant::heap_size!(ResidualDfa { 0 });
+glrmask_invariant::heap_size!(match ResidualNode {
+    Self::Literal { bytes, .. } => [bytes],
+    Self::Dfa { dfa, states } => [dfa, states],
+    Self::Seq(parts) | Self::Choice(parts) => [parts],
+    Self::Empty | Self::Epsilon | Self::SigmaStar | Self::Class(_) => [],
+    Self::Intersect(..) | Self::Exclude(..) | Self::Repeat { .. } => [],
+});
+
 #[derive(Debug)]
 pub(crate) struct ResidualArena {
     nodes: Vec<ResidualNode>,
@@ -87,6 +96,8 @@ pub(crate) struct ResidualArena {
     epsilon: ResidualId,
     sigma_star: ResidualId,
 }
+
+glrmask_invariant::heap_size!(ResidualArena { nodes, ids, nullable, transitions, first_bytes_cache, nonempty_cache });
 
 const TRANSITION_UNKNOWN: u32 = u32::MAX;
 const DEFAULT_LIVENESS_STATE_BUDGET: usize = 262_144;
@@ -927,12 +938,16 @@ enum BoundedCodeOracleSlot {
     Ambiguous,
 }
 
+glrmask_invariant::heap_size!(flat BoundedCodeOracleCoordinate, BoundedCodeOracleSlot);
+
 #[derive(Debug, Clone)]
 struct SparseBoolRelation {
     state_count: usize,
     row_offsets: Arc<[u32]>,
     targets: Arc<[u16]>,
 }
+
+glrmask_invariant::heap_size!(SparseBoolRelation { row_offsets, targets });
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct BoolRelation {
@@ -943,6 +958,8 @@ struct BoolRelation {
     #[serde(skip)]
     sparse: Option<Arc<SparseBoolRelation>>,
 }
+
+glrmask_invariant::heap_size!(BoolRelation { rows, sparse });
 
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 struct SparseBoolRelationWire {
@@ -1199,6 +1216,11 @@ pub(super) struct BoundedCodeIntersectionOracle {
     exact_powers: Vec<BoolRelation>,
     prefix_sums: Vec<BoolRelation>,
 }
+
+glrmask_invariant::heap_size!(BoundedCodeIntersectionOracle {
+    pattern, body, body_productive, prefix, suffix, suffix_accepting, completion_relations,
+    completion_row_cache, mask_result_future_headroom, exact_powers, prefix_sums,
+});
 
 pub(super) fn build_bounded_code_liveness_oracle(
     expr: &Expr,
@@ -2676,6 +2698,8 @@ pub struct VirtualResidualMaskProjection {
     local_to_mask_state: Arc<[u32]>,
 }
 
+glrmask_invariant::heap_size!(VirtualResidualMaskProjection { runtime, local_to_mask_state });
+
 /// Serialized half of a [`VirtualResidualMaskProjection`].
 ///
 /// The exact residual runtime is already reconstructed from the terminal
@@ -3231,6 +3255,8 @@ struct FiniteMaskClassTransitions {
     pattern: Box<[u32]>,
     body: Option<Box<[u32]>>,
 }
+
+glrmask_invariant::heap_size!(FiniteMaskClassTransitions { pattern, body });
 
 impl FiniteMaskClassTransitions {
     fn new(oracle: &BoundedCodeIntersectionOracle, byte_classes: &[Vec<u8>]) -> Option<Self> {
@@ -4234,6 +4260,14 @@ struct ResidualRuntimeStore {
     transition_rows_by_state: FxHashMap<u32, Box<[u32; 256]>>,
 }
 
+glrmask_invariant::heap_size!(ResidualRuntimeStore {
+    arena, state_by_residual, residual_by_state, state_by_oracle_coordinate,
+    state_by_residual_coordinate, coordinate_by_state, oracle_future_by_state, liveness_oracle,
+    oracle_byte_to_class, oracle_coordinates, oracle_futures, parser_transparent_byte_family_cache,
+    slice_atom_body_exact_cache, slice_atom_pattern_targets_cache, body_boundary_future_by_completed,
+    transition_rows_by_state,
+});
+
 /// Immutable byte-step view of a certified bounded-code residual. This is the
 /// same transition semantics as `BoundedCodeIntersectionOracle::step_coordinate`
 /// but keeps only immutable data outside the residual store mutex so a
@@ -4251,6 +4285,10 @@ struct DirectCoordinateStepper {
     min: usize,
     max: usize,
 }
+
+glrmask_invariant::heap_size!(DirectCoordinateStepper {
+    pattern, body, byte_to_class, class_transitions, body_productive, prefix, suffix,
+});
 
 impl DirectCoordinateStepper {
     fn new(oracle: &BoundedCodeIntersectionOracle) -> Option<Self> {
@@ -4386,6 +4424,10 @@ pub(super) struct VirtualResidualRuntime {
     accepting_list: Box<[TerminalID]>,
     store: Mutex<ResidualRuntimeStore>,
 }
+
+glrmask_invariant::heap_size!(VirtualResidualRuntime {
+    direct_coordinate_stepper, state_owners, accepting, live, dead, accepting_list, store,
+});
 
 /// Exact semantic key for the finite one-token projection language of a
 /// bounded-code residual.  The relation tables used by `finite_mask_dfa` are

@@ -5,6 +5,7 @@ use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex, OnceLock};
 use rayon::prelude::*;
 
+use glrmask_invariant::heap_size::{HeapSize, Seen};
 use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 use smallvec::SmallVec;
 
@@ -67,6 +68,12 @@ pub(crate) enum BoundaryTrigger {
     /// a separate equivalence proof.
     Exact(Arc<DWA>),
 }
+
+glrmask_invariant::heap_size!(match BoundaryTrigger {
+    Self::None => [],
+    Self::TokenSet(tokens) => [tokens],
+    Self::Exact(dwa) => [dwa],
+});
 
 impl BoundaryTrigger {
     pub(crate) fn detail(&self) -> BoundaryTriggerDetail {
@@ -133,6 +140,12 @@ pub(crate) enum OriginalTokenSet {
     AllByteTokensAtLeastTwo,
 }
 
+glrmask_invariant::heap_size!(match OriginalTokenSet {
+    Self::Empty | Self::AllByteTokensAtLeastTwo => [],
+    Self::Sparse(tokens) => [tokens],
+    Self::Dense(tokens) => [tokens],
+});
+
 impl OriginalTokenSet {
     pub(crate) fn from_sorted_unique(ids: Vec<u32>, max_token_id: u32) -> Self {
         if ids.is_empty() {
@@ -189,6 +202,11 @@ pub(crate) enum BoundaryCandidateSummary {
     },
 }
 
+glrmask_invariant::heap_size!(match BoundaryCandidateSummary {
+    Self::Unknown { .. } => [],
+    Self::Known { tokens, .. } => [tokens],
+});
+
 impl Default for BoundaryCandidateSummary {
     fn default() -> Self {
         Self::Unknown {
@@ -236,6 +254,8 @@ pub(crate) struct CompositionGrammarSummary {
     pub(crate) root_nullable: bool,
 }
 
+glrmask_invariant::heap_size!(CompositionGrammarSummary { allowed_follows, root_first, root_last });
+
 #[derive(Debug, Clone)]
 pub(crate) struct PackedNonDwaWeights {
     pub(crate) final_masks: Arc<super::constraint::packed_final_masks::PackedFinalMaskCache>,
@@ -245,6 +265,11 @@ pub(crate) struct PackedNonDwaWeights {
     pub(crate) direct_regular_l1_complete_by_terminal: BTreeMap<TerminalID, u32>,
     pub(crate) possible_matches: BTreeMap<TerminalID, u32>,
 }
+
+glrmask_invariant::heap_size!(PackedNonDwaWeights {
+    final_masks, pool, parser_top_accept, parser_top_accept_parts,
+    direct_regular_l1_complete_by_terminal, possible_matches,
+});
 
 #[derive(Debug, Clone)]
 pub(crate) struct DirectRegularWideFrontierAcceptance {
@@ -261,6 +286,11 @@ pub(crate) struct DirectRegularWideFrontierAcceptance {
     pub(crate) advance_by_terminal: Arc<[(TerminalID, Arc<[u32]>)]>,
 }
 
+glrmask_invariant::heap_size!(DirectRegularWideFrontierAcceptance {
+    action_origins, actionable_terminals, frontier_states, acceptance_parts, dense_by_tsid,
+    advance_by_terminal,
+});
+
 #[derive(Debug, Clone)]
 pub(crate) struct DirectRegularDynamicHotFrontier {
     pub(crate) frontier_states: Arc<[u32]>,
@@ -269,12 +299,20 @@ pub(crate) struct DirectRegularDynamicHotFrontier {
     pub(crate) advance_by_terminal: Arc<[(TerminalID, Arc<[u32]>)]>,
 }
 
+glrmask_invariant::heap_size!(DirectRegularDynamicHotFrontier {
+    frontier_states, actionable_terminals, advance_by_terminal,
+});
+
 #[derive(Debug, Clone)]
 pub(crate) struct DirectRegularParserStateAcceptance {
     pub(crate) parser_state: u32,
     pub(crate) acceptance_parts: Arc<[Weight]>,
     pub(crate) dense_by_tsid: Arc<DenseAcceptanceRows>,
 }
+
+glrmask_invariant::heap_size!(DirectRegularParserStateAcceptance {
+    acceptance_parts, dense_by_tsid,
+});
 
 pub(crate) type DenseWords = Arc<[u64]>;
 
@@ -291,6 +329,8 @@ pub(crate) struct DenseAcceptanceRows {
     row_kinds: Arc<[u8]>,
     full_dense: DenseWords,
 }
+
+glrmask_invariant::heap_size!(DenseAcceptanceRows { rows, row_kinds, full_dense });
 
 impl DenseAcceptanceRows {
     pub(crate) fn new(
@@ -338,6 +378,8 @@ pub(crate) struct PackedInternalTokenBufMask {
     pub(crate) _pad: u16,
     pub(crate) mask: u32,
 }
+
+glrmask_invariant::heap_size!(flat PackedInternalTokenBufMask);
 const _: () = assert!(std::mem::size_of::<PackedInternalTokenBufMask>() == 8);
 
 #[derive(Debug, Clone)]
@@ -347,6 +389,8 @@ pub(crate) struct BackedInternalTokenBufMasks {
     len: usize,
     aligned_base_addr: Option<usize>,
 }
+
+glrmask_invariant::heap_size!(BackedInternalTokenBufMasks { backing });
 
 impl BackedInternalTokenBufMasks {
     pub(crate) fn new(
@@ -454,12 +498,20 @@ enum DenseBufMaskRowsStorage {
     },
 }
 
+glrmask_invariant::heap_size!(match DenseBufMaskRowsStorage {
+    Self::Rows(rows) => [rows],
+    Self::Flat(words) => [words],
+    Self::Backed { backing, .. } => [backing],
+});
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct DenseBufMaskRows {
     storage: DenseBufMaskRowsStorage,
     rows: usize,
     row_len: usize,
 }
+
+glrmask_invariant::heap_size!(DenseBufMaskRows { storage });
 
 impl Default for DenseBufMaskRows {
     fn default() -> Self {
@@ -685,6 +737,10 @@ pub(crate) struct PackedDwaDenseWeightMaskCache {
     rows: DenseWords,
 }
 
+glrmask_invariant::heap_size!(PackedDwaDenseWeightMaskCache {
+    row_by_token_set, token_set_ids, rows,
+});
+
 impl PackedDwaDenseWeightMaskCache {
     const MISSING_ROW: u32 = u32::MAX;
 
@@ -812,6 +868,12 @@ pub(crate) enum FastDwaTransitionRow {
     Packed(DwaTransitionMap),
 }
 
+glrmask_invariant::heap_size!(match FastDwaTransitionRow {
+    Self::Inline(row) => [row],
+    Self::Hash(row) => [row],
+    Self::Packed(row) => [row],
+});
+
 impl FastDwaTransitionRow {
     pub(crate) fn from_entries(
         entries: impl IntoIterator<Item = (i32, (u32, Weight))>,
@@ -874,6 +936,11 @@ pub(crate) enum FastDwaTransitions {
     },
 }
 
+glrmask_invariant::heap_size!(match FastDwaTransitions {
+    Self::Direct(rows) => [rows],
+    Self::Shared { rows, state_rows } => [rows, state_rows],
+});
+
 impl Default for FastDwaTransitions {
     fn default() -> Self {
         Self::Direct(Vec::new())
@@ -930,11 +997,18 @@ pub(crate) enum IndexedDagDenseMask {
     Empty,
 }
 
+glrmask_invariant::heap_size!(match IndexedDagDenseMask {
+    Self::Dense { words, .. } => [words],
+    Self::Full | Self::Empty => [],
+});
+
 #[derive(Debug, Clone)]
 pub(crate) struct IndexedDagDenseTransition {
     pub(crate) target: u32,
     pub(crate) masks: IndexedDagDenseTransitionMasks,
 }
+
+glrmask_invariant::heap_size!(IndexedDagDenseTransition { masks });
 
 const INLINE_INDEXED_DAG_TSID_LIMIT: usize = 8;
 
@@ -944,6 +1018,12 @@ pub(crate) enum IndexedDagDenseTransitionMasks {
     Inline(SmallVec<[(u32, IndexedDagDenseMask); 2]>),
     Hash(FxHashMap<u32, IndexedDagDenseMask>),
 }
+
+glrmask_invariant::heap_size!(match IndexedDagDenseTransitionMasks {
+    Self::Full => [],
+    Self::Inline(masks) => [masks],
+    Self::Hash(masks) => [masks],
+});
 
 static INDEXED_DAG_FULL_MASK: IndexedDagDenseMask = IndexedDagDenseMask::Full;
 static INDEXED_DAG_EMPTY_MASK: IndexedDagDenseMask = IndexedDagDenseMask::Empty;
@@ -978,6 +1058,11 @@ pub(crate) enum IndexedDagDenseTransitionRow {
     Inline(SmallVec<[(i32, IndexedDagDenseTransition); 4]>),
     Hash(FxHashMap<i32, IndexedDagDenseTransition>),
 }
+
+glrmask_invariant::heap_size!(match IndexedDagDenseTransitionRow {
+    Self::Inline(row) => [row],
+    Self::Hash(row) => [row],
+});
 
 impl IndexedDagDenseTransitionRow {
     pub(crate) fn from_entries(
@@ -1032,6 +1117,15 @@ pub(crate) enum FastTokenizerTransitions {
         dense_rows: Vec<[u32; 256]>,
     },
 }
+
+glrmask_invariant::heap_size!(match FastTokenizerTransitions {
+    Self::Dense(rows) => [rows],
+    Self::Flat(rows) => [rows],
+    Self::Flat16 { transitions, finalizer_code, single_finalizer_continues } => [transitions, finalizer_code, single_finalizer_continues],
+    Self::Flat32 { transitions, finalizer_code, single_finalizer_continues } => [transitions, finalizer_code, single_finalizer_continues],
+    Self::Fallback(_) => [],
+    Self::Hybrid { state_to_dense_row, dense_rows } => [state_to_dense_row, dense_rows],
+});
 
 impl Default for FastTokenizerTransitions {
     fn default() -> Self {
@@ -1392,6 +1486,12 @@ pub(crate) enum FastTemplateTransitionRow {
     Hash(FxHashMap<i32, u32>),
 }
 
+glrmask_invariant::heap_size!(match FastTemplateTransitionRow {
+    Self::Empty => [],
+    Self::Inline(row) => [row],
+    Self::Hash(row) => [row],
+});
+
 impl FastTemplateTransitionRow {
     pub(crate) fn from_entries(entries: impl IntoIterator<Item = (i32, u32)>, count: usize) -> Self {
         if count > INLINE_TEMPLATE_TRANSITION_LIMIT {
@@ -1445,11 +1545,15 @@ pub(crate) struct FastTemplateDfaState {
     pub(crate) transitions: FastTemplateTransitionRow,
 }
 
+glrmask_invariant::heap_size!(FastTemplateDfaState { transitions });
+
 #[derive(Debug, Clone, Default)]
 pub(crate) struct FastTemplateDfa {
     pub(crate) states: Vec<FastTemplateDfaState>,
     pub(crate) start_state: u32,
 }
+
+glrmask_invariant::heap_size!(FastTemplateDfa { states });
 
 impl FastTemplateDfa {
     fn from_dfa(dfa: &UnweightedDfa) -> Self {
@@ -1525,6 +1629,11 @@ pub(crate) struct FastCommitTemplateDfas {
     pub(crate) pop_to_push: Vec<Option<u32>>,
     pub(crate) read_to_push: Vec<Option<u32>>,
 }
+
+glrmask_invariant::heap_size!(FastCommitTemplateDfas {
+    source, read_shift, input_cursor, phase_dag, push_dag, push_suffixes, pop, read, push,
+    pop_to_read, pop_to_push, read_to_push,
+});
 
 impl std::fmt::Debug for FastCommitTemplateDfas {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -1699,12 +1808,16 @@ pub(crate) struct DynamicMaskTrieNode {
     pub(crate) subtree_max_byte_len: u32,
 }
 
+glrmask_invariant::heap_size!(flat DynamicMaskTrieNode);
+
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct DynamicMaskTrieEdge {
     pub(crate) byte_start: u32,
     pub(crate) byte_len: u32,
     pub(crate) child: u32,
 }
+
+glrmask_invariant::heap_size!(flat DynamicMaskTrieEdge);
 
 /// One radix edge in depth-first preorder. `subtree_end` is the first walk
 /// entry after the child subtree, so a failed edge or accepted whole subtree
@@ -1718,6 +1831,8 @@ pub(crate) struct DynamicMaskTrieWalkEdge {
     pub(crate) parent_depth: u16,
 }
 
+glrmask_invariant::heap_size!(flat DynamicMaskTrieWalkEdge);
+
 /// One sequential operation in the strict full-vocabulary byte walk. Every
 /// radix edge contributes at least one op; non-empty edges contribute one op
 /// per consumed byte. This is purely a flatter view of the vocabulary trie: it
@@ -1726,6 +1841,8 @@ pub(crate) struct DynamicMaskTrieWalkEdge {
 pub(crate) struct DynamicMaskTrieFullWalkOp {
     meta: u32,
 }
+
+glrmask_invariant::heap_size!(flat DynamicMaskTrieFullWalkOp);
 
 const _: () = assert!(std::mem::size_of::<DynamicMaskTrieFullWalkOp>() == 4);
 
@@ -1787,6 +1904,12 @@ pub(crate) struct DynamicMaskTrie {
     #[serde(default, skip)]
     compact_walk: OnceLock<Option<Arc<CompactWalk>>>,
 }
+
+glrmask_invariant::heap_size!(DynamicMaskTrie {
+    nodes, edges, edge_bytes, subtree_tokens, walk_edges, full_walk_ops, full_walk_op_edges,
+    full_walk_edge_op_starts, full_walk_root_byte_op_starts, full_walk_token_nodes,
+    root_layout_classes, root_layout_all_valid_utf8,
+});
 
 mod optional_u32_256_serde {
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -2591,6 +2714,11 @@ pub(crate) enum PackedDynamicMaskTokenAliases {
     Many(Box<[u32]>),
 }
 
+glrmask_invariant::heap_size!(match PackedDynamicMaskTokenAliases {
+    Self::Single(_) => [],
+    Self::Many(tokens) => [tokens],
+});
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) enum DynamicMaskAliasStore {
     Ordered(Arc<Vec<Vec<u32>>>),
@@ -2603,6 +2731,12 @@ pub(crate) enum DynamicMaskAliasStore {
     Packed(Arc<Vec<Option<PackedDynamicMaskTokenAliases>>>),
 }
 
+glrmask_invariant::heap_size!(match DynamicMaskAliasStore {
+    Self::Ordered(tokens) => [tokens],
+    Self::Flat { offsets, originals } => [offsets, originals],
+    Self::Packed(tokens) => [tokens],
+});
+
 #[derive(Debug)]
 struct DynamicMaskCacheEntry {
     hash: u64,
@@ -2611,6 +2745,8 @@ struct DynamicMaskCacheEntry {
     // materialized masks can be shared without encoding another payload.
     mask: Option<Arc<DynamicMaskCachePayload>>,
 }
+
+glrmask_invariant::heap_size!(DynamicMaskCacheEntry { mask });
 
 #[derive(Debug, Default)]
 struct DynamicMaskCache {
@@ -2622,6 +2758,8 @@ struct DynamicMaskCache {
     /// The value of `MASK_MEMO_EPOCH` this cache was last filled under.
     epoch: u64,
 }
+
+glrmask_invariant::heap_size!(DynamicMaskCache { entries, by_hash });
 
 /// Bumped by [`clear_mask_memos`]; a cache from an older epoch empties itself
 /// the next time it is locked.
@@ -2677,11 +2815,15 @@ enum DirectRegularSupportNode {
     Branch(u32, u32),
 }
 
+glrmask_invariant::heap_size!(flat DirectRegularSupportNode);
+
 #[derive(Debug, Clone, Copy)]
 struct DirectRegularSmallSupport {
     len: u8,
     terminals: [u16; 4],
 }
+
+glrmask_invariant::heap_size!(flat DirectRegularSmallSupport);
 
 impl DirectRegularSmallSupport {
     const UNAVAILABLE: u8 = u8::MAX;
@@ -2751,6 +2893,10 @@ pub(crate) struct DirectRegularTerminalSupport {
     levels: u8,
     num_terminals: usize,
 }
+
+glrmask_invariant::heap_size!(DirectRegularTerminalSupport {
+    roots, nodes, node_counts, node_small_support, dense_state_rows, zero,
+});
 
 struct DirectRegularTerminalSupportBuilder {
     nodes: Vec<DirectRegularSupportNode>,
@@ -3099,6 +3245,10 @@ pub(crate) struct DirectRegularDynamicFrontierCacheEntry {
     pub(crate) advance_by_terminal: Arc<[(TerminalID, Arc<[u32]>)]>,
 }
 
+glrmask_invariant::heap_size!(DirectRegularDynamicFrontierCacheEntry {
+    actionable_terminals, advance_by_terminal,
+});
+
 /// Canonical semantic snapshot of a dynamic-mask residual. Flattening the GSS
 /// deliberately removes representation-only Arc identities and accumulator
 /// node organization, so equivalent residuals reached after different token
@@ -3144,6 +3294,10 @@ pub(crate) struct DynamicConfigSubtreeCertificate {
     pub(crate) common_future_terminals: Arc<[TerminalID]>,
 }
 
+glrmask_invariant::heap_size!(DynamicConfigSubtreeCertificate {
+    projected_config, common_future_terminals,
+});
+
 /// Exact vocabulary-relative continuation row after one lexer terminal has
 /// finalized inside a model token and the lexer has reset.  Every token in
 /// `tokens` reaches token boundary without a second lexer finalization and is
@@ -3159,6 +3313,8 @@ pub(crate) struct DynamicFirstMatchPostRow {
     /// are cheaper to apply by setting their handful of token IDs directly.
     pub(crate) dense_mask: Arc<[u32]>,
 }
+
+glrmask_invariant::heap_size!(DynamicFirstMatchPostRow { terminals, tokens, dense_mask });
 
 /// Second-finalization continuation from a first-match one-step projection.
 /// `terminal` is consumed on the post-first parser stack.  Exact-end tokens
@@ -3176,6 +3332,10 @@ pub(crate) struct DynamicFirstMatchSecondRow {
     /// returning to byte-wise trie traversal.
     pub(crate) next_rows: Arc<[DynamicFirstMatchSecondRow]>,
 }
+
+glrmask_invariant::heap_size!(DynamicFirstMatchSecondRow {
+    exact_end_tokens, post_rows, next_rows,
+});
 
 #[derive(Debug, Clone)]
 pub(crate) struct DynamicSelfLoopProjection {
@@ -3256,6 +3416,16 @@ pub(crate) struct DynamicSelfLoopProjection {
     /// configurations below this projection's first-match frontier.
     pub(crate) config_subtree_certificates: Arc<[DynamicConfigSubtreeCertificate]>,
 }
+
+glrmask_invariant::heap_size!(DynamicSelfLoopProjection {
+    future_terminals, safe_no_match_mask, safe_subtrees, source_reentry_safe_subtrees,
+    common_future_masks, pre_match_dead_words, pre_match_frontier_words,
+    first_match_fusion_candidate_mask, first_match_fusion_candidate_subtrees, first_match_fusions,
+    first_match_step_root_live_tokens, first_match_step_exact_end_tokens,
+    first_match_step_post_rows, first_match_step_second_rows, first_match_step_unknown_tokens,
+    first_match_step_unknown_subtrees, root_effect_post_rows, root_effect_rows,
+    root_effect_unknown_tokens, root_effect_unknown_subtrees, config_subtree_certificates,
+});
 
 impl DynamicSelfLoopProjection {
     #[inline]
@@ -3457,6 +3627,8 @@ pub(crate) struct DynamicBoundedObservationSets {
     horizon64: Arc<[u32]>,
 }
 
+glrmask_invariant::heap_size!(DynamicBoundedObservationSets { pool, horizon16, horizon64 });
+
 impl DynamicBoundedObservationSets {
     pub(crate) fn from_raw(horizon16: &[U8Set], horizon64: &[U8Set]) -> Self {
         debug_assert_eq!(horizon16.len(), horizon64.len());
@@ -3536,11 +3708,18 @@ pub(crate) struct DynamicLazyUnionMetadata {
     pub(crate) futures: BitSet,
 }
 
+glrmask_invariant::heap_size!(DynamicLazyUnionMetadata { matched, futures });
+
 #[derive(Debug)]
 pub(crate) enum DynamicLazyUnionRow {
     Sparse(SmallVec<[(u8, u32); 8]>),
     Dense(Box<[u32; 256]>),
 }
+
+glrmask_invariant::heap_size!(match DynamicLazyUnionRow {
+    Self::Sparse(row) => [row],
+    Self::Dense(row) => [row],
+});
 
 impl Default for DynamicLazyUnionRow {
     fn default() -> Self {
@@ -3577,6 +3756,11 @@ pub(crate) struct DynamicLazyUnionCache {
     pub(crate) dense_output_hints: FxHashMap<u32, u8>,
 }
 
+glrmask_invariant::heap_size!(DynamicLazyUnionCache {
+    base_rows, state_by_pair, state_by_union_pair, state_by_subset, subsets, rows, metadata,
+    dense_output_hints,
+});
+
 /// Runtime-only exact deterministic extension for a parser-filtered union of
 /// Flat16 mask-tokenizer states. IDs in `rows` start at `base_state_count`;
 /// this object is derived, never serialized, and may be reused for every mask
@@ -3592,6 +3776,10 @@ pub(crate) struct DynamicDenseSubset16 {
     pub(crate) futures: Vec<BitSet>,
     pub(crate) subsets: Vec<SmallVec<[u32; 8]>>,
 }
+
+glrmask_invariant::heap_size!(DynamicDenseSubset16 {
+    rows, finalizer_code, single_finalizer_continues, matched, futures, subsets,
+});
 
 /// One overlapping runtime slice language and the residual vocabulary trie
 /// to walk after that language has been proved contained. The slice language
@@ -3847,6 +4035,41 @@ pub(crate) struct DynamicMaskVocab {
     virtual_unit_repeat_projection: Option<VirtualZeroMinUnitRepeatMaskProjection>,
     virtual_repeat_intersection_projections: Vec<VirtualBinaryRepeatIntersectionMaskProjection>,
     virtual_residual_projections: Vec<VirtualResidualMaskProjection>,
+}
+
+impl HeapSize for DynamicMaskVocab {
+    fn heap_size(&self, seen: &mut Seen) -> usize {
+        // Without a quotient for this grammar, these tables belong to the vocabulary.
+        let vocabulary = if self.grammar_quotiented {
+            glrmask_invariant::heap_size!(
+                sum seen, self.trie, self.token_aliases, self.canonical_original_token_offsets,
+                self.canonical_original_tokens, self.canonical_original_word_offsets,
+                self.canonical_original_word_masks, self.node_token_markers,
+                self.full_walk_token_markers, self.subtree_original_token_offsets,
+                self.subtree_original_tokens, self.subtree_word_rows, self.all_original_token_words,
+            )
+        } else {
+            0
+        };
+        vocabulary + glrmask_invariant::heap_size!(
+            sum seen, self.prepared_master_prover_row_ids, self.prepared_master_prover_offsets,
+            self.prepared_master_prover_terminals, self.prepared_master_coverage_row_ids,
+            self.prepared_master_coverage_offsets, self.prepared_master_coverage_terminals,
+            self.prepared_safe_plus_complete_terminals, self.prepared_safe_radius_row_ids,
+            self.prepared_safe_radius_offsets, self.prepared_safe_radius_entries, self.mask_cache,
+            self.dense_subset16_cache, self.lazy_union_cache, self.direct_regular_frontier_cache,
+            self.direct_regular_wide_frontier_index_cache, self.direct_regular_terminal_support,
+            self.self_loop_projections, self.projection_by_source, self.projection_alias_vocab,
+            self.projection_alias_h64, self.bounded_observation_sets, self.terminal_observation_classes,
+            self.projected_terminal_quotients, self.runtime_projected_terminal_quotients,
+            self.runtime_projected_terminal_quotient_cache, self.projected_terminal_partition_cache,
+            self.projected_terminal_radius_cache, self.raw_terminal_radius_cache,
+            self.pending_guard_blocked_mask_cache, self.mask_tokenizer, self.mask_determinized_tokenizer,
+            self.mask_projection_to_determinized, self.mask_tokenizer_fast_transitions,
+            self.full_to_mask_state, self.mask_state_source_subsets, self.mask_source_subset_to_state,
+            self.virtual_repeat_intersection_projections, self.virtual_residual_projections,
+        )
+    }
 }
 
 impl DynamicMaskVocab {
@@ -9034,6 +9257,8 @@ pub(crate) mod original_token_map_artifact_serde {
         width: usize,
     }
 
+    glrmask_invariant::heap_size!(PackedOriginalTokenMap { backing });
+
     impl PackedOriginalTokenMap {
         pub(crate) fn parse_backed(
             backing: Arc<Vec<u8>>,
@@ -10063,6 +10288,8 @@ pub(crate) struct RecursiveParserLeafLayout {
     pub(crate) component_path: Vec<u32>,
 }
 
+glrmask_invariant::heap_size!(RecursiveParserLeafLayout { component_path });
+
 const RECURSIVE_VIRTUAL_TOKENIZER_STATE_LIMIT: u32 = 1 << 31;
 
 #[derive(Debug, Default)]
@@ -10144,6 +10371,11 @@ pub(crate) struct RecursiveParserLayout {
     pub(crate) terminal_targets: Vec<SmallVec<[(u32, TerminalID); 4]>>,
     pub(crate) total_states: u32,
 }
+
+glrmask_invariant::heap_size!(RecursiveParserLayout {
+    component_offsets, leaves, leaf_state_offsets, leaf_tokenizer_state_offsets,
+    leaf_terminal_offsets, tokenizer_future_scoped, terminal_targets,
+});
 
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct StaticDynamicOverlayMetadata {
@@ -10242,6 +10474,14 @@ pub(crate) struct StaticDynamicOverlayMetadata {
     pub(crate) segmented_boundary_terminal_trie: Option<Arc<SegmentedBoundaryTerminalTrie>>,
 }
 
+glrmask_invariant::heap_size!(StaticDynamicOverlayMetadata {
+    terminal_offsets, tokenizer_state_offsets, repair_terminals, non_parent_only_parser_states,
+    segmented_parser_components, segmented_parser_state_offsets, recursive_parser_layout,
+    recursive_compiler_table, recursive_tokenizer_internal_tsids,
+    segmented_component_union_root_dispatch, segmented_boundary_shards, segmented_boundary_parser,
+    segmented_boundary_terminal_trie,
+});
+
 #[derive(Debug, Clone)]
 pub(crate) struct SegmentedBoundaryShard {
     /// Component in which the model token starts.
@@ -10265,6 +10505,10 @@ pub(crate) struct SegmentedBoundaryShard {
     pub(crate) backend: SegmentedBoundaryShardBackend,
 }
 
+glrmask_invariant::heap_size!(SegmentedBoundaryShard {
+    start_parser_states, candidate_tokens, backend,
+});
+
 #[derive(Debug, Clone)]
 pub(crate) enum SegmentedBoundaryShardBackend {
     StaticParser(Arc<SegmentedBoundaryParser>),
@@ -10277,6 +10521,12 @@ pub(crate) enum SegmentedBoundaryShardBackend {
     /// recursive runtimes use the scoped shared-prefix vocabulary walker.
     DynamicDirect,
 }
+
+glrmask_invariant::heap_size!(match SegmentedBoundaryShardBackend {
+    Self::StaticParser(parser) => [parser],
+    Self::DynamicTerminalTrie(trie) => [trie],
+    Self::DynamicDirect => [],
+});
 
 #[derive(Debug, Clone)]
 pub(crate) struct SegmentedParserComponent {
@@ -10301,6 +10551,11 @@ pub(crate) struct SegmentedParserComponent {
     pub(crate) root_disallowed_terminal: Option<u32>,
     pub(crate) global_to_local_parser_state: Vec<u32>,
 }
+
+glrmask_invariant::heap_size!(SegmentedParserComponent {
+    constraint, boundary, global_terminal_aliases, local_tsid_to_global_tsids,
+    global_to_local_parser_state,
+});
 
 
 #[derive(Clone, Copy)]
@@ -10347,6 +10602,8 @@ pub(crate) struct BoundaryTerminalTrieNode {
     pub(crate) outputs: Vec<u32>,
 }
 
+glrmask_invariant::heap_size!(BoundaryTerminalTrieNode { children, outputs });
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct BoundaryTerminalNwaTransition {
     pub(crate) terminal: u32,
@@ -10354,12 +10611,16 @@ pub(crate) struct BoundaryTerminalNwaTransition {
     pub(crate) weight: Weight,
 }
 
+glrmask_invariant::heap_size!(BoundaryTerminalNwaTransition { weight });
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct BoundaryTerminalNwaNode {
     pub(crate) final_weight: Option<Weight>,
     pub(crate) transitions: Vec<BoundaryTerminalNwaTransition>,
     pub(crate) epsilons: Vec<(u32, Weight)>,
 }
+
+glrmask_invariant::heap_size!(BoundaryTerminalNwaNode { final_weight, transitions, epsilons });
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct BoundaryTerminalNwa {
@@ -10371,6 +10632,8 @@ pub(crate) struct BoundaryTerminalNwa {
     pub(crate) topological_order: Vec<u32>,
 }
 
+glrmask_invariant::heap_size!(BoundaryTerminalNwa { nodes, start_states, topological_order });
+
 /// Four-class patterns projected to coalesced original-ID words.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct GroupedWordProjection {
@@ -10378,6 +10641,8 @@ pub(crate) struct GroupedWordProjection {
     offsets: Vec<usize>,
     rows: Vec<(usize, [u32; 16])>,
 }
+
+glrmask_invariant::heap_size!(GroupedWordProjection { offsets, rows });
 
 impl GroupedWordProjection {
     pub(crate) fn new(class_count: usize, mut visit: impl FnMut(usize, &mut dyn FnMut(usize, u32))) -> Self {
@@ -10426,6 +10691,8 @@ pub(crate) struct TerminalWordRuns {
     offsets: Vec<u32>,
     runs: Vec<(u32, u32, u32)>,
 }
+
+glrmask_invariant::heap_size!(TerminalWordRuns { offsets, runs });
 
 impl TerminalWordRuns {
     /// `rows` must be sorted by terminal, each with ascending distinct words.
@@ -10476,6 +10743,10 @@ pub(crate) struct BoundaryOriginalWordRows {
     group_words: Vec<(usize, u32)>,
     partial: GroupedWordProjection,
 }
+
+glrmask_invariant::heap_size!(BoundaryOriginalWordRows {
+    offsets, words, group_offsets, group_words, partial,
+});
 
 impl BoundaryOriginalWordRows {
     pub(crate) fn new(rows: &[Vec<u32>]) -> Self {
@@ -10606,6 +10877,11 @@ pub(crate) struct SegmentedBoundaryTerminalTrie {
     pub(crate) symbolic_nwa: Option<BoundaryTerminalNwa>,
 }
 
+glrmask_invariant::heap_size!(SegmentedBoundaryTerminalTrie {
+    nodes, root_by_tsid, tokenizer_state_to_tsid, internal_token_to_originals, original_word_rows,
+    symbolic_nwa,
+});
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct SegmentedBoundaryParser {
     /// Generic wire/reference representation. Compact in-memory boundary
@@ -10635,6 +10911,11 @@ pub(crate) struct SegmentedBoundaryParser {
     pub(crate) original_word_rows: BoundaryOriginalWordRows,
 }
 
+glrmask_invariant::heap_size!(SegmentedBoundaryParser {
+    parser_dwa, compact_parser_dwa, recursive_parser_dwa, tokenizer_state_to_tsid,
+    internal_token_to_originals, original_word_rows,
+});
+
 #[derive(Debug, Clone)]
 pub(crate) enum DeferredTerminalExprBytes {
     Owned(Arc<[u8]>),
@@ -10655,6 +10936,11 @@ pub(crate) enum DeferredTerminalExprBytes {
         len: usize,
     },
 }
+
+glrmask_invariant::heap_size!(match DeferredTerminalExprBytes {
+    Self::Owned(bytes) | Self::CompressedOwned(bytes) => [bytes],
+    Self::Backed { backing, .. } | Self::CompressedBacked { backing, .. } => [backing],
+});
 
 impl DeferredTerminalExprBytes {
     #[inline]
@@ -10743,6 +11029,11 @@ pub(crate) enum DeferredCompositionMetadataBytes {
     },
 }
 
+glrmask_invariant::heap_size!(match DeferredCompositionMetadataBytes {
+    Self::Owned(bytes) => [bytes],
+    Self::Backed { backing, .. } => [backing],
+});
+
 impl DeferredCompositionMetadataBytes {
     #[inline]
     pub(crate) fn as_slice(&self) -> &[u8] {
@@ -10774,6 +11065,15 @@ pub(crate) struct LateGrammarSlot {
 pub struct ConstraintInner {
     pub(crate) data: Arc<ConstraintData>,
 }
+
+impl ConstraintInner {
+    /// About how many bytes of memory the constraint takes, without what belongs to the vocabulary.
+    pub fn memory_size(&self) -> usize {
+        self.heap_size(&mut Seen::default())
+    }
+}
+
+glrmask_invariant::heap_size!(ConstraintInner { data });
 
 pub(crate) type Constraint = ConstraintInner;
 
@@ -10832,6 +11132,11 @@ pub(crate) struct TokenMaskDomain {
     pub(crate) placeholder: Box<[(usize, u32)]>,
     pub(crate) bounded_vocab: Option<crate::compiler::constraint_possible_matches::PreparedOrderedTokens>,
 }
+
+glrmask_invariant::heap_size!(TokenMaskDomain {
+    known, byte_words, empty, special_ids, special, special_candidates, special_runs, empty_rows,
+    special_empty, special_top_admission, placeholder,
+});
 
 /// Inner compiled data shared by handles. Hidden from the documented API;
 /// its visibility allows the public Deref target to be named by rustc.
@@ -11214,6 +11519,41 @@ pub struct ConstraintData {
         Option<crate::compiler::glr::table::artifact_serde::DeferredRuleBytes>,
     pub(crate) deferred_table_rules: OnceLock<Arc<[crate::grammar::flat::Rule]>>,
 }
+
+glrmask_invariant::heap_size!(ConstraintData {
+    first_mask, token_mask_domain, end_tokens, end_token_words, static_dynamic_overlay,
+    boundary_trigger, boundary_candidate_summary, pending_special_token_ids, parser_dwa,
+    packed_parser_dwa, parser_start_final_override, parser_top_accept, parser_top_accept_parts,
+    direct_regular_l1_complete_by_terminal, packed_non_dwa_weights,
+    direct_regular_wide_frontier_acceptance, direct_regular_dynamic_hot_frontiers,
+    direct_regular_parser_state_acceptance, direct_regular_automaton, table, terminal_display_names,
+    tokenizer, dynamic_mask_vocab, prepared_dynamic_execution_vocab, dynamic_engine,
+    empty_byte_token_ids, possible_matches, state_to_internal_tsid, internal_tsid_to_states,
+    deferred_internal_tsid_to_states, composition_reset_tokens_by_terminal,
+    unbound_grammar_placeholders, composition_parser_templates_by_terminal,
+    composition_parser_characterizations_by_terminal, composition_grammar_summary,
+    terminal_live_states, state_internal_tsid_offsets, state_internal_tsids,
+    runtime_product_source_offsets, runtime_product_source_states,
+    runtime_product_exact_source_states, runtime_product_state_by_source_subset,
+    template_dfas_by_terminal, fast_template_dfas_by_terminal, template_parser,
+    original_token_to_internal, packed_original_token_to_internal,
+    deferred_original_token_to_internal, internal_token_to_tokens,
+    deferred_internal_token_to_tokens, internal_token_bytes, internal_token_buf_masks,
+    word_group_buf_masks, pair_word_group_buf_masks, quad_word_group_buf_masks,
+    super_word_group_buf_masks, mega_word_group_buf_masks, giga_word_group_buf_masks,
+    word_group_sparse_masks, word_group_prefix_buf_masks, word_group_sparse_prefix_entries,
+    quad_group_sparse_masks, quad_group_dense_masks, byte_group_sparse_masks,
+    byte_group_dense_masks, all_tokens_buf_mask, weight_token_dense_masks,
+    packed_dwa_token_dense_masks, ready_final_masks, weight_token_buf_masks,
+    weight_token_sparse_buf_masks, direct_sparse_weight_token_sets, seed_terminal_dense,
+    seed_universe_dense, dwa_fast_transitions, indexed_dag_dense_transitions,
+    indexed_dag_dense_finals, tokenizer_fast_transitions, heavy_token_dense_masks,
+    internal_token_buf_flat, backed_internal_token_buf_flat, internal_token_buf_offsets,
+    heavy_token_indices, internal_token_buf_op_costs, word_group_buf_op_costs, final_mask_mapping,
+    grouped_word_projection, parser_state_domain_labels, ignore_expr, serialized_artifact_cache,
+    deferred_terminal_exprs_blob, deferred_terminal_exprs, deferred_composition_metadata_blob,
+    deferred_table_rules_blob, deferred_table_rules,
+});
 
 // Private Serde definition used only by the versioned artifact encoder/decoder.
 // Keeping this remote definition separate prevents `Constraint` itself from

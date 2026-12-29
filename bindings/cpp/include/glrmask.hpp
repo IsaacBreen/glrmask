@@ -472,6 +472,8 @@ public:
     ConstraintState start() const;
     /// The mask's length in bits (max token ID plus one).
     std::size_t mask_bit_len() const { std::size_t n = 0; detail::check(glrmask_constraint_mask_bit_len(native_handle(), &n)); return n; }
+    /// About how many bytes the constraint takes in memory, without the vocabulary.
+    std::size_t memory_size() const { std::size_t n = 0; detail::check(glrmask_constraint_memory_size(native_handle(), &n)); return n; }
 
     /// Serializes the constraint.
     Bytes save() const { glrmask_bytes* p = nullptr; detail::check(glrmask_constraint_save(native_handle(), &p)); return detail::take_bytes(p); }

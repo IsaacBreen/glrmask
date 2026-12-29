@@ -4486,6 +4486,8 @@ pub struct SmallBoundaryDwaState {
     pub final_weight: u32,
 }
 
+glrmask_invariant::heap_size!(SmallBoundaryDwaState { transitions });
+
 type FastBoundaryDwaState = SmallBoundaryDwaState;
 
 /// Exact deterministic parser DWA specialized for a small private boundary
@@ -4500,6 +4502,8 @@ pub struct SmallBoundaryDwa {
     pub tsid_count: u8,
     pub token_count: u8,
 }
+
+glrmask_invariant::heap_size!(SmallBoundaryDwa { states, weights });
 
 impl SmallBoundaryDwa {
     #[inline]

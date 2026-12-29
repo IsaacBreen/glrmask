@@ -571,6 +571,7 @@ void mask_bit_domain_lengths() {
         auto c = Grammar::from_lark(R"(start: "a")").compile(v);
         auto s = c.start();
         CHECK(c.mask_bit_len()==n && s.mask_bit_len()==n);
+        CHECK(c.memory_size()>1000);
         auto packed=s.mask(); std::size_t w=(n+31)/32;
         CHECK(packed.size()==w);
         if (n) CHECK(allowed(packed,static_cast<TokenId>(n-1)));

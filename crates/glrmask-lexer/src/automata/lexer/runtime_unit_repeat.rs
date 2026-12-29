@@ -45,6 +45,8 @@ pub(super) struct VirtualZeroMinUnitRepeatRuntime {
     accepting_list: Box<[TerminalID]>,
 }
 
+glrmask_invariant::heap_size!(VirtualZeroMinUnitRepeatRuntime { accepting, live, dead, accepting_list });
+
 /// Exact finite-token projection for the arithmetic repeat coordinate.
 ///
 /// Positive exact states encode the consumed-byte count arithmetically after

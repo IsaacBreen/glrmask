@@ -27,6 +27,8 @@ struct PackedDwaRowPool {
     weights: Arc<[Weight]>,
 }
 
+glrmask_invariant::heap_size!(PackedDwaRowPool { labels, targets, weight_ids, weights });
+
 #[derive(Debug)]
 #[doc(hidden)]
 pub struct PackedDwaTransitionRow {
@@ -36,6 +38,8 @@ pub struct PackedDwaTransitionRow {
     weight_id: usize,
     materialized: OnceLock<BTreeMap<Label, (u32, Weight)>>,
 }
+
+glrmask_invariant::heap_size!(PackedDwaTransitionRow { pool, materialized });
 
 impl PackedDwaTransitionRow {
     fn len(&self) -> usize {
@@ -108,6 +112,12 @@ pub enum DwaTransitionMap {
     Shared(Arc<BTreeMap<Label, (u32, Weight)>>),
     Packed(Arc<PackedDwaTransitionRow>),
 }
+
+glrmask_invariant::heap_size!(match DwaTransitionMap {
+    Self::Owned(row) => [row],
+    Self::Shared(row) => [row],
+    Self::Packed(row) => [row],
+});
 
 impl Default for DwaTransitionMap {
     fn default() -> Self {
@@ -261,6 +271,8 @@ pub struct DWAState {
     pub final_weight: Option<Weight>,
 }
 
+glrmask_invariant::heap_size!(DWAState { transitions, final_weight });
+
 /// From this many rows on, a pass over all of them runs on every thread.
 const PARALLEL_ROWS: usize = 4_096;
 
@@ -301,6 +313,8 @@ pub struct DWA {
     acyclic_cache: OnceLock<bool>,
 }
 
+glrmask_invariant::heap_size!(DWA { states });
+
 #[derive(Debug, Clone, Copy)]
 pub struct DwaStats {
     pub states: usize,
@@ -327,17 +341,23 @@ struct PackedRuntimeTokenSetSpan {
     word_spans: u32,
 }
 
+glrmask_invariant::heap_size!(flat PackedRuntimeTokenSetSpan);
+
 #[derive(Debug)]
 struct PackedRuntimeTokenSetChunk {
     ranges: Box<[[u32; 2]]>,
     spans: Box<[PackedRuntimeTokenSetSpan]>,
 }
 
+glrmask_invariant::heap_size!(PackedRuntimeTokenSetChunk { ranges, spans });
+
 #[derive(Debug, Clone, Copy)]
 struct PackedRuntimeTokenSetLocation {
     chunk: u32,
     local: u32,
 }
+
+glrmask_invariant::heap_size!(flat PackedRuntimeTokenSetLocation);
 
 #[derive(Debug, Clone, Copy)]
 #[repr(C)]
@@ -347,6 +367,8 @@ struct PackedRuntimeWeight {
     full: u32,
 }
 
+glrmask_invariant::heap_size!(flat PackedRuntimeWeight);
+
 #[derive(Debug, Clone, Copy)]
 #[repr(C)]
 struct PackedRuntimeRow {
@@ -355,6 +377,8 @@ struct PackedRuntimeRow {
     weights: u32,
 }
 
+glrmask_invariant::heap_size!(flat PackedRuntimeRow);
+
 #[derive(Debug, Clone, Copy)]
 #[repr(C)]
 struct PackedRuntimeState {
@@ -362,11 +386,16 @@ struct PackedRuntimeState {
     final_weight: u32,
 }
 
+glrmask_invariant::heap_size!(flat PackedRuntimeState);
+
 #[derive(Debug)]
 struct PackedRuntimeSeqPool<T> {
     values: Box<[T]>,
     spans: Box<[[u32; 2]]>,
 }
+
+glrmask_invariant::heap_size!(PackedRuntimeSeqPool<u32> { values, spans });
+glrmask_invariant::heap_size!(PackedRuntimeSeqPool<Label> { values, spans });
 
 impl<T> PackedRuntimeSeqPool<T> {
     #[inline]
@@ -435,6 +464,13 @@ pub struct PackedRuntimeDwa {
     states: Box<[PackedRuntimeState]>,
 }
 
+glrmask_invariant::heap_size!(PackedRuntimeDwa {
+    backed, owned_narrow, token_set_chunks, token_set_locations, flat_token_ranges,
+    flat_token_ranges_u16, flat_token_spans, materialized_token_sets, materialized_token_word_spans,
+    fast_wire_token_chunks, fast_wire_token_chunk_range_counts, geometries, weights,
+    weight_token_ids, label_pool, target_pool, weight_id_pool, rows, states,
+});
+
 #[derive(Debug)]
 struct OwnedNarrowPackedRuntimeDwa {
     /// Mixed live token-range slab. Compact sets use one u16 per range
@@ -461,6 +497,11 @@ struct OwnedNarrowPackedRuntimeDwa {
     weights: Box<[u8]>,
     weight_token_ids: Box<[u16]>,
 }
+
+glrmask_invariant::heap_size!(OwnedNarrowPackedRuntimeDwa {
+    token_ranges, token_spans, token_range_overflow_starts, token_range_overflows, transitions,
+    spans, states, weights, weight_token_ids,
+});
 
 impl OwnedNarrowPackedRuntimeDwa {
     const TRANSITION_STRIDE: usize = 7;
@@ -597,6 +638,11 @@ struct BackedPackedRuntimeDwa {
     states_start: usize,
     state_count: usize,
 }
+
+glrmask_invariant::heap_size!(BackedPackedRuntimeDwa {
+    backing, chunk_starts, chunk_lens, geometry_offsets, narrow_geometry_spans,
+    narrow_geometry_pairs,
+});
 
 impl BackedPackedRuntimeDwa {
     fn parse(

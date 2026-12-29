@@ -36,12 +36,16 @@ pub struct DirectRegularAutomaton {
     pub start_states: Vec<u32>,
 }
 
+glrmask_invariant::heap_size!(DirectRegularAutomaton { states, start_states });
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 pub struct DirectRegularState {
     pub is_accepting: bool,
     pub transitions: BTreeMap<TerminalID, Vec<u32>>,
     pub epsilons: Vec<u32>,
 }
+
+glrmask_invariant::heap_size!(DirectRegularState { transitions, epsilons });
 
 pub type NonterminalID = u32;
 pub type TerminalID = u32;
@@ -52,11 +56,15 @@ pub struct Rule {
     pub rhs: Vec<Symbol>,
 }
 
+glrmask_invariant::heap_size!(Rule { rhs });
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Symbol {
     Terminal(TerminalID),
     Nonterminal(NonterminalID),
 }
+
+glrmask_invariant::heap_size!(flat Symbol);
 
 impl std::fmt::Display for Symbol {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

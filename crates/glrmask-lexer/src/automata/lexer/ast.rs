@@ -37,6 +37,16 @@ pub enum Expr {
     Epsilon,
 }
 
+glrmask_invariant::heap_size!(match Expr {
+    Self::U8Seq(bytes) => [bytes],
+    Self::Dfa(dfa) => [dfa],
+    Self::Intersect { expr, intersect: other } | Self::Exclude { expr, exclude: other } => [expr, other],
+    Self::Seq(parts) | Self::Choice(parts) => [parts],
+    Self::Repeat { expr, .. } => [expr],
+    Self::Shared(expr) => [expr],
+    Self::U8Class(_) | Self::Epsilon => [],
+});
+
 pub fn byte(b: u8) -> Expr {
     Expr::U8Seq(vec![b])
 }

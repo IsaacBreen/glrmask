@@ -50,6 +50,8 @@ struct DomainState {
     edge_count: usize,
 }
 
+glrmask_invariant::heap_size!(flat DomainState);
+
 /// Compact exact admissibility program derived entirely from template data.
 ///
 /// Construction validates all component graphs and phase links, including
@@ -60,6 +62,8 @@ pub struct TemplateDomain {
     states: Box<[DomainState]>,
     edges: Box<[(u32, u32)]>,
 }
+
+glrmask_invariant::heap_size!(TemplateDomain { states, edges });
 
 #[derive(Debug, Clone, Copy)]
 enum Phase { Pop, Read, Push }

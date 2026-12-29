@@ -56,6 +56,10 @@ pub struct GuardedShiftCellIndex {
     pub unguarded_indices: Box<[u32]>,
 }
 
+glrmask_invariant::heap_size!(GuardedShiftCellIndex {
+    guard_pops, by_guard_key, guard_counts, unguarded_indices,
+});
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 pub enum AdmissionPolicy {
     /// Cheap row-presence admission is exact for this table.
@@ -128,6 +132,11 @@ pub struct GLRTable {
     #[serde(default)]
     pub direct_regular_wide_frontiers: Vec<DirectRegularWideFrontierDescriptor>,
 }
+
+glrmask_invariant::heap_size!(GLRTable {
+    action, goto, rules, nonterminal_display_names, advance, unconditional_advance, sole_reduction,
+    forwarded_shifts, control_terminals, skip_terminals, guarded_shift_index,
+});
 
 /// Version-scoped artifact serialization for GLR tables.
 ///
@@ -787,6 +796,11 @@ pub mod artifact_serde {
             len: usize,
         },
     }
+
+    glrmask_invariant::heap_size!(match DeferredRuleBytes {
+        Self::Owned(bytes) => [bytes],
+        Self::Backed { backing, .. } => [backing],
+    });
 
     impl DeferredRuleBytes {
         pub fn as_slice(&self) -> &[u8] {

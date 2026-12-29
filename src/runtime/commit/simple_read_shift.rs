@@ -24,6 +24,8 @@ pub(crate) struct PreparedReadShift {
     by_top: FastTemplateTransitionRow,
 }
 
+glrmask_invariant::heap_size!(PreparedReadShift { by_top });
+
 impl PreparedReadShift {
     pub(crate) fn symbol_for_top(&self, top: u32) -> Option<u32> {
         self.by_top.get(i32::try_from(top).ok()?)

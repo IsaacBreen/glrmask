@@ -127,17 +127,26 @@ pub enum StackMatcher {
     States(Vec<u32>),
 }
 
+glrmask_invariant::heap_size!(match StackMatcher {
+    Self::States(states) => [states],
+    Self::Any | Self::State(_) => [],
+});
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
 pub struct InitialEscape {
     pub pop: Vec<StackMatcher>,
     pub pushes: Vec<u32>,
 }
 
+glrmask_invariant::heap_size!(InitialEscape { pop, pushes });
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
 pub struct InitialReduce {
     pub pop: Vec<StackMatcher>,
     pub nonterminal: NonterminalID,
 }
+
+glrmask_invariant::heap_size!(InitialReduce { pop });
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
 pub struct NtEscape {
@@ -146,12 +155,16 @@ pub struct NtEscape {
     pub pushes: Vec<u32>,
 }
 
+glrmask_invariant::heap_size!(NtEscape { pop, pushes });
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
 pub struct NtRereduce {
     pub source_nonterminal: NonterminalID,
     pub pop: Vec<StackMatcher>,
     pub target_nonterminal: NonterminalID,
 }
+
+glrmask_invariant::heap_size!(NtRereduce { pop });
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub struct TerminalCharacterization {
@@ -161,6 +174,10 @@ pub struct TerminalCharacterization {
     pub nt_rereduces: Vec<NtRereduce>,
     pub all_nts: BTreeSet<NonterminalID>,
 }
+
+glrmask_invariant::heap_size!(TerminalCharacterization {
+    escapes, reduces, nt_escapes, nt_rereduces, all_nts,
+});
 
 /// Characterize a synthetic zero-width finish probe.
 ///

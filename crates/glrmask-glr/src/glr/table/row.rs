@@ -2,6 +2,7 @@ use std::hash::Hash;
 use std::marker::PhantomData;
 use std::ops::Index;
 
+use glrmask_invariant::heap_size::{HeapSize, Seen};
 use rustc_hash::FxHashMap;
 use serde::de::{MapAccess, Visitor};
 use serde::ser::SerializeMap;
@@ -18,6 +19,16 @@ pub enum SparseRow<K: Copy + Eq + Hash + Ord, V: Clone> {
     Inline(SmallVec<[(K, V); INLINE_ROW_CAPACITY]>),
     Sorted(Vec<(K, V)>),
     Large(FxHashMap<K, V>),
+}
+
+impl<K: Copy + Eq + Hash + Ord + HeapSize, V: Clone + HeapSize> HeapSize for SparseRow<K, V> {
+    fn heap_size(&self, seen: &mut Seen) -> usize {
+        match self {
+            Self::Inline(entries) => entries.heap_size(seen),
+            Self::Sorted(entries) => entries.heap_size(seen),
+            Self::Large(entries) => entries.heap_size(seen),
+        }
+    }
 }
 
 impl<K: Copy + Eq + Hash + Ord, V: Clone> Default for SparseRow<K, V> {
@@ -402,6 +413,12 @@ pub enum ActionRow {
         entries: Vec<(TerminalID, Action)>,
     },
 }
+
+glrmask_invariant::heap_size!(match ActionRow {
+    Self::Sparse(row) => [row],
+    Self::Default { default, exceptions, .. } => [default, exceptions],
+    Self::Indexed { slots, entries, .. } => [slots, entries],
+});
 
 impl Default for ActionRow {
     fn default() -> Self {

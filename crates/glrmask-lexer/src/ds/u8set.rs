@@ -9,6 +9,8 @@ pub struct U8Set {
     hi: u128,
 }
 
+glrmask_invariant::heap_size!(flat U8Set);
+
 #[inline]
 fn split_byte(byte: u8) -> (bool, u32) {
     if byte < 128 {

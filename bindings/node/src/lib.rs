@@ -198,6 +198,8 @@ impl NativeConstraint {
     pub fn start(&self) -> napi::Result<NativeState> { call(|| Ok(NativeState { inner: Handle::new(core::State::start(live(&self.inner)?.clone())?) })) }
     #[napi(getter)]
     pub fn mask_bit_len(&self) -> napi::Result<f64> { call(|| Ok(live(&self.inner)?.mask_bit_len() as f64)) }
+    #[napi(getter)]
+    pub fn memory_size(&self) -> napi::Result<f64> { call(|| Ok(live(&self.inner)?.memory_size() as f64)) }
     #[napi]
     pub fn save(&self) -> napi::Result<AsyncTask<SaveTask>> {
         call(|| Ok(AsyncTask::new(SaveTask { object: SaveObject::Constraint(live(&self.inner)?.clone()) })))

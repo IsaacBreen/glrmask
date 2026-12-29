@@ -23,6 +23,11 @@ enum ProjectedMask {
     Sparse(Box<[(u16, u32)]>),
 }
 
+glrmask_invariant::heap_size!(match ProjectedMask {
+    Self::Dense(words) => [words],
+    Self::Sparse(words) => [words],
+});
+
 #[derive(Debug, Clone)]
 enum CachedFinalMask {
     DirectSparse,
@@ -31,6 +36,11 @@ enum CachedFinalMask {
         output: ProjectedMask,
     },
 }
+
+glrmask_invariant::heap_size!(match CachedFinalMask {
+    Self::DirectSparse => [],
+    Self::Projected { internal, output } => [internal, output],
+});
 
 /// Immutable index over the sorted TSID intervals of one wire weight. The
 /// builder checks that every declared interval was decoded before publishing
@@ -41,6 +51,8 @@ pub(crate) struct PackedWeightIndex {
     pool: Arc<crate::ds::weight::PackedRuntimeWeightPool>,
     entries: Box<[(u32, u32, u32)]>,
 }
+
+glrmask_invariant::heap_size!(PackedWeightIndex { pool, entries });
 impl PackedWeightIndex {
     #[inline]
     pub(crate) fn is_full(&self) -> bool {
@@ -78,6 +90,8 @@ pub(crate) struct PackedFinalMaskCache {
     scanned_ranges: usize,
     prefix_entries: usize,
 }
+
+glrmask_invariant::heap_size!(PackedFinalMaskCache { indices, sets });
 
 impl Constraint {
     /// Rebuild against this constraint's current token mapping. Using make_mut

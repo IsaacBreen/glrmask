@@ -5,6 +5,9 @@ pub mod env;
 #[doc(hidden)]
 pub mod build_limits;
 
+#[doc(hidden)]
+pub mod heap_size;
+
 #[cfg(not(target_arch = "wasm32"))]
 pub use std::time::Instant;
 

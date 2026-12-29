@@ -276,6 +276,10 @@ class Constraint:
     def mask_bit_len(self) -> int:
         """The mask's length in bits (max token ID plus one)."""
         ...
+    @property
+    def memory_size(self) -> int:
+        """About how many bytes the constraint takes in memory, without the vocabulary."""
+        ...
     def save(self) -> bytes:
         """Serializes the constraint."""
         ...

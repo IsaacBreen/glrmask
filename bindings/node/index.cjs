@@ -281,6 +281,7 @@ class Module extends Owned {
 class Constraint extends Owned {
   [inspect.custom]() { return `<glrmask.Constraint mask_bit_len=${this.maskBitLength}>`; }
   get maskBitLength() { return invoke(() => handle(this, Constraint).maskBitLen); }
+  get memorySize() { return invoke(() => handle(this, Constraint).memorySize); }
   clone() { return wrap(Constraint, invoke(() => handle(this, Constraint).clone())); }
   start() { return wrap(ConstraintState, invoke(() => handle(this, Constraint).start())); }
   async save() { return invokeAsync(() => handle(this, Constraint).save()); }

@@ -26,6 +26,9 @@ impl Constraint {
     /// The mask's length in bits (max token ID plus one).
     pub fn mask_bit_len(&self) -> usize { self.inner.mask_bit_len() }
 
+    /// About how many bytes the constraint takes in memory, without the vocabulary.
+    pub fn memory_size(&self) -> usize { self.inner.memory_size() }
+
     /// Serializes the constraint.
     pub fn save(&self) -> Vec<u8> {
         crate::artifact_load::seal(crate::artifact_load::ArtifactKind::Constraint, &self.inner.save())
