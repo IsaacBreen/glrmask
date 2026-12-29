@@ -1,0 +1,15 @@
+[package]
+name = "limits"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[features]
+limits = []
+parts = []
+
+[workspace]
+
+[dependencies]
+glrmask = { path = ".." }
+serde_json = "1"

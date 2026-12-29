@@ -408,8 +408,8 @@ constraint = grammar.compile(vocab, memory_limit=1 << 30, time_limit=5.0)
 
 `compile` and `precompile` take both. A build that reaches one fails with `resource_limit`, and the message says which limit and at what step. Its memory is freed, and other builds carry on. There are no limits by default.
 
-- `memory_limit` is in bytes. GLRMask counts what its own tables take, without the vocabulary. The process can use more: with a limit of 1 GiB, the worst grammar we tried had a real peak of 1.9 GiB. The number of threads doesn't change the count. The first builds with a new vocabulary can count slightly more or less than later ones.
-- `time_limit` is in seconds, from the call until it returns. Waiting for a compile thread counts. A build that takes about as long as the limit can pass once and fail the next time.
+- `memory_limit` is in bytes. GLRMask counts what its own tables take, without the vocabulary. The process can use several times more: with a limit of 1 GiB, the worst grammar we tried had a real peak of 4 GiB, and 5 GiB when it was built three times in a row, because freed memory can stay with the process. The number of threads doesn't change the count. The first builds with a new vocabulary can count slightly more or less than later ones.
+- `time_limit` is in seconds, from the call until it returns. Where `GLRMASK_COMPILE_THREADS` is set, waiting for a thread counts. A build that takes about as long as the limit can pass once and fail the next time.
 
 `FAST_COMPILE` needs less of both, so it can succeed where `FAST_MASKS` reaches a limit. `AUTO` doesn't switch over by itself.
 
@@ -454,7 +454,7 @@ If a bound part can't be compiled, the message names the extern it is bound to. 
 
 GLRMask ignores environment variables unless `GLRMASK_UNSTABLE_ENV=1` is set. Those variables are for debugging and can change in any release.
 
-The exception is `GLRMASK_COMPILE_THREADS`, the most threads that all builds in the process use together. A build that runs alone gets all of them. Builds that start while none is free wait their turn. Without it, builds share 10 threads (6 on Windows), and `FAST_COMPILE` builds also use Rayon's global pool. A Rust program that starts a build without limits inside its own Rayon pool uses that pool too.
+The exception is `GLRMASK_COMPILE_THREADS`, the most threads that all builds in the process use together. A build that runs alone gets all of them. Builds that start while none is free wait their turn, so one long build holds up all others. Without it, no build waits: one that runs alone gets 10 threads (6 on Windows), those that start in the meantime get fewer, and `FAST_COMPILE` builds also use Rayon's global pool. A Rust program that starts a build without limits inside its own Rayon pool uses that pool too.
 
 ## How it works
 
