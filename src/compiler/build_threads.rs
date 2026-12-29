@@ -248,7 +248,8 @@ impl Drop for Lease {
 
 /// Runs `work` on threads of its own. Inside a build it stays on the threads of that build.
 pub(super) fn run_on_build_threads<T: Send>(small: bool, work: impl FnOnce() -> T + Send) -> T {
-    if pipeline::is_compile_worker() {
+    // WebAssembly has only one thread, and Rayon says that it's one of its own.
+    if pipeline::is_compile_worker() || cfg!(target_arch = "wasm32") {
         return work();
     }
     let limits = thread_limits();
