@@ -4,6 +4,8 @@ from r83 import make, vocab
 def words(n): return "lark", 'start: (' + "|".join('"w%dx"' % (i * 7919) for i in range(n)) + ')+'
 def words_plain(n): return "lark", 'start: ' + "|".join('"w%dx"' % (i * 7919) for i in range(n))
 def names(n): return "json", json.dumps({"type": "object", "properties": {"w%dx" % (i * 7919): {"type": "integer"} for i in range(n)}, "additionalProperties": False})
+def choices(n): return "json", json.dumps({"type": "array", "items": {"anyOf": [{"type": "object", "properties": {"t": {"const": "a%d" % i}, "x%d" % i: {"type": "string"}}, "required": ["t"], "additionalProperties": False} for i in range(n)]}})
+def enum_list(n): return "json", json.dumps({"type": "array", "items": {"enum": ["w%d" % (i * 7919) for i in range(n)]}})
 def doubling(n): return "lark", 'start: T0\n' + "\n".join('T%d: T%d T%d' % (i, i + 1, i + 1) for i in range(n)) + '\nT%d: "q" | "p"' % n
 def doubling_one(n): return "lark", 'start: T0\n' + "\n".join('T%d: T%d T%d' % (i, i + 1, i + 1) for i in range(n)) + '\nT%d: "q"' % n
 def one(what, n, mode, limit):
@@ -15,7 +17,7 @@ def one(what, n, mode, limit):
     except glrmask.GLRMaskError as e: said = str(e)[43:130]
     print(json.dumps({"s": round(time.perf_counter() - t, 2), "said": said}), flush=True)
 def sizes(limit="1"):
-    for what, ns in (("words", (1000, 2500, 5000, 10000, 20000)), ("words_plain", (2500, 5000, 20000)), ("names", (2500, 5000)), ("doubling", (16, 19, 22, 24, 26)), ("doubling_one", (19, 24, 26))):
+    for what, ns in (("choices", (1000, 3000, 6000)), ("words_plain", (5000, 20000)), ("names", (2500, 5000)), ("enum_list", (1000, 5000)), ("doubling", (16, 19, 22, 24, 26)), ("doubling_one", (19, 24, 26))):
         for n in ns:
             for mode in ("FAST_MASKS", "FAST_COMPILE"):
                 try: d = subprocess.run([sys.executable, __file__, "one", what, str(n), mode, limit], capture_output=True, text=True, timeout=100); r = d.stdout.strip() or "died %d %s" % (d.returncode, d.stderr[-150:])
@@ -30,6 +32,17 @@ def stacks():
             for block in o.split("\nThread ")[1:]:
                 if "glrmask" in block and block.count("\n") > 6 and not ("futex" in block.split("\n")[1] ): print("\n".join(l[:230] for l in block.split("\n")[:36]), flush=True)
         p.kill()
+def p0():
+    """The two threads that macOS adds, switched on here: do limits hold for work on them?"""
+    from r83 import nasty
+    for name, kind, source in nasty():
+        if name in ("terminals-20000", "terminal-doubling"): continue
+        r = []
+        for extra in ({}, {"GLRMASK_UNSTABLE_ENV": "1", "GLRMASK_P0_DEDICATED_THREADS": "2"}):
+            code = "import glrmask,time;from r83 import *;_,k,s=next(g for g in nasty() if g[0]==%r);g=make(k,s);v=vocab();t=time.perf_counter()\ntry: g.compile(v,mask_strategy=glrmask.MaskStrategy.FAST_MASKS,memory_limit=128<<20,time_limit=1.0);print('ok',end=' ')\nexcept Exception as e: print(str(e)[43:100],end=' ')\nprint(round(time.perf_counter()-t,2),status('VmHWM')>>10)" % name
+            try: r.append(subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60, env=dict(os.environ, **extra)).stdout.strip())
+            except subprocess.TimeoutExpired: r.append("over 60 s")
+        print("p0", name, r, flush=True)
 def memory():
     """A list of words with a memory limit: the real memory, looked at from outside."""
     for n in (5000, 10000, 20000):
