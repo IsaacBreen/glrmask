@@ -358,8 +358,13 @@ pub(crate) fn process_thread_count() -> usize {
     compile_thread_count()
         .or_else(|| crate::env::var("RAYON_NUM_THREADS").ok()?.trim().parse().ok())
         .filter(|&threads| threads > 0)
-        .or_else(|| std::thread::available_parallelism().ok().map(std::num::NonZero::get))
-        .unwrap_or(1)
+        .unwrap_or_else(cores)
+}
+
+/// Asked once, because Linux reads files to answer. That takes longer than a small build should wait.
+fn cores() -> usize {
+    static CORES: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *CORES.get_or_init(|| std::thread::available_parallelism().map_or(1, std::num::NonZero::get))
 }
 
 fn compile_thread_count() -> Option<usize> {
@@ -379,21 +384,7 @@ fn compile_thread_count() -> Option<usize> {
         return None;
     }
 
-    #[cfg(target_os = "macos")]
-    {
-        std::thread::available_parallelism()
-            .ok()
-            .map(|parallelism| parallelism.get().min(DEFAULT_COMPILE_THREAD_CAP))
-            .filter(|&value| value > 1)
-    }
-
-    #[cfg(not(target_os = "macos"))]
-    {
-        std::thread::available_parallelism()
-            .ok()
-            .map(|parallelism| parallelism.get().min(DEFAULT_COMPILE_THREAD_CAP))
-            .filter(|&value| value > 1)
-    }
+    Some(cores().min(DEFAULT_COMPILE_THREAD_CAP)).filter(|&value| value > 1)
 }
 
 // Compilation recurses deeply in unoptimised builds; rayon's 2 MiB default is too small.
