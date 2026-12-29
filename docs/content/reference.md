@@ -106,4 +106,4 @@ If a bound part can't be compiled, the message names the extern it is bound to. 
 
 GLRMask ignores environment variables unless `GLRMASK_UNSTABLE_ENV=1` is set. Those variables are for debugging and can change in any release.
 
-The exception is `GLRMASK_COMPILE_THREADS`, the most threads that all builds in the process use together. A build that runs alone gets all of them. Builds that start while none is free wait their turn. Without it, builds share 10 threads (6 on Windows), and `FAST_COMPILE` builds also use Rayon's global pool.
+The exception is `GLRMASK_COMPILE_THREADS`, the most threads that all builds in the process use together. A build that runs alone gets all of them. Builds that start while none is free wait their turn. Without it, builds share 10 threads (6 on Windows), and `FAST_COMPILE` builds also use Rayon's global pool. A Rust program that starts a build without limits inside its own Rayon pool uses that pool too.
