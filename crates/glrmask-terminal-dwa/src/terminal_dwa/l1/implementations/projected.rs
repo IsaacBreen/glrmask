@@ -6,6 +6,7 @@
 //! residuals are roots; minimization therefore never prunes by reachability from
 //! one distinguished start state.
 
+use glrmask_invariant::build_limits::{check_build_time, count_build_bytes, stage};
 use glrmask_vocab::__private::VocabExt as _;
 use std::collections::{BTreeMap, VecDeque};
 use std::hash::{Hash, Hasher};
@@ -83,6 +84,7 @@ impl<'a> Projected<'a> {
         let mut offsets = Vec::with_capacity(states as usize + 1);
         offsets.push(0);
         for state in 0..states {
+            check_build_time(stage::MASKS);
             for (at, mut word) in mask.live_words(input.tokenizer, state).enumerate() {
                 while word != 0 {
                     live.push(at as u32 * 64 + word.trailing_zeros());
@@ -93,6 +95,7 @@ impl<'a> Projected<'a> {
         }
 
         // The states of each terminal.
+        count_build_bytes(stage::MASKS, live.len() * 8 + offsets.len() * 8);
         let mut starts = vec![0usize; input.active_terminals.len() + 1];
         for &terminal in &live {
             starts[terminal as usize + 1] += 1;
@@ -170,6 +173,7 @@ impl<'a> Projected<'a> {
         if let Some(&id) = self.singleton_ids.get(&key) {
             return id;
         }
+        count_build_bytes(stage::MASKS, 100);
         let id = self.configs.len() as u32;
         self.singleton_ids.insert(key, id);
         self.configs.push((group, ConfigStates::One(state)));
@@ -189,6 +193,7 @@ impl<'a> Projected<'a> {
         if let Some(&id) = self.ids.get(&key) {
             return id;
         }
+        count_build_bytes(stage::MASKS, 130 + key.1.len() * 4);
         let id = self.configs.len() as u32;
         self.ids.insert(key.clone(), id);
         self.configs
@@ -242,6 +247,7 @@ impl<'a> Projected<'a> {
     /// `raw_state × group` root matrices are overwhelmingly DEAD on the large synthesized
     /// tokenizers.
     fn push_root(&mut self, raw: u32, roots: &mut SparseRoots) {
+        let before = roots.entries.len();
         let closures = Arc::clone(&self.singleton_closures);
         if let &[state] = &closures[raw as usize] {
             for at in self.live_offsets[state as usize]..self.live_offsets[state as usize + 1] {
@@ -262,6 +268,7 @@ impl<'a> Projected<'a> {
             }
         }
         roots.offsets.push(roots.entries.len() as u32);
+        count_build_bytes(stage::MASKS, 4 + (roots.entries.len() - before) * 8);
     }
 
     fn step(&mut self, state: u32, byte: u8, roots: &SparseRoots) -> u32 {
@@ -428,6 +435,7 @@ impl SparseRoots {
     }
 
     fn push(&mut self, row: &[(u32, u32)]) {
+        count_build_bytes(stage::MASKS, 4 + row.len() * 8);
         self.entries.extend_from_slice(row);
         self.offsets.push(self.entries.len() as u32);
     }
@@ -758,6 +766,7 @@ fn quotient_input_bytes(input: BuildInput<'_>, bytes: &[u8]) -> (Vec<u8>, [u8; 2
     let mut representatives = Vec::<u8>::new();
     let mut representative = [0u8; 256];
     for &byte in bytes {
+        check_build_time(stage::MASKS);
         let column = if let Some(by_byte) = input.transitions_by_byte {
             by_byte[byte as usize * states..(byte as usize + 1) * states].to_vec()
         } else {
@@ -768,6 +777,7 @@ fn quotient_input_bytes(input: BuildInput<'_>, bytes: &[u8]) -> (Vec<u8>, [u8; 2
         let class = if let Some(&class) = column_ids.get(&column) {
             class
         } else {
+            count_build_bytes(stage::MASKS, states * 4);
             let class = representatives.len() as u8;
             column_ids.insert(column, class);
             representatives.push(byte);
@@ -811,6 +821,7 @@ fn build_one_byte(
     let mut row_ids = FxHashMap::<Vec<u32>, u32>::default();
     let mut rows = Vec::<Vec<u32>>::new();
     for (start, raw_states) in raw_by_start.iter().enumerate() {
+        check_build_time(stage::MASKS);
         if raw_states.is_empty() {
             continue;
         }
@@ -1013,6 +1024,7 @@ impl<'a> ReverseSubsets<'a> {
                 }
             }
         }
+        count_build_bytes(stage::MASKS, 60 + set.len() * 8 + self.symbol_count * 4);
         let id = self.sets.len() as u32;
         let set: Arc<[u64]> = Arc::from(set.into_boxed_slice());
         if let std::collections::hash_map::Entry::Vacant(e) = self.ids.entry(hash) {
@@ -1056,6 +1068,7 @@ impl<'a> ReverseSubsets<'a> {
         if cached != UNKNOWN {
             return cached;
         }
+        check_build_time(stage::MASKS);
         let suffix_set = &self.sets[suffix as usize];
         let column = &self.columns[symbol];
         if self.force_source_scan {
@@ -2130,6 +2143,7 @@ fn finite_compact_runs(
     let mut rows = Vec::<Vec<ProfileRun>>::with_capacity(class_fingerprints.len());
     let mut referenced_runs = 0usize;
     for fingerprint in class_fingerprints {
+        check_build_time(stage::MASKS);
         let mut row = Vec::<ProfileRun>::new();
         let mut offset = 0usize;
         if let Some(token) = root_token {
@@ -2143,6 +2157,7 @@ fn finite_compact_runs(
             }
         }
         referenced_runs += row.len();
+        count_build_bytes(stage::MASKS, 24 + row.capacity() * size_of::<ProfileRun>());
         rows.push(row);
     }
 
@@ -2199,6 +2214,7 @@ fn finite_compact_runs(
     // Only the sweep paths consume boundary events.  Dense compaction above
     // materializes the small matrix directly, so constructing two events for
     // every run before knowing which path wins is pure allocation/fill work.
+    count_build_bytes(stage::MASKS, referenced_runs * 4 * size_of::<FiniteRowEvent>());
     let mut events = Vec::<FiniteRowEvent>::with_capacity(referenced_runs.saturating_mul(2));
     for (row_index, row) in rows.iter().enumerate() {
         for run in row {
@@ -2316,6 +2332,7 @@ fn finite_compact_runs(
                 .map_or(token_count, |event| event.position as usize)
                 .min(token_count);
             debug_assert!(next_position > position || event_index < events.len());
+            check_build_time(stage::MASKS);
             if next_position > position {
                 let key = (fingerprint_a, fingerprint_b);
                 let candidates = buckets.entry(key).or_default();
@@ -2326,6 +2343,7 @@ fn finite_compact_runs(
                 {
                     class
                 } else {
+                    count_build_bytes(stage::MASKS, 60 + current.len() * 4);
                     let class = class_vectors.len() as u32;
                     class_vectors.push(current.clone().into_boxed_slice());
                     candidates.push(class);
@@ -2467,6 +2485,7 @@ fn build_finite_projected_impl(
             if representative == u32::MAX {
                 continue;
             }
+            check_build_time(stage::MASKS);
             let start = scanner.start(representative);
             starts
                 .entry(start)
@@ -2487,6 +2506,7 @@ fn build_finite_projected_impl(
         }
     } else {
         for raw in 0..input.tokenizer.num_states() {
+            check_build_time(stage::MASKS);
             starts.entry(scanner.start(raw)).or_default().push(raw);
         }
     }
@@ -2571,6 +2591,7 @@ fn build_finite_projected_impl(
         let mut keys = Vec::<(u32, u32)>::new();
         let mut work = Vec::<(u32, Vec<u32>, Vec<usize>)>::with_capacity(starts.len());
         for (start, raw_states) in starts {
+            count_build_bytes(stage::MASKS, 50 + root_children.len() * 8);
             let mut ids = Vec::with_capacity(root_children.len());
             for &child in &root_children {
                 let target = frozen.step_bytes(start, trie.edge(child, tokens));
@@ -2611,6 +2632,7 @@ fn build_finite_projected_impl(
                     &mut uniform,
                     &mut uniform_token_count,
                 );
+                count_build_bytes(stage::MASKS, 50 + values.len() * size_of::<ProfileRun>());
                 (
                     Arc::<[ProfileRun]>::from(values),
                     visits,
@@ -2739,6 +2761,7 @@ fn build_finite_projected_impl(
                         }
                         return build_binary_without_finite_switch(input);
                     }
+                    count_build_bytes(stage::MASKS, 50 + values.len() * size_of::<ProfileRun>());
                     let values: Arc<[ProfileRun]> = Arc::from(values);
                     let profile = if values.is_empty() {
                         0
@@ -3269,6 +3292,7 @@ fn build_binary_impl(input: BuildInput<'_>, allow_finite_switch: bool) -> Option
         let mut queue = VecDeque::from_iter(0..projected.configs.len() as u32);
         let mut expanded = 0usize;
         while let Some(state) = queue.pop_front() {
+            check_build_time(stage::MASKS);
             let mut row = Vec::new();
             for (symbol, &byte) in bytes.iter().enumerate() {
                 let before = projected.configs.len();
@@ -3290,6 +3314,7 @@ fn build_binary_impl(input: BuildInput<'_>, allow_finite_switch: bool) -> Option
                     }
                 }
             }
+            count_build_bytes(stage::MASKS, row.capacity() * 8);
             projected.transitions[state as usize] = row;
             expanded += 1;
         }
@@ -3335,6 +3360,7 @@ fn build_binary_impl(input: BuildInput<'_>, allow_finite_switch: bool) -> Option
     let mut root_vector_reps = Vec::<u32>::new();
     let mut raw_root_class = vec![0u32; roots.len()];
     for raw in 0..roots.len() {
+        check_build_time(stage::MASKS);
         let root_row = roots.row(raw);
         raw_root_class[raw] = if let Some(&class) = root_vector_ids.get(root_row) {
             class
@@ -3476,6 +3502,7 @@ fn build_binary_impl(input: BuildInput<'_>, allow_finite_switch: bool) -> Option
     let incidence_started = Instant::now();
     let mut live_token_classes = vec![Vec::<u32>::new(); used_classes.len()];
     for (token_class, &subset) in class_subsets.iter().enumerate() {
+        check_build_time(stage::MASKS);
         for (at, (&word, &used)) in reverse.sets[subset as usize].iter().zip(&used_mask).enumerate() {
             let mut live = word & used;
             while live != 0 {
@@ -3486,6 +3513,9 @@ fn build_binary_impl(input: BuildInput<'_>, allow_finite_switch: bool) -> Option
         }
     }
     let incidence_ms = incidence_started.elapsed().as_secs_f64() * 1000.0;
+    for token_classes in &live_token_classes {
+        count_build_bytes(stage::MASKS, 24 + token_classes.capacity() * 4);
+    }
 
     let signature_started = Instant::now();
     // Each minimized residual state is observable only through the sorted set
@@ -3518,6 +3548,7 @@ fn build_binary_impl(input: BuildInput<'_>, allow_finite_switch: bool) -> Option
     let mut root_to_state_class = vec![0u32; root_vector_reps.len()];
     let mut key = Vec::<(u32, u32)>::new();
     for (root_class, &raw_rep) in root_vector_reps.iter().enumerate() {
+        check_build_time(stage::MASKS);
         key.clear();
         for &(group, state) in roots.row(raw_rep as usize) {
             let profile = profile_for_used_state[used_index[state as usize]];
@@ -3557,6 +3588,7 @@ fn build_binary_impl(input: BuildInput<'_>, allow_finite_switch: bool) -> Option
             .flat_map(|&(terminal, used)| live_token_classes[used].iter().map(move |&token| (terminal, token)))
             .collect::<Vec<_>>();
         sparse_pair_visits += sparse.len();
+        count_build_bytes(stage::MASKS, 24 + sparse.capacity() * 8);
         sparse_rows.push(sparse);
     }
 
@@ -3782,6 +3814,7 @@ fn build_finite_projected_vocab_only(
             if representative == u32::MAX {
                 continue;
             }
+            check_build_time(stage::MASKS);
             let start = scanner.start(representative);
             starts
                 .entry(start)
@@ -3800,6 +3833,7 @@ fn build_finite_projected_vocab_only(
         }
     } else {
         for raw in 0..input.tokenizer.num_states() {
+            check_build_time(stage::MASKS);
             starts.entry(scanner.start(raw)).or_default().push(raw);
         }
     }
@@ -3862,6 +3896,7 @@ fn build_finite_projected_vocab_only(
         let mut keys = Vec::<(u32, u32)>::new();
         let mut work = Vec::<(u32, Vec<u32>, Vec<usize>)>::with_capacity(starts.len());
         for (start, raw_states) in starts {
+            count_build_bytes(stage::MASKS, 50 + root_children.len() * 8);
             let mut ids = Vec::with_capacity(root_children.len());
             for &child in &root_children {
                 let target = frozen.step_bytes(start, trie.edge(child, tokens));
@@ -3982,6 +4017,7 @@ fn build_finite_projected_vocab_only(
                     ) {
                         return build_binary_vocab_only(input);
                     }
+                    count_build_bytes(stage::MASKS, 50 + values.len() * size_of::<ProfileRun>());
                     let values: Arc<[ProfileRun]> = Arc::from(values);
                     let profile = if values.is_empty() {
                         0
@@ -4169,6 +4205,7 @@ fn build_binary_vocab_only_with_switch(
     if !direct_selected {
         let mut queue = VecDeque::from_iter(0..projected.configs.len() as u32);
         while let Some(state) = queue.pop_front() {
+            check_build_time(stage::MASKS);
             let mut row = Vec::new();
             for (symbol, &byte) in bytes.iter().enumerate() {
                 let before = projected.configs.len();

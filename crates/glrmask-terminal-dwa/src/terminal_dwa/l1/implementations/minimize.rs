@@ -6,6 +6,7 @@
 //! state, which walking it beside one with the same shape shows, or all new, and then refined on
 //! its own.
 
+use glrmask_invariant::build_limits::{check_build_time, count_build_bytes, stage};
 use std::collections::VecDeque;
 use std::hash::Hasher;
 use std::ops::Range;
@@ -234,6 +235,7 @@ impl<'a> Known<'a> {
                     continue;
                 }
                 calls.pop();
+                check_build_time(stage::MASKS);
                 let reached = lowest[state as usize];
                 if let Some(&(caller, _)) = calls.last() {
                     lowest[caller as usize] = lowest[caller as usize].min(reached);
@@ -310,6 +312,7 @@ impl<'a> Known<'a> {
     }
 
     fn add(&mut self, representative: u32, row: &[u64]) -> u32 {
+        count_build_bytes(stage::MASKS, 50 + row.len() * 8);
         let class = self.representatives.len() as u32;
         self.representatives.push(representative);
         self.rows.extend_from_slice(row);
@@ -440,6 +443,7 @@ impl<'a> Known<'a> {
         let blocks = (0..members.len())
             .map(|member| {
                 let steps = steps.of(member);
+                count_build_bytes(stage::MASKS, 100 + steps.len() * 16);
                 inside.push(
                     steps
                         .iter()
@@ -522,6 +526,7 @@ fn classes_of_texts(transitions: &[Vec<(u8, u32)>], symbols: &FromTheEnd) -> Vec
     let mut group_of = Vec::<u32>::new();
     let mut largest = Vec::<u32>::new();
     for (at, set) in symbols.iter().enumerate() {
+        check_build_time(stage::MASKS);
         let row = |state: u32| {
             transitions[state as usize]
                 .iter()
@@ -626,6 +631,7 @@ pub(super) fn split(
 
     debug_assert!(symbols <= 256);
     let cells = symbols.saturating_mul(live);
+    count_build_bytes(stage::MASKS, cells + live * 50 + transitions.iter().map(|row| row.len() * 12).sum::<usize>());
     let target_symbol_words = symbols.div_ceil(64);
     let mut target_symbol_bits = vec![0u64; live.saturating_mul(target_symbol_words)];
     for row in transitions {
@@ -741,6 +747,7 @@ pub(super) fn split(
     let mut affected_mark = vec![false; live];
 
     while let Some(work) = queue.pop_front() {
+        check_build_time(stage::MASKS);
         let splitter = (work >> 8) as u32;
         let symbol = (work & 0xff) as usize;
         queued[splitter as usize][symbol / 64] &= !(1u64 << (symbol % 64));
@@ -843,6 +850,7 @@ pub(super) fn split(
                 affected_members[block_id] = old_block;
             }
 
+            count_build_bytes(stage::MASKS, 100 + symbols * 4);
             block_incoming.resize((new_id + 1).saturating_mul(symbols), 0);
             let new_base = new_id * symbols;
             let old_base = block_id * symbols;

@@ -1,5 +1,6 @@
 //! Vocab and terminal classification utilities.
 
+use glrmask_invariant::build_limits::{count_build_bytes, stage};
 use glrmask_vocab::__private::VocabExt as _;
 use crate::automata::lexer::compile::{build_regex, build_regex_local_small_product};
 use crate::automata::lexer::ast::Expr;
@@ -660,6 +661,7 @@ impl SharedClassifyBytesets {
         let mut reachable_by_byte = vec![0u64; 256 * words_per_terminal_set];
         let mut last_by_byte = vec![0u64; 256 * words_per_terminal_set];
         let num_states = tokenizer.num_states() as usize;
+        count_build_bytes(stage::MASKS, num_states * 1024);
         let mut transitions_by_byte = vec![u32::MAX; 256 * num_states];
         let mut sparse_transitions_by_byte = vec![Vec::<(u32, u32)>::new(); 256];
         let build_ti_output_index =
@@ -2571,6 +2573,7 @@ fn build_exact_boundary_transition_index(
     num_states: usize,
 ) -> (Vec<u32>, Vec<Vec<(u32, u32)>>, Vec<ReverseByteTransitions>) {
     assert_eq!(state_major_transitions.len(), num_states * 256);
+    count_build_bytes(stage::MASKS, num_states * 1024);
     let mut transitions_by_byte = vec![u32::MAX; num_states * 256];
     let mut sparse_transitions_by_byte = vec![Vec::<(u32, u32)>::new(); 256];
     for state in 0..num_states {

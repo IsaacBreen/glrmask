@@ -3,6 +3,7 @@
 //! Each token is classified by its match positions, suffix structure, and end
 //! states across all tokenizer starts.
 
+use glrmask_invariant::build_limits::{count_build_bytes, stage};
 use super::super::compat::{compute_byte_classes, FlatDfa, FlatTransitionCache, TokenizerView};
 use ahash::{AHasher, RandomState};
 use hashbrown::HashMap;
@@ -4572,6 +4573,7 @@ fn compact_tokenizer_view_for_tokens<S: AsRef<[u8]>>(
         }
     }
 
+    count_build_bytes(stage::MASKS, reachable_count * 1024);
     let mut transitions = vec![NONE; reachable_count * 256];
     let mut states = Vec::with_capacity(reachable_count);
     for (compact, &original) in compact_to_original.iter().enumerate() {
@@ -4731,6 +4733,7 @@ fn finite_token_probe_view<S: AsRef<[u8]>>(
         }
     }
 
+    count_build_bytes(stage::MASKS, compact_to_original.len() * 1024);
     let mut transitions = vec![NONE; compact_to_original.len() * 256];
     let states = compact_to_original
         .iter()

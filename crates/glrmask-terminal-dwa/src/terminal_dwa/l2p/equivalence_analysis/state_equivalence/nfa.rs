@@ -1,3 +1,4 @@
+use glrmask_invariant::build_limits::{check_build_time, count_build_bytes, stage};
 use rustc_hash::{FxHashMap, FxHasher};
 use smallvec::SmallVec;
 use std::collections::VecDeque;
@@ -119,6 +120,7 @@ impl RelevantPowersetView {
     }
 
     pub fn into_tokenizer_view(self) -> TokenizerView {
+        count_build_bytes(stage::MASKS, self.states.len() * 1024);
         let mut transitions = vec![u32::MAX; self.states.len() * 256];
         for state in 0..self.states.len() {
             let start = self.edge_offsets[state] as usize;
@@ -2135,6 +2137,7 @@ fn build_bounded_analysis_topology_impl_with_expansion(
             trie_visits: 0,
         });
     }
+    count_build_bytes(stage::MASKS, configs.len() * 1024);
     let mut transitions = vec![u32::MAX; configs.len() * 256];
     let mut known_transitions = vec![0u8; transitions.len()];
     let setup_ms = setup_started_at.map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
@@ -2812,6 +2815,7 @@ fn intern_config(
     if let Some(&id) = config_ids.get(&states) {
         return id;
     }
+    count_build_bytes(stage::MASKS, 100 + states.len() * 8);
     let id = configs.len() as u32;
     config_ids.insert(states.clone(), id);
     configs.push(states.into_boxed_slice());
@@ -3055,6 +3059,7 @@ fn refine_prebuilt_sparse_powerset_worklist(
     // the per-block queued bit.
     let mut reverse_predecessors = vec![Vec::<u32>::new(); num_candidates];
     for source in 0..num_candidates {
+        check_build_time(stage::MASKS);
         let config = start_configs[source] as usize;
         if candidate_sets_by_config[config].is_empty() {
             continue;
@@ -3068,6 +3073,7 @@ fn refine_prebuilt_sparse_powerset_worklist(
         }
     }
     for predecessors in &mut reverse_predecessors {
+        count_build_bytes(stage::MASKS, 24 + predecessors.capacity() * 4);
         predecessors.sort_unstable();
         predecessors.dedup();
     }
@@ -3097,6 +3103,7 @@ fn refine_prebuilt_sparse_powerset_worklist(
     let mut moved_candidates = Vec::<u32>::new();
 
     while let Some(class) = queue.pop_front() {
+        check_build_time(stage::MASKS);
         queued[class] = false;
         if members_by_class[class].len() <= 1 {
             dirty_by_class[class].clear();
@@ -3113,6 +3120,7 @@ fn refine_prebuilt_sparse_powerset_worklist(
             let mut group_by_signature =
                 FxHashMap::<SmallVec<[u32; 64]>, usize>::default();
             for candidate in old_members {
+                check_build_time(stage::MASKS);
                 let signature = prebuilt_candidate_signature(
                     candidate as usize,
                     &class_for_candidate,
@@ -3420,6 +3428,7 @@ pub fn compute_state_map_from_prebuilt_sparse_powerset(
         let mut next_class = 0u32;
         let mut next_classes = vec![0u32; num_candidates];
         for candidate in 0..num_candidates {
+            check_build_time(stage::MASKS);
             let config = start_configs[candidate] as usize;
             let edge_start = edge_offsets[config] as usize;
             let edge_end = edge_offsets[config + 1] as usize;
@@ -3553,7 +3562,11 @@ pub fn compute_state_map(
 
     let observations = start_configs
         .iter()
-        .map(|&config| observation_words(tokenizer, &configs[config as usize], active_groups))
+        .map(|&config| {
+            let words = observation_words(tokenizer, &configs[config as usize], active_groups);
+            count_build_bytes(stage::MASKS, 24 + words.len() * 8);
+            words
+        })
         .collect::<Vec<_>>();
     let mut initial_keys = FxHashMap::<Vec<u64>, u32>::default();
     let mut classes = vec![0u32; num_candidates];
@@ -3563,11 +3576,13 @@ pub fn compute_state_map(
         classes[candidate] = *initial_keys.entry(key).or_insert(next);
     }
 
+    count_build_bytes(stage::MASKS, num_candidates * active_bytes.len() * 4);
     let mut target_configs = vec![u32::MAX; num_candidates * active_bytes.len()];
     let mut target_marks = vec![0u32; num_states];
     let mut target_generation = 0u32;
     let mut target_config = Vec::<u32>::new();
     for candidate in 0..num_candidates {
+        check_build_time(stage::MASKS);
         let source = configs[start_configs[candidate] as usize].to_vec();
         for (slot, &byte) in active_bytes.iter().enumerate() {
             target_generation = target_generation.wrapping_add(1);
@@ -3694,6 +3709,7 @@ pub fn compute_state_map(
         let mut signatures = FxHashMap::<Vec<u32>, u32>::default();
         let mut next_classes = vec![0u32; num_candidates];
         for candidate in 0..num_candidates {
+            check_build_time(stage::MASKS);
             let mut signature = Vec::<u32>::with_capacity(1 + active_bytes.len() * 2);
             signature.push(classes[candidate]);
             for slot in 0..active_bytes.len() {

@@ -1,6 +1,7 @@
 //! L1 terminal DWA: direct 2-state construction for terminals with max path
 //! length ≤ 1.
 
+use glrmask_invariant::build_limits::{check_build_time, count_build_bytes, stage};
 use glrmask_vocab::__private::VocabExt as _;
 use crate::automata::lexer::Lexer;
 pub mod implementations;
@@ -6997,8 +6998,10 @@ fn build_l1_terminal_dwa(
 }
 
 pub fn build_flat_transition_table(tokenizer: &Tokenizer) -> Vec<u32> {
+    count_build_bytes(stage::MASKS, tokenizer.num_states() as usize * 1024);
     let mut flat_trans = vec![0; tokenizer.num_states() as usize * 256];
     for (state_idx, row) in flat_trans.as_chunks_mut::<256>().0.iter_mut().enumerate() {
+        check_build_time(stage::MASKS);
         tokenizer.fill_transition_row(state_idx as u32, row);
     }
     flat_trans
