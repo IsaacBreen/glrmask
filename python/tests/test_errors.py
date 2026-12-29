@@ -49,7 +49,10 @@ def test_a_build_stops_at_its_limits():
             ({"memory_limit": 64 << 20}, r"^resource limit exceeded: the build reached memory_limit \(64 MiB\) while building the lexer$"),
             ({"time_limit": 0.05}, r"^resource limit exceeded: the build reached time_limit \(50 ms\) while building the lexer$"),
         ):
-            for build in (nasty.compile, glrmask.Module(nasty).precompile, glrmask.Module(nasty).compile):
+            builds = [nasty.compile, glrmask.Module(nasty).compile]
+            if mode != glrmask.MaskStrategy.FAST_COMPILE:  # `precompile` does no dynamic work.
+                builds.append(glrmask.Module(nasty).precompile)
+            for build in builds:
                 with pytest.raises(glrmask.GLRMaskError, match=message) as exc:
                     build(vocab, mask_strategy=mode, **limit)
                 assert exc.value.kind == "resource_limit"

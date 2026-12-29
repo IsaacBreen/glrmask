@@ -120,9 +120,18 @@ impl Threads {
         state.busy += threads;
         let found = state.idle.iter().position(|pool| pool.threads == threads);
         let pool = found.map(|index| state.idle.remove(index));
+        let mut ending = Vec::new();
         while !state.idle.is_empty() && state.busy + state.idle_threads() > cap {
-            // Under the lock, so that nobody counts threads that are still there as free.
-            drop(state.idle.remove(0));
+            ending.push(state.idle.remove(0));
+        }
+        if !ending.is_empty() {
+            // That can take a second after a large build. Until then nobody else gets their place.
+            let gone: usize = ending.iter().map(|pool| pool.threads).sum();
+            state.busy += gone;
+            drop(state);
+            drop(ending);
+            state = locked(&self.state);
+            state.busy -= gone;
         }
         self.changed.notify_all();
         drop(state);

@@ -424,7 +424,11 @@ test('error categories match cross-binding table', async () => {
         [{ memoryLimit: 64 * 2 ** 20 }, 'resource limit exceeded: the build reached memoryLimit (64 MiB) while building the lexer'],
         [{ timeLimitMs: 50 }, 'resource limit exceeded: the build reached timeLimitMs (50 ms) while building the lexer'],
       ]) {
-        for (const build of [nasty.compile.bind(nasty), new Module(nasty).precompile.bind(new Module(nasty)), new Module(nasty).compile.bind(new Module(nasty))]) {
+        const module = new Module(nasty);
+        const builds = [nasty.compile.bind(nasty), module.compile.bind(module)];
+        // `precompile` does no dynamic work.
+        if (maskStrategy !== MaskStrategy.FastCompile) builds.push(module.precompile.bind(module));
+        for (const build of builds) {
           await assert.rejects(() => build(vocab, { maskStrategy, ...limit }), (e) => isKind('resource_limit')(e) && e.message === message);
         }
       }
