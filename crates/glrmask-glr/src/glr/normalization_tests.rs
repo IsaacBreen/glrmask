@@ -867,3 +867,19 @@ fn settling_operators_keeps_every_bounded_text() {
     }
     assert!(changed > 200, "only {changed} grammars had operators");
 }
+
+/// Every symbol used to take a look at all rules, so this took minutes.
+#[test]
+fn thousands_of_symbols_with_operators_are_settled_quickly() {
+    // x = x + x | a | ( y ), y = y + y | a | ( z ), and so on
+    const SYMBOLS: u32 = 20_000;
+    let rules = (0..SYMBOLS).flat_map(|symbol| {
+        let next = (symbol + 1) % SYMBOLS;
+        [vec![nt(symbol), t(1), nt(symbol)], vec![t(0)], vec![t(2), nt(next), t(3)]].map(|rhs| rule(symbol, rhs))
+    });
+    let started = std::time::Instant::now();
+    let settled = settled(rules.collect(), 0);
+    assert_eq!(settled.len(), 4 * SYMBOLS as usize);
+    assert_eq!(settled[..2], [rule(0, vec![nt(SYMBOLS)]), rule(0, vec![nt(0), t(1), nt(SYMBOLS)])]);
+    assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
+}
