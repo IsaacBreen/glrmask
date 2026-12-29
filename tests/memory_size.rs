@@ -116,7 +116,7 @@ fn memory_size_is_about_what_a_constraint_frees() {
         }
     };
     for strategy in [MaskStrategy::FAST_MASKS, MaskStrategy::FAST_COMPILE] {
-        let options = CompileOptions::default().mask_strategy(strategy);
+        let options = CompileOptions::default().mask_strategy(strategy.clone());
         for (name, grammar) in grammars() {
             look(&format!("{strategy:?}, {name}"), &|| grammar.compile_with(&vocab, options.clone()).unwrap());
         }

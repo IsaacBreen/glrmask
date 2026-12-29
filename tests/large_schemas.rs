@@ -66,7 +66,7 @@ fn a_schema_with_too_many_parts_is_a_resource_limit() {
 
 #[test]
 fn schemas_that_unfold_without_end_are_read_and_end_at_the_time_limit() {
-    let vocab = Vocab::new((0..=255u8).map(|byte| (u32::from(byte), vec![byte])).collect()).unwrap();
+    let vocab = Vocab::new((0..=255u8).map(|byte| (u32::from(byte), vec![byte]))).unwrap();
     for (name, schema) in [
         ("allOf twice", chain(60, r#"{"allOf":[NEXT,NEXT]}"#)),
         ("anyOf twice", chain(60, r#"{"anyOf":[NEXT,NEXT]}"#)),
@@ -91,7 +91,7 @@ fn schemas_that_unfold_without_end_are_read_and_end_at_the_time_limit() {
 
 #[test]
 fn a_schema_that_is_left_to_the_build_means_the_same() {
-    let vocab = Vocab::new((0..=255u8).map(|byte| (u32::from(byte), vec![byte])).collect()).unwrap();
+    let vocab = Vocab::new((0..=255u8).map(|byte| (u32::from(byte), vec![byte]))).unwrap();
     let grammar = read(chain(1000, NEXT_AND_NULL)).unwrap();
     for strategy in [MaskStrategy::FAST_COMPILE, MaskStrategy::FAST_MASKS] {
         let constraint = grammar.compile_with(&vocab, CompileOptions::default().mask_strategy(strategy)).unwrap();
