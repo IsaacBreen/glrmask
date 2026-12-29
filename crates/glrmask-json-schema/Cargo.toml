@@ -23,5 +23,8 @@ rustc-hash = "1"
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+stacker = "0.1"
+
 [lints]
 workspace = true

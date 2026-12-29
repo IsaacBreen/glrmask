@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- `compile` and `precompile` take `memory_limit` and `time_limit`. A build that reaches one stops with `resource_limit` and frees its memory.
+- `GLRMASK_COMPILE_THREADS` caps the threads of all builds in the process together. Static builds that ran at the same time used to start a pool each.
+- `memory_size` on a constraint: about how many bytes it takes in memory. For caches with a limit in bytes.
+
 ## 1.0.0
 
 ### API surface

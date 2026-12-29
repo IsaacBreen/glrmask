@@ -2,6 +2,7 @@ use glrmask_vocab::__private::VocabExt as _;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex, OnceLock};
+use glrmask_invariant::build_limits::{check_build_time, count_build_bytes, stage};
 use glrmask_invariant::Instant;
 
 use rayon::prelude::*;
@@ -26,6 +27,15 @@ use super::dfa::DFA;
 use super::nfa::Nfa;
 
 type ProductStateTuple = SmallVec<[(u32, u32); 12]>;
+
+/// Bytes that a new state of a product needs for its tuple, once in the map and once in a list.
+fn product_key_bytes(tuple: &ProductStateTuple) -> usize {
+    let heap = if tuple.spilled() { tuple.capacity() * std::mem::size_of::<(u32, u32)>() } else { 0 };
+    2 * (std::mem::size_of::<ProductStateTuple>() + heap)
+}
+
+/// Bytes of a pair of states in the map, in the list and in the table of rows.
+const PAIR_BYTES: usize = 64;
 
 fn expr_hash(expr: &Expr) -> u64 {
     let mut hasher = FxHasher::default();
@@ -1317,12 +1327,17 @@ fn factor_regex_expr_impl(
     expr: Expr,
     shared_cache: Option<&FxHashMap<usize, Arc<Expr>>>,
 ) -> Expr {
+    // Parts that are shared are read again in each place, so a few can take very long.
+    check_build_time(stage::LEXER);
     match expr {
         Expr::Seq(parts) => {
             let mut out = Vec::new();
             for part in parts {
                 match factor_regex_expr_impl(part, shared_cache) {
-                    Expr::Seq(inner) => out.extend(inner),
+                    Expr::Seq(inner) => {
+                        count_build_bytes(stage::LEXER, std::mem::size_of_val(&inner[..]));
+                        out.extend(inner);
+                    }
                     Expr::Epsilon => {}
                     other => out.push(other),
                 }
@@ -3173,6 +3188,7 @@ fn compile_direct_expression_graph_grouped(
     let mut lookup_duration = std::time::Duration::ZERO;
 
     while let Some(source_state) = worklist.pop() {
+        check_build_time(stage::LEXER);
         let source = Arc::clone(&states[source_state as usize]);
         if profile {
             source_groups += source.groups.len();
@@ -3253,6 +3269,7 @@ fn compile_direct_expression_graph_grouped(
                     state_misses += 1;
                 }
                 let target = dfa.add_state();
+                count_build_bytes(stage::LEXER, 96 + std::mem::size_of_val(&key.groups[..]));
                 let key = Arc::new(key);
                 state_map.insert(Arc::clone(&key), target);
                 states.push(key);
@@ -4693,6 +4710,13 @@ struct CountedRepeatState {
 }
 
 impl CountedRepeatState {
+    /// Bytes for a new state, once in the map and once in the list.
+    fn key_bytes(&self) -> usize {
+        let body = if self.body.spilled() { 8 * self.body.capacity() } else { 0 };
+        let suffix = if self.suffix.spilled() { 4 * self.suffix.capacity() } else { 0 };
+        2 * (std::mem::size_of::<Self>() + body + suffix)
+    }
+
     /// Drops what makes no difference. Once the copy being read is enough for
     /// the minimum, the smallest count can do all that a larger one can, in the
     /// same body state. Below the minimum every count matters.
@@ -4807,6 +4831,7 @@ fn build_counted_repeat_suffix_dfa(
                 known
             } else {
                 let new = dfa.add_state();
+                count_build_bytes(stage::LEXER, next.key_bytes());
                 let (finalizers, future) = next.metadata(suffix_dfa);
                 dfa.overwrite_state_metadata(new, finalizers, future);
                 ids.insert(next.clone(), new);
@@ -4986,6 +5011,7 @@ fn build_bounded_repeat_with_regex_suffix_with_options_and_cache(
 
     let construct_started_at = profile_timing.then(Instant::now);
     while let Some((dfa_state, (b, s, c))) = worklist.pop_front() {
+        check_build_time(stage::LEXER);
         let body_is_accept = b < body_dead && !body_dfa.finalizers(b).is_empty();
 
         let mut transitions = Vec::new();
@@ -7429,6 +7455,7 @@ fn try_product_union_components(
                     return None;
                 }
                 let new_state = combined.add_state();
+                count_build_bytes(stage::LEXER, product_key_bytes(next_tuple));
                 let (finalizers, futures) = lexer_component_product_metadata(
                     components,
                     &group_offsets,
@@ -11466,6 +11493,7 @@ fn add_product_tuple_state(
         return (state, false);
     }
     let state = dfa.add_state();
+    count_build_bytes(stage::LEXER, product_key_bytes(&tuple));
     let (finalizers, futures) = if trace.direct_single_visible_group {
         (
             product_state_single_visible_finalizer(
@@ -11520,6 +11548,7 @@ fn augment_product_dfa_from_seed_tuples(
     let mut class_active = vec![false; class_members.len()];
     let mut used_classes = Vec::<usize>::new();
     while let Some((state, tuple)) = worklist.pop_front() {
+        check_build_time(stage::LEXER);
         for &(component_id, component_state) in &tuple {
             let component = component_id as usize;
             match (
@@ -13291,6 +13320,7 @@ fn build_product_dfa(
 
     let product_state_expand_started_at = Instant::now();
     while let Some((current_state, state_tuple)) = worklist.pop_front() {
+        check_build_time(stage::LEXER);
         for &(group_id, component_state) in &state_tuple {
             let group_index = group_id as usize;
 
@@ -13409,6 +13439,7 @@ fn build_product_dfa(
                 existing
             } else {
                 let new_state = dfa.add_state();
+                count_build_bytes(stage::LEXER, product_key_bytes(next_tuple));
                 let (finalizers, future) = if direct_single_visible_group {
                     (
                         product_state_single_visible_finalizer_with_layout(
@@ -13853,6 +13884,7 @@ fn try_build_sparse_virtual_repeat_finite_intersection_product(
 
     let mut cursor = 0usize;
     while cursor < pairs.len() {
+        count_build_bytes(stage::LEXER, PAIR_BYTES);
         let (repeat_state, finite_state) = pairs[cursor];
         sparse_virtual_repeat_class_row(
             &components[repeat_index],
@@ -14029,6 +14061,7 @@ fn build_dense_binary_exclusion_dfa(left: &DFA, right: &DFA, support: U8Set) -> 
             .checked_add(right_state as usize)
     };
 
+    count_build_bytes(stage::LEXER, pair_cells * std::mem::size_of::<u32>());
     let mut state_by_pair = vec![u32::MAX; pair_cells];
     state_by_pair[pair_index(0, right_start)?] = 0;
     let mut pairs = vec![(0u32, right_start)];
@@ -14048,6 +14081,7 @@ fn build_dense_binary_exclusion_dfa(left: &DFA, right: &DFA, support: U8Set) -> 
     let construct_started_at = profile.then(Instant::now);
     let mut cursor = 0usize;
     while cursor < pairs.len() {
+        count_build_bytes(stage::LEXER, PAIR_BYTES);
         let (left_state, right_state) = pairs[cursor];
         accepting.push(is_accepting(left_state, right_state));
         let left_row = left_transitions.get(left_state as usize)?;
@@ -14618,6 +14652,7 @@ fn try_discover_dense_binary_intersection_product(
 
     let started_at = profile_timing.then(Instant::now);
     let discovery_started_at = profile_timing.then(Instant::now);
+    count_build_bytes(stage::LEXER, pair_cells * std::mem::size_of::<u32>());
     let mut state_by_pair = vec![u32::MAX; pair_cells];
     state_by_pair[0] = 0;
     let mut pairs = vec![(0u32, 0u32)];
@@ -14640,6 +14675,7 @@ fn try_discover_dense_binary_intersection_product(
 
     let mut cursor = 0usize;
     while cursor < pairs.len() {
+        count_build_bytes(stage::LEXER, PAIR_BYTES);
         let (left_state, right_state) = pairs[cursor];
         let left_row = &left_transitions[left_state as usize];
         let right_row = &right_transitions[right_state as usize];
@@ -14976,6 +15012,7 @@ fn try_compile_compact_zero_min_repeat_intersection_runtime(
     let discovery_started_at = profile_timing.then(Instant::now);
     let mut cursor = 0usize;
     while cursor < pairs.len() {
+        count_build_bytes(stage::LEXER, PAIR_BYTES);
         let (lazy_state, other_state) = pairs[cursor];
         for &(class, other_target) in &other_transitions[other_state as usize] {
             if other_dead == Some(other_target)
@@ -15115,6 +15152,7 @@ fn try_compile_lazy_zero_min_repeat_intersection(
     let discovery_started_at = profile_timing.then(Instant::now);
     let mut cursor = 0usize;
     while cursor < pairs.len() {
+        count_build_bytes(stage::LEXER, PAIR_BYTES);
         let pair = pairs[cursor];
         let (lazy_state, other_state) = if lazy_index == 0 {
             (pair.0, pair.1)
@@ -15415,6 +15453,7 @@ pub fn expression_may_support_bounded_code_residual_runtime(expr: &Expr) -> bool
 /// proportion to the declared bound.
 #[doc(hidden)]
 pub fn expression_contains_large_bounded_repeat(expr: &Expr) -> bool {
+    check_build_time(stage::LEXER);
     match unwrap_shared(expr) {
         Expr::Repeat { expr, max, .. } => {
             max.is_some_and(|max| max >= VIRTUAL_BINARY_REPEAT_MIN_BOUND)

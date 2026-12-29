@@ -27,6 +27,7 @@
 //! indexing, terminal quotienting, direct-vs-quotiented template compilation,
 //! minimization, and commit phase splitting.
 
+use glrmask_invariant::build_limits::{check_build_time, count_build_bytes, is_counting, stage};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use glrmask_invariant::Instant;
@@ -126,17 +127,26 @@ pub enum StackMatcher {
     States(Vec<u32>),
 }
 
+glrmask_invariant::heap_size!(match StackMatcher {
+    Self::States(states) => [states],
+    Self::Any | Self::State(_) => [],
+});
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
 pub struct InitialEscape {
     pub pop: Vec<StackMatcher>,
     pub pushes: Vec<u32>,
 }
 
+glrmask_invariant::heap_size!(InitialEscape { pop, pushes });
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
 pub struct InitialReduce {
     pub pop: Vec<StackMatcher>,
     pub nonterminal: NonterminalID,
 }
+
+glrmask_invariant::heap_size!(InitialReduce { pop });
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
 pub struct NtEscape {
@@ -145,12 +155,16 @@ pub struct NtEscape {
     pub pushes: Vec<u32>,
 }
 
+glrmask_invariant::heap_size!(NtEscape { pop, pushes });
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
 pub struct NtRereduce {
     pub source_nonterminal: NonterminalID,
     pub pop: Vec<StackMatcher>,
     pub target_nonterminal: NonterminalID,
 }
+
+glrmask_invariant::heap_size!(NtRereduce { pop });
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub struct TerminalCharacterization {
@@ -160,6 +174,10 @@ pub struct TerminalCharacterization {
     pub nt_rereduces: Vec<NtRereduce>,
     pub all_nts: BTreeSet<NonterminalID>,
 }
+
+glrmask_invariant::heap_size!(TerminalCharacterization {
+    escapes, reduces, nt_escapes, nt_rereduces, all_nts,
+});
 
 /// Characterize a synthetic zero-width finish probe.
 ///
@@ -562,8 +580,18 @@ struct StackEdit {
     pushes: Vec<u32>,
 }
 
+/// About what a kept edit takes, for a build with limits.
+fn edit_bytes(pop: &[StackMatcher], pushes: usize) -> usize {
+    if !is_counting() {
+        return 0;
+    }
+    let states = pop.iter().map(|matcher| if let StackMatcher::States(states) = matcher { states.len() } else { 0 });
+    100 + size_of_val(pop) + states.sum::<usize>() * 4 + pushes * 4
+}
+
 impl CharacterizationOutput {
     fn extend_from(&mut self, other: CharacterizationOutput) {
+        check_build_time(stage::TEMPLATES);
         self.escapes.extend(other.escapes);
         self.reduces.extend(other.reduces);
         self.nt_escapes.extend(other.nt_escapes);
@@ -576,18 +604,18 @@ impl CharacterizationOutput {
         pop: Vec<StackMatcher>,
         pushes: Vec<u32>,
     ) {
-        match source {
-            CharacterizationSource::Initial => {
-                self.escapes.insert(InitialEscape { pop, pushes });
-            }
+        let bytes = edit_bytes(&pop, pushes.len());
+        let new = match source {
+            CharacterizationSource::Initial => self.escapes.insert(InitialEscape { pop, pushes }),
             CharacterizationSource::Nonterminal(source_nonterminal) => {
                 self.nt_escapes.insert(NtEscape {
                     source_nonterminal,
                     pop,
                     pushes,
-                });
+                })
             }
-        }
+        };
+        count_build_bytes(stage::TEMPLATES, if new { bytes } else { 0 });
     }
 
     fn emit_reduce(
@@ -601,18 +629,18 @@ impl CharacterizationOutput {
             "terminal characterization should not emit zero-length reduce paths"
         );
 
-        match source {
-            CharacterizationSource::Initial => {
-                self.reduces.insert(InitialReduce { pop, nonterminal });
-            }
+        let bytes = edit_bytes(&pop, 0);
+        let new = match source {
+            CharacterizationSource::Initial => self.reduces.insert(InitialReduce { pop, nonterminal }),
             CharacterizationSource::Nonterminal(source_nonterminal) => {
                 self.nt_rereduces.insert(NtRereduce {
                     source_nonterminal,
                     pop,
                     target_nonterminal: nonterminal,
-                });
+                })
             }
-        }
+        };
+        count_build_bytes(stage::TEMPLATES, if new { bytes } else { 0 });
     }
 }
 
@@ -1256,6 +1284,7 @@ fn drain_nonconsuming_worklist(
     worklist: &mut VecDeque<RelationConfig>,
 ) {
     while let Some(config) = worklist.pop_front() {
+        check_build_time(stage::TEMPLATES);
         let Some(&top_state) = config.segment.last() else {
             continue;
         };
@@ -1668,6 +1697,7 @@ fn characterize_nt_continuations_for_top_states_with_seed_index(
         let seed_index=(use_seed_index && predecessors.len()>=4).then_some(seed_action)
             .flatten().and_then(UnitReductionSeedIndex::new);
         for &(revealed_state, nonterminal, goto_replace) in predecessors {
+            check_build_time(stage::TEMPLATES);
             let (seed_top,seed_replace)=if use_seed_index && !goto_replace
                 && matches!(seed_action,Some(Action::Reduce(_,1))) {
                 let Some(resolved)=resolve_single_unit_seed(table,terminal,revealed_state,top_state,&mut unit_seeds) else {continue;};

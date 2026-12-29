@@ -509,6 +509,18 @@ name = "many_constraints"
 path = "tests/many_constraints.rs"
 
 [[test]]
+name = "build_limits"
+path = "tests/build_limits.rs"
+
+[[test]]
+name = "large_schemas"
+path = "tests/large_schemas.rs"
+
+[[test]]
+name = "memory_size"
+path = "tests/memory_size.rs"
+
+[[test]]
 name = "integer_multiple_exact"
 path = "tests/regressions/json_schema/integer_multiple_exact.rs"
 

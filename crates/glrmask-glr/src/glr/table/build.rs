@@ -1,3 +1,4 @@
+use glrmask_invariant::build_limits::{check_build_time, count_build_bytes, stage};
 use super::*;
 use super::row::SparseRow;
 use std::sync::Arc;
@@ -2379,6 +2380,10 @@ fn build_lr1_item_sets_impl<const CACHE_EMISSIONS: bool>(
                         new_successor_count += 1;
                         let new_id = item_sets.len() as u32;
                         candidates.push(new_id);
+                        // Each item has a set of terminals that may follow it.
+                        let item = std::mem::size_of::<LR1ItemCore>() + std::mem::size_of::<BitSet>()
+                            + grammar.num_terminals.div_ceil(64) as usize * 8;
+                        count_build_bytes(stage::PARSER_TABLE, 128 + target_items.len() * item);
                         item_sets.push(target_items);
                         transitions.push(BTreeMap::new());
                         next_frontier.push(new_id);
@@ -3009,6 +3014,7 @@ fn build_core_merged_table_from_items(
                 if item.dot as usize != rule.rhs.len() {
                     continue;
                 }
+                check_build_time(stage::PARSER_TABLE);
                 for bit in lookaheads.iter_ones() {
                     let terminal = bit_lookahead(bit, grammar.num_terminals);
                     let action = pending.entry(terminal).or_default();
@@ -3024,6 +3030,8 @@ fn build_core_merged_table_from_items(
         // canonical sorted-vector representation. Large execution rows must
         // keep hash lookup, and small rows keep their existing entry order.
         let mut actions = pending.into_iter().collect::<Vec<_>>();
+        // The finished row, and once more for the maps it's made with.
+        count_build_bytes(stage::PARSER_TABLE, 2 * actions.len() * std::mem::size_of::<(TerminalID, Action)>());
         actions.sort_unstable_by_key(|(terminal, _)| *terminal);
         let actions = actions.into_iter()
             .map(|(terminal, action)| (terminal, action.finish()))

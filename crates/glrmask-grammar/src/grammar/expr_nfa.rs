@@ -1,3 +1,4 @@
+use glrmask_invariant::build_limits::{check_build_time, count_build_bytes, stage};
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::hash::{Hash, Hasher};
 
@@ -8,9 +9,14 @@ use crate::automata::unweighted_u32::minimize_acyclic::{
     minimize_acyclic, reindex_minimized_acyclic_dfa,
 };
 use crate::automata::unweighted_u32::minimize_cyclic::minimize_cyclic;
-use crate::automata::unweighted_u32::nfa::NFA;
+use crate::automata::unweighted_u32::nfa::{NFA, NFAState};
 
 use super::ast::GrammarExpr;
+
+/// About how much the transitions of one state take: the tree's first node, then the rest.
+fn transition_bytes(transitions: usize) -> usize {
+    250 + 70 * transitions
+}
 
 /// An NFA whose transition labels are indices into `symbols`.
 ///
@@ -85,6 +91,7 @@ impl ExprNFA {
             if state.is_accepting {
                 nfa.set_accepting(state_id as u32);
             }
+            count_build_bytes(stage::GRAMMAR, size_of::<NFAState>() + transition_bytes(state.transitions.len()));
             for (&label, &target) in &state.transitions {
                 nfa.add_transition(state_id as u32, label, target);
             }
@@ -213,6 +220,7 @@ impl ExprNfaBuilder {
     }
 
     pub fn add_state(&mut self) -> u32 {
+        count_build_bytes(stage::GRAMMAR, size_of::<NFAState>());
         self.nfa.add_state()
     }
 
@@ -231,6 +239,7 @@ impl ExprNfaBuilder {
     }
 
     pub fn add_epsilon(&mut self, from: u32, to: u32) {
+        count_build_bytes(stage::GRAMMAR, 8);
         self.nfa.add_epsilon(from, to);
     }
 
@@ -252,6 +261,8 @@ impl ExprNfaBuilder {
     }
 
     pub fn add_labeled_transition(&mut self, from: u32, label: Label, to: u32) {
+        let first = self.nfa.states[from as usize].transitions.is_empty();
+        count_build_bytes(stage::GRAMMAR, transition_bytes(1) - if first { 0 } else { transition_bytes(0) });
         self.nfa.add_transition(from, label, to);
     }
 
@@ -385,6 +396,8 @@ fn get_or_create_subset_state(
     if let Some(&state) = subset_map.get(&subset) {
         return state;
     }
+    // The state, and its set in the map and in the list.
+    count_build_bytes(stage::GRAMMAR, 128 + 8 * subset.len());
     let state = dfa.add_state();
     subset_map.insert(subset.clone(), state);
     worklist.push_back(subset);
@@ -540,6 +553,7 @@ fn determinize_general_nfa(nfa: &NFA) -> DFA {
     worklist.push_back(start_key);
 
     while let Some(subset_key) = worklist.pop_front() {
+        check_build_time(stage::GRAMMAR);
         let dfa_state = subset_map[&subset_key];
         if subset_is_accepting(nfa, &subset_key) {
             dfa.set_accepting(dfa_state, true);

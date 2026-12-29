@@ -9,7 +9,12 @@ class GLRMaskError extends Error {
 }
 function normalize(error) {
   const match = error instanceof Error && /^GLRMASK_ERROR:([a-z_]+): ([\s\S]*)$/.exec(error.message);
-  return match ? new GLRMaskError(match[1], match[2].replaceAll('MaskStrategy::FAST_COMPILE', 'MaskStrategy.FastCompile'), {cause: error}) : error;
+  if (!match) return error;
+  const message = match[2]
+    .replaceAll('MaskStrategy::FAST_COMPILE', 'MaskStrategy.FastCompile')
+    .replace(/the build reached memory_limit/, 'the build reached memoryLimit')
+    .replace(/the build reached time_limit/, 'the build reached timeLimitMs');
+  return new GLRMaskError(match[1], message, {cause: error});
 }
 function invoke(fn) { try { return fn(); } catch (error) { throw normalize(error); } }
 async function invokeAsync(fn) {
@@ -155,7 +160,7 @@ class Grammar extends Owned {
     const s = compileSettings(options);
     const mod = new Module(this);
     try {
-      return wrap(Constraint, await invokeAsync(() => handle(mod, Module).compile(handle(vocab, Vocab), s.mode)));
+      return wrap(Constraint, await invokeAsync(() => handle(mod, Module).compile(handle(vocab, Vocab), ...s)));
     } finally {
       mod.dispose();
     }
@@ -163,10 +168,16 @@ class Grammar extends Owned {
 }
 
 function compileSettings(options) {
-  const o = checkedOptions(options, ['maskStrategy']);
-  return {
-    mode: parseStrategy(o.maskStrategy, 'maskStrategy'),
-  };
+  const o = checkedOptions(options, ['maskStrategy', 'memoryLimit', 'timeLimitMs']);
+  return [parseStrategy(o.maskStrategy, 'maskStrategy'), parseLimit(o, 'memoryLimit'), parseLimit(o, 'timeLimitMs')];
+}
+
+function parseLimit(options, name) {
+  const value = options[name];
+  if (value === undefined) return undefined;
+  if (typeof value !== 'number') throw new TypeError(`${name} must be a number`);
+  if (value > 0) return value;
+  throw new GLRMaskError('invalid_input', `${name} must be more than zero`);
 }
 
 class Expr extends Owned {
@@ -249,12 +260,12 @@ class Module extends Owned {
 
   async precompile(vocab, options) {
     const s = compileSettings(options);
-    await invokeAsync(() => handle(this, Module).precompile(handle(vocab, Vocab), s.mode));
+    await invokeAsync(() => handle(this, Module).precompile(handle(vocab, Vocab), ...s));
   }
 
   async compile(vocab, options) {
     const s = compileSettings(options);
-    return wrap(Constraint, await invokeAsync(() => handle(this, Module).compile(handle(vocab, Vocab), s.mode)));
+    return wrap(Constraint, await invokeAsync(() => handle(this, Module).compile(handle(vocab, Vocab), ...s)));
   }
 
   async save() { return invokeAsync(() => handle(this, Module).save()); }
@@ -270,6 +281,7 @@ class Module extends Owned {
 class Constraint extends Owned {
   [inspect.custom]() { return `<glrmask.Constraint mask_bit_len=${this.maskBitLength}>`; }
   get maskBitLength() { return invoke(() => handle(this, Constraint).maskBitLen); }
+  get memorySize() { return invoke(() => handle(this, Constraint).memorySize); }
   clone() { return wrap(Constraint, invoke(() => handle(this, Constraint).clone())); }
   start() { return wrap(ConstraintState, invoke(() => handle(this, Constraint).start())); }
   async save() { return invokeAsync(() => handle(this, Constraint).save()); }

@@ -6,6 +6,7 @@
 //! The caller is responsible for asserting acyclicity of the input NFA when
 //! that invariant is required.
 
+use glrmask_invariant::build_limits::{check_build_time, count_build_bytes, stage};
 use std::collections::VecDeque;
 
 use rustc_hash::FxHashMap;
@@ -89,6 +90,8 @@ fn get_or_create_subset_state(
         return existing;
     }
     let key = subset.to_vec();
+    // The state, and its set in the map and in the list.
+    count_build_bytes(stage::TEMPLATES, 128 + 8 * key.len());
     let new_id = dfa.add_state();
     subset_map.insert(key.clone(), new_id);
     worklist.push_back((new_id, key));
@@ -133,6 +136,7 @@ pub fn determinize(nfa: &NFA) -> DFA {
     let mut touched_labels = Vec::<Label>::new();
 
     while let Some((dfa_state, subset_key)) = worklist.pop_front() {
+        check_build_time(stage::TEMPLATES);
         if subset_is_accepting(nfa, &subset_key) {
             dfa.set_accepting(dfa_state, true);
         }

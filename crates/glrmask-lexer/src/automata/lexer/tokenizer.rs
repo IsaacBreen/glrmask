@@ -4,6 +4,7 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, OnceLock};
 
+use glrmask_invariant::build_limits::{count_build_bytes, stage};
 use rustc_hash::{FxHashMap, FxHashSet};
 use rayon::prelude::*;
 use serde::ser::{SerializeSeq, SerializeStruct};
@@ -69,6 +70,8 @@ pub(super) struct MatchedTerminalLists {
     entries: Arc<[TerminalID]>,
 }
 
+glrmask_invariant::heap_size!(MatchedTerminalLists { offsets, entries });
+
 impl MatchedTerminalLists {
     #[inline]
     fn for_state(&self, state: u32) -> &[TerminalID] {
@@ -119,6 +122,10 @@ pub struct TerminalProjectedQuotient {
     /// Dense projected-state × byte-class targets. `u32::MAX` is dead.
     class_targets: Box<[u32]>,
 }
+
+glrmask_invariant::heap_size!(TerminalProjectedQuotient {
+    dfa, full_states, projected_states, byte_to_class, class_representatives, class_targets,
+});
 
 impl TerminalProjectedQuotient {
     #[inline]
@@ -858,6 +865,9 @@ pub(crate) struct TerminalExclusionCertificate {
     states: Arc<[TerminalExclusionResidualState]>,
 }
 
+glrmask_invariant::heap_size!(flat TerminalExclusionResidualState);
+glrmask_invariant::heap_size!(TerminalExclusionCertificate { left_dfa, states });
+
 impl TerminalExclusionCertificate {
     pub(crate) fn new(
         left_dfa: Arc<DFA>,
@@ -902,6 +912,10 @@ pub struct TerminalResidualCoordinates {
     terminal_groups: Arc<[u32]>,
     exclusion_certificates: Arc<[Option<Arc<TerminalExclusionCertificate>>]>,
 }
+
+glrmask_invariant::heap_size!(TerminalResidualCoordinates {
+    offsets, entries, terminal_dfas, terminal_groups, exclusion_certificates,
+});
 
 impl TerminalResidualCoordinates {
     pub fn from_rows(rows: Vec<Vec<(u32, u32)>>) -> Self {
@@ -1259,6 +1273,16 @@ pub struct Tokenizer {
     pub(super) state_first_bytes_cache: OnceLock<Arc<[OnceLock<U8Set>]>>,
 }
 
+glrmask_invariant::heap_size!(Tokenizer {
+    dfa, packed_runtime_transitions, packed_runtime_transition_segments,
+    compressed_transition_segments, packed_runtime_metadata, packed_runtime_metadata_segments,
+    packed_compressed_transition_segments, virtual_unit_repeat, virtual_repeat_intersections,
+    virtual_residuals, exprs,
+    terminal_residual_coordinates, singleton_epsilon_closures, matched_terminals_cache,
+    initial_byte_frontiers, all_self_loop_bytes_cache, sorted_dispatch_roots_cache,
+    state_first_bytes_cache,
+});
+
 /// Exact dynamic residual component whose bounded-code liveness proof has
 /// already been constructed. The oracle stays opaque outside the lexer crate;
 /// callers can prepare these independently of a physical tokenizer and later
@@ -1277,11 +1301,15 @@ pub struct PackedRuntimeTransitions {
     targets: PackedRuntimeTargets,
 }
 
+glrmask_invariant::heap_size!(PackedRuntimeTransitions { byte_offsets, bytes, targets });
+
 #[derive(Debug, Clone)]
 pub(super) struct PackedRuntimeTransitionSegment {
     state_offset: u32,
     transitions: Arc<PackedRuntimeTransitions>,
 }
+
+glrmask_invariant::heap_size!(PackedRuntimeTransitionSegment { transitions });
 
 impl PackedRuntimeTransitionSegment {
     #[inline]
@@ -1324,6 +1352,13 @@ enum PackedRowIds {
         len: usize,
     },
 }
+
+glrmask_invariant::heap_size!(match PackedRowIds {
+    Self::U8(ids) => [ids],
+    Self::U16(ids) => [ids],
+    Self::U32(ids) => [ids],
+    Self::BackedU8 { backing, .. } | Self::BackedU16 { backing, .. } | Self::BackedU32 { backing, .. } => [backing],
+});
 
 impl PackedRowIds {
     #[inline]
@@ -1425,6 +1460,11 @@ enum PackedI16Values {
     },
 }
 
+glrmask_invariant::heap_size!(match PackedI16Values {
+    Self::Owned(values) => [values],
+    Self::Backed { backing, .. } => [backing],
+});
+
 impl PackedI16Values {
     #[inline]
     fn get(&self, index: usize) -> Option<i16> {
@@ -1479,11 +1519,18 @@ pub(super) struct PackedTokenizerMetadata {
     epsilon_targets: Arc<[u32]>,
 }
 
+glrmask_invariant::heap_size!(PackedTokenizerMetadata {
+    finalizer_row_ids, finalizer_rows, finalizer_lists, future_row_ids, future_rows,
+    epsilon_states, epsilon_offsets, epsilon_targets,
+});
+
 #[derive(Debug, Clone)]
 pub(super) struct PackedTokenizerMetadataSegment {
     state_offset: u32,
     metadata: Arc<PackedTokenizerMetadata>,
 }
+
+glrmask_invariant::heap_size!(PackedTokenizerMetadataSegment { metadata });
 
 impl PackedTokenizerMetadataSegment {
     #[inline]
@@ -1603,6 +1650,10 @@ pub(super) struct PackedCompressedTransitionSegment {
     overflow_deltas: Arc<[i32]>,
     expanded_transition_count: usize,
 }
+
+glrmask_invariant::heap_size!(PackedCompressedTransitionSegment {
+    byte_to_class, class_members, row_ids, row_offsets, classes, deltas, overflow_indices, overflow_deltas,
+});
 
 impl PackedCompressedTransitionSegment {
     /// Re-encode each class row, not its expanded byte row. TKS2 can represent
@@ -1734,6 +1785,11 @@ enum PackedRuntimeBytes {
     },
 }
 
+glrmask_invariant::heap_size!(match PackedRuntimeBytes {
+    Self::Owned(bytes) => [bytes],
+    Self::Backed { backing, .. } => [backing],
+});
+
 impl PackedRuntimeBytes {
     #[inline(always)]
     fn as_slice(&self) -> &[u8] {
@@ -1763,6 +1819,12 @@ enum PackedRuntimeTargets {
         len: usize,
     },
 }
+
+glrmask_invariant::heap_size!(match PackedRuntimeTargets {
+    Self::U16(targets) => [targets],
+    Self::U32(targets) => [targets],
+    Self::BackedU16 { backing, .. } | Self::BackedU32 { backing, .. } => [backing],
+});
 
 #[derive(Clone, Copy)]
 enum PackedRuntimeTargetSlice<'a> {
@@ -1893,6 +1955,8 @@ pub struct CompressedTransitionSegment {
     pub expanded_transition_count: usize,
 }
 
+glrmask_invariant::heap_size!(CompressedTransitionSegment { byte_to_class, class_members, row_offsets, entries });
+
 /// Structure-of-arrays storage for compressed transition entries. Rust pads a
 /// `(u8, u32)` tuple to eight bytes; keeping the fields separately uses five
 /// bytes per entry while retaining the historical serialized sequence of
@@ -1902,6 +1966,8 @@ pub struct CompressedTransitionEntries {
     classes: Arc<[u8]>,
     targets: Arc<[u32]>,
 }
+
+glrmask_invariant::heap_size!(CompressedTransitionEntries { classes, targets });
 
 impl CompressedTransitionEntries {
     pub fn from_parts(classes: Vec<u8>, targets: Vec<u32>) -> Self {
@@ -7551,6 +7617,8 @@ impl Tokenizer {
             std::array::from_fn(|_| SmallVec::new());
         while let Some(determinized_state) = worklist.pop_front() {
             let subset = source_subsets[determinized_state as usize].clone();
+            // The set, twice, and its entries in the map and the list.
+            count_build_bytes(stage::LEXER, 48 + 8 * subset.len());
             let mut transitions = Vec::<(u8, u32)>::new();
             let completed = self.for_each_determinization_subset_successor(
                 &subset,
@@ -7715,6 +7783,8 @@ impl Tokenizer {
             std::array::from_fn(|_| SmallVec::new());
         while let Some(determinized_state) = worklist.pop_front() {
             let subset = built.source_subsets[determinized_state as usize].clone();
+            // The set, twice, and its entries in the map and the list.
+            count_build_bytes(stage::LEXER, 48 + 8 * subset.len());
             let mut transitions = Vec::<(u8, u32)>::new();
             let completed = self.for_each_determinization_subset_successor(
                 &subset,
@@ -7874,6 +7944,8 @@ impl Tokenizer {
                 continue;
             }
             let subset = source_subsets[determinized_state as usize].clone();
+            // The set, twice, and its entries in the map and the list.
+            count_build_bytes(stage::LEXER, 48 + 8 * subset.len());
 
             let mut transitions = Vec::<(u8, u32)>::new();
             let mut pending_states = Vec::new();
@@ -8066,6 +8138,8 @@ impl Tokenizer {
                 continue;
             }
             let subset = source_subsets[determinized_state as usize].clone();
+            // The set, twice, and its entries in the map and the list.
+            count_build_bytes(stage::LEXER, 48 + 8 * subset.len());
             let mut transitions = Vec::<(u8, u32)>::new();
             let completed = self.for_each_determinization_subset_successor(
                 &subset,

@@ -3,6 +3,7 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 
+use glrmask_invariant::build_limits::{check_build_time, count_build_bytes, stage};
 use rustc_hash::FxHashMap;
 
 use crate::ds::bitset::BitSet;
@@ -389,6 +390,7 @@ fn precompute_epsilon_closures(
             continue;
         }
 
+        check_build_time(stage::LEXER);
         dfs_selective_post_order(
             state,
             compact_nfa,
@@ -555,6 +557,7 @@ fn expand_byte_class_transitions(dfa: &mut DFA, class_members: &[Vec<u8>]) {
             if entries.len() > 1 {
                 entries.sort_unstable_by_key(|entry| entry.0);
             }
+            count_build_bytes(stage::LEXER, 8 * entries.len());
             crate::ds::char_transitions::CharTransitions::from_sorted_entries(entries)
         })
         .collect::<Vec<_>>();
@@ -742,6 +745,7 @@ impl Nfa {
         let mut metadata_duration = std::time::Duration::ZERO;
         let mut transition_duration = std::time::Duration::ZERO;
         while let Some(current_dfa_state) = worklist.pop() {
+            check_build_time(stage::LEXER);
             let current_set = Arc::clone(&subsets[current_dfa_state as usize]);
             if profile {
                 let members = current_set.len();
@@ -807,6 +811,8 @@ impl Nfa {
                     // Transfer the scratch allocation into the key instead of
                     // cloning every sparse word into a second allocation.
                     let key = Arc::new(std::mem::take(&mut scratch_closure));
+                    // The set, and its entries in the map and the list.
+                    count_build_bytes(stage::LEXER, 96 + 16 * key.words.capacity());
                     let metadata_started_at = profile.then(glrmask_invariant::Instant::now);
                     let (finalizers, future) = compute_subset_metadata(
                         self,

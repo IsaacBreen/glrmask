@@ -649,6 +649,10 @@ dependencies = [
 [[package]]
 name = "glrmask-invariant"
 version = "0.5.0"
+dependencies = [
+ "range-set-blaze",
+ "smallvec",
+]
 
 [[package]]
 name = "glrmask-json-schema"
@@ -664,6 +668,7 @@ dependencies = [
  "rustc-hash 1.1.0",
  "serde",
  "serde_json",
+ "stacker",
 ]
 
 [[package]]

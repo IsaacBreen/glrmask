@@ -94,6 +94,11 @@ pub fn var<K: AsRef<OsStr>>(key: K) -> Result<String, std::env::VarError> {
     }
 }
 
+/// Whether `GLRMASK_COMPILE_THREADS` says how many threads all builds may have.
+pub fn compile_threads_are_set() -> bool {
+    var("GLRMASK_COMPILE_THREADS").is_ok_and(|value| value.trim().parse::<usize>().is_ok_and(|threads| threads > 0))
+}
+
 /// Records a value that [`var_os`] returns from now on, whatever the switch says.
 /// For tests and tooling only.
 pub fn record_override(key: &OsStr, value: Option<OsString>) {

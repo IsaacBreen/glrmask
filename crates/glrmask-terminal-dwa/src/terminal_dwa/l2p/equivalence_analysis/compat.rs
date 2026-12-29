@@ -1,5 +1,6 @@
 //! Flattened tokenizer-DFA views for the equivalence-analysis passes.
 
+use glrmask_invariant::build_limits::{count_build_bytes, stage};
 use crate::automata::lexer::Lexer;
 use crate::ds::u8set::U8Set;
 use std::sync::Arc;
@@ -346,6 +347,7 @@ impl FlatDfa {
     pub fn from_tokenizer(tokenizer: &Tokenizer) -> Self {
         let start_state = tokenizer.start_state() as usize;
         let num_states = tokenizer.num_states() as usize;
+        count_build_bytes(stage::MASKS, num_states * 1024);
         let mut transitions = vec![u32::MAX; num_states * 256];
         let states: Vec<FlatDfaState> = (0..num_states)
             .map(|i| {
@@ -377,6 +379,7 @@ impl FlatDfa {
     pub fn from_tokenizer_filtered(tokenizer: &Tokenizer, active_groups: &[bool]) -> Self {
         let start_state = tokenizer.start_state() as usize;
         let num_states = tokenizer.num_states() as usize;
+        count_build_bytes(stage::MASKS, num_states * 1024);
         let mut transitions = vec![u32::MAX; num_states * 256];
         let states: Vec<FlatDfaState> = (0..num_states)
             .map(|i| {
@@ -530,6 +533,7 @@ impl TokenizerView {
         assert_eq!(flat_trans.len(), raw_states * 256, "invalid raw transition table");
         assert_eq!(state_map.original_to_internal.len(), raw_states, "invalid state map");
         let quotient_states = state_map.internal_to_originals.len();
+        count_build_bytes(stage::MASKS, quotient_states * 1024);
         let mut transitions = vec![u32::MAX; quotient_states * 256];
         let mut states = Vec::with_capacity(quotient_states);
         let profile_timing = glrmask_invariant::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some();
@@ -613,6 +617,7 @@ impl TokenizerView {
             .collect::<Vec<_>>();
 
         let quotient_states = state_map.internal_to_originals.len();
+        count_build_bytes(stage::MASKS, quotient_states * 1024);
         let mut transitions = vec![u32::MAX; quotient_states * 256];
         let mut states = Vec::with_capacity(quotient_states);
         for (internal, &representative) in state_map.representative_original_ids.iter().enumerate() {
@@ -799,6 +804,7 @@ impl TokenizerView {
     pub fn quotient_by_state_map(&self, state_map: &ManyToOneIdMap) -> Self {
         let dfa = self.dfa();
         let quotient_states = state_map.internal_to_originals.len();
+        count_build_bytes(stage::MASKS, quotient_states * 1024);
         let mut transitions = vec![u32::MAX; quotient_states * 256];
         let mut states = Vec::with_capacity(quotient_states);
         for (internal, &representative) in state_map.representative_original_ids.iter().enumerate() {

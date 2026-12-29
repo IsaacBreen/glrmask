@@ -3,6 +3,9 @@
 pub(crate) const BOUNDARY_DWA_DECLINE: &str =
     "the parser DWA for a grammar boundary would be too large; try MaskStrategy::FAST_COMPILE";
 
+/// A grammar with more rules than a constraint for static masks can hold.
+pub(crate) const TOO_MANY_RULES: &str = "the grammar has more than 1,000,000 rules";
+
 /// Adds a pointer to `FAST_COMPILE` to a static-masking decline.
 pub(crate) fn with_fast_compile_hint(error: Error) -> Error {
     if !is_soft_strategy_decline(&error) || error.message().contains("FAST_COMPILE") {
@@ -10,6 +13,16 @@ pub(crate) fn with_fast_compile_hint(error: Error) -> Error {
     }
     let message = format!("{}; try MaskStrategy::FAST_COMPILE", error.message());
     error_internal::with_message(error, message)
+}
+
+/// The error of a build that reached the limit its caller set.
+pub(crate) fn build_limit(reached: &glrmask_invariant::build_limits::Reached) -> Error {
+    let hint = if glrmask_invariant::build_limits::stage::is_static_only(reached.stage) {
+        "; try MaskStrategy::FAST_COMPILE"
+    } else {
+        ""
+    };
+    Error::ResourceLimit(format!("{}{hint}", reached.message))
 }
 
 pub(crate) fn unbound_extern(name: impl AsRef<str>) -> Error {
@@ -29,6 +42,7 @@ pub(crate) fn is_soft_strategy_decline(error: &Error) -> bool {
             let m = error.message();
             m.ends_with(" build budget exhausted")
                 || m == "the grammar is too large to normalize"
+                || m == TOO_MANY_RULES
                 || (m.starts_with("projected L1 partition ") && m.contains("exceeding the single-partition state limit"))
         }
         _ => false,
@@ -186,11 +200,11 @@ pub(crate) fn from_grammar(error: glrmask_grammar::Error) -> Error {
 /// `Syntax`. The front ends word every unsupported-feature error with "unsupported"
 /// or "not supported". Input that is nested too deep is `ResourceLimit`. The front
 /// ends word that with "nesting exceeds", and the regex parser says it in its last
-/// line, below the pattern.
+/// line, below the pattern. A JSON Schema with too many parts starts with "resource limit: ".
 fn syntax_or_unsupported(message: String) -> Error {
     const TOO_DEEP: [&str; 2] = ["nesting exceeds", "maximum number of nested parentheses/brackets"];
     let last = message.lines().last().unwrap_or_default();
-    if TOO_DEEP.iter().any(|words| last.contains(words)) {
+    if TOO_DEEP.iter().any(|words| last.contains(words)) || message.starts_with("resource limit: ") {
         return Error::ResourceLimit(message);
     }
     let lower = message.to_ascii_lowercase();

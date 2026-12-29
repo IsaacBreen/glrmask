@@ -86,6 +86,17 @@ pub fn compile_options(
         .mask_strategy(mask_strategy)
 }
 
+/// `None` is no limit. Zero is an error when the build starts.
+pub fn with_limits(
+    mut options: glrmask::CompileOptions,
+    memory: Option<u64>,
+    time: Option<std::time::Duration>,
+) -> glrmask::CompileOptions {
+    if let Some(bytes) = memory { options = options.memory_limit(bytes); }
+    if let Some(time) = time { options = options.time_limit(time); }
+    options
+}
+
 /// Foreign-language state owns its compiled constraint through the core Arc handle.
 /// A panicking operation poisons this state; it must then be discarded.
 pub struct State {

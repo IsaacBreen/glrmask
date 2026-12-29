@@ -27,6 +27,8 @@ pub(crate) struct PreparedPhaseDag {
     ranks: [Box<[u32]>; 3],
 }
 
+glrmask_invariant::heap_size!(PreparedPhaseDag { ranks });
+
 fn ranks(graph: &DFA) -> Option<Box<[u32]>> {
     let n = graph.states.len();
     graph.states.get(graph.start_state as usize)?;

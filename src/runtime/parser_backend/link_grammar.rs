@@ -28,6 +28,10 @@ pub(crate) struct LinkGrammar {
     pub(crate) entry_prefix_cover: OnceLock<crate::compiler::boundary_tail::EntryPrefixCoverProof>,
 }
 
+glrmask_invariant::heap_size!(LinkGrammar {
+    control_terminals, embedded_end_token_ids, source, flat,
+});
+
 #[cfg(test)]
 mod forest_tests {
     use super::*;
@@ -136,6 +140,13 @@ struct CompositionRecipe {
     effect_links: Vec<(u32, u32, u32, u32, u32, bool)>,
 }
 
+glrmask_invariant::heap_size!(CompositionRecipe {
+    sources, terminal_offsets, slots, state_offsets,
+});
+
+/// The most rules a constraint can hold.
+pub(crate) const MAX_RULES: usize = 1_000_000;
+
 impl LinkGrammar {
     fn from_flat(flat: Arc<FlatLinkGrammar>) -> Result<Self, String> {
         flat.validate()?;
@@ -180,7 +191,7 @@ impl LinkGrammar {
     pub(crate) fn is_materialized(&self) -> bool { self.flat.get().is_some() }
 
     fn validate_manifest(&self) -> Result<(), String> {
-        if self.rule_count == 0 || self.rule_count > 1_000_000 || self.nonterminal_count == 0
+        if self.rule_count == 0 || self.rule_count > MAX_RULES || self.nonterminal_count == 0
             || self.nonterminal_count > u32::MAX as usize
             || self.root_nonterminal as usize >= self.nonterminal_count
             || self.control_terminals.iter().any(|&terminal| terminal >= self.terminal_count)
@@ -319,6 +330,11 @@ pub(crate) struct FlatLinkGrammar {
     pub(crate) stack_effects: Option<crate::compiler::boundary_stack_support::CompilerEffects>,
 }
 
+glrmask_invariant::heap_size!(FlatLinkGrammar {
+    rules, nonterminal_names, control_terminals, embedded_end_token_ids, component_nonterminals,
+    scoped_ignores,
+});
+
 impl FlatLinkGrammar {
     pub(crate) fn from_compiler_table(table: &crate::compiler::glr::table::GLRTable,
         ignore: Option<u32>) -> Result<Option<Arc<Self>>, String> {
@@ -346,7 +362,7 @@ impl FlatLinkGrammar {
             }
         }
         let n = self.nonterminal_names.len();
-        if self.rules.is_empty() || n == 0 || self.rules.len() > 1_000_000
+        if self.rules.is_empty() || n == 0 || self.rules.len() > MAX_RULES
             || self.component_nonterminals.len() != self.scoped_ignores.len()
             || self.component_nonterminals.iter().try_fold(0usize, |a, b| a.checked_add(*b)) != Some(n)
             || self.scoped_ignores.iter().flatten().chain(self.control_terminals.iter())

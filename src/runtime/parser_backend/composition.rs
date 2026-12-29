@@ -32,6 +32,10 @@ pub(crate) struct TemplateComposition {
     controls_by_top: Vec<SmallVec<[u32; 4]>>,
 }
 
+glrmask_invariant::heap_size!(TemplateComposition {
+    programs, views, outer_views, completion_view, domains, controls_by_top,
+});
+
 impl TemplateComposition {
     pub(crate) fn compile(
         state_count: u32,

@@ -5,6 +5,7 @@ pub use finite_read_support::FiniteParserReadSupport;
 use std::collections::{hash_map::Entry, BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 use std::hash::{Hash, Hasher};
+use glrmask_invariant::build_limits::{check_build_time, count_build_bytes, stage};
 use glrmask_invariant::Instant;
 
 use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
@@ -29,6 +30,11 @@ use crate::compiler::stages::resolve_negatives::{
 use crate::compiler::stages::templates::Templates;
 use crate::ds::bitset::BitSet;
 use crate::ds::weight::{ScopedWeightOpCache, Weight, WeightAddressPins};
+
+/// Counts the set of `len` weighted states behind a new state, in the map, the list and the supports.
+fn count_subset(len: usize) {
+    count_build_bytes(stage::MASKS, 96 + 40 * len);
+}
 
 fn compile_profile_enabled() -> bool {
     glrmask_invariant::env::var_os("GLRMASK_PROFILE_COMPILE").is_some()
@@ -2250,6 +2256,7 @@ fn determinize_with_supports_mode(
     };
 
     while !worklist.is_empty() || !prescanned_states.is_empty() {
+        check_build_time(stage::MASKS);
         if prescanned_states.is_empty()
             && parallel_frontier_scan
             && worklist.len() >= parallel_frontier_min
@@ -2644,6 +2651,7 @@ fn determinize_with_supports_mode(
                             fast_subset_misses += 1;
                         }
                         let new_state = dwa.add_state();
+                        count_subset(1);
                         pins.pin([only_weight]);
                         subset_map.insert(vec![singleton_key], new_state);
                         singleton_subsets.insert(singleton_key.0, singleton_key.1, new_state);
@@ -2876,6 +2884,7 @@ fn determinize_with_supports_mode(
                         fast_subset_misses += 1;
                     }
                     let new_state = dwa.add_state();
+                    count_subset(1);
                     pins.pin([only_weight]);
                     subset_map.insert(vec![singleton_key], new_state);
                     singleton_subsets.insert(singleton_key.0, singleton_key.1, new_state);
@@ -2919,6 +2928,7 @@ fn determinize_with_supports_mode(
                         fast_subset_misses += 1;
                     }
                     let new_state = dwa.add_state();
+                    count_subset(canon.len());
                     pins.pin(canon.iter().map(|(_, weight)| weight));
                     subset_map.insert(key_buf.clone(), new_state);
                     worklist.push_back((new_state, canon.to_vec()));
@@ -3526,6 +3536,7 @@ impl FastBoundaryWeightInterner {
 
     #[inline]
     fn allow_work(&mut self, amount: usize, states: usize, edges: usize) -> bool {
+        check_build_time(stage::MASKS);
         if let Some(limits) = self.limits {
             self.work = self.work.saturating_add(amount);
             self.failed |= self.work > limits.work || states > limits.states || edges > limits.edges;
@@ -4398,6 +4409,7 @@ fn resolve_negative_codes_small_boundary_impl(
                 transitions.push((label, out));
             }
         }
+        count_subset(epsilons.len() + transitions.len());
         states.push(FastBoundaryNwaState {
             epsilons,
             transitions,
@@ -4474,6 +4486,8 @@ pub struct SmallBoundaryDwaState {
     pub final_weight: u32,
 }
 
+glrmask_invariant::heap_size!(SmallBoundaryDwaState { transitions });
+
 type FastBoundaryDwaState = SmallBoundaryDwaState;
 
 /// Exact deterministic parser DWA specialized for a small private boundary
@@ -4488,6 +4502,8 @@ pub struct SmallBoundaryDwa {
     pub tsid_count: u8,
     pub token_count: u8,
 }
+
+glrmask_invariant::heap_size!(SmallBoundaryDwa { states, weights });
 
 impl SmallBoundaryDwa {
     #[inline]
@@ -4631,6 +4647,7 @@ fn fast_boundary_singleton_state(
     let subset = vec![(nwa_state, all_weight)];
     subset_map.insert(subset.clone(), state);
     singleton_states[nwa_state as usize] = state;
+    count_subset(1);
     out_states.push(FastBoundaryDwaState::default());
     supports.push(vec![nwa_state]);
     worklist.push_back((state, subset));
@@ -4808,6 +4825,7 @@ fn fast_boundary_process_contribs(
         (existing, incoming_edge_weight)
     } else {
         let state = out_states.len() as u32;
+        count_subset(closure.len());
         subset_map.insert(closure.clone(), state);
         supports.push(closure.iter().map(|(state, _)| *state).collect());
         out_states.push(FastBoundaryDwaState::default());
@@ -5331,6 +5349,7 @@ fn determinize_fast_boundary_with_fallbacks_stored<F: FallbackFrontier, const PA
                     existing
                 } else {
                     let created = result.len() as u32;
+                    count_subset(1);
                     result.push(FastBoundaryDwaState::default());
                     normalized_singletons.insert(input_target, created);
                     // Every singleton lookup uses normalized_singletons.
@@ -7082,6 +7101,7 @@ fn determinize_parser_dwa_with_fallbacks_and_classes_publication(
     let mut serial_pending = VecDeque::<(u32, Vec<(u32, Weight)>)>::new();
 
     while !worklist.is_empty() || !serial_pending.is_empty() || !prepared_singleton_rows.is_empty() {
+        check_build_time(stage::MASKS);
         if prepared_singleton_rows.is_empty()
             && serial_pending.is_empty()
             && parallel_fixed_singletons
@@ -7240,6 +7260,7 @@ fn determinize_parser_dwa_with_fallbacks_and_classes_publication(
                         detail.subset_intern_misses += 1;
                     }
                     let new_state = result.add_state();
+                    count_subset(1);
                     subset_map.insert(vec![(input_target, normalized_singleton_key)], new_state);
                     normalized_singleton_subsets.insert(input_target, new_state);
                     worklist.push_back((
@@ -7602,6 +7623,7 @@ fn determinize_parser_dwa_with_fallbacks_and_classes_publication(
                             detail.subset_intern_misses += 1;
                         }
                         let new_state = result.add_state();
+                        count_subset(1);
                         subset_map.insert(vec![(*only_state, normalized_singleton_key)], new_state);
                         normalized_singleton_subsets.insert(*only_state, new_state);
                         worklist.push_back((
@@ -7622,6 +7644,7 @@ fn determinize_parser_dwa_with_fallbacks_and_classes_publication(
                             detail.subset_intern_misses += 1;
                         }
                         let new_state = result.add_state();
+                        count_subset(1);
                         pins.pin([only_weight]);
                         subset_map.insert(vec![singleton_key], new_state);
                         weighted_singleton_subsets.insert(singleton_key, new_state);
@@ -7645,6 +7668,7 @@ fn determinize_parser_dwa_with_fallbacks_and_classes_publication(
                         detail.subset_intern_misses += 1;
                     }
                     let new_state = result.add_state();
+                    count_subset(contribs.len());
                     pins.pin(contribs.iter().map(|(_, weight)| weight));
                     subset_map.insert(key_buf.clone(), new_state);
                     let next_entries: Vec<(u32, Weight)> = contribs.into_iter().collect();
@@ -9368,6 +9392,7 @@ fn determinize_boolean_domain_with_supports(domain: &NWA) -> DeterminizedDwaWith
                 existing
             } else {
                 let target = dwa.add_state();
+                count_subset(closure.len());
                 subset_to_state.insert(closure.clone(), target);
                 supports.push(closure.clone());
                 subsets.push(closure);

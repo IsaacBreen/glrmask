@@ -10,6 +10,8 @@ pub struct DFAState {
     pub transitions: BTreeMap<Label, u32>,
 }
 
+glrmask_invariant::heap_size!(DFAState { transitions });
+
 #[derive(
     Debug, Clone, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
 )]
@@ -17,6 +19,8 @@ pub struct DFA {
     pub states: Vec<DFAState>,
     pub start_state: u32,
 }
+
+glrmask_invariant::heap_size!(DFA { states });
 
 impl DFA {
     pub fn new() -> Self {

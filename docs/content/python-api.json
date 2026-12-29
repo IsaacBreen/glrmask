@@ -26,6 +26,7 @@
   "Constraint.__repr__": "",
   "Constraint.start": "Starts a new sequence.",
   "Constraint.mask_bit_len": "The mask's length in bits (max token ID plus one).",
+  "Constraint.memory_size": "About how many bytes the constraint takes in memory, without the vocabulary.",
   "Constraint.save": "Serializes the constraint.",
   "Constraint.load": "Loads a saved constraint. May fail if saved by a different GLRMask version. Fails if `vocab` differs from the one it was compiled with.",
   "ConstraintState": "The state of one generated sequence.",

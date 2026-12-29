@@ -68,6 +68,8 @@ impl DynamicParserBackend {
 #[derive(Debug, Clone)]
 pub(crate) struct ParserTableStorage(Option<GLRTable>);
 
+glrmask_invariant::heap_size!(ParserTableStorage { 0 });
+
 impl ParserTableStorage {
     pub(crate) fn absent() -> Self { Self(None) }
     /// Install the ordinary Dynamic runtime's retained executable LR table.
@@ -158,6 +160,11 @@ pub(crate) struct TemplateParser {
     completions: AtomicU64,
 }
 
+glrmask_invariant::heap_size!(TemplateParser {
+    skip_terminals, completion_template, composition, embedding, link_grammar, domains, completion,
+    possible, unconditional,
+});
+
 pub(crate) struct PreparedTemplateParser {
     source_state_count: u32,
     source_terminal_count: u32,
@@ -221,6 +228,8 @@ pub(crate) struct SpecialTopAdmission {
     conditional: BTreeMap<u32, Vec<(usize, u64)>>,
     any_top: BitSet,
 }
+
+glrmask_invariant::heap_size!(SpecialTopAdmission { always, conditional, any_top });
 
 impl SpecialTopAdmission {
     pub(crate) fn build(parser: &TemplateParser, candidates: &BitSet) -> Option<Self> {

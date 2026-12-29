@@ -8,6 +8,7 @@
 mod plain;
 mod settle;
 
+use glrmask_invariant::build_limits::{check_build_time, count_build_bytes, stage};
 use rayon::prelude::*;
 use smallvec::SmallVec;
 
@@ -127,11 +128,15 @@ pub(super) struct Shape {
     groups: u64,
 }
 
+glrmask_invariant::heap_size!(flat Shape);
+
 #[derive(Debug, Default)]
 struct Shapes {
     shapes: Vec<Shape>,
     bytes: Vec<Bytes>,
 }
+
+glrmask_invariant::heap_size!(Shapes { shapes, bytes });
 
 /// More classes than this do not fit in a byte.
 const MAX_CLASSES: usize = 254;
@@ -202,6 +207,8 @@ struct Stored {
     open_gap: bool,
 }
 
+glrmask_invariant::heap_size!(flat Stored);
+
 /// What a lexer state means to the parser.
 #[derive(Clone, Copy)]
 pub(super) struct State<'a> {
@@ -244,6 +251,8 @@ pub(super) struct Start {
     pub(super) only: u32,
 }
 
+glrmask_invariant::heap_size!(flat Start);
+
 /// What a constraint's walks need to know before they start. Made when the
 /// constraint is compiled or loaded.
 ///
@@ -274,6 +283,10 @@ pub(crate) struct Plan {
     counters: Counters,
 }
 
+glrmask_invariant::heap_size!(Plan {
+    shapes, states, targets, several, words, starts, arrivals, counters,
+});
+
 /// With more lexers that count, the number of a lexer would not fit into the key
 /// of its states.
 const MAX_COUNTED: usize = 1 << (u64::BITS - CountedState::KEY_BITS);
@@ -291,6 +304,8 @@ struct Counters {
     /// The states that first bytes lead to. A walk numbers these first.
     first: Vec<(u32, CountedState)>,
 }
+
+glrmask_invariant::heap_size!(Counters { lexers, first });
 
 impl Counters {
     /// `state`, without its number of characters if no token can make it matter.
@@ -359,6 +374,7 @@ impl Clock {
     }
 
     fn lap(&mut self, what: &str) {
+        check_build_time(stage::VOCABULARY);
         if let Some(last) = &mut self.last {
             let us = last.elapsed().as_secs_f64() * 1e6;
             self.laps += &format!(" {what}_us={us:.1}");
@@ -569,6 +585,7 @@ impl Part {
         let (mut scalar, mut fits) = (true, true);
         for number in numbers {
             let state = renumber(number, initial);
+            let known = rows.targets.len();
             if number != RESET
                 && !counters.lexers.iter().any(|lexer| lexer.root_state() == state)
             {
@@ -584,6 +601,7 @@ impl Part {
                 break;
             }
             let (shape, targets) = rows.end();
+            count_build_bytes(stage::VOCABULARY, std::mem::size_of::<Stored>() + 4 * (rows.targets.len() - known));
             let ended = tokenizer.matched_terminal_bitset(state).words();
             let ahead = tokenizer.possible_future_terminals(state).words();
             let (ended, ends_ignored) = sets.store(ended, ignored);

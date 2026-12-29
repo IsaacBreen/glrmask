@@ -2,7 +2,6 @@ use glrmask_vocab::__private::VocabExt as _;
 use crate::ErrorExt as _;
 use crate::automata::lexer::Lexer;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::{AtomicPtr, Ordering};
 use std::sync::{Arc, Mutex};
 use glrmask_invariant::Instant;
 
@@ -319,9 +318,14 @@ thread_local! {
     static OWNED_COMPILE_WORKER: std::cell::Cell<bool> = const {std::cell::Cell::new(false)};
 }
 
-fn initialize_compile_worker() {
+pub(crate) fn initialize_compile_worker() {
     OWNED_COMPILE_WORKER.with(|owned| owned.set(true));
     configure_compile_worker_thread();
+}
+
+/// Whether this thread belongs to a build of GLRMask.
+pub(crate) fn is_compile_worker() -> bool {
+    OWNED_COMPILE_WORKER.with(std::cell::Cell::get)
 }
 
 /// A caller already executing in a Rayon pool owns that pool's CPU budget.
@@ -339,7 +343,31 @@ fn explicit_parallel_compile_budget() -> bool {
     })
 }
 
-pub(crate) fn compile_thread_count() -> Option<usize> {
+/// Whether `GLRMASK_COMPILE_THREADS` says how many threads all builds may have.
+pub(crate) fn compile_threads_are_set() -> bool {
+    crate::env::compile_threads_are_set()
+}
+
+/// A deliberate CPU budget applies to small builds too. Otherwise they get a thread of their own.
+pub(super) fn small_builds_have_a_thread() -> bool {
+    !compile_threads_are_set() && !explicit_parallel_compile_budget()
+}
+
+/// How many threads all builds of this process have together.
+pub(crate) fn process_thread_count() -> usize {
+    compile_thread_count()
+        .or_else(|| crate::env::var("RAYON_NUM_THREADS").ok()?.trim().parse().ok())
+        .filter(|&threads| threads > 0)
+        .unwrap_or_else(cores)
+}
+
+/// Asked once, because Linux reads files to answer. That takes longer than a small build should wait.
+fn cores() -> usize {
+    static CORES: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *CORES.get_or_init(|| std::thread::available_parallelism().map_or(1, std::num::NonZero::get))
+}
+
+fn compile_thread_count() -> Option<usize> {
     if let Some(value) = crate::env::var("GLRMASK_COMPILE_THREADS")
         .ok()
         .and_then(|value| value.trim().parse::<usize>().ok())
@@ -356,21 +384,7 @@ pub(crate) fn compile_thread_count() -> Option<usize> {
         return None;
     }
 
-    #[cfg(target_os = "macos")]
-    {
-        std::thread::available_parallelism()
-            .ok()
-            .map(|parallelism| parallelism.get().min(DEFAULT_COMPILE_THREAD_CAP))
-            .filter(|&value| value > 1)
-    }
-
-    #[cfg(not(target_os = "macos"))]
-    {
-        std::thread::available_parallelism()
-            .ok()
-            .map(|parallelism| parallelism.get().min(DEFAULT_COMPILE_THREAD_CAP))
-            .filter(|&value| value > 1)
-    }
+    Some(cores().min(DEFAULT_COMPILE_THREAD_CAP)).filter(|&value| value > 1)
 }
 
 // Compilation recurses deeply in unoptimised builds; rayon's 2 MiB default is too small.
@@ -381,61 +395,14 @@ pub(crate) fn process_id() -> u32 {
     if cfg!(unix) { std::process::id() } else { 0 }
 }
 
-/// Threads that stay for all builds of one process. A forked process has none of its parent's
-/// threads and starts its own. The parent's pool is never freed.
-struct ProcessPool(AtomicPtr<(u32, Option<rayon::ThreadPool>)>);
-
-impl ProcessPool {
-    const fn new() -> Self {
-        Self(AtomicPtr::new(std::ptr::null_mut()))
-    }
-
-    /// `None` where threads can't be started.
-    fn get(&self, threads: impl FnOnce() -> Option<usize>) -> Option<&'static rayon::ThreadPool> {
-        let process = process_id();
-        let current = self.0.load(Ordering::Acquire);
-        // SAFETY: only pointers to pools that are never freed are stored.
-        if let Some((_, pool)) = unsafe { current.as_ref() }.filter(|(owner, _)| *owner == process) {
-            return pool.as_ref();
-        }
-        let mut builder = rayon::ThreadPoolBuilder::new()
-            .stack_size(COMPILE_WORKER_STACK_SIZE)
-            .start_handler(|_| initialize_compile_worker());
-        // Without a number, Rayon follows RAYON_NUM_THREADS or the number of cores.
-        if let Some(threads) = threads() {
-            builder = builder.num_threads(threads);
-        }
-        let new = Box::into_raw(Box::new((process, builder.build().ok())));
-        match self.0.compare_exchange(current, new, Ordering::AcqRel, Ordering::Acquire) {
-            // SAFETY: as above, and `new` is stored now.
-            Ok(_) => unsafe { &*new }.1.as_ref(),
-            Err(other) => {
-                // SAFETY: another thread of this process was first, so `new` was never stored.
-                drop(unsafe { Box::from_raw(new) });
-                unsafe { &*other }.1.as_ref()
-            }
-        }
-    }
-}
-
-static COMPILE_THREAD_POOL: ProcessPool = ProcessPool::new();
-static SINGLE_THREAD_COMPILE_POOL: ProcessPool = ProcessPool::new();
-
+/// Runs `f` on threads of GLRMask, or in the Rayon pool that this thread is already part of.
+/// Re-entering an unrelated small pool would serialize the work of a caller with many cores.
 pub(crate) fn run_with_compile_thread_pool<F, R>(f: F) -> R
 where
     F: FnOnce() -> R + Send,
     R: Send,
 {
-    // Respect a caller-supplied pool and avoid nested cross-pool installs.
-    // Re-entering an unrelated small pool serializes high-core caller work.
-    if rayon::current_thread_index().is_some() {
-        return f();
-    }
-    if let Some(pool) = COMPILE_THREAD_POOL.get(compile_thread_count) {
-        pool.install(f)
-    } else {
-        f()
-    }
+    run_with_dynamic_compile_thread_pool(false, f)
 }
 
 fn run_with_dynamic_compile_thread_pool<F, R>(single_thread: bool, f: F) -> R
@@ -446,14 +413,7 @@ where
     if rayon::current_thread_index().is_some() {
         return f();
     }
-    // A deliberate service-wide CPU budget must apply to tiny requests too.
-    // The default small-request latency policy remains unchanged otherwise.
-    if single_thread && !explicit_parallel_compile_budget()
-        && let Some(pool) = SINGLE_THREAD_COMPILE_POOL.get(|| Some(1)) {
-        pool.install(f)
-    } else {
-        run_with_compile_thread_pool(f)
-    }
+    super::build_threads::run_on_build_threads(single_thread, f)
 }
 
 #[derive(Debug, Default)]
@@ -5525,6 +5485,13 @@ fn compile_prepared_with_profile_and_table_construction(
                     None => AnalyzedGrammar::from_grammar_def(prepared_grammar_ref),
                 });
                 let analyze_grammar_ms = elapsed_ms(analyze_grammar_started_at);
+                if analyzed_grammar.rules.len() > crate::runtime::parser_backend::link_grammar::MAX_RULES {
+                    *table_build_error_ref
+                        .lock()
+                        .expect("table-build error slot poisoned") =
+                        Some(crate::Error::ResourceLimit(crate::error::TOO_MANY_RULES.into()));
+                    return;
+                }
                 let precondition = match policy {
                     PreparedGrammarPolicy::Ordinary => {
                         analyzed_grammar.check_table_build_normal_form()

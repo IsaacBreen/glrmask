@@ -24,6 +24,8 @@ pub(crate) struct TemplateEmbedding {
     pub(crate) finish_view: super::scoped_program::ScopedProgram,
 }
 
+glrmask_invariant::heap_size!(TemplateEmbedding { entries, finish, finish_view });
+
 impl TemplateEmbedding {
     pub(crate) fn new(
         nullable: bool,

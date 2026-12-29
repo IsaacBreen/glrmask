@@ -136,10 +136,14 @@ impl NativeTokenSet {
     pub fn to_string(&self) -> napi::Result<String> { call(|| Ok(format!("{:?}", *live(&self.inner)?))) }
 }
 
-fn grammar_compile_options(mode: f64) -> core::Result<g::CompileOptions> {
-    Ok(core::compile_options(
-        core::mask_strategy(uint(mode)?)?,
-    ))
+/// Limits below zero become zero, which is an error when the build starts.
+fn compile_options(mode: f64, memory_limit: Option<f64>, time_limit_ms: Option<f64>) -> core::Result<g::CompileOptions> {
+    let time = time_limit_ms.map(|ms| if ms > 0.0 {
+        std::time::Duration::try_from_secs_f64(ms / 1e3).unwrap_or(std::time::Duration::MAX)
+    } else {
+        std::time::Duration::ZERO
+    });
+    Ok(core::with_limits(core::compile_options(core::mask_strategy(uint(mode)?)?), memory_limit.map(|bytes| bytes as u64), time))
 }
 
 #[napi]
@@ -174,10 +178,10 @@ impl NativeGrammar {
         call(|| Ok(Self { inner: Handle::new(g::Grammar::from_expr(&*live(&value.inner)?)?) }))
     }
     #[napi]
-    pub fn compile(&self, vocab: &NativeVocab, mode: f64) -> napi::Result<AsyncTask<CompileTask>> {
+    pub fn compile(&self, vocab: &NativeVocab, mode: f64, memory_limit: Option<f64>, time_limit_ms: Option<f64>) -> napi::Result<AsyncTask<CompileTask>> {
         call(|| {
             let m = g::Module::new(&*live(&self.inner)?);
-            Ok(AsyncTask::new(CompileTask { module: m, vocab: live(&vocab.inner)?.clone(), options: grammar_compile_options(mode)? }))
+            Ok(AsyncTask::new(CompileTask { module: m, vocab: live(&vocab.inner)?.clone(), options: compile_options(mode, memory_limit, time_limit_ms)? }))
         })
     }
 }
@@ -194,6 +198,8 @@ impl NativeConstraint {
     pub fn start(&self) -> napi::Result<NativeState> { call(|| Ok(NativeState { inner: Handle::new(core::State::start(live(&self.inner)?.clone())?) })) }
     #[napi(getter)]
     pub fn mask_bit_len(&self) -> napi::Result<f64> { call(|| Ok(live(&self.inner)?.mask_bit_len() as f64)) }
+    #[napi(getter)]
+    pub fn memory_size(&self) -> napi::Result<f64> { call(|| Ok(live(&self.inner)?.memory_size() as f64)) }
     #[napi]
     pub fn save(&self) -> napi::Result<AsyncTask<SaveTask>> {
         call(|| Ok(AsyncTask::new(SaveTask { object: SaveObject::Constraint(live(&self.inner)?.clone()) })))

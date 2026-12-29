@@ -8,6 +8,8 @@ struct SparseEntry {
     mask: u32,
 }
 
+glrmask_invariant::heap_size!(flat SparseEntry);
+
 impl SparseEntry {
     #[inline(always)]
     fn new(word_idx: u16, mask: u32) -> Self {
@@ -74,11 +76,15 @@ struct EntryRange {
     len: u32,
 }
 
+glrmask_invariant::heap_size!(flat EntryRange);
+
 #[derive(Debug, Clone, Default)]
 struct EntryTable {
     ranges: Box<[EntryRange]>,
     entries: Box<[SparseEntry]>,
 }
+
+glrmask_invariant::heap_size!(EntryTable { ranges, entries });
 
 impl EntryTable {
     fn from_groups(groups: Vec<Box<[SparseEntry]>>) -> Self {
@@ -133,6 +139,14 @@ pub struct FinalMaskMapping {
     all_tokens_mask: Box<[u32]>,
     buf_words: usize,
 }
+
+glrmask_invariant::heap_size!(FinalMaskMapping {
+    token_entries, token_entry_lens, word_entry_len_sums, quad_pattern_entries, quad_pattern_dense,
+    quad_group_entries, quad_group_dense, byte_group_entries, byte_group_dense,
+    halfword_group_entries, halfword_group_dense, word32_group_entries, word32_group_dense,
+    word_group_entries, word_group_dense, word_group_entry_prefix, word_group_dense_prefix,
+    all_tokens_mask,
+});
 
 impl FinalMaskMapping {
     pub fn new(internal_to_original: &[Vec<u32>], buf_words: usize) -> Self {

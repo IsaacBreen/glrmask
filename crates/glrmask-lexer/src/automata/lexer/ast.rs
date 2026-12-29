@@ -6,14 +6,16 @@
 //! corresponding named constructor so the API surface stays coherent and
 //! usable for tests, downstream crate consumers, and future grammar work.
 
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
+use glrmask_invariant::build_limits::{check_build_time, stage};
 use serde::{Deserialize, Serialize};
 
 use super::dfa::DFA;
 use crate::ds::u8set::U8Set;
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Expr {
     U8Seq(Vec<u8>),
     U8Class(U8Set),
@@ -36,6 +38,43 @@ pub enum Expr {
     Shared(Arc<Expr>),
     Epsilon,
 }
+
+impl Hash for Expr {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        std::mem::discriminant(self).hash(state);
+        match self {
+            Self::U8Seq(bytes) => bytes.hash(state),
+            Self::U8Class(set) => set.hash(state),
+            Self::Dfa(dfa) => dfa.hash(state),
+            Self::Intersect { expr, intersect: other } | Self::Exclude { expr, exclude: other } => {
+                expr.hash(state);
+                other.hash(state);
+            }
+            Self::Seq(parts) | Self::Choice(parts) => parts.hash(state),
+            Self::Repeat { expr, min, max } => {
+                expr.hash(state);
+                min.hash(state);
+                max.hash(state);
+            }
+            Self::Shared(expr) => {
+                // It's read again in each place, so a few can take very long.
+                check_build_time(stage::GRAMMAR);
+                expr.hash(state);
+            }
+            Self::Epsilon => {}
+        }
+    }
+}
+
+glrmask_invariant::heap_size!(match Expr {
+    Self::U8Seq(bytes) => [bytes],
+    Self::Dfa(dfa) => [dfa],
+    Self::Intersect { expr, intersect: other } | Self::Exclude { expr, exclude: other } => [expr, other],
+    Self::Seq(parts) | Self::Choice(parts) => [parts],
+    Self::Repeat { expr, .. } => [expr],
+    Self::Shared(expr) => [expr],
+    Self::U8Class(_) | Self::Epsilon => [],
+});
 
 pub fn byte(b: u8) -> Expr {
     Expr::U8Seq(vec![b])

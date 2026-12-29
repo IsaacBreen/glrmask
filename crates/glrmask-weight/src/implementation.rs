@@ -93,6 +93,8 @@ use std::sync::{Arc, Weak};
 #[derive(Debug, Clone)]
 pub struct Weight(Arc<WeightMap>);
 
+glrmask_invariant::heap_size!(Weight { 0 });
+
 #[derive(Clone)]
 struct ScopedWeightOpEntry {
     // Pointer keys are only valid while they still identify the same operands.
@@ -5174,12 +5176,16 @@ struct PackedRuntimeWeightSpan {
     full: bool,
 }
 
+glrmask_invariant::heap_size!(flat PackedRuntimeWeightSpan);
+
 #[derive(Debug)]
 pub struct PackedRuntimeWeightPool {
     wire: Arc<[u8]>,
     token_spans: Box<[(u32, u32)]>,
     weight_spans: Box<[PackedRuntimeWeightSpan]>,
 }
+
+glrmask_invariant::heap_size!(PackedRuntimeWeightPool { wire, token_spans, weight_spans });
 
 #[derive(Clone, Copy)]
 pub struct PackedRuntimePoolTokenSetRef<'a> {

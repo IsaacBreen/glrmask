@@ -24,6 +24,7 @@
 //! 3. emit entry productions `A -> f a` and, demand-driven, context
 //!    productions `P_{A,C} -> f g a` for every referenced pair.
 
+use glrmask_invariant::build_limits::{check_build_time, count_build_bytes, stage as build_stage};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use smallvec::SmallVec;
@@ -115,6 +116,7 @@ impl CompileBudget {
         limits: &CompileLimits,
         amount: u64,
     ) -> Result<(), CompileDecline> {
+        check_build_time(build_stage::GRAMMAR);
         let (used, limit) = match kind {
             ResourceKind::CandidateWork => {
                 self.candidate_work = self.candidate_work.saturating_add(amount);
@@ -445,6 +447,7 @@ fn preprocess(
 
     let mut rules: Vec<Rule> = Vec::with_capacity(source.rules.len() + nullable_terminals.len());
     for rule in &source.rules {
+        count_rule(rule);
         rules.push(Rule {
             lhs: ids.intern(rule.lhs)?,
             rhs: rule
@@ -523,6 +526,7 @@ fn preprocess(
     // 3. Binarize long productions *before* epsilon elimination.
     let mut binarized: Vec<Rule> = Vec::with_capacity(rules.len());
     for rule in rules {
+        count_rule(&rule);
         if rule.rhs.len() <= 2 {
             binarized.push(rule);
             continue;
@@ -555,6 +559,7 @@ fn preprocess(
     // 5. Eliminate epsilon from the binary productions.
     let mut eliminated: Vec<Rule> = Vec::with_capacity(binarized.len() + binarized.len() / 2);
     for rule in binarized {
+        count_rule(&rule);
         match rule.rhs.len() {
             0 => {
                 // The empty variant is represented by saved nullability.
@@ -746,10 +751,15 @@ fn is_reflexive_unit(rule: &Rule) -> bool {
     matches!(rule.rhs.as_slice(), [Symbol::Nonterminal(right)] if *right == rule.lhs)
 }
 
+fn count_rule(rule: &Rule) {
+    count_build_bytes(build_stage::GRAMMAR, 60 + size_of_val(rule.rhs.as_slice()));
+}
+
 fn dedup_rules(rules: Vec<Rule>) -> Vec<Rule> {
     let mut seen = BTreeSet::new();
     let mut out = Vec::with_capacity(rules.len());
     for rule in rules {
+        count_rule(&rule);
         if seen.insert((rule.lhs, rule.rhs.clone())) {
             out.push(rule);
         }

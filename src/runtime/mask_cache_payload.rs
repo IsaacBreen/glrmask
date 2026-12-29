@@ -18,6 +18,12 @@ pub(super) enum DynamicMaskCachePayload {
     SparseAllOriginal(Box<[(u32, u32)]>),
 }
 
+glrmask_invariant::heap_size!(match DynamicMaskCachePayload {
+    Self::Dense(words) => [words],
+    Self::SparseZero(words) | Self::SparseAllOriginal(words) => [words],
+    Self::Probation => [],
+});
+
 /// A missing baseline suffix denotes zero words, matching cache-hit decoding.
 /// A baseline longer than the requested mask contributes nothing beyond it.
 #[inline]

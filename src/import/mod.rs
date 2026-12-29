@@ -130,6 +130,11 @@ where
     #[cfg(windows)]
     {
         if source_len >= LARGE_IMPORT_SOURCE_BYTES {
+            // Another thread wouldn't be one of the build's.
+            if crate::compiler::pipeline::is_compile_worker() {
+                return stacker::maybe_grow(
+                    WINDOWS_LARGE_IMPORT_STACK_BYTES / 2, WINDOWS_LARGE_IMPORT_STACK_BYTES, compile);
+            }
             return std::thread::scope(|scope| {
                 let thread = std::thread::Builder::new()
                     .name("glrmask-grammar-compile".to_owned())
@@ -1191,12 +1196,16 @@ pub(crate) fn parse_json_schema_to_named_dynamic(schema_json: &str) -> crate::Re
 #[derive(Debug)]
 pub(crate) struct ValidatedJsonSchema {
     loaded: glrmask_json_schema::__private::LoadedSchema,
-    lowered: std::sync::Mutex<Option<glrmask_json_schema::__private::LoweredSchema>>,
+    /// With the bytes that a build counts if it lowers the schema itself.
+    lowered: std::sync::Mutex<Option<(glrmask_json_schema::__private::LoweredSchema, u64)>>,
 }
 
 impl ValidatedJsonSchema {
-    /// Imports `schema_json` as `parse_json_schema_to_named` does; every import error surfaces here.
+    /// Imports `schema_json` as `parse_json_schema_to_named` does; import errors surface here.
+    /// Lowering that takes more than some tenths of a second is left to the build and its limits.
     pub(crate) fn validate(schema_json: &str) -> crate::Result<Self> {
+        const MOST_BYTES: u64 = 64 << 20;
+        const MOST_STEPS: u64 = 200_000;
         let json_parse_started_at = emit_import_phase_start("serde_json_from_str");
         let schema: serde_json::Value = serde_json::from_str(schema_json)
             .map_err(crate::error::from_json)?;
@@ -1205,20 +1214,28 @@ impl ValidatedJsonSchema {
         let schema_to_named_started_at = emit_import_phase_start("schema_to_named_grammar");
         let loaded = glrmask_json_schema::__private::load_schema(&schema)
             .map_err(crate::error::from_grammar)?;
-        let lowered = glrmask_json_schema::__private::lower_loaded_schema(&loaded)
-            .map_err(crate::error::from_grammar)?;
+        let lowered = glrmask_invariant::build_limits::try_small(MOST_BYTES, MOST_STEPS, || {
+            glrmask_json_schema::__private::lower_loaded_schema(&loaded)
+        })
+        .map(|(lowered, bytes)| lowered.map(|lowered| (lowered, bytes)))
+        .transpose()
+        .map_err(crate::error::from_grammar)?;
         emit_import_phase_end("schema_to_named_grammar", schema_to_named_started_at);
-        Ok(Self { loaded, lowered: std::sync::Mutex::new(Some(lowered)) })
+        Ok(Self { loaded, lowered: std::sync::Mutex::new(lowered) })
     }
 
     fn take_lowered(
         &self,
         fits: impl Fn(&glrmask_json_schema::__private::LoweredSchema) -> bool,
     ) -> Option<glrmask_json_schema::__private::LoweredSchema> {
-        self.lowered
+        let (lowered, bytes) = self.lowered
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take_if(|lowered| fits(lowered))
+            .take_if(|(lowered, _)| fits(lowered))?;
+        // The first build counts as much as all others.
+        glrmask_invariant::build_limits::count_build_bytes(
+            glrmask_invariant::build_limits::stage::GRAMMAR, bytes as usize);
+        Some(lowered)
     }
 
     /// Same result as `parse_json_schema_to_named` on the validated source.

@@ -1,15 +1,16 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+use glrmask_invariant::build_limits::{count_build_bytes, count_build_step, is_counting, stage};
 use regex::Regex;
 use rustc_hash::{FxHashMap, FxHasher};
 use serde_json::Value;
 
 use crate::automata::lexer::{Lexer, compile::build_regex};
 use crate::automata::lexer::ast::Expr;
-use crate::grammar::ast::{number_terminal_exprs, resolved_terminal_exprs_where};
+use crate::grammar::ast::{grammar_expr_node_count, number_terminal_exprs, resolved_terminal_exprs_where};
 use crate::grammar::expr_nfa::ExprNFA;
 use crate::grammar::named_simplify::simplify_named_grammar_expressions;
 use crate::import::ast::{GrammarExpr, NamedGrammar, NamedRule, Quantifier};
@@ -27,6 +28,21 @@ use super::{
     JsonNamePredicateProvenance, JsonNameProvenanceSidecar, JsonNameRuleProvenance,
     JsonSchemaNamedGrammar,
 };
+
+/// A longer chain of references into references would need too much stack.
+const MAX_NESTED_REFS: usize = 10_000;
+
+/// Runs `work` where at least half a MiB of stack is left.
+fn with_enough_stack<T>(work: impl FnOnce() -> T) -> T {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        stacker::maybe_grow(512 << 10, 4 << 20, work)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        work()
+    }
+}
 
 pub const JSON_VALUE_RULE: &str = "json_value";
 pub const JSON_OBJECT_RULE: &str = "json_object";
@@ -111,6 +127,14 @@ impl PartialEq for StructuralSchemaCacheKey {
 struct StructuralSchemaCacheEntry {
     key: StructuralSchemaCacheKey,
     expr: GrammarExpr,
+}
+
+/// A schema that uses the same part twice in every definition doubles its expression each time.
+fn counted_clone(expr: &GrammarExpr) -> GrammarExpr {
+    if is_counting() {
+        count_build_bytes(stage::GRAMMAR, grammar_expr_node_count(expr) * std::mem::size_of::<GrammarExpr>());
+    }
+    expr.clone()
 }
 
 #[derive(Default)]
@@ -315,6 +339,8 @@ pub struct Lowerer<'a> {
     /// Set once lowering has read an option that differs between static and
     /// dynamic compilation. Shared with the lowerers of isolated fragments.
     read_dynamic_option: Arc<AtomicBool>,
+    /// How many references lead to the schema that is being looked at.
+    nested_refs: AtomicUsize,
     pub rules: Vec<NamedRule>,
     pub shared_string_exact_rules: BTreeMap<usize, String>,
     pub shared_string_upto_rules: BTreeMap<usize, String>,
@@ -518,6 +544,7 @@ impl<'a> Lowerer<'a> {
             document,
             config,
             read_dynamic_option: Arc::default(),
+            nested_refs: AtomicUsize::new(0),
             rules: Vec::new(),
             shared_string_exact_rules: BTreeMap::new(),
             shared_string_upto_rules: BTreeMap::new(),
@@ -573,6 +600,7 @@ impl<'a> Lowerer<'a> {
             document: self.document,
             config: self.config.clone(),
             read_dynamic_option: Arc::clone(&self.read_dynamic_option),
+            nested_refs: AtomicUsize::new(self.nested_refs.load(Ordering::Relaxed)),
             rules: Vec::new(),
             shared_string_exact_rules: BTreeMap::new(),
             shared_string_upto_rules: BTreeMap::new(),
@@ -989,6 +1017,10 @@ impl<'a> Lowerer<'a> {
     }
 
     pub fn lower_schema(&mut self, schema: &Schema) -> ImportResult<GrammarExpr> {
+        with_enough_stack(|| self.lower_schema_here(schema))
+    }
+
+    fn lower_schema_here(&mut self, schema: &Schema) -> ImportResult<GrammarExpr> {
         if let SchemaKind::Assertions(assertions) = &schema.kind
             && !assertions.all_of.is_empty()
             && let Some(expr) = self.try_lower_early_finite_string_allof(assertions)?
@@ -1026,7 +1058,7 @@ impl<'a> Lowerer<'a> {
             self.structural_schema_expr_cache
                 .get(&fingerprint)
                 .and_then(|bucket| bucket.iter().find(|entry| entry.key == key))
-                .map(|entry| entry.expr.clone())
+                .map(|entry| counted_clone(&entry.expr))
         }).flatten();
         if let Some(expr) = hit_expr {
             // The cached expression references helper rules emitted by the
@@ -1048,6 +1080,7 @@ impl<'a> Lowerer<'a> {
             ));
         }
         self.structural_schema_cache_misses += 1;
+        count_build_bytes(stage::GRAMMAR, std::mem::size_of::<StructuralSchemaCacheEntry>());
         self.active_schema_lowerings.push((fingerprint, key, ref_rule_count));
         let result = self.lower_schema_uncached(schema);
         // Always unwind our own frame, including normal error returns. Nested
@@ -1063,12 +1096,13 @@ impl<'a> Lowerer<'a> {
             self.structural_schema_expr_cache
                 .entry(fingerprint)
                 .or_default()
-                .push(StructuralSchemaCacheEntry { key, expr: expr.clone() });
+                .push(StructuralSchemaCacheEntry { key, expr: counted_clone(&expr) });
         }
         Ok(expr)
     }
 
     fn lower_schema_uncached(&mut self, schema: &Schema) -> ImportResult<GrammarExpr> {
+        count_build_step(stage::GRAMMAR);
         match &schema.kind {
             SchemaKind::Any => Ok(r(JSON_VALUE_RULE)),
             SchemaKind::Never => Ok(never()),
@@ -1092,12 +1126,35 @@ impl<'a> Lowerer<'a> {
 
         let rule_name = self.fresh_rule_name("schema_ref");
         self.definition_rules.insert(normalized, rule_name.clone());
-        let expr = self.lower_schema(target)?;
-        self.add_nonterminal_rule(&rule_name, expr);
+        self.enter_ref()?;
+        let expr = self.lower_schema(target);
+        self.leave_ref();
+        self.add_nonterminal_rule(&rule_name, expr?);
         Ok(r(&rule_name))
     }
 
+    fn enter_ref(&self) -> ImportResult<()> {
+        if self.nested_refs.load(Ordering::Relaxed) >= MAX_NESTED_REFS {
+            return Err(SchemaImportError::new(format!("$ref nesting exceeds {MAX_NESTED_REFS} levels")));
+        }
+        self.nested_refs.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    }
+
+    fn leave_ref(&self) {
+        self.nested_refs.fetch_sub(1, Ordering::Relaxed);
+    }
+
+    /// Looks at the target of a reference with enough stack, however many references led here.
+    pub fn in_ref<T>(&self, look: impl FnOnce() -> ImportResult<T>) -> ImportResult<T> {
+        self.enter_ref()?;
+        let result = with_enough_stack(look);
+        self.leave_ref();
+        result
+    }
+
     pub fn resolve_ref_target(&self, pointer: &str) -> ImportResult<&'a Schema> {
+        count_build_step(stage::GRAMMAR);
         let normalized = normalize_local_ref(pointer)?;
         self.definition_by_pointer
             .get(&normalized)
@@ -1344,7 +1401,7 @@ impl<'a> Lowerer<'a> {
                         "unsupported assertion: recursive literal validation cannot prove this reference cycle"));
                 }
                 let target = self.resolve_ref_target(pointer)?;
-                let result = self.json_literal_satisfies_schema_inner(value, target, ref_stack);
+                let result = self.in_ref(|| self.json_literal_satisfies_schema_inner(value, target, ref_stack));
                 ref_stack.remove(&normalized);
                 result
             }

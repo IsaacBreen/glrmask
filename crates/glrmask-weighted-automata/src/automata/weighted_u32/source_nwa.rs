@@ -7,6 +7,7 @@
 //! This representation keeps those local coordinates separate until a later
 //! consumer explicitly materializes a global `Weight`.
 
+use glrmask_invariant::build_limits::{count_build_bytes, stage};
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
@@ -204,6 +205,7 @@ impl SourceNWA {
     }
 
     pub fn add_state(&mut self) -> u32 {
+        count_build_bytes(stage::MASKS, std::mem::size_of::<SourceNwaState>());
         let state = self.states.len() as u32;
         self.states.push(SourceNwaState::default());
         state
@@ -216,6 +218,7 @@ impl SourceNWA {
     pub fn add_transition(&mut self, from: u32, label: Label, to: u32, weight: SourceWeight) {
         if !weight.is_empty() {
             let _ = self.transition_count_cache.take();
+            count_build_bytes(stage::MASKS, 48);
             self.states[from as usize]
                 .transitions
                 .entry(label)

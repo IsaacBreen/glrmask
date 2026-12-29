@@ -1,3 +1,4 @@
+use glrmask_invariant::build_limits::{check_build_time, count_build_bytes, stage};
 use glrmask_vocab::__private::VocabExt as _;
 use crate::ErrorExt as _;
 mod boundary_reset_support;
@@ -6331,6 +6332,16 @@ impl Constraint {
                     )
                 })
                 .collect::<Vec<_>>()
+        } else if crate::compiler::build_threads::has_only_its_own_threads() {
+            candidates
+                .into_par_iter()
+                .map(|(source_state, future_terminals, probe)| {
+                    let built = build_one(
+                        self, projection_tokenizer, vocab, fast_transitions, source_state, &future_terminals,
+                    );
+                    (built, probe)
+                })
+                .collect()
         } else {
             std::thread::scope(|scope| {
             candidates
@@ -7770,6 +7781,7 @@ impl Constraint {
         }
         let mut best_by_futures = BTreeMap::<Vec<TerminalID>, (usize, u32)>::new();
         for state in 0..self.tokenizer.num_states() {
+            check_build_time(stage::VOCABULARY);
             // Singleton/empty and >8-terminal futures can never participate.
             // Check that cheap metadata before scanning potentially 256 byte
             // transitions twice. Nine entries are enough to reject >8 exactly;
@@ -7858,6 +7870,7 @@ impl Constraint {
             let mut repeated_mixed =
                 BTreeMap::<Vec<TerminalID>, (usize, usize, u32)>::new();
             for state in 0..self.tokenizer.num_states() {
+                check_build_time(stage::VOCABULARY);
                 let early_futures = if EARLY_FUTURES {
                     let futures = self.tokenizer.possible_future_terminals_iter(state)
                         .take(9).collect::<SmallVec<[TerminalID; 8]>>();
@@ -8107,6 +8120,7 @@ impl Constraint {
     }
 
     fn make_dynamic_engine_plan(&self, vocab: &DynamicMaskVocab) {
+        check_build_time(stage::VOCABULARY);
         self.dynamic_engine.get_or_init(|| DynamicEnginePlan::new(self, vocab).map(Arc::new));
     }
 
@@ -10674,6 +10688,7 @@ impl Constraint {
         // Virtual states remain excluded above; larger or nonrepresentable
         // tokenizers retain the existing dense/packed fallback policy.
         const MAX_EXACT_TRANSITION_BYTES: usize = 8 * 1024 * 1024;
+        const DENSE_ROW: usize = 256 * std::mem::size_of::<u32>();
         if (num_states as usize) <= MAX_EXACT_TRANSITION_BYTES / (256 * std::mem::size_of::<u16>())
             && let Some(flat16) = FastTokenizerTransitions::flat16_transitions_only_for(tokenizer)
         {
@@ -10685,6 +10700,7 @@ impl Constraint {
         let has_compressed =
             (0..num_states).any(|state| tokenizer.has_compressed_transition_state(state));
         if !has_compressed {
+            count_build_bytes(stage::VOCABULARY, num_states as usize * DENSE_ROW);
             let build = |state| *tokenizer.transition_row(state);
             let rows = if rayon::current_num_threads() == 1 {
                 (0..num_states).map(build).collect()
@@ -10697,6 +10713,7 @@ impl Constraint {
         let dense_states = (0..num_states)
             .filter(|&state| !tokenizer.has_compressed_transition_state(state))
             .collect::<Vec<_>>();
+        count_build_bytes(stage::VOCABULARY, dense_states.len() * DENSE_ROW + num_states as usize * 4);
         let dense_rows = if rayon::current_num_threads() == 1 {
             dense_states
                 .iter()

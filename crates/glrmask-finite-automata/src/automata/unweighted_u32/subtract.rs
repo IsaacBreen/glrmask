@@ -4,6 +4,7 @@
 //! `right`. Missing transitions in `right` are treated as transitions to an
 //! implicit non-accepting sink.
 
+use glrmask_invariant::build_limits::{count_build_bytes, stage};
 use std::collections::{HashMap, VecDeque};
 
 use super::dfa::DFA;
@@ -23,6 +24,7 @@ fn get_or_create_product_state(
     if let Some(&existing) = state_ids.get(&product_state) {
         return existing;
     }
+    count_build_bytes(stage::TEMPLATES, 128);
     let new_state = result.add_state();
     state_ids.insert(product_state, new_state);
     worklist.push_back(product_state);

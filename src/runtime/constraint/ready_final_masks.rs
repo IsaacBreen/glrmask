@@ -14,6 +14,8 @@ enum ReadyMask {
     Dense { start: u32 },
 }
 
+glrmask_invariant::heap_size!(flat ReadyMask);
+
 #[derive(Debug, Default)]
 pub(crate) struct ReadyFinalMasks {
     row_by_token_set: Box<[u32]>,
@@ -25,6 +27,8 @@ pub(crate) struct ReadyFinalMasks {
     dense: Vec<u32>,
     mask_words: usize,
 }
+
+glrmask_invariant::heap_size!(ReadyFinalMasks { row_by_token_set, masks, internal, sparse, dense });
 
 /// What a ready mask did with a final weight.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

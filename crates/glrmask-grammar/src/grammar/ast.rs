@@ -3775,7 +3775,8 @@ pub fn lower_with_resolved_terminal_exprs(
     lower_with_resolved_terminal_exprs_impl(grammar, Some(resolved_terminal_exprs), None)
 }
 
-fn grammar_expr_node_count(expr: &GrammarExpr) -> usize {
+#[doc(hidden)]
+pub fn grammar_expr_node_count(expr: &GrammarExpr) -> usize {
     1 + match expr {
         GrammarExpr::Grouped(inner) | GrammarExpr::Shortest(inner) | GrammarExpr::Quantified(inner, _) => {
             grammar_expr_node_count(inner)
@@ -3956,7 +3957,8 @@ fn lower_with_resolved_terminal_exprs_impl(
                     .sum::<usize>()
         })
         .sum::<usize>();
-    let use_parallel_expr_dfa = rayon::current_num_threads() > 1
+    let use_parallel_expr_dfa = super::may_share_work_here()
+        && rayon::current_num_threads() > 1
         && (expr_dfa_candidates.len() >= parallel_min_candidates
             || expr_dfa_work >= parallel_min_work);
     let precomputed_expr_dfas: FxHashMap<usize, DFA> = if use_parallel_expr_dfa {

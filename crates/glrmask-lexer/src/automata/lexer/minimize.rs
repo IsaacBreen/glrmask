@@ -6,6 +6,7 @@
 use std::collections::VecDeque;
 use std::hash::{Hash, Hasher};
 
+use glrmask_invariant::build_limits::{check_build_time, count_build_bytes, stage};
 use rustc_hash::FxHashMap;
 
 use crate::ds::bitset::BitSet;
@@ -482,6 +483,7 @@ impl InverseTransitions {
         }
 
         let edge_count = offsets[num_states] as usize;
+        count_build_bytes(stage::LEXER, 8 * edge_count);
         let mut cursor = offsets[..num_states].to_vec();
         // Preserve predecessor order exactly: source states are visited in
         // ascending order and each state's byte transitions are already ordered.
@@ -527,6 +529,7 @@ impl InverseTransitions {
             offsets[state + 1] = offsets[state] + counts[state];
         }
         let edge_count = offsets[num_states] as usize;
+        count_build_bytes(stage::LEXER, 8 * edge_count);
         let mut cursor = offsets[..num_states].to_vec();
         let edges = if num_states < PACKED_SOURCE_LIMIT {
             let mut edges = vec![0u32; edge_count];
@@ -635,6 +638,7 @@ fn hopcroft_refine_partition_impl_for_state_count<const CANONICAL_OUTPUT: bool>(
     let mut touched_inputs: Vec<u8> = Vec::with_capacity(64);
 
     while let Some(splitter_block) = worklist.pop_front() {
+        check_build_time(stage::LEXER);
         let splitter_idx = splitter_block as usize;
         if splitter_idx >= in_worklist.len() {
             continue;
@@ -1404,6 +1408,7 @@ impl DFA {
         let mut immediate: Vec<BitSet> = Vec::with_capacity(n);
 
         for state in 0..n as u32 {
+            check_build_time(stage::LEXER);
             let source_closure = self.epsilon_closure(&[state]);
             let mut targets = Vec::new();
             let mut finals = BitSet::new(num_groups);
@@ -1427,6 +1432,7 @@ impl DFA {
         loop {
             let mut changed = false;
             for state in 0..n {
+                check_build_time(stage::LEXER);
                 let mut next = immediate[state].clone();
                 for &target in &successors[state] {
                     next.union_with(&futures[target as usize]);

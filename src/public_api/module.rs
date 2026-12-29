@@ -16,6 +16,8 @@ thread_local! { static BIND_WORK: std::cell::Cell<usize> = const { std::cell::Ce
 #[non_exhaustive]
 pub struct CompileOptions {
     mask_strategy: MaskStrategy,
+    memory_limit: Option<u64>,
+    time_limit: Option<std::time::Duration>,
     internal_mask: Option<InternalMaskStrategy>,
     internal_boundary: Option<InternalBoundaryMaskStrategy>,
 }
@@ -27,6 +29,25 @@ impl CompileOptions {
         self.mask_strategy = strategy;
         self.internal_mask = None;
         self
+    }
+
+    /// Stops the build with `ErrorKind::ResourceLimit` when its tables need more than about `bytes`. No limit by default.
+    pub fn memory_limit(mut self, bytes: u64) -> Self {
+        self.memory_limit = Some(bytes);
+        self
+    }
+
+    /// Stops the build with `ErrorKind::ResourceLimit` when it takes longer than `time`, waiting for threads included. No limit by default.
+    pub fn time_limit(mut self, time: std::time::Duration) -> Self {
+        self.time_limit = Some(time);
+        self
+    }
+
+    /// Runs one call with these limits, and everything it starts.
+    fn within_limits<T: Send>(&self, work: impl FnOnce() -> Result<T> + Send) -> Result<T> {
+        if self.memory_limit == Some(0) { return Err(invalid("memory_limit must be at least 1 byte")); }
+        if self.time_limit.is_some_and(|time| time.is_zero()) { return Err(invalid("time_limit must be more than zero")); }
+        crate::compiler::build_threads::run_build(self.memory_limit, self.time_limit, work)
     }
 
     #[cfg(any(test, feature = "internal-api"))]
@@ -715,6 +736,11 @@ impl Module {
 
     /// Like `precompile()`, with `options`.
     pub fn precompile_with(&mut self, vocab: &Vocab, options: CompileOptions) -> Result<()> {
+        *self = options.within_limits(|| self.precompiled(vocab, &options))?;
+        Ok(())
+    }
+
+    fn precompiled(&self, vocab: &Vocab, options: &CompileOptions) -> Result<Module> {
         self.check_finishable(vocab)?;
         with_deep_stack(|| {
             let run = |opts: &CompileOptions| -> Result<Module> {
@@ -731,9 +757,7 @@ impl Module {
                 }
                 Ok(candidate)
             };
-            let result = run(&options).map_err(|error| options.hint(error))?;
-            *self = result;
-            Ok(())
+            run(options).map_err(|error| options.hint(error))
         })
     }
 
@@ -792,7 +816,7 @@ impl Module {
         }
 
         let root = &*self;
-        let results = jobs.par_iter().map(|&(m, plan)| {
+        let build = || jobs.par_iter().map(|&(m, plan)| {
             #[cfg(test)]
             let _probe = preparation_probe::enter(m);
             let source = local_preparation_key(m);
@@ -800,7 +824,8 @@ impl Module {
                 m.prepare_local_for(vocab, plan.engine, target_b, build_boundary, backend_of(plan))
             }).map_err(|error| root.locate(m, error))?;
             Ok((source, plan.engine, retain_local(prepared)))
-        }).collect::<Result<Vec<_>>>()?;
+        }).collect::<Result<Vec<_>>>();
+        let results = glrmask_invariant::build_limits::parallel_build_parts(jobs.len(), build)?;
 
         for (source, engine, prepared) in results {
             locals.insert(source, (engine, prepared));
@@ -1047,6 +1072,14 @@ impl Module {
     }
 
     pub(crate) fn compile_inner_with(&self, vocab: &Vocab, options: CompileOptions) -> Result<RuntimeConstraint> {
+        let limits = options.clone();
+        let constraint = limits.within_limits(|| self.compiled(vocab, options))?;
+        // Not on a thread of the build: this one probably asks for the first mask.
+        constraint.take_a_step_ahead();
+        Ok(constraint)
+    }
+
+    fn compiled(&self, vocab: &Vocab, options: CompileOptions) -> Result<RuntimeConstraint> {
         self.check_finishable(vocab)?;
         let strict_static = options.strict_public_static();
         let hint_options = options.clone();
@@ -1060,7 +1093,6 @@ impl Module {
         constraint.mask_bit_len();
         constraint.rebuild_token_mask_domain();
         constraint.prepare_boundary_mask_vocabularies().map_err(Error::Compilation)?;
-        constraint.take_a_step_ahead();
         Ok(constraint)
     }
 

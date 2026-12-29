@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 
+use glrmask_invariant::build_limits::{count_build_bytes, stage};
 use rustc_hash::FxHashSet;
 
 use crate::ds::u8set::U8Set;
@@ -59,6 +60,7 @@ impl Nfa {
     }
 
     pub fn add_state(&mut self) -> u32 {
+        count_build_bytes(stage::LEXER, std::mem::size_of::<NFAState>());
         let id = self.states.len() as u32;
         self.states.push(NFAState::new());
         id
@@ -70,12 +72,14 @@ impl Nfa {
 
     pub fn add_u8set_transition(&mut self, from: u32, set: U8Set, to: u32) {
         if let Some(state) = self.states.get_mut(from as usize) {
+            count_build_bytes(stage::LEXER, std::mem::size_of::<(U8Set, u32)>());
             state.transitions.push((set, to));
         }
     }
 
     pub fn add_epsilon(&mut self, from: u32, to: u32) {
         if let Some(state) = self.states.get_mut(from as usize) {
+            count_build_bytes(stage::LEXER, 4);
             state.epsilon_transitions.push(to);
         }
     }

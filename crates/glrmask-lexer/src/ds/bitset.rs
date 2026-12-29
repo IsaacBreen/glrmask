@@ -7,6 +7,8 @@ pub struct BitSet {
     len: usize,
 }
 
+glrmask_invariant::heap_size!(BitSet { words });
+
 impl BitSet {
     pub fn from_dense_words(len: usize, words: &[u64]) -> Option<Self> {
         if words.len() != len.div_ceil(64) {

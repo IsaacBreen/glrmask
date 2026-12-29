@@ -18,6 +18,8 @@ pub(crate) struct ScopedProgram {
     pub(crate) append_push: Option<u32>,
 }
 
+glrmask_invariant::heap_size!(ScopedProgram { source, domain, fast });
+
 impl ScopedProgram {
     pub(crate) fn prepare(source: Arc<CommitTemplateDfas>, symbols: u32) -> crate::Result<Self> {
         let validated = crate::runtime::commit::template_prepare::TemplatePreparation::new(&source)

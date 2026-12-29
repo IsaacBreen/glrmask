@@ -276,16 +276,16 @@ pub fn load_document_with_features(
         .map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0);
 
     let refs_started = profile.then(glrmask_invariant::Instant::now);
+    let mut known = definitions.iter().chain(&ref_targets)
+        .map(|definition| definition.pointer.clone())
+        .collect::<std::collections::HashSet<_>>();
     for reference in &features.ref_pointers {
         if reference == "#" || !reference.starts_with("#/") {
             continue;
         }
         let pointer_path = &reference[1..];
-        let exists = definitions.iter().any(|definition| definition.pointer == *reference)
-            || ref_targets
-                .iter()
-                .any(|definition | definition.pointer == *reference);
-        if !exists && let Some(resolved_value) = root.pointer(pointer_path) {
+        if !known.contains(reference) && let Some(resolved_value) = root.pointer(pointer_path) {
+            known.insert(reference.clone());
             let schema = load_schema_at(resolved_value, reference)?;
             ref_targets.push(SchemaDefinition {
                 pointer: reference.clone(),
@@ -336,6 +336,7 @@ fn collect_definitions(
         if let Some(defs) = object.get(container_key).and_then(Value::as_object) {
             let container = Place::Key(place, container_key);
             let parallel = defs.len() >= 16
+                && crate::grammar::may_share_work_here()
                 && glrmask_invariant::env::var("GLRMASK_JSON_SCHEMA_PARALLEL_DEFINITIONS")
                     .map(|value| {
                         !matches!(
@@ -642,7 +643,7 @@ fn load_schema_array(
     // naming or other order-dependent state. Large branch arrays (e.g. a 512-way
     // `anyOf` catalog) parallelize cleanly; `collect` preserves branch order so
     // the result is identical to the serial load.
-    if values.len() >= 16 {
+    if values.len() >= 16 && crate::grammar::may_share_work_here() {
         values
             .par_iter()
             .enumerate()

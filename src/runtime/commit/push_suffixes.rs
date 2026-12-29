@@ -20,6 +20,8 @@ pub(crate) struct PreparedPushSuffixes {
     single_symbols: bool,
 }
 
+glrmask_invariant::heap_size!(PreparedPushSuffixes { suffixes });
+
 impl PreparedPushSuffixes {
     /// Exact cached words, including epsilon independently of nonempty words.
     /// Used by the bounded flat-stack primitive without materializing a GSS.

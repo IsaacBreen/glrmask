@@ -1,5 +1,6 @@
 //! Shared scanner and vocabulary-trie support for experimental L1 builders.
 
+use glrmask_invariant::build_limits::{count_build_bytes, stage};
 use glrmask_vocab::__private::VocabExt as _;
 use std::sync::Arc;
 
@@ -54,6 +55,7 @@ impl<'a> Scanner<'a> {
 
     #[inline]
     fn push_transition_row(&mut self) {
+        count_build_bytes(stage::MASKS, 100 + self.transition_width * 4);
         self.transitions
             .extend(std::iter::repeat_n(UNKNOWN, self.transition_width));
     }
@@ -113,6 +115,7 @@ impl<'a> Scanner<'a> {
         signature.sort_unstable();
         signature.dedup();
         let signature_id = self.intern_signature(signature);
+        count_build_bytes(stage::MASKS, states.len() * 8);
         let id = self.configs.len() as u32;
         self.ids.insert(states.clone(), id);
         self.configs.push(states.into_boxed_slice());

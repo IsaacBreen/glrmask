@@ -56,7 +56,7 @@ Modules can be saved with unbound externs and loaded later. Loading a module tha
 
 ## Mask strategies
 
-`compile` and `precompile` take a `CompileOptions` with `mask_strategy`.
+`compile` and `precompile` take a `CompileOptions` with `mask_strategy`, `memory_limit` and `time_limit`.
 
 | `MaskStrategy` | Preference |
 | --- | --- |
@@ -72,6 +72,17 @@ glrmask::CompileOptions options;
 options.mask_strategy = glrmask::MaskStrategy::FastMasks;
 auto constraint = grammar.compile(vocab, options);
 ```
+
+## Build limits
+
+```cpp
+glrmask::CompileOptions options;
+options.memory_limit = std::uint64_t{1} << 30;
+options.time_limit = std::chrono::seconds{5};
+```
+
+A build that reaches a limit throws an `Error` of kind `ResourceLimit`. There are no limits by default.
+See [build limits](https://github.com/IsaacBreen/glrmask/blob/main/GUIDE.md#build-limits).
 
 ## Generating
 

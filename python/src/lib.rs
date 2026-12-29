@@ -729,6 +729,11 @@ impl PyConstraint {
         self.mask_bit_len
     }
 
+    /// About how many bytes the constraint takes in memory, without the vocabulary.
+    #[getter]
+    fn memory_size(&self, py: Python<'_>) -> PyResult<usize> {
+        catch_python_panic(|| py.detach(|| self.inner.memory_size()))
+    }
 }
 
 // ---------------------------------------------------------------------------

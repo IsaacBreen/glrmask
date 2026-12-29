@@ -70,6 +70,8 @@ pub(super) struct VirtualRuntimeStateOwners {
     virtual_owners: Mutex<Vec<u32>>,
 }
 
+glrmask_invariant::heap_size!(VirtualRuntimeStateOwners { root_owners, virtual_owners });
+
 impl VirtualRuntimeStateOwners {
     pub(super) fn new(physical_state_count: u32, roots: &[u32]) -> Option<Self> {
         let mut root_owners = FxHashMap::default();
@@ -120,6 +122,8 @@ pub struct VirtualBoundedRepeatSpec {
     pub max: u32,
 }
 
+glrmask_invariant::heap_size!(VirtualBoundedRepeatSpec { base_dfa });
+
 #[derive(Debug, Clone)]
 #[doc(hidden)]
 pub struct VirtualBinaryRepeatIntersectionDescriptor {
@@ -140,6 +144,8 @@ struct ProductResidual {
     right: RepeatResidual,
 }
 
+glrmask_invariant::heap_size!(flat ProductResidual);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct MaskRepeatResidual {
     /// Copies still required to satisfy the lower bound, truncated at the
@@ -158,6 +164,8 @@ struct MaskProductResidual {
     right: MaskRepeatResidual,
 }
 
+glrmask_invariant::heap_size!(flat MaskProductResidual);
+
 #[derive(Debug, Clone)]
 #[doc(hidden)]
 pub struct VirtualBinaryRepeatIntersectionMaskProjection {
@@ -166,6 +174,10 @@ pub struct VirtualBinaryRepeatIntersectionMaskProjection {
     lower_far: u32,
     mask_state_by_residual: Arc<FxHashMap<MaskProductResidual, u32>>,
 }
+
+glrmask_invariant::heap_size!(VirtualBinaryRepeatIntersectionMaskProjection {
+    runtime, mask_state_by_residual,
+});
 
 impl VirtualBinaryRepeatIntersectionMaskProjection {
     /// Canonical finite observation transport, independent of reached states
@@ -207,6 +219,8 @@ struct LazyProductStore {
     root_transitions: SmallVec<[(u8, u32); 8]>,
 }
 
+glrmask_invariant::heap_size!(LazyProductStore { states, state_by_residual, state_index, transitions, root_transitions });
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct BodyProductEdge {
     target: u32,
@@ -241,6 +255,10 @@ pub(super) struct VirtualBinaryRepeatIntersectionRuntime {
     future_requirement_cap: u32,
     store: Mutex<LazyProductStore>,
 }
+
+glrmask_invariant::heap_size!(VirtualBinaryRepeatIntersectionRuntime {
+    left, right, state_owners, accepting, live, dead, accepting_list, future_requirements, store,
+});
 
 impl VirtualBinaryRepeatIntersectionRuntime {
     pub(super) fn new(

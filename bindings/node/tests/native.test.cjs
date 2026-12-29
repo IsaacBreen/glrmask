@@ -167,15 +167,15 @@ test('frontends and input validation preserve the public contracts',async()=>{
 
 test('raw native arguments reject truncation and unsafe typed-array backing',async()=>{
   const v=raw.NativeVocab.fromEntries([0,1,31],[b('a'),b('b'),b('ab')],[]);
-  const g=raw.NativeGrammar.fromSource('lark','start: "a" "b"');const s=(await g.compile(v,0,0)).start();
+  const g=raw.NativeGrammar.fromSource('lark','start: "a" "b"');const s=(await g.compile(v,0)).start();
   const mask=()=>{const words=new Uint32Array(Math.ceil(s.maskBitLen/32));s.fillMask(words);return words;};
   const initial=mask();
-  const c=(await g.compile(v,0,0));
+  const c=(await g.compile(v,0));
   for(const bad of [-1,0.1,NaN,Infinity,4294967296]) {
     const badArg=e=>e instanceof RangeError || /GLRMASK_ERROR:invalid_input/.test(String(e));
     assert.throws(()=>c.start().commitToken(bad),badArg);
     assert.throws(()=>new TokenSet([bad]),badArg);
-    await assert.rejects(async()=>(await g.compile(v,bad,0)),badArg);
+    await assert.rejects(async()=>(await g.compile(v,bad)),badArg);
   }
   assert.deepEqual(mask(),initial);
   const sharedWords=new Uint32Array(new SharedArrayBuffer(16));
@@ -268,6 +268,7 @@ test('mask bit extent includes gaps, empty and non-word-aligned domains',async()
     const c=(await Grammar.fromLark('start: "a"').compile(v));
     const s=c.start(), w=Math.ceil(n/32);
     assert.equal(c.maskBitLength,n);assert.equal(s.maskBitLength,n);
+    assert.ok(c.memorySize>1000);
     const packed=s.mask();
     assert.equal(packed.length,w);
     if(n)assert.ok(allowed(packed,n-1));
@@ -415,6 +416,31 @@ test('error categories match cross-binding table', async () => {
     let expr = Expr.literal(b('a'));
     for (let i = 0; i < 70; i++) expr = Expr.sequence(expr);
     assert.throws(() => Grammar.fromExpr(expr), isKind('resource_limit'));
+  }
+  {
+    const vocab = new Vocab([[0, b('a')], [1, b('b')]]);
+    const nasty = Grammar.fromLark('start: R\nR: /(a|b)*a(a|b){24}/');
+    for (const maskStrategy of Object.values(MaskStrategy)) {
+      for (const [limit, message] of [
+        [{ memoryLimit: 64 * 2 ** 20 }, 'resource limit exceeded: the build reached memoryLimit (64 MiB) while building the lexer'],
+        // How far a build gets in this time depends on the machine.
+        [{ timeLimitMs: 50 }, 'resource limit exceeded: the build reached timeLimitMs (50 ms) while '],
+      ]) {
+        const module = new Module(nasty);
+        const builds = [nasty.compile.bind(nasty), module.compile.bind(module)];
+        // `precompile` does no dynamic work.
+        if (maskStrategy !== MaskStrategy.FastCompile) builds.push(module.precompile.bind(module));
+        for (const build of builds) {
+          await assert.rejects(() => build(vocab, { maskStrategy, ...limit }), (e) => isKind('resource_limit')(e) && e.message.startsWith(message));
+        }
+      }
+    }
+    const simple = Grammar.fromLark('start: "a"');
+    assert.ok((await simple.compile(vocab, { memoryLimit: 2 ** 30, timeLimitMs: 60000 })).start().commitToken(0));
+    for (const wrong of [{ memoryLimit: 0 }, { memoryLimit: -1 }, { memoryLimit: NaN }, { timeLimitMs: 0 }, { timeLimitMs: -5 }]) {
+      await assert.rejects(() => simple.compile(vocab, wrong), isKind('invalid_input'));
+    }
+    await assert.rejects(() => simple.compile(vocab, { memoryLimit: '1 GiB' }), TypeError);
   }
   await assert.rejects(() => Module.load(b('bad')), isKind('serialization'));
   {
