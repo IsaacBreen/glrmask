@@ -25,6 +25,7 @@ impl Random {
 
 /// Kinds: 0 plain, 1 operators (some with symbols of their own), 2 empty and passing rules, 3 longer terminals and ignored spaces.
 fn grammar(seed: u64) -> String {
+    if seed == 1000000 { return "start n0\nnt n0 = 'a' | n1 n2 'b'\nnt n1 = 'b' | n2 n2 n1 'b'\nnt n2 = 'a' | n1 | 'a' n0".into(); }
     let mut r = Random(seed.wrapping_mul(0x9e3779b97f4a7c15) ^ 77);
     for _ in 0..5 { r.below(2); }
     let kind = seed % 4;
@@ -135,6 +136,52 @@ fn fuzz(mode: &str, from: u64, to: u64, out: &str) {
     }
 }
 
+/// One seed: the timed steps with commit and mask apart, then the slowest step's text again from the start.
+fn trace(mode: &str, seed: u64) {
+    let words = words();
+    let vocab = Vocab::new(words.iter().cloned().enumerate().map(|(i, w)| (i as u32, w))).unwrap();
+    let c = match build(&grammar(seed), mode, &vocab) { Ok(c) => c, Err(e) => { println!("{seed} {mode} refused {e}"); return; } };
+    let mut r = Random(seed ^ 0xabcdef);
+    let mut first = c.start();
+    let mask = first.mask().to_vec();
+    let mut pool: Vec<(ConstraintState, Vec<u32>, Vec<u32>)> = vec![(first, mask, vec![])];
+    let (mut worst, mut all, whole) = ((0f64, 0f64, 0usize, Vec::new()), Vec::new(), Instant::now());
+    for step in 0..90 {
+        if whole.elapsed().as_secs() >= 20 { break; }
+        let at = if r.below(3) > 0 { pool.len() - 1 } else { r.below(pool.len()) };
+        let (state, mask, path) = &pool[at];
+        let can = allowed(mask);
+        if step % 9 == 8 && !can.is_empty() { r.below(1 << 20); continue; }
+        let (mut own, mut path) = (state.clone(), path.clone());
+        let wrong = r.below(12) == 0 || can.is_empty();
+        let token = if wrong { r.below(words.len()) as u32 } else { can[r.below(can.len())] };
+        let clock = Instant::now();
+        let took = own.commit_token(token);
+        let commit = clock.elapsed().as_secs_f64() * 1e3;
+        let clock = Instant::now();
+        let mask = own.mask().to_vec();
+        let masked = clock.elapsed().as_secs_f64() * 1e3;
+        path.push(token);
+        all.push(commit + masked);
+        if commit + masked > worst.0 + worst.1 { worst = (commit, masked, step, path.clone()); }
+        if !took { continue; }
+        if pool.len() < 6 { pool.push((own, mask, path)); } else { let last = pool.len() - 1; let to = if r.below(2) == 0 { last } else { r.below(6) }; pool[to] = (own, mask, path); pool.swap(to, last); }
+    }
+    let text: Vec<String> = worst.3.iter().map(|&t| String::from_utf8_lossy(&words[t as usize]).into_owned()).collect();
+    println!("{seed} {mode} steps {} total {:.1} ms; slowest at {}: commit {:.2} mask {:.2}; text {:?}", all.len(), all.iter().sum::<f64>(), worst.2, worst.0, worst.1, text.join("|"));
+    let mut state = c.start();
+    let mut line = String::new();
+    for &t in &worst.3 {
+        let clock = Instant::now();
+        state.commit_token(t);
+        let commit = clock.elapsed().as_secs_f64() * 1e3;
+        let clock = Instant::now();
+        std::hint::black_box(state.mask());
+        line += &format!(" {:.2}+{:.2}", commit, clock.elapsed().as_secs_f64() * 1e3);
+    }
+    println!("    again, commit+mask ms:{line}");
+}
+
 const TAGS: &str = "start s\nnt s = i*\nnt i = 'a' | 'a' s 'A' | 'b' | 'b' s 'B' | 'c' | 'c' s 'C' | '.'";
 
 fn long(mode: &str) {
@@ -198,6 +245,7 @@ fn many(mode: &str) {
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     match args[1].as_str() {
+        "trace" => for s in &args[3..] { trace(&args[2], s.parse().unwrap()) },
         "fuzz" => fuzz(&args[2], args[3].parse().unwrap(), args[4].parse().unwrap(), &args[5]),
         "long" => long(&args[2]),
         "many" => many(&args[2]),

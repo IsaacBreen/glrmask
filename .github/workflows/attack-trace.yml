@@ -1,0 +1,55 @@
+name: Review 81, traces
+# Cold review: random grammars, long texts, many symbols. Nothing is published.
+on:
+  push:
+    branches: ["check/review-81d"]
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        side: [main, new, nosettle, nowalk, try0, trymax]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ (matrix.side == 'main' || matrix.side == 'onlysettle') && '11f47876e5153568db72df7a4c20c68adf7b6d45' || '64804cce92e8b3247e1b2acbbde2523d8fc381bb' }}
+          fetch-depth: 0
+          path: side
+      - run: |
+          cd side
+          O=crates/glrmask-glr/src/glr/operators.rs; B=crates/glrmask-glr/src/glr/parser/by_sets.rs
+          case ${{ matrix.side }} in
+            nosettle) sed -i 's/^pub fn settle_operators(rules: &mut Vec<Rule>, start: NonterminalID) {$/&\n    if true { return; }/' $O; grep -c "if true { return; }" $O ;;
+            onlysettle) git checkout 64804cce92e8b3247e1b2acbbde2523d8fc381bb -- $O crates/glrmask-glr/src/glr/mod.rs crates/glrmask-glr/src/lib.rs src/compiler/grammar/transforms.rs ;;
+            try0) sed -i 's/^    let deep = /    let deep = false \&\& /' $B; grep -c "deep = false" $B ;;
+            nowalk) sed -i 's/^const SHORT_WALK: usize = 32;/const SHORT_WALK: usize = usize::MAX;/' src/runtime/mask/mod.rs; grep -c 'SHORT_WALK: usize = usize::MAX' src/runtime/mask/mod.rs ;;
+            trymax) sed -i 's/^const TRY: usize = 64;/const TRY: usize = 1 << 40;/' $B; grep -c "1 << 40" $B ;;
+          esac
+          git diff --stat HEAD
+      - run: cp side/Cargo.lock attack/Cargo.lock && cd attack && cargo build --release && mkdir ../out && cp target/release/attack ../out/ && md5sum ../out/attack
+      - uses: actions/upload-artifact@v6
+        with:
+          name: ${{ matrix.side }}
+          path: out
+  trace:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        side: [main, new, nosettle, nowalk, try0, trymax]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v7
+        with:
+          name: ${{ matrix.side }}
+          path: bin
+      - run: |
+          chmod +x bin/attack; export RAYON_NUM_THREADS=1; ulimit -v 10000000
+          for m in static dynamic; do for s in 1000000 231 691 1451 244 312 84 1470 1137 365 605 346 45 99 11 483 619 749; do timeout 45 ./bin/attack trace $m $s || echo "$s $m STOPPED"; done; done
