@@ -14,7 +14,7 @@ use super::table::row::{ActionRow, GotoRow};
 use crate::ds::bitset::BitSet;
 use crate::ds::leveled_gss::{
     GssFrontierKey, GssFrontierKeyInterner, GssSemanticKeyInterner, LeveledGSS, Merge, Place,
-    PlaceId, VirtualStack, give_up, given_up,
+    PlaceId, VirtualStack, give_up, given_up, goes_on, limited,
 };
 use crate::grammar::flat::TerminalID;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -1628,15 +1628,22 @@ fn advance_stacks_profiled_core(
 /// If the frontier is ambiguous, or the deterministic path stops without a
 /// pure shift, fall back to the GLR path: build the reduce closure to a
 /// fixpoint and return the shifted next frontier.
-fn advance_stacks_core(table: &GLRTable, mut gss: ParserGSS, token: TerminalID) -> ParserGSS {
+fn advance_stacks_core(table: &GLRTable, gss: ParserGSS, token: TerminalID) -> ParserGSS {
+    if let Some(state) = gss.single_exclusive_top_value()
+        && let Some(Action::Shift(target, is_replace)) = table.action(state, token)
+    {
+        return if *is_replace {
+            gss.popn(1).push(*target)
+        } else {
+            gss.push(*target)
+        };
+    }
+    limited(|| advance_with_joins(table, gss, token))
+}
+
+/// A step that is more than one shift.
+fn advance_with_joins(table: &GLRTable, mut gss: ParserGSS, token: TerminalID) -> ParserGSS {
     if let Some(state) = gss.single_exclusive_top_value() {
-        if let Some(Action::Shift(target, is_replace)) = table.action(state, token) {
-            return if *is_replace {
-                gss.popn(1).push(*target)
-            } else {
-                gss.push(*target)
-            };
-        }
         if let Some(Action::ReplaceShifts(targets)) = table.action(state, token) {
             return apply_replace_shifts(gss, targets);
         }
@@ -5612,6 +5619,9 @@ fn advance_nondeterministically(
             let Some(action) = table.action(state, token) else {
                 continue;
             };
+            if !goes_on() {
+                return shifted;
+            }
             let pure_reduce = matches!(action, Action::Reduce(..));
             let mut isolated = closure.isolate(Some(state));
             match action {
@@ -5677,6 +5687,9 @@ fn advance_nondeterministically(
                 for (base, target, is_replace) in
                     reduce_branches_from_isolated(table, reduce_base, nt, len as usize)
                 {
+                    if !goes_on() {
+                        return;
+                    }
                     let (branch, det_ok) = advance_reduce_branch(table, base, target, is_replace, token);
                     if det_ok {
                         match branch {

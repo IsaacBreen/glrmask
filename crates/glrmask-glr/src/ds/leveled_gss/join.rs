@@ -14,17 +14,23 @@
 //! very long, it starts once more and keeps every set of stacks once, see
 //! `keep_once`.
 //!
+//! Two children joined into one share less with the rest of the graph, so later
+//! joins walk further. Mostly one of them holds nearly all of the other, and that
+//! is repaid. On some grammars it isn't: each token brings new parts, until every
+//! join is a very long one. So a step of the parser may only add a few parts in
+//! this way, see `budget`.
+//!
 //! A careful join asks both parts what they know before it walks, and writes down
 //! what it finds, see `known`. One is careful where a value had several children,
 //! where a part knows something already, and where it is long.
 
-use super::budget::{at_most, give_up, spend};
+use super::budget::{added, at_most, give_up, may_add, spend};
 use super::keep_once::{KeepOnce, count_work, segment_on};
 use super::known::{known_join, knows, write_down};
 use super::*;
 
-/// The steps in which the children of one value are joined as soon as there are
-/// two. Where every step does this, the next one knows most of it already. Where
+/// The steps in which a walk may join children of one value that could also stay
+/// apart. Where every step does this, the next one knows most of it already. Where
 /// it starts late, there is a lot to catch up on.
 const EARLY: usize = 16;
 
@@ -61,28 +67,25 @@ where
 {
     let mut joins = LowerJoins::default();
     let joined = joins.join(a, b);
-    spend(1 + joins.steps);
+    joins.end();
     if !joins.stopped {
         return Some(joined);
     }
     let mut joins = LowerJoins::long();
     let joined = joins.join(a, b);
-    spend(1 + joins.steps);
+    joins.end();
     (!joins.stopped).then_some(joined)
 }
 
 /// Leaves one child of several, if that takes only a few steps.
-pub(super) fn join_early<T: Clone + Eq + Hash>(kids: &mut CompactOrdMap<Arc<Lower<T>>>) -> bool {
-    if kids.len() < 2 {
-        return false;
+pub(super) fn join_early<T: Clone + Eq + Hash>(kids: &mut CompactOrdMap<Arc<Lower<T>>>) {
+    if kids.len() > 1 && may_add() {
+        let mut joins = LowerJoins::default();
+        if let Some(one) = joins.one_if_short(kids) {
+            *kids = one;
+        }
+        joins.end();
     }
-    let mut joins = LowerJoins { limit: EARLY, careful: true, ..Default::default() };
-    let one = kids.values().cloned().reduce(|a, b| joins.join(&a, &b)).expect("several children");
-    spend(1 + joins.steps);
-    if !joins.stopped {
-        *kids = CompactOrdMap::unit(one.max_depth(), one);
-    }
-    !joins.stopped
 }
 
 /// Gives each value of a part with what is below it, in one part.
@@ -129,14 +132,14 @@ where
 {
     let mut joins = UpperJoins::default();
     let joined = joins.join(a, b);
-    spend(1 + joins.lower.steps);
+    joins.lower.end();
     if !joins.lower.stopped {
         return joined;
     }
     let lower = LowerJoins::long();
     let mut joins = UpperJoins { done: FxHashMap::default(), lower };
     let joined = joins.join(a, b);
-    spend(1 + joins.lower.steps);
+    joins.lower.end();
     if !joins.lower.stopped {
         return joined;
     }
@@ -202,8 +205,7 @@ fn one_each<T: Clone + Eq + Hash, N>(
     }
 }
 
-/// Joins the children of each value where they know the result, or nearly. This
-/// reaches deeper than `one_each`, because it takes only a few steps.
+/// Joins the children of each value where they know the result.
 fn join_known<T: Clone + Eq + Hash>(children: &mut Children<T, Lower<T>>) {
     let several = children.iter().filter(|(_, kids)| kids.len() > 1);
     let several: Vec<T> = several.map(|(value, _)| value.clone()).collect();
@@ -216,11 +218,7 @@ fn join_known<T: Clone + Eq + Hash>(children: &mut Children<T, Lower<T>>) {
                 None => kept.push(kid.clone()),
             }
         }
-        let mut kids: CompactOrdMap<_> = kept.into_iter().map(|kid| (kid.max_depth(), kid)).collect();
-        if kids.keys().any(|&depth| depth > DEEP) {
-            join_early(&mut kids);
-        }
-        children.insert(value, kids);
+        children.insert(value, kept.into_iter().map(|kid| (kid.max_depth(), kid)).collect());
     }
 }
 
@@ -244,6 +242,15 @@ struct LowerJoins<T: Clone + Eq + Hash> {
     limit: usize,
     /// A walk that took too many steps. Its result means nothing.
     stopped: bool,
+    /// Whether this is a join that could be left out, see `one_if_short`.
+    trying: bool,
+    /// The steps of all those, and what they may take together.
+    tried: usize,
+    may_try: usize,
+    /// One of those took too many. Then only its result means nothing.
+    failed: bool,
+    /// The new parts.
+    made: usize,
     /// Whether to leave one child for each value, to notice where one part holds
     /// the other, and to use and write down what the parts know.
     careful: bool,
@@ -261,6 +268,11 @@ impl<T: Clone + Eq + Hash> Default for LowerJoins<T> {
             steps: 0,
             limit: at_most(FEW),
             stopped: false,
+            trying: false,
+            tried: 0,
+            may_try: at_most(EARLY),
+            failed: false,
+            made: 0,
             careful: false,
             long: false,
             done: FxHashMap::default(),
@@ -276,9 +288,57 @@ impl<T: Clone + Eq + Hash> LowerJoins<T> {
 
     /// Counts a step, and says whether to go on.
     fn go_on(&mut self) -> bool {
-        self.steps += 1;
-        self.stopped |= self.steps > self.limit;
-        !self.stopped
+        if self.trying {
+            self.tried += 1;
+            self.failed |= self.tried > self.may_try;
+        } else {
+            self.steps += 1;
+            self.stopped |= self.steps > self.limit;
+        }
+        !self.stopped && !self.failed
+    }
+
+    /// To call at the end of a walk.
+    fn end(&self) {
+        spend(1 + self.steps + self.tried);
+    }
+
+    /// One child in place of several, unless that takes too many steps or the
+    /// parser step has added too many parts already.
+    fn one_if_short(&mut self, kids: &CompactOrdMap<Arc<Lower<T>>>) -> Option<CompactOrdMap<Arc<Lower<T>>>> {
+        if self.stopped || self.failed || self.tried >= self.may_try || !may_add() {
+            return None;
+        }
+        let before = (self.trying, self.careful, self.made);
+        (self.trying, self.careful) = (true, true);
+        let one = kids.values().cloned().reduce(|a, b| self.join(&a, &b)).expect("several children");
+        (self.trying, self.careful) = (before.0, before.1);
+        let failed = self.failed;
+        // Within another one that failed, all of it did.
+        self.failed &= self.trying;
+        if failed {
+            return None;
+        }
+        if !self.trying {
+            added(self.made - before.2);
+        }
+        Some(CompactOrdMap::unit(one.max_depth(), one))
+    }
+
+    /// Leaves one child for each value where that takes only a few steps, and
+    /// says whether it did for one.
+    fn one_each_if_short(&mut self, children: &mut Children<T, Lower<T>>) -> bool {
+        let several = children.iter().filter(|(_, kids)| kids.len() > 1);
+        let several: Vec<T> = several.map(|(value, _)| value.clone()).collect();
+        let mut any = false;
+        for value in several {
+            let kids = children.get_mut(&value).expect("a value just seen");
+            if let Some(one) = self.one_if_short(kids) {
+                *kids = one;
+                any = true;
+            }
+        }
+        any
     }
 
     /// What is below the top value of a segment.
@@ -322,17 +382,17 @@ impl<T: Clone + Eq + Hash> LowerJoins<T> {
         // What is below is joined carefully too.
         let before = std::mem::replace(&mut self.careful, careful);
         let joined = self.join_anew(a, b);
-        if self.long {
+        if self.long && !self.failed {
             self.done.insert(pair, [a.clone(), b.clone(), joined.clone()]);
         }
-        if self.careful && !self.stopped {
+        if self.careful && !self.stopped && !self.failed {
             write_down(a, b, &joined);
         }
         self.careful = before;
         joined
     }
 
-    /// The join gets careful here where a value had several children.
+    /// The join gets careful here where several children of a value became one.
     fn join_anew(&mut self, a: &Arc<Lower<T>>, b: &Arc<Lower<T>>) -> Arc<Lower<T>> {
         count_work();
         let mut children = match (&**a, &**b) {
@@ -371,14 +431,11 @@ impl<T: Clone + Eq + Hash> LowerJoins<T> {
         let empty = a.empty() || b.empty();
         if self.careful {
             join_known(&mut children);
-            one_each(&mut children, |node| node.max_depth(), |a, b| self.join(a, b));
-        } else {
-            let several = children.iter().filter(|(_, kids)| kids.len() > 1);
-            let several: Vec<T> = several.map(|(value, _)| value.clone()).collect();
-            for value in several {
-                self.careful |= join_early(children.get_mut(&value).expect("a value just seen"));
+            if self.long {
+                one_each(&mut children, |node| node.max_depth(), |a, b| self.join(a, b));
             }
         }
+        self.careful |= self.one_each_if_short(&mut children);
         if self.careful {
             for node in [a, b] {
                 if let Lower::General { children: old, .. } = &**node
@@ -389,6 +446,7 @@ impl<T: Clone + Eq + Hash> LowerJoins<T> {
                 }
             }
         }
+        self.made += 1;
         new_lower(children, empty)
     }
 

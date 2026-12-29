@@ -4,6 +4,7 @@ use crate::compiler::glr::labels::{
     negative_to_positive_label,
 };
 use crate::compiler::glr::parser::ParserGSS;
+use crate::ds::leveled_gss::limited;
 use crate::grammar::flat::TerminalID;
 use crate::runtime::{CommitTemplateDfas, FastCommitTemplateDfas};
 use crate::runtime::constraint::Constraint;
@@ -206,6 +207,11 @@ impl Visited {
 }
 
 pub(crate) fn advance_with_prepared_template(template: &CommitTemplateDfas, stack: ParserGSS,
+    prepared: Option<&FastCommitTemplateDfas>) -> ParserGSS {
+    limited(|| advance_with_joins(template, stack, prepared))
+}
+
+fn advance_with_joins(template: &CommitTemplateDfas, stack: ParserGSS,
     prepared: Option<&FastCommitTemplateDfas>) -> ParserGSS {
     let sparse_input = stack.single_interface_lower_id().is_some();
     let seeded = prepared.and_then(|index| index.input_cursor.as_ref())

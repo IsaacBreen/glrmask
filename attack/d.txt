@@ -1,0 +1,11 @@
+main:
+early0:early=0
+s8e2:step=8,each=2
+x16:each=3
+x16s8:each=3,step=8
+x16s2:each=3,step=2
+x16n2:each=3,new=2
+x16f32:each=3,from=32
+x16s8f32:each=3,step=8,from=32
+x64s8:each=3,extra=64,step=8
+x16s8t128:each=3,step=8,tidy=128
