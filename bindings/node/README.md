@@ -234,7 +234,7 @@ Modules can be saved with unbound externs and loaded later. Loading a module tha
 
 ## Mask strategies
 
-`compile` and `precompile` take `{maskStrategy}`.
+`compile` and `precompile` take `{maskStrategy, memoryLimit, timeLimitMs}`.
 
 | `MaskStrategy` | Value | Preference |
 | --- | --- | --- |
@@ -244,6 +244,16 @@ Modules can be saved with unbound externs and loaded later. Loading a module tha
 
 These are preferences, not speed guarantees.
 See [mask strategies](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.5/GUIDE.md#mask-strategies).
+
+## Build limits
+
+```js
+const constraint = await grammar.compile(vocab, {memoryLimit: 2 ** 30, timeLimitMs: 5000});
+```
+
+A build that reaches a limit fails with a `GLRMaskError` whose code is `resource_limit`. There are no limits by default.
+In async calls, the time counts from when the build starts on one of Node's worker threads.
+See [build limits](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.5/GUIDE.md#build-limits).
 
 ## Generating
 

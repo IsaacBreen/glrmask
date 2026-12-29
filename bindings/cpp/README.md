@@ -266,6 +266,17 @@ options.mask_strategy = glrmask::MaskStrategy::FastMasks;
 auto constraint = grammar.compile(vocab, options);
 ```
 
+## Build limits
+
+```cpp
+glrmask::CompileOptions options;
+options.memory_limit = std::uint64_t{1} << 30;
+options.time_limit = std::chrono::seconds{5};
+```
+
+A build that reaches a limit throws an `Error` of kind `ResourceLimit`. There are no limits by default.
+See [build limits](https://github.com/IsaacBreen/glrmask/blob/v1.0.0-rc.5/GUIDE.md#build-limits).
+
 ## Generating
 
 ```cpp

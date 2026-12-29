@@ -398,6 +398,21 @@ A `TokenSet` matches one of its token IDs, including special tokens with no byte
 
 A strategy on `precompile` or `compile` covers what that call still has to compile. Finished static work is never rebuilt or replaced. `FAST_COMPILE` work is done again: `precompile` with it alone keeps nothing for later, and a bound constraint that was compiled with it is converted in every `compile`. Use `FAST_MASKS` for parts that you compile from often.
 
+## Build limits
+
+A grammar can be short and still take minutes or many gigabytes to compile. If your grammars come from users, set limits:
+
+```python
+constraint = grammar.compile(vocab, memory_limit=1 << 30, time_limit=5.0)
+```
+
+`compile` and `precompile` take both. A build that reaches one fails with `resource_limit`, and the message says which limit and at what step. Its memory is freed, and other builds carry on. There are no limits by default.
+
+- `memory_limit` is in bytes. GLRMask counts what its own tables take, so the process can use somewhat more. The vocabulary isn't counted. The same grammar gets the same answer every time, whatever the number of threads.
+- `time_limit` is in seconds, from the call until it returns. Waiting for a compile thread counts. A build that takes about as long as the limit can pass once and fail the next time.
+
+`FAST_COMPILE` needs less of both, so it can succeed where `FAST_MASKS` reaches a limit. `AUTO` doesn't switch over by itself.
+
 ## Grammar formats
 
 JSON Schema supports drafts 4, 6, 7, 2019-09 and 2020-12. Valid features that GLRMask doesn't support fail with `compilation`, with the exception of `format`, which is ignored.
@@ -437,7 +452,7 @@ If a bound part can't be compiled, the message names the extern it is bound to. 
 
 GLRMask ignores environment variables unless `GLRMASK_UNSTABLE_ENV=1` is set. Those variables are for debugging and can change in any release.
 
-The exception is `GLRMASK_COMPILE_THREADS`, the size of GLRMask's compile thread pool (10 by default, 6 on Windows). Compiles running at the same time share the pool.
+The exception is `GLRMASK_COMPILE_THREADS`, the most threads that all builds in the process use together (10 by default, 6 on Windows). A build that runs alone gets all of them. Builds that start while none is free wait their turn.
 
 ## How it works
 
