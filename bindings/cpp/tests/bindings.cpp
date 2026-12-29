@@ -602,6 +602,29 @@ void error_categories() {
         for (int i = 0; i < 70; ++i) expr = Expr::sequence({expr});
         (void)Grammar::from_expr(expr);
     }, ErrorKind::ResourceLimit);
+    {
+        const Vocab ab(std::vector<VocabEntry>{{0, "a"}, {1, "b"}});
+        const auto nasty = Grammar::from_lark("start: R\nR: /(a|b)*a(a|b){24}/");
+        for (auto mode : {MaskStrategy::Auto, MaskStrategy::FastCompile, MaskStrategy::FastMasks}) {
+            CompileOptions memory; memory.mask_strategy = mode; memory.memory_limit = 64u << 20;
+            CompileOptions time; time.mask_strategy = mode; time.time_limit = std::chrono::milliseconds(50);
+            for (const auto& [options, message] : {
+                std::pair<CompileOptions, std::string>{memory, "the build reached memory_limit (64 MiB) while building the lexer"},
+                std::pair<CompileOptions, std::string>{time, "the build reached time_limit (50 ms) while building the lexer"},
+            }) {
+                try { (void)nasty.compile(ab, options); CHECK(!"a build went past its limit"); }
+                catch (const Error& error) {
+                    CHECK(error.kind() == ErrorKind::ResourceLimit);
+                    CHECK(error.what() == message);
+                }
+            }
+        }
+        const auto simple = Grammar::from_lark("start: \"a\"");
+        CompileOptions enough; enough.memory_limit = 1u << 30; enough.time_limit = std::chrono::seconds(60);
+        (void)simple.compile(ab, enough);
+        throws([&]{ CompileOptions zero; zero.memory_limit = 0; (void)simple.compile(ab, zero); }, ErrorKind::InvalidInput);
+        throws([&]{ CompileOptions past; past.time_limit = std::chrono::milliseconds(-1); (void)simple.compile(ab, past); }, ErrorKind::InvalidInput);
+    }
     // serialization
     throws([]{
         const Bytes bad{'b', 'a', 'd'};

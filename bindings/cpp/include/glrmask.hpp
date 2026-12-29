@@ -2,6 +2,7 @@
 #define GLRMASK_HPP
 // GLRMask C++17 API. It wraps the C API in glrmask.h.
 #include "glrmask.h"
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <map>
@@ -22,14 +23,14 @@ using Bytes = std::vector<std::uint8_t>;
 
 struct CompileOptions;
 namespace detail {
-inline glrmask_compile_options native_compile_options(const CompileOptions& options) noexcept;
+inline glrmask_compile_options native_compile_options(const CompileOptions& options);
 } // namespace detail
 
 /// How masks are computed.
 class MaskStrategy {
     std::uint32_t value_;
     explicit constexpr MaskStrategy(std::uint32_t value) noexcept : value_(value) {}
-    friend glrmask_compile_options detail::native_compile_options(const CompileOptions&) noexcept;
+    friend glrmask_compile_options detail::native_compile_options(const CompileOptions&);
     friend struct std::hash<MaskStrategy>;
 public:
     /// The default. Currently resolves to `FastMasks`.
@@ -160,6 +161,10 @@ public:
 struct CompileOptions {
     /// Defaults to `MaskStrategy::Auto`.
     MaskStrategy mask_strategy = MaskStrategy::Auto;
+    /// Stops the build with `ErrorKind::ResourceLimit` when its tables need more than about this many bytes. No limit by default.
+    std::optional<std::uint64_t> memory_limit{};
+    /// Stops the build with `ErrorKind::ResourceLimit` when it takes longer. No limit by default.
+    std::optional<std::chrono::milliseconds> time_limit{};
 };
 
 /// One vocabulary entry: a token ID and its exact bytes.
@@ -171,10 +176,18 @@ struct VocabEntry {
 };
 
 namespace detail {
-inline glrmask_compile_options native_compile_options(const CompileOptions& options) noexcept {
+inline glrmask_compile_options native_compile_options(const CompileOptions& options) {
     glrmask_compile_options native{};
     native.struct_size = sizeof(native);
     native.mask_strategy = options.mask_strategy.value_;
+    if (options.memory_limit) {
+        if (*options.memory_limit == 0) throw Error(ErrorKind::InvalidInput, "memory_limit must be at least 1 byte");
+        native.memory_limit = *options.memory_limit;
+    }
+    if (options.time_limit) {
+        if (options.time_limit->count() <= 0) throw Error(ErrorKind::InvalidInput, "time_limit must be more than zero");
+        native.time_limit_ms = static_cast<std::uint64_t>(options.time_limit->count());
+    }
     return native;
 }
 inline ErrorKind error_kind(glrmask_status status) noexcept {

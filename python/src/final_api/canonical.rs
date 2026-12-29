@@ -365,8 +365,30 @@ fn extract_binding(value: &Bound<'_, PyAny>) -> PyResult<ModuleBinding> {
     ))
 }
 
-pub(super) fn compile_options(mask_strategy: super::PyMaskStrategy) -> glrmask::CompileOptions {
-    glrmask::CompileOptions::default().mask_strategy(glrmask::MaskStrategy::from(mask_strategy))
+/// Values below zero become zero, which is an error when the build starts.
+pub(super) fn compile_options(
+    mask_strategy: super::PyMaskStrategy,
+    memory_limit: Option<&Bound<'_, PyAny>>,
+    time_limit: Option<f64>,
+) -> PyResult<glrmask::CompileOptions> {
+    let mut options = glrmask::CompileOptions::default().mask_strategy(glrmask::MaskStrategy::from(mask_strategy));
+    if let Some(bytes) = memory_limit {
+        options = options.memory_limit(match bytes.extract::<u64>() {
+            Ok(bytes) => bytes,
+            Err(error) if error.is_instance_of::<pyo3::exceptions::PyOverflowError>(bytes.py()) => {
+                if bytes.lt(0)? { 0 } else { u64::MAX }
+            }
+            Err(error) => return Err(error),
+        });
+    }
+    if let Some(seconds) = time_limit {
+        options = options.time_limit(if seconds > 0.0 {
+            std::time::Duration::try_from_secs_f64(seconds).unwrap_or(std::time::Duration::MAX)
+        } else {
+            std::time::Duration::ZERO
+        });
+    }
+    Ok(options)
 }
 
 #[pymethods]
@@ -401,15 +423,17 @@ impl PyModule {
     }
 
     /// Compiles as much of the module as possible and ties it to `vocab`. Later `precompile` and `compile` calls must use the same `vocab`.
-    #[pyo3(signature = (vocab, *, mask_strategy = super::PyMaskStrategy::AUTO), text_signature = "($self, vocab, *, mask_strategy=...)")]
+    #[pyo3(signature = (vocab, *, mask_strategy = super::PyMaskStrategy::AUTO, memory_limit = None, time_limit = None), text_signature = "($self, vocab, *, mask_strategy=..., memory_limit=None, time_limit=None)")]
     fn precompile(
         slf: &Bound<'_, Self>,
         py: Python<'_>,
         vocab: &PyVocab,
         mask_strategy: super::PyMaskStrategy,
+        memory_limit: Option<&Bound<'_, PyAny>>,
+        time_limit: Option<f64>,
     ) -> PyResult<()> {
         let vocab = vocab.inner.clone();
-        let options = compile_options(mask_strategy);
+        let options = compile_options(mask_strategy, memory_limit, time_limit)?;
         let mut target = slf.try_borrow_mut().map_err(|_| in_use())?;
         let mut next = target.snapshot();
         let next = super::super::catch_python_panic(|| py
@@ -423,16 +447,18 @@ impl PyModule {
     }
 
     /// Finishes compiling the module and returns the constraint. A module that isn't tied to a vocabulary stays untied.
-    #[pyo3(signature = (vocab, *, mask_strategy = super::PyMaskStrategy::AUTO), text_signature = "($self, vocab, *, mask_strategy=...)")]
+    #[pyo3(signature = (vocab, *, mask_strategy = super::PyMaskStrategy::AUTO, memory_limit = None, time_limit = None), text_signature = "($self, vocab, *, mask_strategy=..., memory_limit=None, time_limit=None)")]
     fn compile(
         slf: &Bound<'_, Self>,
         py: Python<'_>,
         vocab: &PyVocab,
         mask_strategy: super::PyMaskStrategy,
+        memory_limit: Option<&Bound<'_, PyAny>>,
+        time_limit: Option<f64>,
     ) -> PyResult<PyConstraint> {
         let snapshot = Self::read(slf)?;
         let vocab = vocab.inner.clone();
-        let options = compile_options(mask_strategy);
+        let options = compile_options(mask_strategy, memory_limit, time_limit)?;
         let constraint = super::super::catch_python_panic(|| py
             .detach(move || snapshot.compile_with(&vocab, options)))?
             .map_err(api_error)?;

@@ -25,6 +25,8 @@ fn c_abi_masks_and_commits_match_direct_rust_every_mode() {
                 struct_size: size_of::<glrmask_compile_options>(),
                 mask_strategy: strategy,
                 reserved: [0,0,0],
+                memory_limit: 0,
+                time_limit_ms: 0,
             };
             let (mut constraint, mut state) = (ptr::null_mut(), ptr::null_mut());
             assert_eq!(glrmask_module_compile(module, vocab, &options, &mut constraint), 0);
@@ -62,7 +64,7 @@ fn invalid_foreign_lengths_and_null_outputs_fail_before_access() {
 fn header_layout_contract_on_supported_64_bit_platforms() {
     assert_eq!(size_of::<*const u8>(), 8);
     assert_eq!(size_of::<glrmask_vocab_entry>(), 24);
-    assert_eq!(size_of::<glrmask_compile_options>(), 24);
+    assert_eq!(size_of::<glrmask_compile_options>(), 40);
 }
 
 #[test]
@@ -86,6 +88,8 @@ fn module_ffi_snapshots_expressions_storage_and_invalid_binds() {
             struct_size: size_of::<glrmask_compile_options>(),
             mask_strategy: 2,
             reserved: [0,0,0],
+            memory_limit: 1 << 30,
+            time_limit_ms: 60_000,
         };
         assert_eq!(glrmask_module_precompile(prepared, vocab, &parse_options), 0);
 

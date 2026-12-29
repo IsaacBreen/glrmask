@@ -443,6 +443,6 @@ mod tests {
         let sum = pool.install(|| (0..64u64).into_par_iter().map(|part| {
             run_build(Some(1 << 30), None, || Ok((0..10u64).into_par_iter().map(|x| x + part).sum::<u64>())).unwrap()
         }).sum::<u64>());
-        assert_eq!(sum, (0..64).map(|part| 45 + 10 * part).sum());
+        assert_eq!(sum, (0..64).map(|part| 45 + 10 * part).sum::<u64>());
     }
 }

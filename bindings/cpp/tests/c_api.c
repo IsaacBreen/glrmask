@@ -132,6 +132,19 @@ int main(void) {
         CHECK(glrmask_compile_options_init(NULL,sizeof(options))==GLRMASK_ERROR_INVALID_INPUT);
     }
     {
+        const char nasty_text[]="start: R\nR: /(a|b)*a(a|b){24}/"; glrmask_grammar* nasty=NULL;
+        glrmask_compile_options limits; CHECK(glrmask_compile_options_init(&limits,sizeof(limits))==GLRMASK_OK);
+        CHECK(limits.memory_limit==0 && limits.time_limit_ms==0);
+        CHECK(glrmask_grammar_from_lark(nasty_text,strlen(nasty_text),&nasty)==GLRMASK_OK);
+        limits.memory_limit=64u<<20;
+        CHECK(glrmask_grammar_compile(nasty,vocab,&limits,&constraint)==GLRMASK_ERROR_RESOURCE_LIMIT && constraint==NULL);
+        CHECK(!strcmp(glrmask_error_message(),"the build reached memory_limit (64 MiB) while building the lexer"));
+        limits.memory_limit=0; limits.time_limit_ms=50;
+        CHECK(glrmask_grammar_compile(nasty,vocab,&limits,&constraint)==GLRMASK_ERROR_RESOURCE_LIMIT && constraint==NULL);
+        CHECK(!strcmp(glrmask_error_message(),"the build reached time_limit (50 ms) while building the lexer"));
+        glrmask_grammar_free(nasty);
+    }
+    {
         struct { glrmask_compile_options opts; uint64_t trailing; } future;
         CHECK(glrmask_compile_options_init(&future.opts,sizeof(future))==GLRMASK_OK);
         CHECK(glrmask_grammar_compile(grammar,vocab,&future.opts,&constraint)==GLRMASK_OK);

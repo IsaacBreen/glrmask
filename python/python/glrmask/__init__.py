@@ -140,8 +140,8 @@ from inspect import signature as _signature
 
 def _with_mask_strategy_default(native):
     @_wraps(native)
-    def method(self, /, vocab, *, mask_strategy=MaskStrategy.AUTO):
-        return native(self, vocab, mask_strategy=mask_strategy)
+    def method(self, /, vocab, *, mask_strategy=MaskStrategy.AUTO, memory_limit=None, time_limit=None):
+        return native(self, vocab, mask_strategy=mask_strategy, memory_limit=memory_limit, time_limit=time_limit)
     sig = _signature(native)
     method.__signature__ = sig.replace(parameters=[
         p.replace(default=MaskStrategy.AUTO) if p.name == "mask_strategy" else p

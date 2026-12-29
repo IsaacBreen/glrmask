@@ -119,6 +119,8 @@ typedef struct {
     size_t struct_size;
     uint32_t mask_strategy;           ///< A `GLRMASK_MASK_STRATEGY_*` value; 0 is Auto.
     uint32_t reserved[3];             ///< Reserved; must be zero.
+    uint64_t memory_limit;            ///< Bytes that the build's tables may need, about; 0 is no limit.
+    uint64_t time_limit_ms;           ///< Milliseconds that the build may take; 0 is no limit.
 } glrmask_compile_options;
 /// One part of an expression; `kind` is a `GLRMASK_PART_*` value.
 typedef struct { uint32_t kind; const void* handle; } glrmask_expr_part;

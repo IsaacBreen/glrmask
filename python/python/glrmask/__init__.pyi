@@ -175,6 +175,8 @@ class Grammar:
         vocab: Vocab,
         *,
         mask_strategy: MaskStrategy = MaskStrategy.AUTO,
+        memory_limit: int | None = None,
+        time_limit: float | None = None,
     ) -> Constraint:
         """Compiles the grammar into a constraint."""
         ...
@@ -231,6 +233,8 @@ class Module:
         vocab: Vocab,
         *,
         mask_strategy: MaskStrategy = MaskStrategy.AUTO,
+        memory_limit: int | None = None,
+        time_limit: float | None = None,
     ) -> None:
         """Compiles as much of the module as possible and ties it to `vocab`. Later `precompile` and `compile` calls must use the same `vocab`."""
         ...
@@ -239,6 +243,8 @@ class Module:
         vocab: Vocab,
         *,
         mask_strategy: MaskStrategy = MaskStrategy.AUTO,
+        memory_limit: int | None = None,
+        time_limit: float | None = None,
     ) -> Constraint:
         """Finishes compiling the module and returns the constraint. A module that isn't tied to a vocabulary stays untied."""
         ...

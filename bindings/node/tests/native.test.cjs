@@ -416,6 +416,26 @@ test('error categories match cross-binding table', async () => {
     for (let i = 0; i < 70; i++) expr = Expr.sequence(expr);
     assert.throws(() => Grammar.fromExpr(expr), isKind('resource_limit'));
   }
+  {
+    const vocab = new Vocab([[0, b('a')], [1, b('b')]]);
+    const nasty = Grammar.fromLark('start: R\nR: /(a|b)*a(a|b){24}/');
+    for (const maskStrategy of Object.values(MaskStrategy)) {
+      for (const [limit, message] of [
+        [{ memoryLimit: 64 * 2 ** 20 }, 'the build reached memoryLimit (64 MiB) while building the lexer'],
+        [{ timeLimitMs: 50 }, 'the build reached timeLimitMs (50 ms) while building the lexer'],
+      ]) {
+        for (const build of [nasty.compile.bind(nasty), new Module(nasty).precompile.bind(new Module(nasty)), new Module(nasty).compile.bind(new Module(nasty))]) {
+          await assert.rejects(() => build(vocab, { maskStrategy, ...limit }), (e) => isKind('resource_limit')(e) && e.message === message);
+        }
+      }
+    }
+    const simple = Grammar.fromLark('start: "a"');
+    assert.ok((await simple.compile(vocab, { memoryLimit: 2 ** 30, timeLimitMs: 60000 })).start().commitToken(0));
+    for (const wrong of [{ memoryLimit: 0 }, { memoryLimit: -1 }, { memoryLimit: NaN }, { timeLimitMs: 0 }, { timeLimitMs: -5 }]) {
+      await assert.rejects(() => simple.compile(vocab, wrong), isKind('invalid_input'));
+    }
+    await assert.rejects(() => simple.compile(vocab, { memoryLimit: '1 GiB' }), TypeError);
+  }
   await assert.rejects(() => Module.load(b('bad')), isKind('serialization'));
   {
     const m = new Module(Grammar.fromLark('start: "a"'));

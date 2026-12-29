@@ -8,6 +8,8 @@ pub struct glrmask_expr(pub(super) g::Expr);
     pub struct_size: usize,
     pub mask_strategy: u32,
     pub reserved: [u32; 3],
+    pub memory_limit: u64,
+    pub time_limit_ms: u64,
 }
 /// kind: 0 Grammar, 1 Module, 2 Expr, 4 TokenSet. Inputs are borrowed for this call only.
 #[repr(C)] pub struct glrmask_expr_part { pub kind: u32, pub handle: *const c_void }
@@ -25,7 +27,12 @@ pub(super) unsafe fn root_options(p: *const glrmask_compile_options) -> Result<g
     let mut o: glrmask_compile_options = unsafe { std::mem::zeroed() };
     // Only whole fields are read. Any unrecognized bytes must be zero.
     let known_size = struct_size.min(size_of::<glrmask_compile_options>());
-    let complete_size = minimum + (known_size - minimum) / size_of::<u32>() * size_of::<u32>();
+    let limits = std::mem::offset_of!(glrmask_compile_options, memory_limit);
+    let complete_size = if known_size < limits {
+        minimum + (known_size - minimum) / size_of::<u32>() * size_of::<u32>()
+    } else {
+        limits + (known_size - limits) / size_of::<u64>() * size_of::<u64>()
+    };
     unsafe { std::ptr::copy_nonoverlapping(p.cast::<u8>(), (&mut o as *mut glrmask_compile_options).cast::<u8>(), complete_size) };
     if unsafe { input(p.cast::<u8>().add(complete_size), struct_size - complete_size)? }.iter().any(|&b| b != 0) {
         return Err(Error::invalid("unknown compile-options bytes must be zero"));
@@ -34,8 +41,10 @@ pub(super) unsafe fn root_options(p: *const glrmask_compile_options) -> Result<g
     if o.reserved != [0, 0, 0] {
         return Err(Error::invalid("reserved compile-options fields must be zero"));
     }
-    Ok(core::compile_options(
-        core::mask_strategy(o.mask_strategy)?,
+    Ok(core::with_limits(
+        core::compile_options(core::mask_strategy(o.mask_strategy)?),
+        (o.memory_limit != 0).then_some(o.memory_limit),
+        (o.time_limit_ms != 0).then(|| std::time::Duration::from_millis(o.time_limit_ms)),
     ))
 }
 

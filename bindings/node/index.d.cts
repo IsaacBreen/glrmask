@@ -18,6 +18,10 @@ export declare class Vocab implements Disposable {
 export interface CompileOptions {
   /** Defaults to `MaskStrategy.Auto`. */
   maskStrategy?: MaskStrategy;
+  /** Stops the build with a `resource_limit` error when its tables need more than about this many bytes. No limit by default. */
+  memoryLimit?: number;
+  /** Stops the build with a `resource_limit` error when it runs longer than this many milliseconds. No limit by default. */
+  timeLimitMs?: number;
 }
 
 /** A grammar, written as source text or built from an expression. */

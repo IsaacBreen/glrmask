@@ -41,6 +41,30 @@ def test_resource_limit():
         glrmask.Grammar.from_expr(expr)
     assert exc.value.kind == "resource_limit"
 
+def test_a_build_stops_at_its_limits():
+    vocab = glrmask.Vocab({0: b"a", 1: b"b"})
+    nasty = glrmask.Grammar.from_lark("start: R\nR: /(a|b)*a(a|b){24}/")
+    for mode in (glrmask.MaskStrategy.FAST_MASKS, glrmask.MaskStrategy.FAST_COMPILE, glrmask.MaskStrategy.AUTO):
+        for limit, message in (
+            ({"memory_limit": 64 << 20}, r"^the build reached memory_limit \(64 MiB\) while building the lexer$"),
+            ({"time_limit": 0.05}, r"^the build reached time_limit \(50 ms\) while building the lexer$"),
+        ):
+            for build in (nasty.compile, glrmask.Module(nasty).precompile, glrmask.Module(nasty).compile):
+                with pytest.raises(glrmask.GLRMaskError, match=message) as exc:
+                    build(vocab, mask_strategy=mode, **limit)
+                assert exc.value.kind == "resource_limit"
+    simple = glrmask.Grammar.from_lark('start: "a"')
+    for enough in ({"memory_limit": 1 << 30, "time_limit": 60}, {"memory_limit": 1 << 80, "time_limit": float("inf")}):
+        assert simple.compile(vocab, **enough).start().commit_token(0)
+    for wrong in ({"memory_limit": 0}, {"memory_limit": -1}, {"memory_limit": -(1 << 80)},
+                  {"time_limit": 0}, {"time_limit": -1.5}, {"time_limit": float("nan")}):
+        with pytest.raises(glrmask.GLRMaskError, match=next(iter(wrong))) as exc:
+            simple.compile(vocab, **wrong)
+        assert exc.value.kind == "invalid_input"
+    for wrong in ({"memory_limit": 1e9}, {"memory_limit": "1 GiB"}, {"time_limit": "5"}):
+        with pytest.raises(TypeError):
+            simple.compile(vocab, **wrong)
+
 def test_module_in_use_by_another_thread():
     import copy
     import json

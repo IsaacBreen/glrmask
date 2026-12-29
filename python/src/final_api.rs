@@ -265,16 +265,18 @@ impl PyGrammar {
     }
 
     /// Compiles the grammar into a constraint.
-    #[pyo3(signature = (vocab, *, mask_strategy = PyMaskStrategy::AUTO), text_signature = "($self, vocab, *, mask_strategy=...)")]
+    #[pyo3(signature = (vocab, *, mask_strategy = PyMaskStrategy::AUTO, memory_limit = None, time_limit = None), text_signature = "($self, vocab, *, mask_strategy=..., memory_limit=None, time_limit=None)")]
     fn compile(
         slf: &Bound<'_, Self>,
         py: Python<'_>,
         vocab: &PyVocab,
         mask_strategy: PyMaskStrategy,
+        memory_limit: Option<&Bound<'_, PyAny>>,
+        time_limit: Option<f64>,
     ) -> PyResult<PyConstraint> {
         let grammar = slf.try_borrow()?.inner.clone();
         let vocab = vocab.inner.clone();
-        let options = canonical::compile_options(mask_strategy);
+        let options = canonical::compile_options(mask_strategy, memory_limit, time_limit)?;
         super::catch_python_panic(|| py.detach(move || {
             let module = glrmask::Module::new(&grammar);
             module.compile_with(&vocab, options)
