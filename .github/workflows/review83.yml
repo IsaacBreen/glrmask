@@ -27,4 +27,4 @@ jobs:
       - run: |
           pip install -q numpy wheel/*.whl
           cp attack83/*.py . && curl -sfL -o vocab.json https://huggingface.co/openai-community/gpt2/resolve/main/vocab.json
-          sudo apt-get install -qq -y gdb >/dev/null; python where.py ${{ matrix.job }}
+          sudo apt-get update -qq; sudo apt-get install -qq -y gdb >/dev/null || true; python where.py ${{ matrix.job }}
