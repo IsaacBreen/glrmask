@@ -167,15 +167,15 @@ test('frontends and input validation preserve the public contracts',async()=>{
 
 test('raw native arguments reject truncation and unsafe typed-array backing',async()=>{
   const v=raw.NativeVocab.fromEntries([0,1,31],[b('a'),b('b'),b('ab')],[]);
-  const g=raw.NativeGrammar.fromSource('lark','start: "a" "b"');const s=(await g.compile(v,0,0)).start();
+  const g=raw.NativeGrammar.fromSource('lark','start: "a" "b"');const s=(await g.compile(v,0)).start();
   const mask=()=>{const words=new Uint32Array(Math.ceil(s.maskBitLen/32));s.fillMask(words);return words;};
   const initial=mask();
-  const c=(await g.compile(v,0,0));
+  const c=(await g.compile(v,0));
   for(const bad of [-1,0.1,NaN,Infinity,4294967296]) {
     const badArg=e=>e instanceof RangeError || /GLRMASK_ERROR:invalid_input/.test(String(e));
     assert.throws(()=>c.start().commitToken(bad),badArg);
     assert.throws(()=>new TokenSet([bad]),badArg);
-    await assert.rejects(async()=>(await g.compile(v,bad,0)),badArg);
+    await assert.rejects(async()=>(await g.compile(v,bad)),badArg);
   }
   assert.deepEqual(mask(),initial);
   const sharedWords=new Uint32Array(new SharedArrayBuffer(16));
@@ -421,8 +421,8 @@ test('error categories match cross-binding table', async () => {
     const nasty = Grammar.fromLark('start: R\nR: /(a|b)*a(a|b){24}/');
     for (const maskStrategy of Object.values(MaskStrategy)) {
       for (const [limit, message] of [
-        [{ memoryLimit: 64 * 2 ** 20 }, 'the build reached memoryLimit (64 MiB) while building the lexer'],
-        [{ timeLimitMs: 50 }, 'the build reached timeLimitMs (50 ms) while building the lexer'],
+        [{ memoryLimit: 64 * 2 ** 20 }, 'resource limit exceeded: the build reached memoryLimit (64 MiB) while building the lexer'],
+        [{ timeLimitMs: 50 }, 'resource limit exceeded: the build reached timeLimitMs (50 ms) while building the lexer'],
       ]) {
         for (const build of [nasty.compile.bind(nasty), new Module(nasty).precompile.bind(new Module(nasty)), new Module(nasty).compile.bind(new Module(nasty))]) {
           await assert.rejects(() => build(vocab, { maskStrategy, ...limit }), (e) => isKind('resource_limit')(e) && e.message === message);

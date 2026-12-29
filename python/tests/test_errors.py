@@ -46,8 +46,8 @@ def test_a_build_stops_at_its_limits():
     nasty = glrmask.Grammar.from_lark("start: R\nR: /(a|b)*a(a|b){24}/")
     for mode in (glrmask.MaskStrategy.FAST_MASKS, glrmask.MaskStrategy.FAST_COMPILE, glrmask.MaskStrategy.AUTO):
         for limit, message in (
-            ({"memory_limit": 64 << 20}, r"^the build reached memory_limit \(64 MiB\) while building the lexer$"),
-            ({"time_limit": 0.05}, r"^the build reached time_limit \(50 ms\) while building the lexer$"),
+            ({"memory_limit": 64 << 20}, r"^resource limit exceeded: the build reached memory_limit \(64 MiB\) while building the lexer$"),
+            ({"time_limit": 0.05}, r"^resource limit exceeded: the build reached time_limit \(50 ms\) while building the lexer$"),
         ):
             for build in (nasty.compile, glrmask.Module(nasty).precompile, glrmask.Module(nasty).compile):
                 with pytest.raises(glrmask.GLRMaskError, match=message) as exc:

@@ -609,8 +609,8 @@ void error_categories() {
             CompileOptions memory; memory.mask_strategy = mode; memory.memory_limit = 64u << 20;
             CompileOptions time; time.mask_strategy = mode; time.time_limit = std::chrono::milliseconds(50);
             for (const auto& [options, message] : {
-                std::pair<CompileOptions, std::string>{memory, "the build reached memory_limit (64 MiB) while building the lexer"},
-                std::pair<CompileOptions, std::string>{time, "the build reached time_limit (50 ms) while building the lexer"},
+                std::pair<CompileOptions, std::string>{memory, "resource limit exceeded: the build reached memory_limit (64 MiB) while building the lexer"},
+                std::pair<CompileOptions, std::string>{time, "resource limit exceeded: the build reached time_limit (50 ms) while building the lexer"},
             }) {
                 try { (void)nasty.compile(ab, options); CHECK(!"a build went past its limit"); }
                 catch (const Error& error) {

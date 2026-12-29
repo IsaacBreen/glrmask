@@ -12,8 +12,8 @@ function normalize(error) {
   if (!match) return error;
   const message = match[2]
     .replaceAll('MaskStrategy::FAST_COMPILE', 'MaskStrategy.FastCompile')
-    .replace(/^the build reached memory_limit/, 'the build reached memoryLimit')
-    .replace(/^the build reached time_limit/, 'the build reached timeLimitMs');
+    .replace(/the build reached memory_limit/, 'the build reached memoryLimit')
+    .replace(/the build reached time_limit/, 'the build reached timeLimitMs');
   return new GLRMaskError(match[1], message, {cause: error});
 }
 function invoke(fn) { try { return fn(); } catch (error) { throw normalize(error); } }
