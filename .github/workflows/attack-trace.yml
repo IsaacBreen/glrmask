@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        side: [main, new, nosettle, nowalk, try0, trymax]
+        side: [early0, early4, noknow, plain]
     runs-on: ubuntu-24.04
     timeout-minutes: 50
     steps:
@@ -23,7 +23,20 @@ jobs:
       - run: |
           cd side
           O=crates/glrmask-glr/src/glr/operators.rs; B=crates/glrmask-glr/src/glr/parser/by_sets.rs
+          J=crates/glrmask-glr/src/ds/leveled_gss/join.rs; K=crates/glrmask-glr/src/ds/leveled_gss/known.rs
+          early() { sed -i "s/^const EARLY: usize = 16;/const EARLY: usize = $1;/" $J; grep -c "EARLY: usize = $1;" $J; }
+          noknow() { python3 - $K <<'P'
+          import re, sys
+          t = open(sys.argv[1]).read()
+          t, a = re.subn(r"(pub\(super\) fn known_join[^{]*\{\n)", r"\1    if true { return None; }\n", t); t, b = re.subn(r"(pub\(super\) fn knows[^{]*\{\n)", r"\1    if true { return false; }\n", t); t, c = re.subn(r"(pub\(super\) fn write_down[^{]*\{\n)", r"\1    if true { return; }\n", t)
+          assert (a, b, c) == (1, 1, 1), (a, b, c); open(sys.argv[1], "w").write(t)
+          P
+          }
           case ${{ matrix.side }} in
+            early0) early 0 ;;
+            early4) early 4 ;;
+            noknow) noknow ;;
+            plain) early 0; noknow ;;
             nosettle) sed -i 's/^pub fn settle_operators(rules: &mut Vec<Rule>, start: NonterminalID) {$/&\n    if true { return; }/' $O; grep -c "if true { return; }" $O ;;
             onlysettle) git checkout 64804cce92e8b3247e1b2acbbde2523d8fc381bb -- $O crates/glrmask-glr/src/glr/mod.rs crates/glrmask-glr/src/lib.rs src/compiler/grammar/transforms.rs ;;
             try0) sed -i 's/^    let deep = /    let deep = false \&\& /' $B; grep -c "deep = false" $B ;;
@@ -41,7 +54,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        side: [main, new, nosettle, nowalk, try0, trymax]
+        side: [early0, early4, noknow, plain]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
