@@ -3775,7 +3775,8 @@ pub fn lower_with_resolved_terminal_exprs(
     lower_with_resolved_terminal_exprs_impl(grammar, Some(resolved_terminal_exprs), None)
 }
 
-fn grammar_expr_node_count(expr: &GrammarExpr) -> usize {
+#[doc(hidden)]
+pub fn grammar_expr_node_count(expr: &GrammarExpr) -> usize {
     1 + match expr {
         GrammarExpr::Grouped(inner) | GrammarExpr::Shortest(inner) | GrammarExpr::Quantified(inner, _) => {
             grammar_expr_node_count(inner)

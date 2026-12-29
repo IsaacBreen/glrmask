@@ -15,6 +15,7 @@ use crate::automata::unweighted_u32::minimize_acyclic::{
 use crate::automata::unweighted_u32::nfa::NFA;
 use crate::automata::weighted::nwa::{NWA, NWAState};
 use glrmask_invariant::__private::charge_template_build_budget as charge_build_budget;
+use glrmask_invariant::build_limits::{count_build_bytes, stage};
 use crate::compiler::glr::labels::{
     DEFAULT_LABEL,
     encode_negative_label,
@@ -657,6 +658,7 @@ fn specialize_scalar_template_dfa(dfa: &UnweightedDfa) -> Option<UnweightedDfa> 
             "template_specialization",
             1u64.saturating_add(old_row.transitions.len() as u64),
         );
+        count_build_bytes(stage::TEMPLATES, 100 + 16 * old_row.transitions.len());
         let from = ids[old as usize].expect("reachable source state has a BFS id");
         specialized.states[from as usize].is_accepting = old_row.is_accepting;
         for (&label, &target) in &old_row.transitions {
@@ -736,11 +738,13 @@ fn specialize_template_dfa_defaults_with_subsets(dfa: &UnweightedDfa) -> Unweigh
             "template_specialization",
             explicit.len() as u64,
         );
+        count_build_bytes(stage::TEMPLATES, 100 + 16 * explicit.len());
         for (label, targets) in explicit {
             let to = if let Some(&id) = ids.get(&targets) {
                 id
             } else {
                 let id = specialized.add_state();
+                count_build_bytes(stage::TEMPLATES, 2 * (100 + 8 * targets.len()));
                 ids.insert(targets.clone(), id);
                 pending.push_back(targets);
                 id

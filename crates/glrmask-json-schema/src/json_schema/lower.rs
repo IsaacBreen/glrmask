@@ -3,14 +3,14 @@ use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use glrmask_invariant::build_limits::{count_build_bytes, count_build_step, stage};
+use glrmask_invariant::build_limits::{count_build_bytes, count_build_step, is_counting, stage};
 use regex::Regex;
 use rustc_hash::{FxHashMap, FxHasher};
 use serde_json::Value;
 
 use crate::automata::lexer::{Lexer, compile::build_regex};
 use crate::automata::lexer::ast::Expr;
-use crate::grammar::ast::{number_terminal_exprs, resolved_terminal_exprs_where};
+use crate::grammar::ast::{grammar_expr_node_count, number_terminal_exprs, resolved_terminal_exprs_where};
 use crate::grammar::expr_nfa::ExprNFA;
 use crate::grammar::named_simplify::simplify_named_grammar_expressions;
 use crate::import::ast::{GrammarExpr, NamedGrammar, NamedRule, Quantifier};
@@ -127,6 +127,14 @@ impl PartialEq for StructuralSchemaCacheKey {
 struct StructuralSchemaCacheEntry {
     key: StructuralSchemaCacheKey,
     expr: GrammarExpr,
+}
+
+/// A schema that uses the same part twice in every definition doubles its expression each time.
+fn counted_clone(expr: &GrammarExpr) -> GrammarExpr {
+    if is_counting() {
+        count_build_bytes(stage::GRAMMAR, grammar_expr_node_count(expr) * std::mem::size_of::<GrammarExpr>());
+    }
+    expr.clone()
 }
 
 #[derive(Default)]
@@ -1050,7 +1058,7 @@ impl<'a> Lowerer<'a> {
             self.structural_schema_expr_cache
                 .get(&fingerprint)
                 .and_then(|bucket| bucket.iter().find(|entry| entry.key == key))
-                .map(|entry| entry.expr.clone())
+                .map(|entry| counted_clone(&entry.expr))
         }).flatten();
         if let Some(expr) = hit_expr {
             // The cached expression references helper rules emitted by the
@@ -1088,7 +1096,7 @@ impl<'a> Lowerer<'a> {
             self.structural_schema_expr_cache
                 .entry(fingerprint)
                 .or_default()
-                .push(StructuralSchemaCacheEntry { key, expr: expr.clone() });
+                .push(StructuralSchemaCacheEntry { key, expr: counted_clone(&expr) });
         }
         Ok(expr)
     }

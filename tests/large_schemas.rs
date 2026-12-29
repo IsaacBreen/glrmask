@@ -8,10 +8,14 @@ const NEXT_AND_NULL: &str = r#"{"anyOf":[NEXT,{"type":"null"}]}"#;
 
 /// `length` definitions, each made from a reference to the next one.
 fn chain(length: usize, link: &str) -> String {
+    chain_to(r#"{"type":"object"}"#, length, link)
+}
+
+fn chain_to(end: &str, length: usize, link: &str) -> String {
     let links = (0..length)
         .map(|index| format!(r#""d{index}":{}"#, link.replace("NEXT", &reference(index + 1))))
         .collect::<Vec<_>>();
-    format!(r##"{{"$defs":{{{},"d{length}":{{"type":"object"}}}},"$ref":"#/$defs/d0"}}"##, links.join(","))
+    format!(r##"{{"$defs":{{{},"d{length}":{end}}},"$ref":"#/$defs/d0"}}"##, links.join(","))
 }
 
 fn reference(index: usize) -> String {
@@ -66,6 +70,9 @@ fn schemas_that_unfold_without_end_are_read_and_end_at_the_time_limit() {
     for (name, schema) in [
         ("allOf twice", chain(60, r#"{"allOf":[NEXT,NEXT]}"#)),
         ("anyOf twice", chain(60, r#"{"anyOf":[NEXT,NEXT]}"#)),
+        ("anyOf twice, strings", chain_to(r#"{"type":"string"}"#, 60, r#"{"anyOf":[NEXT,NEXT]}"#)),
+        ("anyOf twice, keys", chain_to(r#"{"properties":{"a":{"type":"string"}}}"#, 60, r#"{"anyOf":[NEXT,NEXT]}"#)),
+        ("anyOf with a list, keys", chain_to(r#"{"properties":{"a":{"type":"string"}}}"#, 60, r#"{"anyOf":[NEXT,{"type":"array","items":NEXT}]}"#)),
         ("allOf", chain(200, r#"{"allOf":[NEXT,{"type":"object"}]}"#)),
         ("keys", optional_keys(6000)),
     ] {
