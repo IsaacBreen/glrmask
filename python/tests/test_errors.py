@@ -47,7 +47,8 @@ def test_a_build_stops_at_its_limits():
     for mode in (glrmask.MaskStrategy.FAST_MASKS, glrmask.MaskStrategy.FAST_COMPILE, glrmask.MaskStrategy.AUTO):
         for limit, message in (
             ({"memory_limit": 64 << 20}, r"^resource limit exceeded: the build reached memory_limit \(64 MiB\) while building the lexer$"),
-            ({"time_limit": 0.05}, r"^resource limit exceeded: the build reached time_limit \(50 ms\) while building the lexer$"),
+            # How far a build gets in this time depends on the machine.
+            ({"time_limit": 0.05}, r"^resource limit exceeded: the build reached time_limit \(50 ms\) while "),
         ):
             builds = [nasty.compile, glrmask.Module(nasty).compile]
             if mode != glrmask.MaskStrategy.FAST_COMPILE:  # `precompile` does no dynamic work.

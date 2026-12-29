@@ -143,7 +143,8 @@ int main(void) {
         CHECK(!strcmp(glrmask_error_message(),"resource limit exceeded: the build reached memory_limit (64 MiB) while building the lexer"));
         limits.memory_limit=0; limits.time_limit_ms=50;
         CHECK(glrmask_grammar_compile(nasty,vocab,&limits,&constraint)==GLRMASK_ERROR_RESOURCE_LIMIT && constraint==NULL);
-        CHECK(!strcmp(glrmask_error_message(),"resource limit exceeded: the build reached time_limit (50 ms) while building the lexer"));
+        /* How far a build gets in this time depends on the machine. */
+        CHECK(strstr(glrmask_error_message(),"resource limit exceeded: the build reached time_limit (50 ms) while ")==glrmask_error_message());
         glrmask_grammar_free(nasty);
     }
     {
