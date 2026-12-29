@@ -4,6 +4,7 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, OnceLock};
 
+use glrmask_invariant::build_limits::{count_build_bytes, stage};
 use rustc_hash::{FxHashMap, FxHashSet};
 use rayon::prelude::*;
 use serde::ser::{SerializeSeq, SerializeStruct};
@@ -7551,6 +7552,8 @@ impl Tokenizer {
             std::array::from_fn(|_| SmallVec::new());
         while let Some(determinized_state) = worklist.pop_front() {
             let subset = source_subsets[determinized_state as usize].clone();
+            // The set, twice, and its entries in the map and the list.
+            count_build_bytes(stage::LEXER, 48 + 8 * subset.len());
             let mut transitions = Vec::<(u8, u32)>::new();
             let completed = self.for_each_determinization_subset_successor(
                 &subset,
@@ -7715,6 +7718,8 @@ impl Tokenizer {
             std::array::from_fn(|_| SmallVec::new());
         while let Some(determinized_state) = worklist.pop_front() {
             let subset = built.source_subsets[determinized_state as usize].clone();
+            // The set, twice, and its entries in the map and the list.
+            count_build_bytes(stage::LEXER, 48 + 8 * subset.len());
             let mut transitions = Vec::<(u8, u32)>::new();
             let completed = self.for_each_determinization_subset_successor(
                 &subset,
@@ -7874,6 +7879,8 @@ impl Tokenizer {
                 continue;
             }
             let subset = source_subsets[determinized_state as usize].clone();
+            // The set, twice, and its entries in the map and the list.
+            count_build_bytes(stage::LEXER, 48 + 8 * subset.len());
 
             let mut transitions = Vec::<(u8, u32)>::new();
             let mut pending_states = Vec::new();
@@ -8066,6 +8073,8 @@ impl Tokenizer {
                 continue;
             }
             let subset = source_subsets[determinized_state as usize].clone();
+            // The set, twice, and its entries in the map and the list.
+            count_build_bytes(stage::LEXER, 48 + 8 * subset.len());
             let mut transitions = Vec::<(u8, u32)>::new();
             let completed = self.for_each_determinization_subset_successor(
                 &subset,

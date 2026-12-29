@@ -11,6 +11,8 @@ use serde::ser::SerializeSeq;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use smallvec::SmallVec;
 
+use glrmask_invariant::build_limits::{count_build_bytes, is_counting, stage};
+
 use crate::ds::char_transitions::CharTransitions;
 use crate::ds::bitset::BitSet;
 use crate::ds::u8set::U8Set;
@@ -823,8 +825,23 @@ impl DFA {
         self.states.len()
     }
 
+    /// Bytes of one state without its transitions. The first word of a set needs no heap.
+    fn state_bytes(&self) -> usize {
+        let words = self.group_id_to_u8set.len().div_ceil(64);
+        std::mem::size_of::<DFAState>() + if words > 1 { 2 * 8 * words } else { 0 }
+    }
+
+    /// Counts a component that is about to be copied into this DFA.
+    fn count_copy(&self, component: &DFA) {
+        if is_counting() {
+            let transitions = component.states.iter().map(|state| state.transitions.len()).sum::<usize>();
+            count_build_bytes(stage::LEXER, component.states.len() * self.state_bytes() + 8 * transitions);
+        }
+    }
+
     pub(super) fn add_state(&mut self) -> u32 {
         self.invalidate_structural_caches();
+        count_build_bytes(stage::LEXER, self.state_bytes());
         let id = self.states.len() as u32;
         let groups = self.group_id_to_u8set.len();
         self.states.push(DFAState {
@@ -1017,6 +1034,7 @@ impl DFA {
         global_group_ids: &[usize],
     ) -> u32 {
         self.invalidate_structural_caches();
+        self.count_copy(component);
         assert_eq!(
             component.group_id_to_u8set.len(),
             global_group_ids.len(),
@@ -1108,6 +1126,9 @@ impl DFA {
             offsets.push(next_offset);
             next_offset = next_offset.checked_add(u32::try_from(component.states.len()).ok()?)?;
             self.group_id_to_u8set[global_group] = component.group_id_to_u8set[0];
+        }
+        for (component, _) in components {
+            self.count_copy(component);
         }
 
         let appended = components
@@ -1409,6 +1430,7 @@ impl DFA {
         entries: Vec<(u8, u32)>,
     ) {
         self.invalidate_structural_caches();
+        count_build_bytes(stage::LEXER, 8 * entries.len());
         if let Some(entry) = self.states.get_mut(state as usize) {
             entry.transitions = CharTransitions::from_sorted_entries(entries);
         }
@@ -1545,6 +1567,7 @@ impl DFA {
     pub(super) fn clone_state(&mut self, source: u32) -> u32 {
         self.invalidate_structural_caches();
         let cloned = self.states[source as usize].clone();
+        count_build_bytes(stage::LEXER, self.state_bytes() + 8 * cloned.transitions.len());
         let id = self.states.len() as u32;
         self.states.push(cloned);
         id

@@ -215,10 +215,16 @@ pub fn thread_limits() -> Option<Arc<BuildLimits>> {
     COUNT.with(|count| count.borrow().as_ref().map(|count| Arc::clone(&count.limits)))
 }
 
+/// Whether counting does anything here, for sums that cost time themselves.
+#[inline]
+pub fn is_counting() -> bool {
+    COUNTING.with(Cell::get)
+}
+
 /// Says that the build's tables grow by `bytes`. Stops the build if that's over a limit.
 #[inline]
 pub fn count_build_bytes(stage: &'static str, bytes: usize) {
-    if COUNTING.with(Cell::get) {
+    if is_counting() {
         count(stage, bytes as u64);
     }
 }
@@ -226,7 +232,7 @@ pub fn count_build_bytes(stage: &'static str, bytes: usize) {
 /// Stops the build if its time is over. For long loops that make no tables.
 #[inline]
 pub fn check_build_time(stage: &'static str) {
-    if COUNTING.with(Cell::get) {
+    if is_counting() {
         count(stage, 0);
     }
 }
