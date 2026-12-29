@@ -1,0 +1,11 @@
+main:
+now:early=16
+early0:early=0
+t128:tidy=128
+t512:tidy=512
+t2048:tidy=2048
+o1:tidyonce=1
+s8e2:step=8,each=2
+s8e2t128:step=8,each=2,tidy=128
+s8e2t512:step=8,each=2,tidy=512
+s8e2o1:step=8,each=2,tidyonce=1
