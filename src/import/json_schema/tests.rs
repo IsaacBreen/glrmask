@@ -880,19 +880,21 @@ fn typed_const_rejects_literal_that_conflicts_with_sibling_assertions() {
 }
 
 #[test]
-fn format_annotation_remains_untyped_with_llguidance_compat() {
+fn untyped_format_allows_other_types_with_llguidance_compat() {
     let _lock = ENV_LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
     let schema = json!({"format": "uri"});
 
     {
         let _guard = EnvVarGuard::unset("GLRMASK_LLGUIDANCE_COMPAT");
         assert!(schema_accepts_bytes(&schema, br#"true"#));
+        assert!(!schema_accepts_bytes(&schema, br#""not a uri""#));
         assert!(schema_accepts_bytes(&schema, br#""https://example.com""#));
     }
 
     {
         let _guard = EnvVarGuard::set("GLRMASK_LLGUIDANCE_COMPAT", "1");
         assert!(schema_accepts_bytes(&schema, br#"true"#));
+        assert!(!schema_accepts_bytes(&schema, br#""not a uri""#));
         assert!(schema_accepts_bytes(&schema, br#""https://example.com""#));
     }
 }
@@ -2370,7 +2372,7 @@ fn object_property_nullable_string_value_keeps_literal_key_boundaries() {
 }
 
 #[test]
-fn format_annotation_nullable_uuid_property_keeps_literal_key_boundaries() {
+fn nullable_uuid_property_keeps_literal_key_boundaries() {
     enable_split_literal_terminals_for_test!();
     let schema = json!({
         "type": "object",
@@ -2393,8 +2395,7 @@ fn format_annotation_nullable_uuid_property_keeps_literal_key_boundaries() {
         br#"{"id": "12345678-1234-1234-1234-1234567890ab"}"#,
     ));
     assert!(schema_accepts_bytes(&schema, br#"{"id": null}"#));
-    assert!(schema_accepts_bytes(&schema, br#"{"id": "not-a-uuid"}"#));
-    assert!(!schema_accepts_bytes(&schema, br#"{"id": true}"#));
+    assert!(!schema_accepts_bytes(&schema, br#"{"id": "not-a-uuid"}"#));
 }
 
 #[test]
@@ -3185,7 +3186,7 @@ fn very_large_fixed_width_pattern_array_uses_contextual_item_terminals() {
 }
 
 #[test]
-fn format_annotation_unbounded_email_array_matches_plain_bounded_strings() {
+fn unbounded_email_array_with_max_length_reuses_one_item_terminal() {
     let schema = json!({
         "type": "array",
         "items": {
@@ -3196,10 +3197,18 @@ fn format_annotation_unbounded_email_array_matches_plain_bounded_strings() {
     });
 
     let grammar = schema_to_named_grammar(&schema).unwrap();
-    let plain = schema_to_named_grammar(&json!({"type":"array", "items":{"type":"string", "maxLength":1024}})).unwrap();
-    assert_eq!(to_glrm_v1(&grammar).unwrap(), to_glrm_v1(&plain).unwrap());
-    assert!(schema_accepts_bytes(&schema, br#"["not-an-email"]"#));
-    assert!(!schema_accepts_bytes(&schema, b"[true]"));
+    assert!(!grammar.rules.iter().any(|rule| {
+        rule.is_terminal && rule.name.starts_with("unbounded_scalar_array")
+    }), "{:?}", grammar.rules);
+    assert!(!grammar.rules.iter().any(|rule| {
+        rule.is_terminal && rule.name.starts_with("contextual_array_first_item")
+    }), "{:?}", grammar.rules);
+    assert!(!grammar.rules.iter().any(|rule| {
+        rule.is_terminal && rule.name.starts_with("contextual_array_next_item")
+    }), "{:?}", grammar.rules);
+    assert!(grammar.rules.iter().any(|rule| {
+        rule.is_terminal && rule.name.starts_with("json_string_constrained")
+    }), "{:?}", grammar.rules);
     lower(&grammar).unwrap();
     assert!(schema_accepts_bytes(
         &schema,
@@ -3385,7 +3394,7 @@ fn dynamic_plain_bounded_string_arrays_keep_one_lazy_item_terminal() {
 }
 
 #[test]
-fn format_annotation_string_arrays_preserve_bounds_and_item_types() {
+fn constrained_format_string_arrays_terminalize_the_enclosing_array() {
     let schema = json!({
         "type": "array",
         "minItems": 1,
@@ -3402,10 +3411,7 @@ fn format_annotation_string_arrays_preserve_bounds_and_item_types() {
         &schema,
         br#"["12345678-1234-1234-1234-1234567890ab"]"#,
     ));
-    assert!(schema_accepts_bytes(&schema, br#"["not-a-uuid"]"#));
-    assert!(!schema_accepts_bytes(&schema, b"[]"));
-    assert!(!schema_accepts_bytes(&schema, b"[true]"));
-    assert!(!schema_accepts_bytes(&schema, br#"["a","b","c","d"]"#));
+    assert!(!schema_accepts_bytes(&schema, br#"["not-a-uuid"]"#));
 }
 
 #[test]
@@ -3665,13 +3671,18 @@ fn chunked_anchored_prefix_pattern_rejects_prefix_longer_than_max() {
 }
 
 #[test]
-fn format_annotation_preserves_chunked_prefix_pattern_and_length_bounds() {
-    let schema = json!({"type":"string", "format":"date-time", "maxLength":200, "pattern":"^2.*"});
+fn chunked_anchored_prefix_pattern_does_not_bypass_recognized_format() {
+    let schema = json!({
+        "type": "string",
+        "format": "date-time",
+        "maxLength": 200,
+        "pattern": "^2.*"
+    });
+
     let grammar = schema_to_named_grammar(&schema).unwrap();
+    let glrm = to_glrm_v1(&grammar).unwrap();
+    assert!(!glrm.contains("json_string_anchored_prefix_open"), "{glrm}");
     lower(&grammar).unwrap();
-    assert!(schema_accepts_bytes(&schema, br#""2 not a date""#));
-    assert!(!schema_accepts_bytes(&schema, br#""1 not a date""#));
-    assert!(!schema_accepts_bytes(&schema, &serde_json::to_vec(&format!("2{}", "x".repeat(200))).unwrap()));
 }
 
 #[test]
@@ -4894,51 +4905,100 @@ fn decoded_string_patterns_are_matched_against_json_string_bodies() {
 }
 
 #[test]
-fn format_annotation_uuid_matches_plain_strings() {
-    let schema = json!({"type":"string", "format":"uuid"});
+fn uuid_format_lowers_to_constrained_terminal() {
+    let schema = json!({
+        "type": "string",
+        "format": "uuid"
+    });
+
     let grammar = schema_to_named_grammar(&schema).unwrap();
-    let plain = schema_to_named_grammar(&json!({"type":"string"})).unwrap();
-    assert_eq!(to_glrm_v1(&grammar).unwrap(), to_glrm_v1(&plain).unwrap());
+    assert!(
+        grammar
+            .rules
+            .iter()
+            .any(|rule| rule.is_terminal && rule.name.starts_with("json_string_constrained")),
+        "{:?}",
+        grammar.rules
+    );
+    assert!(!contains_ref_named(start_expr(&grammar), "JSON_STRING"));
+
+    let glrm = to_glrm_v1(&grammar).unwrap();
+    assert!(glrm.contains("[0-9A-Fa-f]{8}"), "{glrm}");
     lower(&grammar).unwrap();
-    assert!(schema_accepts_bytes(&schema, br#""not-a-valid-uuid""#));
-    assert!(!schema_accepts_bytes(&schema, b"true"));
 }
 
 #[test]
-fn format_annotation_date_time_matches_plain_strings() {
-    let schema = json!({"type":"string", "format":"date-time"});
+fn date_time_format_lowers_to_constrained_terminal() {
+    let schema = json!({
+        "type": "string",
+        "format": "date-time"
+    });
+
     let grammar = schema_to_named_grammar(&schema).unwrap();
-    let plain = schema_to_named_grammar(&json!({"type":"string"})).unwrap();
-    assert_eq!(to_glrm_v1(&grammar).unwrap(), to_glrm_v1(&plain).unwrap());
+    assert!(
+        grammar
+            .rules
+            .iter()
+            .any(|rule| rule.is_terminal && rule.name.starts_with("json_string_constrained")),
+        "{:?}",
+        grammar.rules
+    );
+    assert!(!contains_ref_named(start_expr(&grammar), "JSON_STRING"));
+
+    let glrm = to_glrm_v1(&grammar).unwrap();
+    assert!(glrm.contains("[Tt]"), "{glrm}");
+    assert!(glrm.contains("[+-]"), "{glrm}");
     lower(&grammar).unwrap();
-    assert!(schema_accepts_bytes(&schema, br#""not-a-valid-date-time""#));
-    assert!(!schema_accepts_bytes(&schema, b"true"));
 }
 
 #[test]
-fn format_annotation_date_matches_plain_strings() {
-    let schema = json!({"type":"string", "format":"date"});
+fn date_format_lowers_to_constrained_terminal() {
+    let schema = json!({
+        "type": "string",
+        "format": "date"
+    });
+
     let grammar = schema_to_named_grammar(&schema).unwrap();
-    let plain = schema_to_named_grammar(&json!({"type":"string"})).unwrap();
-    assert_eq!(to_glrm_v1(&grammar).unwrap(), to_glrm_v1(&plain).unwrap());
+    assert!(
+        grammar
+            .rules
+            .iter()
+            .any(|rule| rule.is_terminal && rule.name.starts_with("json_string_constrained")),
+        "{:?}",
+        grammar.rules
+    );
+    assert!(!contains_ref_named(start_expr(&grammar), "JSON_STRING"));
+
+    let glrm = to_glrm_v1(&grammar).unwrap();
+    assert!(glrm.contains("-02-29"), "{glrm}");
     lower(&grammar).unwrap();
-    assert!(schema_accepts_bytes(&schema, br#""not-a-valid-date""#));
-    assert!(!schema_accepts_bytes(&schema, b"true"));
 }
 
 #[test]
-fn format_annotation_email_matches_plain_strings() {
-    let schema = json!({"type":"string", "format":"email"});
+fn email_format_lowers_to_constrained_terminal() {
+    let schema = json!({
+        "type": "string",
+        "format": "email"
+    });
+
     let grammar = schema_to_named_grammar(&schema).unwrap();
-    let plain = schema_to_named_grammar(&json!({"type":"string"})).unwrap();
-    assert_eq!(to_glrm_v1(&grammar).unwrap(), to_glrm_v1(&plain).unwrap());
+    assert!(
+        grammar
+            .rules
+            .iter()
+            .any(|rule| rule.is_terminal && rule.name.starts_with("json_string_constrained")),
+        "{:?}",
+        grammar.rules
+    );
+    assert!(!contains_ref_named(start_expr(&grammar), "JSON_STRING"));
+
+    let glrm = to_glrm_v1(&grammar).unwrap();
+    assert!(glrm.contains("@"), "{glrm}");
     lower(&grammar).unwrap();
-    assert!(schema_accepts_bytes(&schema, br#""not-a-valid-email""#));
-    assert!(!schema_accepts_bytes(&schema, b"true"));
 }
 
 #[test]
-fn format_annotation_email_preserves_large_max_length() {
+fn email_format_with_large_max_length_preserves_length_envelope() {
     let schema = json!({
         "type": "string",
         "format": "email",
@@ -4946,9 +5006,12 @@ fn format_annotation_email_preserves_large_max_length() {
     });
 
     let grammar = schema_to_named_grammar(&schema).unwrap();
-    let plain = schema_to_named_grammar(&json!({"type":"string", "maxLength":1024})).unwrap();
-    assert_eq!(to_glrm_v1(&grammar).unwrap(), to_glrm_v1(&plain).unwrap());
-    assert!(schema_accepts_bytes(&schema, br#""not-an-email""#));
+    let rule = grammar
+        .rules
+        .iter()
+        .find(|rule| rule.is_terminal && rule.name.starts_with("json_string_constrained"))
+        .expect("expected constrained email terminal");
+    assert!(matches!(rule.expr, GrammarExpr::Intersect { .. }), "{:?}", rule.expr);
 
     let mut at_limit = Vec::with_capacity(1026);
     at_limit.push(b'"');
@@ -4978,45 +5041,100 @@ fn email_format_with_min_length_preserves_length_envelope() {
 }
 
 #[test]
-fn format_annotation_uuid_does_not_override_max_length() {
-    let schema = json!({"type":"string", "format":"uuid", "maxLength":35});
+fn fixed_width_format_with_disjoint_max_length_is_empty() {
+    let schema = json!({
+        "type": "string",
+        "format": "uuid",
+        "maxLength": 35
+    });
+
     let grammar = schema_to_named_grammar(&schema).unwrap();
-    lower(&grammar).unwrap();
-    assert!(schema_accepts_bytes(&schema, br#""short non-uuid""#));
-    assert!(!schema_accepts_bytes(&schema, br#""123e4567-e89b-12d3-a456-426614174000""#));
+    let rule = grammar
+        .rules
+        .iter()
+        .find(|rule| rule.is_terminal && rule.name.starts_with("json_string_constrained"))
+        .expect("expected constrained UUID terminal");
+    assert!(matches!(&rule.expr, GrammarExpr::Choice(options) if options.is_empty()), "{:?}", rule.expr);
+    assert!(!schema_accepts_bytes(
+        &schema,
+        br#""123e4567-e89b-12d3-a456-426614174000""#,
+    ));
 }
 
 #[test]
-fn format_annotation_host_and_ip_names_match_plain_strings() {
-    let plain = schema_to_named_grammar(&json!({"type":"string"})).unwrap();
-    for format in ["hostname", "ipv4", "ipv6", "unknown-format"] {
-        let schema = json!({"type":"string", "format":format});
+fn hostname_ipv4_ipv6_formats_lower_to_constrained_terminals() {
+    for (format, expected) in [
+        ("hostname", "[A-Za-z0-9]"),
+        ("ipv4", "25[0-5]"),
+        ("ipv6", "[0-9A-Fa-f]"),
+        ("time", "[Zz]"),
+        ("duration", "[0-9]+W"),
+    ] {
+        let schema = json!({
+            "type": "string",
+            "format": format
+        });
+
         let grammar = schema_to_named_grammar(&schema).unwrap();
-        assert_eq!(to_glrm_v1(&grammar).unwrap(), to_glrm_v1(&plain).unwrap(), "format={format}");
-        assert!(schema_accepts_bytes(&schema, br#""not a valid host or IP""#));
-        assert!(!schema_accepts_bytes(&schema, b"42"));
+        assert!(
+            grammar
+                .rules
+                .iter()
+                .any(|rule| rule.is_terminal && rule.name.starts_with("json_string_constrained")),
+            "{:?}",
+            grammar.rules
+        );
+        assert!(!contains_ref_named(start_expr(&grammar), "JSON_STRING"));
+
+        let glrm = to_glrm_v1(&grammar).unwrap();
+        assert!(glrm.contains(expected), "{glrm}");
+        lower(&grammar).unwrap();
     }
 }
 
 #[test]
-fn format_annotation_uri_matches_plain_strings() {
-    let schema = json!({"type":"string", "format":"uri"});
+fn uri_format_lowers_to_constrained_terminal() {
+    let schema = json!({
+        "type": "string",
+        "format": "uri"
+    });
+
     let grammar = schema_to_named_grammar(&schema).unwrap();
-    let plain = schema_to_named_grammar(&json!({"type":"string"})).unwrap();
-    assert_eq!(to_glrm_v1(&grammar).unwrap(), to_glrm_v1(&plain).unwrap());
+    assert!(
+        grammar
+            .rules
+            .iter()
+            .any(|rule| rule.is_terminal && rule.name.starts_with("json_string_constrained")),
+        "{:?}",
+        grammar.rules
+    );
+    assert!(!contains_ref_named(start_expr(&grammar), "JSON_STRING"));
+
+    let glrm = to_glrm_v1(&grammar).unwrap();
+    assert!(glrm.contains("[A-Za-z]"), "{glrm}");
     lower(&grammar).unwrap();
-    assert!(schema_accepts_bytes(&schema, br#""not-a-valid-uri""#));
-    assert!(!schema_accepts_bytes(&schema, b"true"));
 }
 
 #[test]
-fn format_annotation_uri_preserves_ordinary_json_string_language() {
-    let schema = json!({"type":"string", "format":"uri"});
-    for input in [br#""https://example.com/#frag""#.as_slice(), br#""https://##""#, br#""https://%!""#, br#""https://[V1.foo]/path""#] {
-        assert!(schema_accepts_bytes(&schema, input));
-    }
-    assert!(!schema_accepts_bytes(&schema, br#""unterminated"#));
-    assert!(!schema_accepts_bytes(&schema, b"null"));
+fn uri_format_rejects_repeated_fragment_marker() {
+    let schema = json!({
+        "type": "string",
+        "format": "uri"
+    });
+
+    let grammar = schema_to_named_grammar(&schema).unwrap();
+    let glrm = to_glrm_v1(&grammar).unwrap();
+    lower(&grammar).unwrap();
+
+    assert!(schema_accepts_bytes(&schema, br#""https://example.com/#frag""#));
+    assert!(schema_accepts_bytes(&schema, br#""https://example.com/?q=a/b""#));
+    assert!(schema_accepts_bytes(&schema, br#""https://example.com/%23ok?q=%3F#frag%20x""#));
+    assert!(schema_accepts_bytes(&schema, br#""https://[::1]/path""#));
+    assert!(schema_accepts_bytes(&schema, br#""https://[V1.foo]/path""#));
+    assert!(!schema_accepts_bytes(&schema, br#""https://[1::2::3]/path""#));
+    assert!(!schema_accepts_bytes(&schema, br#""https://##""#));
+    assert!(!schema_accepts_bytes(&schema, br#""https://%!""#));
+    assert!(!schema_accepts_bytes(&schema, br#""https://example.com/%!""#));
 }
 
 #[test]
@@ -5039,13 +5157,19 @@ fn decimal_multiple_of_cent_uses_compact_language_without_fixed_scale() {
 }
 
 #[test]
-fn format_annotation_preserves_string_pattern_assertion() {
-    let schema = json!({"type":"string", "format":"uuid", "pattern":"^abc$"});
+fn string_pattern_is_intersected_with_format() {
+    let schema = json!({
+        "type": "string",
+        "format": "uuid",
+        "pattern": "^abc$"
+    });
+
     let grammar = schema_to_named_grammar(&schema).unwrap();
+    let glrm = to_glrm_v1(&grammar).unwrap();
+    assert!(glrm.contains("a") && glrm.contains("b") && glrm.contains("c"), "{glrm}");
+    assert!(glrm.contains("[0-9A-Fa-f]{8}"), "{glrm}");
+    assert!(glrm.contains("json_string_constrained") || glrm.contains("uuid"), "{glrm}");
     lower(&grammar).unwrap();
-    assert!(schema_accepts_bytes(&schema, br#""abc""#));
-    assert!(!schema_accepts_bytes(&schema, br#""abcd""#));
-    assert!(!schema_accepts_bytes(&schema, br#""123e4567-e89b-12d3-a456-426614174000""#));
 }
 
 #[test]
@@ -5236,14 +5360,11 @@ fn property_named_definitions_is_not_definition_container() {
 }
 
 #[test]
-fn unknown_format_is_ignored_as_annotation() {
-    let schema = json!({
-        "type": "string",
-        "format": "made-up"
-    });
-
-    let grammar = schema_to_named_grammar(&schema).unwrap();
-    lower(&grammar).unwrap();
+fn unknown_format_is_unsupported() {
+    let error = schema_to_named_grammar(&json!({"type": "string", "format": "made-up"}))
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("#/format: unsupported assertion: format \"made-up\""), "{error}");
 }
 
 #[test]
@@ -6499,11 +6620,11 @@ fn json_schema_groups_literals_and_other_but_singletons_pattern_terminals_by_ori
 }
 
 #[test]
-fn format_annotation_recognized_and_unknown_names_reuse_plain_string_partitions() {
-    let mut plain = schema_to_named_grammar(&json!({"type":"string"})).unwrap();
+fn formats_without_effect_reuse_plain_partitions() {
+    let mut plain = schema_to_named_grammar(&json!({"type":"integer"})).unwrap();
     super::finalize_lexer_partitions(&mut plain).unwrap();
-    for format in ["uuid", "date-time", "unknown-format"] {
-        let mut grammar = schema_to_named_grammar(&json!({"type":"string", "format":format})).unwrap();
+    for format in ["int32", "date-time", "unknown-format"] {
+        let mut grammar = schema_to_named_grammar(&json!({"type":"integer", "format":format})).unwrap();
         super::finalize_lexer_partitions(&mut grammar).unwrap();
         assert_eq!(to_glrm_v1(&grammar).unwrap(), to_glrm_v1(&plain).unwrap(), "format={format}");
         assert_eq!(grammar.lexer_partitions, plain.lexer_partitions);

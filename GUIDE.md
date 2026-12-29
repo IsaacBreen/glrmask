@@ -400,17 +400,17 @@ A strategy on `precompile` or `compile` covers what that call still has to compi
 
 ## Grammar formats
 
-JSON Schema supports drafts 4, 6, 7, 2019-09 and 2020-12. Valid features that GLRMask doesn't support fail with `compilation`, with the exception of `format`, which is ignored.
+JSON Schema supports drafts 4, 6, 7, 2019-09 and 2020-12. Valid features that GLRMask doesn't support fail with `compilation`.
 
 In GLRM, Lark and expressions, a rule that can never finish, such as `nt dead = "x" dead`, fails with `compilation`. A grammar that matches nothing, such as an empty choice, compiles to a constraint that accepts nothing.
 
 ### What a JSON Schema generates
 
 - **Extra properties are allowed** unless the schema sets `"additionalProperties": false`.
-- **`format` is not enforced.** `{"type": "string", "format": "date"}` accepts any string.
+- **`format` is enforced** for `date-time`, `date`, `time`, `duration`, `email`, `hostname`, `ipv4`, `ipv6`, `uuid` and `uri`. A string with any other format fails with `compilation`.
 - Properties come in schema order. Extra properties come after the declared ones.
 
-See [JSON Schema](docs/json-schema.md) for `pattern`, schemas that match nothing, and new behaviour.
+See [JSON Schema](docs/json-schema.md) for `pattern`, `format`, schemas that match nothing, and new behaviour.
 
 See the [GLRM format](docs/glrm-format.md) and [Lark dialect](docs/lark-dialect.md) for grammar syntax and extensions.
 

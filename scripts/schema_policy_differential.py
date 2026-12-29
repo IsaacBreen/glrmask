@@ -48,7 +48,7 @@ def fixtures(suite):
               "examples": [{"not": {"uniqueItems": True}}]}, ["ok", 1]),
             ({"type": "integer", "title": "Example", "description": "Annotation",
               "x-custom": {"if": False, "then": False}, "$comment": "retained metadata"}, [1, "x"]),
-            ({"type": "string", "format": "made-up"}, ["anything", 2]),
+            ({"type": "integer", "format": "made-up"}, ["anything", 2]),
         ]
         for index, (raw, values) in enumerate(metadata):
             schema = dict(raw, **{"$schema": uri})

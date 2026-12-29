@@ -100,9 +100,9 @@ fn prepare(value: &Value, path: &Place<'_>, dialect: Dialect, root: bool, draft4
             for (uri, required) in entries {
                 let required = required.as_bool().ok_or_else(|| malformed(&pointer(path, "$vocabulary"), "vocabulary requirements must be booleans"))?;
                 if !required { continue; }
-                let known = ["core", "applicator", "validation", "meta-data", "content", "unevaluated", "format-annotation"]
+                let known = ["core", "applicator", "validation", "meta-data", "content", "unevaluated", "format-annotation", "format-assertion", "format"]
                     .iter().any(|name| uri == &format!("https://json-schema.org/draft/{}/vocab/{name}", if dialect == Dialect::Draft2020 { "2020-12" } else { "2019-09" }));
-                if !known { return Err(unsupported(&pointer(&pointer(path, "$vocabulary"), uri), "required vocabulary (including format assertion) is not implemented")); }
+                if !known { return Err(unsupported(&pointer(&pointer(path, "$vocabulary"), uri), "required vocabulary is not implemented")); }
             }
         }
     validate_scalar_keywords(object, path, dialect)?;
@@ -113,9 +113,7 @@ fn prepare(value: &Value, path: &Place<'_>, dialect: Dialect, root: bool, draft4
             "$schema" | "$vocabulary" | "$comment" | "title" | "description" | "default" | "examples" | "readOnly" | "writeOnly" | "deprecated" | "contentEncoding" | "contentMediaType" | "contentSchema" => {},
             "format" => {
                 if !child.is_string() { return Err(malformed(&child_path, "format must be a string")); }
-                // Draft 2019-09 and 2020-12 standard dialects use annotations.
-                // Earlier drafts permit optional format enforcement; this
-                // implementation consistently chooses annotation-only there too.
+                out.insert(key.clone(), child.clone());
             },
             "id" if dialect != Dialect::Draft4 => {},
             "$id" if dialect == Dialect::Draft4 => {},
@@ -292,7 +290,7 @@ mod tests {
     }
     #[test]
     fn annotations_are_opaque_and_format_is_not_asserted() {
-        assert_eq!(prepare_document(&json!({"format":"unknown", "description":{"oneOf":false}, "x-vendor":{"not":4}, "default":{"$ref":4}, "const":{"oneOf":4}})).unwrap(), json!({"const":{"oneOf":4}}));
+        assert_eq!(prepare_document(&json!({"description":{"oneOf":false}, "x-vendor":{"not":4}, "default":{"$ref":4}, "const":{"oneOf":4}})).unwrap(), json!({"const":{"oneOf":4}}));
     }
     #[test]
     fn malformed_nested_types_are_rejected_before_normalization() {
@@ -315,7 +313,7 @@ mod tests {
     #[test]
     fn vocabularies_and_mixed_dialects_fail_closed() {
         assert!(prepare_document(&json!({"$vocabulary":{"https://example.com/vocab":true}})).unwrap_err().message().contains("unsupported"));
-        assert!(prepare_document(&json!({"$vocabulary":{"https://json-schema.org/draft/2020-12/vocab/format-assertion":true}})).is_err());
+        assert_eq!(prepare_document(&json!({"$vocabulary":{"https://json-schema.org/draft/2020-12/vocab/format-assertion":true}})).unwrap(), json!({}));
         assert_eq!(prepare_document(&json!({"$vocabulary":{"https://example.com/vocab":false}})).unwrap(), json!({}));
         assert!(prepare_document(&json!({"properties":{"a":{"$schema":"http://json-schema.org/draft-07/schema#"}}})).is_err());
     }

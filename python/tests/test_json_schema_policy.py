@@ -28,6 +28,7 @@ def accepts(constraint, value):
     {"not": {"uniqueItems": True}},
     {"if": {"type": "integer"}, "then": False},
     {"unevaluatedProperties": False},
+    {"type": "string", "format": "color"},
     {"$vocabulary": {"https://example.invalid/vocab": True}},
 ])
 def test_unsupported_assertions_error_instead_of_broadening(schema):
@@ -35,9 +36,10 @@ def test_unsupported_assertions_error_instead_of_broadening(schema):
         compile_schema(schema)
 
 
-def test_disjoint_oneof_and_annotation_formats():
+def test_disjoint_oneof_and_formats():
     c = compile_schema({"oneOf": [{"type": "string", "format": "email"}, {"type": "integer"}]})
-    assert accepts(c, "not an email")
+    assert accepts(c, "a@example.com")
+    assert not accepts(c, "not an email")
     assert accepts(c, 1)
     assert not accepts(c, False)
 

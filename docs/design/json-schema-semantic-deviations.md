@@ -20,10 +20,16 @@ each dialect.
 
 Descriptive annotations and unknown keyword payloads are ignored. `const` and
 `enum` values remain instance data; their contents are never scanned as schemas.
-`format` is annotation-only in every supported standard dialect, including
-unknown format names. Explicit required format-assertion vocabularies and
-unknown required vocabularies produce unsupported-feature errors; optional
+Unknown required vocabularies produce unsupported-feature errors; optional
 unknown vocabularies may be ignored.
+
+`format` is an assertion in every supported dialect, although Draft 2019-09 and
+2020-12 treat it as an annotation by default. Each supported format is one
+regular language, in `format.rs`. An unknown format is an unsupported assertion
+wherever the schema's own `type` allows strings, and has no effect elsewhere.
+Leap seconds, quoted local parts and IPv6 domains in `email`, and escaped
+spellings are refused although they are valid. `hostname` accepts names longer
+than 253 characters and `xn--` labels that don't decode.
 
 Mixed dialect resources, named anchors, dynamic/recursive references, nested URI
 resource scopes, and references into ignored annotation payloads are currently

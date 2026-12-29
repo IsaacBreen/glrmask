@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Breaking:** JSON Schema `format` is enforced. It was ignored, so `{"type": "string", "format": "date"}` accepted any string. The supported formats are `date-time`, `date`, `time`, `duration`, `email`, `hostname`, `ipv4`, `ipv6`, `uuid` and `uri`. A string with any other format fails with `compilation`; remove its `format` to accept every string that the rest of the schema allows.
+
 ## 1.0.0
 
 ### API surface

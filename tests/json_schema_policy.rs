@@ -56,11 +56,60 @@ fn unsupported_assertions_keep_paths_in_nested_contexts() {
     refuses(json!({"type":"object","properties":{"a":true},"minProperties":1}), "#");
 }
 #[test]
-fn annotations_and_format_vocabularies_are_distinct() {
-    check(json!({"type":"string","format":"email","default":{"uniqueItems":true},"x-extension":{"not":true}}), &[("\"anything\"",true),("1",false)]);
-    refuses(json!({"$vocabulary":{"https://json-schema.org/draft/2020-12/vocab/format-assertion":true},"format":"email"}), "#/$vocabulary");
+fn annotations_are_opaque_and_vocabularies_are_checked() {
+    check(json!({"type":"string","format":"email","default":{"uniqueItems":true},"x-extension":{"not":true}}), &[("\"a@b.org\"",true),("\"anything\"",false),("1",false)]);
+    check(json!({"$vocabulary":{"https://json-schema.org/draft/2020-12/vocab/format-assertion":true},"format":"email"}), &[("\"a@b.org\"",true),("\"anything\"",false),("1",true)]);
     refuses(json!({"$vocabulary":{"https://example.invalid/required":true}}), "#/$vocabulary");
     check(json!({"$vocabulary":{"https://example.invalid/optional":false},"type":"boolean"}), &[("true",true),("1",false)]);
+}
+#[test]
+fn formats_are_enforced() {
+    for (format, valid, invalid) in [
+        ("date-time", "2024-02-29T08:30:06.5Z", "2024-02-30T08:30:06Z"),
+        ("date", "2024-02-29", "2023-02-29"),
+        ("time", "08:30:06+01:00", "08:30:06"),
+        ("duration", "P1Y2M3DT4H5M6S", "PT1D"),
+        ("email", "a.b@example.com", "a..b@example.com"),
+        ("hostname", "www.example.com", "www..example.com"),
+        ("ipv4", "192.168.0.1", "192.168.0.256"),
+        ("ipv6", "::ffff:192.168.0.1", "1::2::3"),
+        ("uuid", "2eb8aa08-aa98-11ea-b4aa-73b441d16380", "2eb8aa08aa9811eab4aa73b441d16380"),
+        ("uri", "https://example.com/a?b=c#d", "example.com/a"),
+    ] {
+        let (yes, no) = (format!("\"{valid}\""), format!("\"{invalid}\""));
+        check(json!({"type":"string","format":format}), &[(&yes,true),(&no,false),("\"\"",false),("1",false)]);
+        // Without `type`, other values stay allowed.
+        check(json!({"format":format}), &[(&yes,true),(&no,false),("1",true),("null",true)]);
+        check(json!({"enum":[valid, invalid, 1],"format":format}), &[(&yes,true),(&no,false),("1",true)]);
+        let (yes, no) = (format!("{{\"a\": [{yes}, {yes}]}}"), format!("{{\"a\": [{yes}, {no}]}}"));
+        check(json!({"type":"object","properties":{"a":{"type":"array","items":{"type":"string","format":format}}},"additionalProperties":false}), &[(&yes,true),(&no,false),("{\"a\": []}",true)]);
+    }
+}
+#[test]
+fn formats_combine_with_pattern_length_and_type() {
+    check(json!({"type":"string","format":"uri","pattern":"^https:"}), &[("\"https://a.org\"",true),("\"http://a.org\"",false),("\"https:\\\"\"",false)]);
+    // An unanchored pattern.
+    check(json!({"type":"string","format":"date","pattern":"-1"}), &[("\"2024-10-01\"",true),("\"2024-01-15\"",true),("\"2024-01-01\"",false),("\"-1\"",false)]);
+    check(json!({"type":"object","properties":{"d":{"type":"string","format":"date","pattern":"-1"}},"additionalProperties":false}), &[("{\"d\": \"2024-10-01\"}",true),("{\"d\": \"2024-01-01\"}",false),("{\"d\": \"-1\"}",false)]);
+    check(json!({"type":"string","format":"date","pattern":"^2","maxLength":255}), &[("\"2024-10-01\"",true),("\"1024-10-01\"",false),("\"2\"",false)]);
+    check(json!({"type":"string","format":"email","minLength":5,"maxLength":7}), &[("\"a@b\"",false),("\"abc@d\"",true),("\"abc@d.e\"",true),("\"abc@d.ef\"",false),("\"abcde\"",false)]);
+    check(json!({"type":"string","format":"uuid","minLength":1,"maxLength":36}), &[("\"2eb8aa08-aa98-11ea-b4aa-73b441d16380\"",true),("\"a\"",false)]);
+    check(json!({"type":["string","null"],"format":"date"}), &[("null",true),("\"2024-10-01\"",true),("\"x\"",false),("1",false)]);
+    check(json!({"allOf":[{"type":"string","format":"date"},{"type":"string","minLength":2}]}), &[("\"2024-10-01\"",true),("\"xx\"",false)]);
+    check(json!({"anyOf":[{"type":"string","format":"date"},{"type":"string","format":"ipv4"}]}), &[("\"2024-10-01\"",true),("\"1.2.3.4\"",true),("\"x\"",false)]);
+    matches_nothing(json!({"type":"string","format":"uuid","pattern":"^abc$"}));
+    matches_nothing(json!({"type":"string","format":"uuid","maxLength":35}));
+    matches_nothing(json!({"type":"string","format":"date","minLength":11}));
+    // Two formats: both hold.
+    check(json!({"allOf":[{"type":"string","format":"date"},{"type":"string","format":"hostname"}]}), &[("\"2024-10-01\"",true),("\"2024-13-01\"",false),("\"a.b\"",false)]);
+    matches_nothing(json!({"allOf":[{"type":"string","format":"date"},{"type":"string","format":"ipv4"}]}));
+}
+#[test]
+fn unknown_formats_are_refused_where_a_string_is_possible() {
+    refuses(json!({"type":"string","format":"color"}), "#/format");
+    refuses(json!({"properties":{"a/b":{"items":{"format":"color"}}}}), "#/properties/a~1b/items/format");
+    check(json!({"type":"integer","format":"int32"}), &[("1",true),("\"1\"",false)]);
+    check(json!({"type":["integer","null"],"format":"date"}), &[("1",true),("null",true),("\"2024-10-01\"",false)]);
 }
 #[test]
 fn pattern_and_finite_assertions_intersect_without_dropping_length() {

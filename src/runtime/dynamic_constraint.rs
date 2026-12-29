@@ -4395,7 +4395,7 @@ mod tests {
                 .tokenizer
                 .virtual_residual_bounded_code_liveness_oracle_count()
                 > 0,
-            "annotation-only formats must retain the certified JSON decoded-length liveness oracle",
+            "bounded formats must retain the certified JSON decoded-length liveness oracle",
         );
 
         let accepts = |bytes: &[u8]| {
@@ -4405,7 +4405,7 @@ mod tests {
         assert!(!accepts(br#""aa""#));
         assert!(accepts(br#""aaa""#));
         assert!(accepts(br#""a.b""#));
-        assert!(accepts(br#""a..b""#), "format is an annotation; length remains asserted");
+        assert!(!accepts(br#""a..b""#));
 
         let loaded = DynamicConstraint::load(&dynamic.save(), &vocab).unwrap();
         assert!(
