@@ -6,17 +6,21 @@ use std::collections::{HashMap as StdHashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, OnceLock};
 
+mod budget;
 mod fold;
 mod join;
 mod keep_once;
+mod known;
 mod place;
 mod prefix_projection;
 
+pub use budget::{give_up, given_up, goes_on, limited, within};
 pub use fold::{Nodes, StackFold, StackSource};
 pub use place::{Place, PlaceId};
 #[cfg(feature = "count-work")]
-pub use keep_once::take_work;
-use join::{change_once, for_each_below, merge_lower, merge_upper, put_back};
+pub use {budget::take_given_up, keep_once::take_work};
+use known::Known;
+use join::{change_once, for_each_below, join_early, merge_lower, merge_upper, put_back};
 
 /// Type alias for segment values. Set `STACKVEC` before process startup:
 ///   normal builds: `vec` (default), `arc`
@@ -443,6 +447,7 @@ struct Segment<T: Clone + Eq + Hash> {
     max_depth: u32,
     segments_len: usize,
     rest: OnceLock<Arc<Lower<T>>>,
+    known: Known<T>,
 }
 
 impl<T: Clone + Eq + Hash> Clone for Segment<T> {
@@ -453,6 +458,7 @@ impl<T: Clone + Eq + Hash> Clone for Segment<T> {
             max_depth: self.max_depth,
             segments_len: self.segments_len,
             rest: OnceLock::new(),
+            known: Known::default(),
         }
     }
 }
@@ -463,8 +469,28 @@ enum Lower<T: Clone + Eq + Hash> {
         children: Children<T, Lower<T>>,
         empty: bool,
         max_depth: u32,
+        known: Known<T>,
     },
     Segment(Arc<Segment<T>>),
+}
+
+/// Parts deeper than this are dropped in a loop.
+const DEEP_DROP: u32 = 256;
+
+impl<T: Clone + Eq + Hash> Drop for Lower<T> {
+    /// Recursion would overflow the stack after some ten thousand open brackets.
+    fn drop(&mut self) {
+        if self.max_depth() <= DEEP_DROP {
+            return;
+        }
+        let mut parts = Vec::new();
+        self.take_below(&mut parts);
+        while let Some(part) = parts.pop() {
+            if let Some(mut part) = Arc::into_inner(part) {
+                part.take_below(&mut parts);
+            }
+        }
+    }
 }
 
 /// Get a stable identity for a Lower node wrapped in Arc.
@@ -552,16 +578,49 @@ impl<T: Clone + Eq + Hash> Lower<T> {
         }
     }
 
-    /// Consume self and return (children, empty, max_depth).
-    fn into_parts(self) -> (Children<T, Lower<T>>, bool, u32) {
+    fn nothing() -> Self {
+        Lower::General { children: CompactMap::new(), empty: false, max_depth: 0, known: Known::default() }
+    }
+
+    /// Takes out what would be dropped with this part.
+    fn take_below(&mut self, parts: &mut Vec<Arc<Self>>) {
         match self {
-            Lower::General { children, empty, max_depth } => (children, empty, max_depth),
+            Lower::General { children, .. } => {
+                let children = std::mem::replace(children, CompactMap::new());
+                parts.extend(children.values().flat_map(|kids| kids.values().cloned()));
+            }
+            Lower::Segment(segment) => {
+                let held = |part: &Arc<Self>| Arc::strong_count(part) > 1;
+                if Arc::strong_count(segment) > 1 || held(&segment.next) && segment.rest.get().is_none() {
+                    return;
+                }
+                let nothing = Arc::new(Segment {
+                    values: SV::from_vec(Vec::new()),
+                    next: Arc::new(Self::nothing()),
+                    max_depth: 0,
+                    segments_len: 0,
+                    rest: OnceLock::new(),
+                    known: Known::default(),
+                });
+                if let Some(segment) = Arc::into_inner(std::mem::replace(segment, nothing)) {
+                    parts.push(segment.next);
+                    parts.extend(segment.rest.into_inner());
+                }
+            }
+        }
+    }
+
+    /// Consume self and return (children, empty, max_depth).
+    fn into_parts(mut self) -> (Children<T, Lower<T>>, bool, u32) {
+        match &mut self {
+            Lower::General { children, empty, max_depth, .. } => {
+                (std::mem::replace(children, CompactMap::new()), *empty, *max_depth)
+            }
             Lower::Segment(seg) => {
                 let top_value = seg.values.last().unwrap().clone();
-                let seg = Arc::try_unwrap(seg).unwrap_or_else(|arc| (*arc).clone());
                 let max_depth = seg.max_depth;
                 let child = if seg.values.len() == 1 {
-                    seg.next
+                    seg.next.clone()
                 } else {
                     // Pop the top value by taking all-but-last. O(1) for view-based types.
                     // Don't call new_segment() — no need to merge, just shrink the segment.
@@ -570,10 +629,11 @@ impl<T: Clone + Eq + Hash> Lower<T> {
                     let segments_len = seg.segments_len - 1;
                     Arc::new(Lower::Segment(Arc::new(Segment {
                         values: rest_values,
-                        next: seg.next,
+                        next: seg.next.clone(),
                         max_depth: child_max_depth,
                         segments_len,
                         rest: OnceLock::new(),
+                        known: Known::default(),
                     })))
                 };
                 let children = CompactMap::unit(top_value, CompactOrdMap::unit(child.max_depth(), child));
@@ -608,16 +668,15 @@ impl<T: Clone + Eq + Hash> Lower<T> {
         }
     }
 
-    /// Ensure this Lower is in General form, converting from Segment if necessary.
+    /// Ensure this Lower is in General form, converting from Segment if necessary,
+    /// so that stacks can be added to it.
     fn ensure_general(&mut self) {
-        if let Lower::Segment(_) = self {
-            let old = std::mem::replace(self, Lower::General {
-                children: CompactMap::new(),
-                empty: false,
-                max_depth: 0,
-            });
+        if let Lower::General { known, .. } = self {
+            known.grows();
+        } else {
+            let old = std::mem::replace(self, Self::nothing());
             let (children, empty, max_depth) = old.into_parts();
-            *self = Lower::General { children, empty, max_depth };
+            *self = Lower::General { children, empty, max_depth, known: Known::default() };
         }
     }
 
@@ -673,6 +732,7 @@ impl<T: Clone + Eq + Hash> Lower<T> {
                     max_depth,
                     segments_len,
                     rest: OnceLock::new(),
+                    known: Known::default(),
                 })))
             }).clone(),
             Lower::General { .. } => panic!("segment_rest_arc called on General"),
@@ -900,6 +960,7 @@ fn insert_lower_child_shared<T: Clone + Eq + Hash>(
         };
         let Some(existing) = ord_map.get(&depth).cloned() else {
             ord_map.insert(depth, child);
+            join_early(ord_map);
             return;
         };
         merge_lower(&existing, &child)
@@ -909,6 +970,7 @@ fn insert_lower_child_shared<T: Clone + Eq + Hash>(
         return;
     };
     ord_map.insert(depth, merged);
+    join_early(ord_map);
 }
 
 fn insert_upper_child_shared<T, A>(
@@ -954,6 +1016,7 @@ fn new_lower_precanonicalized<T: Clone + Eq + Hash>(
         children,
         empty,
         max_depth,
+        known: Known::default(),
     })
 }
 
@@ -981,6 +1044,7 @@ fn new_lower<T: Clone + Eq + Hash>(mut children: Children<T, Lower<T>>, empty: b
         children,
         empty,
         max_depth,
+        known: Known::default(),
     })
 }
 
@@ -997,6 +1061,7 @@ fn new_segment<T: Clone + Eq + Hash>(values: SV<T>, next: Arc<Lower<T>>) -> Arc<
             max_depth,
             segments_len,
             rest: OnceLock::new(),
+            known: Known::default(),
         })));
     }
     let max_depth = next.max_depth() + values.len() as u32;
@@ -1007,6 +1072,7 @@ fn new_segment<T: Clone + Eq + Hash>(values: SV<T>, next: Arc<Lower<T>>) -> Arc<
         max_depth,
         segments_len,
         rest: OnceLock::new(),
+        known: Known::default(),
     })))
 }
 
@@ -1270,37 +1336,6 @@ where
         }
         _ => None,
     }
-}
-
-fn shared_nonempty_deterministic_prefix<T>(
-    left: &Arc<Lower<T>>,
-    right: &Arc<Lower<T>>,
-) -> (SmallVec<[T; 8]>, Arc<Lower<T>>, Arc<Lower<T>>)
-where
-    T: Clone + Eq + Hash,
-{
-    let mut prefix = SmallVec::<[T; 8]>::new();
-    let mut left_rest = left.clone();
-    let mut right_rest = right.clone();
-
-    loop {
-        let Some((left_value, next_left)) = nonempty_deterministic_top_step(&left_rest) else {
-            break;
-        };
-        let Some((right_value, next_right)) = nonempty_deterministic_top_step(&right_rest) else {
-            break;
-        };
-
-        if left_value != right_value {
-            break;
-        }
-
-        prefix.push(left_value);
-        left_rest = next_left;
-        right_rest = next_right;
-    }
-
-    (prefix, left_rest, right_rest)
 }
 
 fn try_promote<T, A>(node: &Arc<Upper<T, A>>) -> Arc<Upper<T, A>>
@@ -4925,7 +4960,9 @@ impl<T: Clone + Eq + Hash, A: Merge + Clone + Eq + Hash> LeveledGSS<T, A> {
             return false;
         };
         Arc::strong_count(segment) == 1
+            && Arc::weak_count(segment) == 0
             && segment.rest.get().is_none()
+            && segment.known.is_nothing()
             && segment.values.can_push_without_alloc(values.len())
     }
 
@@ -4992,6 +5029,7 @@ impl<T: Clone + Eq + Hash, A: Merge + Clone + Eq + Hash> LeveledGSS<T, A> {
         let segment = Arc::make_mut(segment);
         // Cloning a Segment deliberately clears this derived suffix cache.
         segment.rest = OnceLock::new();
+        segment.known = Known::default();
         segment.values.reserve_total(min_capacity)
     }
 
@@ -5021,7 +5059,7 @@ impl<T: Clone + Eq + Hash, A: Merge + Clone + Eq + Hash> LeveledGSS<T, A> {
         let Some(segment) = Arc::get_mut(segment) else {
             return false;
         };
-        if segment.rest.get().is_some() || pop > segment.values.len() {
+        if segment.rest.get().is_some() || !segment.known.is_nothing() || pop > segment.values.len() {
             return false;
         }
         let new_len = segment.values.len() - pop + pushes.len();
@@ -7270,7 +7308,7 @@ mod tests {
 
     use super::{
         CompactMap, CompactOrdMap, GssFrontierKeyInterner, GssSemanticKeyInterner,
-        IndexedLeveledGss, IndexedLeveledGssNode, LeveledGSS, Lower, Merge, new_interface,
+        IndexedLeveledGss, IndexedLeveledGssNode, Known, LeveledGSS, Lower, Merge, new_interface,
     };
 
     #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -7565,6 +7603,7 @@ mod tests {
             children: CompactMap::new(),
             empty: true,
             max_depth: 0,
+            known: Known::default(),
         });
         for depth in 0_u32..8 {
             let mut children = CompactMap::new();
@@ -7575,6 +7614,7 @@ mod tests {
                 children,
                 empty: false,
                 max_depth: depth + 1,
+                known: Known::default(),
             });
         }
         let gss = LeveledGSS {
@@ -7721,6 +7761,7 @@ mod tests {
             children: CompactMap::new(),
             empty: true,
             max_depth: 0,
+            known: Known::default(),
         });
         for depth in 0_u32..40 {
             let mut children = CompactMap::new();
@@ -7731,6 +7772,7 @@ mod tests {
                 children,
                 empty: false,
                 max_depth: depth + 1,
+                known: Known::default(),
             });
         }
         let gss = LeveledGSS {
@@ -7796,16 +7838,19 @@ mod tests {
             children: CompactMap::new(),
             empty: true,
             max_depth: 0,
+            known: Known::default(),
         });
         let lower_zero = Arc::new(Lower::General {
             children: CompactMap::unit(0_u32, CompactOrdMap::unit(0, floor)),
             empty: false,
             max_depth: 1,
+            known: Known::default(),
         });
         let lower_one = Arc::new(Lower::General {
             children: CompactMap::unit(1_u32, CompactOrdMap::unit(1, lower_zero)),
             empty: false,
             max_depth: 2,
+            known: Known::default(),
         });
         let gss = LeveledGSS {
             inner: new_interface(lower_one, TestAcc(7)),
@@ -7825,6 +7870,7 @@ mod tests {
             children: CompactMap::new(),
             empty: true,
             max_depth: 0,
+            known: Known::default(),
         });
         for value in 0..DEPTH {
             let child_depth = lower.max_depth();
@@ -7835,6 +7881,7 @@ mod tests {
                 ),
                 empty: false,
                 max_depth: child_depth + 1,
+                known: Known::default(),
             });
         }
         let gss = LeveledGSS {

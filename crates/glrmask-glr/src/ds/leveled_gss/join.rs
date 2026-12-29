@@ -6,15 +6,33 @@
 //! So these walks remember the pairs they are done with. Almost all of them
 //! are over in a few steps, and only longer ones start to remember.
 //!
-//! A value usually keeps one child per depth, since joining two depths walks
-//! all the way down, and a long nested text would pay that at every token. But
-//! two such children can hold the same stacks, and then the copies can double
-//! with every token. So a join that turns out long starts again, and leaves one
-//! child for each value. If it gets very long, it starts once more and keeps
-//! every set of stacks once, see `keep_once`.
+//! A value keeps one child if its children can be joined in a few steps. Else it
+//! keeps one per depth: joining two depths may walk all the way down, and a long
+//! nested text would pay that at every token. But two such children can hold the
+//! same stacks, and then the copies can double with every token. So a join that
+//! turns out long starts again, and leaves one child for each value. If it gets
+//! very long, it starts once more and keeps every set of stacks once, see
+//! `keep_once`.
+//!
+//! Two children joined into one share less with the rest of the graph, so later
+//! joins walk further. Mostly one of them holds nearly all of the other, and that
+//! is repaid. On some grammars it isn't: each token brings new parts, until every
+//! join is a very long one. So a step of the parser may only add a few parts in
+//! this way, see `budget`.
+//!
+//! A careful join asks both parts what they know before it walks, and writes down
+//! what it finds, see `known`. One is careful where a value had several children,
+//! where a part knows something already, and where it is long.
 
+use super::budget::{added, at_most, give_up, may_add, spend};
 use super::keep_once::{KeepOnce, count_work, segment_on};
+use super::known::{known_join, knows, write_down};
 use super::*;
+
+/// The steps in which a walk may join children of one value that could also stay
+/// apart. Where every step does this, the next one knows most of it already. Where
+/// it starts late, there is a lot to catch up on.
+const EARLY: usize = 16;
 
 /// The steps of a short walk.
 const FEW: usize = 64;
@@ -35,7 +53,11 @@ pub(super) fn merge_lower<T>(a: &Arc<Lower<T>>, b: &Arc<Lower<T>>) -> Arc<Lower<
 where
     T: Clone + Eq + Hash,
 {
-    merge_unless_very_long(a, b).unwrap_or_else(|| KeepOnce::<T, ()>::default().merge_lower(a, b))
+    match merge_unless_very_long(a, b) {
+        Some(joined) => joined,
+        None if give_up() => a.clone(),
+        None => KeepOnce::<T, ()>::default().merge_lower(a, b),
+    }
 }
 
 /// Joins two parts, but gives up where the join gets very long.
@@ -45,12 +67,25 @@ where
 {
     let mut joins = LowerJoins::default();
     let joined = joins.join(a, b);
+    joins.end();
     if !joins.stopped {
         return Some(joined);
     }
-    let mut joins = LowerJoins { long: true, ..Default::default() };
+    let mut joins = LowerJoins::long();
     let joined = joins.join(a, b);
+    joins.end();
     (!joins.stopped).then_some(joined)
+}
+
+/// Leaves one child of several, if that takes only a few steps.
+pub(super) fn join_early<T: Clone + Eq + Hash>(kids: &mut CompactOrdMap<Arc<Lower<T>>>) {
+    if kids.len() > 1 && may_add() {
+        let mut joins = LowerJoins::default();
+        if let Some(one) = joins.one_if_short(kids) {
+            *kids = one;
+        }
+        joins.end();
+    }
 }
 
 /// Gives each value of a part with what is below it, in one part.
@@ -73,6 +108,9 @@ pub(super) fn for_each_below<T: Clone + Eq + Hash>(
             Some(_) => None,
         };
         let below = joined.unwrap_or_else(|| {
+            if give_up() {
+                return children.get(value).and_then(|kids| kids.values().next()).expect("a value has a child").clone();
+            }
             let rebuilt = rebuilt.get_or_insert_with(|| KeepOnce::<T, ()>::default().keep(node));
             match &**rebuilt {
                 Lower::Segment(_) => rebuilt.segment_rest_arc(),
@@ -94,14 +132,19 @@ where
 {
     let mut joins = UpperJoins::default();
     let joined = joins.join(a, b);
+    joins.lower.end();
     if !joins.lower.stopped {
         return joined;
     }
-    let lower = LowerJoins { long: true, ..Default::default() };
+    let lower = LowerJoins::long();
     let mut joins = UpperJoins { done: FxHashMap::default(), lower };
     let joined = joins.join(a, b);
+    joins.lower.end();
     if !joins.lower.stopped {
         return joined;
+    }
+    if give_up() {
+        return a.clone();
     }
     KeepOnce::default().merge_upper(a, b)
 }
@@ -162,21 +205,63 @@ fn one_each<T: Clone + Eq + Hash, N>(
     }
 }
 
+/// How many of its siblings a child asks for a known result, the nearest in depth.
+/// A value can have a child at each depth, and then all pairs are too many.
+const ASKED: usize = 8;
+
+/// Joins the children of each value where they know the result.
+fn join_known<T: Clone + Eq + Hash>(children: &mut Children<T, Lower<T>>) {
+    let several = children.iter().filter(|(_, kids)| kids.len() > 1);
+    let several: Vec<T> = several.map(|(value, _)| value.clone()).collect();
+    for value in several {
+        let mut kept = SmallVec::<[Arc<Lower<T>>; 4]>::new();
+        for kid in children.get(&value).expect("a value just seen").values() {
+            let known = (kept.len().saturating_sub(ASKED)..kept.len()).find_map(|at| {
+                count_work();
+                Some((at, known_join(&kept[at], kid)?))
+            });
+            match known {
+                Some((at, joined)) => kept[at] = joined,
+                None => kept.push(kid.clone()),
+            }
+        }
+        children.insert(value, kept.into_iter().map(|kid| (kid.max_depth(), kid)).collect());
+    }
+}
+
 /// Whether nothing was changed or added.
-fn same_nodes<T: Clone + Eq + Hash, N>(new: &Children<T, N>, old: &Children<T, N>) -> bool {
+fn same_nodes<T: Clone + Eq + Hash, N>(
+    new: &Children<T, N>,
+    old: &Children<T, N>,
+    same: impl Fn(&Arc<N>, &Arc<N>) -> bool,
+) -> bool {
     new.len() == old.len()
         && new.iter().all(|(value, kids)| {
             old.get(value).is_some_and(|old| {
                 kids.len() == old.len()
-                    && kids.iter().zip(old.iter()).all(|((x, a), (y, b))| x == y && Arc::ptr_eq(a, b))
+                    && kids.iter().zip(old.iter()).all(|((x, a), (y, b))| x == y && same(a, b))
             })
         })
 }
 
 struct LowerJoins<T: Clone + Eq + Hash> {
     steps: usize,
+    limit: usize,
     /// A walk that took too many steps. Its result means nothing.
     stopped: bool,
+    /// Whether this is a join that could be left out, see `one_if_short`.
+    trying: bool,
+    /// The steps of all those, and what they may take together.
+    tried: usize,
+    may_try: usize,
+    /// One of those took too many. Then only its result means nothing.
+    failed: bool,
+    /// The new parts.
+    made: usize,
+    /// Whether to leave one child for each value, to notice where one part holds
+    /// the other, and to use and write down what the parts know.
+    careful: bool,
+    /// Whether to remember the pairs of this walk.
     long: bool,
     done: FxHashMap<(usize, usize), Joined<Lower<T>>>,
     /// Segments of a long walk and what is below their top value, by address.
@@ -186,16 +271,81 @@ struct LowerJoins<T: Clone + Eq + Hash> {
 
 impl<T: Clone + Eq + Hash> Default for LowerJoins<T> {
     fn default() -> Self {
-        Self { steps: 0, stopped: false, long: false, done: FxHashMap::default(), rests: FxHashMap::default() }
+        Self {
+            steps: 0,
+            limit: at_most(FEW),
+            stopped: false,
+            trying: false,
+            tried: 0,
+            may_try: at_most(EARLY),
+            failed: false,
+            made: 0,
+            careful: false,
+            long: false,
+            done: FxHashMap::default(),
+            rests: FxHashMap::default(),
+        }
     }
 }
 
 impl<T: Clone + Eq + Hash> LowerJoins<T> {
+    fn long() -> Self {
+        Self { limit: at_most(MANY), careful: true, long: true, ..Default::default() }
+    }
+
     /// Counts a step, and says whether to go on.
     fn go_on(&mut self) -> bool {
-        self.steps += 1;
-        self.stopped |= self.steps > if self.long { MANY } else { FEW };
-        !self.stopped
+        if self.trying {
+            self.tried += 1;
+            self.failed |= self.tried > self.may_try;
+        } else {
+            self.steps += 1;
+            self.stopped |= self.steps > self.limit;
+        }
+        !self.stopped && !self.failed
+    }
+
+    /// To call at the end of a walk.
+    fn end(&self) {
+        spend(1 + self.steps + self.tried);
+    }
+
+    /// One child in place of several, unless that takes too many steps or the
+    /// parser step has added too many parts already.
+    fn one_if_short(&mut self, kids: &CompactOrdMap<Arc<Lower<T>>>) -> Option<CompactOrdMap<Arc<Lower<T>>>> {
+        if self.stopped || self.failed || self.tried >= self.may_try || !may_add() {
+            return None;
+        }
+        let before = (self.trying, self.careful, self.made);
+        (self.trying, self.careful) = (true, true);
+        let one = kids.values().cloned().reduce(|a, b| self.join(&a, &b)).expect("several children");
+        (self.trying, self.careful) = (before.0, before.1);
+        let failed = self.failed;
+        // Within another one that failed, all of it did.
+        self.failed &= self.trying;
+        if failed {
+            return None;
+        }
+        if !self.trying {
+            added(self.made - before.2);
+        }
+        Some(CompactOrdMap::unit(one.max_depth(), one))
+    }
+
+    /// Leaves one child for each value where that takes only a few steps, and
+    /// says whether it did for one.
+    fn one_each_if_short(&mut self, children: &mut Children<T, Lower<T>>) -> bool {
+        let several = children.iter().filter(|(_, kids)| kids.len() > 1);
+        let several: Vec<T> = several.map(|(value, _)| value.clone()).collect();
+        let mut any = false;
+        for value in several {
+            let kids = children.get_mut(&value).expect("a value just seen");
+            if let Some(one) = self.one_if_short(kids) {
+                *kids = one;
+                any = true;
+            }
+        }
+        any
     }
 
     /// What is below the top value of a segment.
@@ -226,20 +376,30 @@ impl<T: Clone + Eq + Hash> LowerJoins<T> {
         if pair.0 == pair.1 {
             return a.clone();
         }
-        if !self.long {
-            return if self.go_on() { self.join_anew(a, b) } else { a.clone() };
+        let careful = self.careful || knows(a, b);
+        if careful && let Some(joined) = known_join(a, b) {
+            return joined;
         }
-        if let Some([_, _, joined]) = self.done.get(&pair) {
+        if self.long && let Some([_, _, joined]) = self.done.get(&pair) {
             return joined.clone();
         }
         if !self.go_on() {
             return a.clone();
         }
+        // What is below is joined carefully too.
+        let before = std::mem::replace(&mut self.careful, careful);
         let joined = self.join_anew(a, b);
-        self.done.insert(pair, [a.clone(), b.clone(), joined.clone()]);
+        if self.long && !self.failed {
+            self.done.insert(pair, [a.clone(), b.clone(), joined.clone()]);
+        }
+        if self.careful && !self.stopped && !self.failed {
+            write_down(a, b, &joined);
+        }
+        self.careful = before;
         joined
     }
 
+    /// The join gets careful here where several children of a value became one.
     fn join_anew(&mut self, a: &Arc<Lower<T>>, b: &Arc<Lower<T>>) -> Arc<Lower<T>> {
         count_work();
         let mut children = match (&**a, &**b) {
@@ -251,7 +411,15 @@ impl<T: Clone + Eq + Hash> LowerJoins<T> {
                 let (value, other) = (a.segment_top_value(), b.segment_top_value());
                 let (rest, other_rest) = (self.rest(a), self.rest(b));
                 if value == other {
-                    let rest = self.join(&rest, &other_rest);
+                    let joined = self.join(&rest, &other_rest);
+                    if self.careful {
+                        for (part, part_rest) in [(a, &rest), (b, &other_rest)] {
+                            if lower_node_id(&joined) == lower_node_id(part_rest) {
+                                return part.clone();
+                            }
+                        }
+                    }
+                    let rest = joined;
                     CompactMap::unit(value.clone(), CompactOrdMap::unit(rest.max_depth(), rest))
                 } else {
                     let kids = CompactOrdMap::unit(rest.max_depth(), rest);
@@ -268,17 +436,24 @@ impl<T: Clone + Eq + Hash> LowerJoins<T> {
             }
         };
         let empty = a.empty() || b.empty();
-        if self.long {
-            one_each(&mut children, |node| node.max_depth(), |a, b| self.join(a, b));
+        if self.careful {
+            join_known(&mut children);
+            if self.long {
+                one_each(&mut children, |node| node.max_depth(), |a, b| self.join(a, b));
+            }
+        }
+        self.careful |= self.one_each_if_short(&mut children);
+        if self.careful {
             for node in [a, b] {
                 if let Lower::General { children: old, .. } = &**node
                     && node.empty() == empty
-                    && same_nodes(&children, old)
+                    && same_nodes(&children, old, |a, b| lower_node_id(a) == lower_node_id(b))
                 {
                     return node.clone();
                 }
             }
         }
+        self.made += 1;
         new_lower(children, empty)
     }
 
@@ -294,6 +469,58 @@ impl<T: Clone + Eq + Hash> LowerJoins<T> {
         children.insert(value.clone(), kids);
         children
     }
+}
+
+/// Whether two parts hold the same stacks, as far as one look can tell.
+fn same_at_a_glance<T: Clone + Eq + Hash>(a: &Arc<Lower<T>>, b: &Arc<Lower<T>>) -> bool {
+    lower_node_id(a) == lower_node_id(b)
+        || match (&**a, &**b) {
+            (Lower::Segment(a), Lower::Segment(b)) => {
+                a.values.last() == b.values.last()
+                    && lower_node_id(&a.next) == lower_node_id(&b.next)
+                    && a.values == b.values
+            }
+            _ => false,
+        }
+}
+
+/// Takes off the values on top that two parts share: these, top first, and the
+/// two rests. It ends where the rests look the same, which is mostly at once.
+fn take_shared_top<T: Clone + Eq + Hash>(
+    a: &Arc<Lower<T>>,
+    b: &Arc<Lower<T>>,
+) -> (Vec<T>, [Arc<Lower<T>>; 2]) {
+    let mut shared = Vec::new();
+    let mut rests = [a.clone(), b.clone()];
+    while !same_at_a_glance(&rests[0], &rests[1]) {
+        let below = if let (Lower::Segment(a), Lower::Segment(b)) = (&*rests[0], &*rests[1]) {
+            let same = a.values.iter().rev().zip(b.values.iter().rev()).take_while(|(a, b)| a == b);
+            let before = shared.len();
+            shared.extend(same.map(|(value, _)| value.clone()));
+            let taken = shared.len() - before;
+            if taken == 0 {
+                break;
+            }
+            rests.each_ref().map(|rest| match &**rest {
+                Lower::Segment(segment) if 1 < taken && taken < segment.values.len() => {
+                    let left = segment.values.len() - taken;
+                    segment_on(segment.values.iter().take(left).cloned().collect(), segment.next.clone())
+                }
+                Lower::Segment(segment) if taken == segment.values.len() => segment.next.clone(),
+                _ => rest.segment_rest_arc(),
+            })
+        } else {
+            let tops = rests.each_ref().map(nonempty_deterministic_top_step);
+            let [Some((value, a)), Some((other, b))] = tops else { break };
+            if value != other {
+                break;
+            }
+            shared.push(value);
+            [a, b]
+        };
+        rests = below;
+    }
+    (shared, rests)
 }
 
 struct UpperJoins<T: Clone + Eq + Hash, A: Merge + Clone + Eq + Hash> {
@@ -379,7 +606,7 @@ impl<T: Clone + Eq + Hash, A: Merge + Clone + Eq + Hash> UpperJoins<T, A> {
         if self.lower.long {
             one_each(&mut children, |node| node.max_depth(), |a, b| self.join(a, b));
             for branch in [a, b] {
-                if branch.empty == empty && same_nodes(&children, &branch.children) {
+                if branch.empty == empty && same_nodes(&children, &branch.children, Arc::ptr_eq) {
                     return Arc::new(Upper::Branch(branch.clone()));
                 }
             }
@@ -396,7 +623,7 @@ impl<T: Clone + Eq + Hash, A: Merge + Clone + Eq + Hash> UpperJoins<T, A> {
         a: &Arc<Interface<T, A>>,
         b: &Arc<Interface<T, A>>,
     ) -> Arc<Upper<T, A>> {
-        if Arc::ptr_eq(&a.inner, &b.inner) {
+        if same_at_a_glance(&a.inner, &b.inner) {
             if b.acc.subsumes(&a.acc) {
                 return Arc::new(Upper::Interface(b.clone()));
             }
@@ -408,25 +635,29 @@ impl<T: Clone + Eq + Hash, A: Merge + Clone + Eq + Hash> UpperJoins<T, A> {
         if a.acc == b.acc {
             return new_interface(self.lower.join(&a.inner, &b.inner), a.acc.merge(&b.acc));
         }
-        let (prefix, a_rest, b_rest) = shared_nonempty_deterministic_prefix(&a.inner, &b.inner);
-        if prefix.is_empty() {
+        let (mut shared, [a_rest, b_rest]) = take_shared_top(&a.inner, &b.inner);
+        if shared.is_empty() {
             let (a, b) = (interface_to_upperbranch(a), interface_to_upperbranch(b));
             return self.join_branches(&a, &b);
         }
         let a = Arc::new(Interface { inner: a_rest, acc: a.acc.clone() });
         let b = Arc::new(Interface { inner: b_rest, acc: b.acc.clone() });
-        let mut joined = self.join_interfaces(&a, &b);
-        for value in prefix.into_iter().rev() {
-            let kids = CompactOrdMap::unit(joined.max_depth(), joined);
-            joined = try_promote(&new_branch(CompactMap::unit(value, kids), None));
+        let joined = self.join_interfaces(&a, &b);
+        shared.reverse();
+        if let Upper::Interface(joined) = &*joined {
+            let inner = new_segment(SV::from_vec(shared), joined.inner.clone());
+            return new_interface(inner, joined.acc.clone());
         }
-        joined
+        shared.into_iter().fold(joined, |below, value| {
+            let kids = CompactOrdMap::unit(below.max_depth(), below);
+            new_branch(CompactMap::unit(value, kids), None)
+        })
     }
 }
 
 impl<T: Clone + Eq + Hash> PartialEq for Lower<T> {
     fn eq(&self, other: &Self) -> bool {
-        Comparison::default().lower(self, other)
+        Comparison::of(|comparison| comparison.lower(self, other))
     }
 }
 
@@ -434,7 +665,7 @@ impl<T: Clone + Eq + Hash> Eq for Lower<T> {}
 
 impl<T: Clone + Eq + Hash, A: Merge + Clone + Eq + Hash> PartialEq for Upper<T, A> {
     fn eq(&self, other: &Self) -> bool {
-        Comparison::default().upper(self, other)
+        Comparison::of(|comparison| comparison.upper(self, other))
     }
 }
 
@@ -442,18 +673,29 @@ impl<T: Clone + Eq + Hash, A: Merge + Clone + Eq + Hash> Eq for Upper<T, A> {}
 
 /// One comparison of two graphs. It stops at the first difference, so all the
 /// pairs it is done with are the same.
-#[derive(Default)]
 struct Comparison {
     steps: usize,
+    /// More steps end it, in a step that is given up then.
+    limit: usize,
     same: FxHashSet<(usize, usize)>,
 }
 
 impl Comparison {
+    fn of(compare: impl FnOnce(&mut Self) -> bool) -> bool {
+        let mut comparison = Self { steps: 0, limit: at_most(usize::MAX), same: FxHashSet::default() };
+        let same = compare(&mut comparison);
+        spend(comparison.steps);
+        same
+    }
+
     fn shared(&mut self, a: usize, b: usize, compare: impl FnOnce(&mut Self) -> bool) -> bool {
         if a == b {
             return true;
         }
         self.steps += 1;
+        if self.steps > self.limit {
+            return false;
+        }
         if self.steps <= FEW {
             return compare(self);
         }
@@ -477,8 +719,8 @@ impl Comparison {
                         && self.lower_nodes(&a.next, &b.next)
             }
             (
-                Lower::General { children: a, empty: a_empty, max_depth: a_depth },
-                Lower::General { children: b, empty: b_empty, max_depth: b_depth },
+                Lower::General { children: a, empty: a_empty, max_depth: a_depth, .. },
+                Lower::General { children: b, empty: b_empty, max_depth: b_depth, .. },
             ) => {
                 a_empty == b_empty
                     && a_depth == b_depth
@@ -541,6 +783,7 @@ fn same_children<T: Clone + Eq + Hash, N>(
 
 #[cfg(test)]
 mod tests {
+    use super::super::budget::limited;
     use super::*;
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -636,6 +879,130 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A number that is an integer too leads to the same stack twice, with two
+    /// guards. Joining them must not walk down: the stack is as deep as the text.
+    #[test]
+    fn two_guards_on_one_deep_stack_are_joined_at_once() {
+        let deep = Stacks::from_single_stack((0..1000).collect(), Guard(0));
+        let (one, two) = (deep.push(7), deep.apply(|_| Guard(1)).push(7));
+        let both = one.merge(&two);
+        assert_eq!(both.single_interface_lower_id(), one.single_interface_lower_id());
+        assert_eq!(listed(&both), joined(&[&one, &two]));
+
+        // Built apart, or with something else further down.
+        let apart = |bottom: u32, guard| {
+            Stacks::from_single_stack(std::iter::once(bottom).chain(1..1000).collect(), Guard(guard))
+        };
+        let (one, two, other) = (apart(0, 0), apart(0, 1), apart(9, 1));
+        assert_eq!(listed(&one.merge(&two)), joined(&[&one, &two]));
+        assert_eq!(listed(&one.merge(&other)), joined(&[&one, &other]));
+        assert_eq!(listed(&one.push(3).merge(&two.push(4))), joined(&[&one.push(3), &two.push(4)]));
+        assert_eq!(listed(&one.merge(&two.push(999))), joined(&[&one, &two.push(999)]));
+    }
+
+    /// A tag that may stay open: 1, 2 and 3 are open tags, 10 to 13 what is
+    /// inside of them, and 0 is the start.
+    fn inside(stacks: &Stacks) -> Stacks {
+        stacks.peek_values().into_iter().fold(Stacks::empty(), |all, top| {
+            let own = stacks.isolate(Some(top));
+            all.merge(&if top < 10 { own.push(10 + top) } else { own })
+        })
+    }
+
+    /// Reads a tag: opening ones are 1 to 3, closing ones 11 to 13.
+    fn read_tag(stacks: &Stacks, tag: u32) -> Stacks {
+        let open = (1..=3).filter(|tag| stacks.peek_values().contains(tag));
+        let all = open.fold(stacks.clone(), |all, tag| all.merge(&inside(&stacks.pop_top_value(&tag))));
+        if tag < 10 {
+            return all.push(tag);
+        }
+        let below = |stacks: &Stacks, top| {
+            if stacks.peek_values().contains(&top) { stacks.pop_top_value(&top) } else { Stacks::empty() }
+        };
+        inside(&below(&all, tag - 10).merge(&below(&below(&all, tag), tag - 10)))
+    }
+
+    /// The same for one stack.
+    fn read_tag_alone(stack: &[u32], tag: u32) -> Vec<Vec<u32>> {
+        let inside = |stack: &[u32]| match stack[stack.len() - 1] {
+            top if top < 10 => [stack, &[10 + top]].concat(),
+            _ => stack.to_vec(),
+        };
+        let mut all = vec![stack.to_vec()];
+        if let [below @ .., 1..=3] = stack {
+            all.push(inside(below));
+        }
+        let read = all.iter().filter_map(|stack| match &stack[..] {
+            _ if tag < 10 => Some([stack, &[tag][..]].concat()),
+            [below @ .., open] if open + 10 == tag => Some(inside(below)),
+            [below @ .., open, top] if open + 10 == tag && *top == tag => Some(inside(below)),
+            _ => None,
+        });
+        read.collect()
+    }
+
+    /// The most parts that were joined for one tag of a text.
+    fn most_work(text: impl Iterator<Item = u32>) -> u64 {
+        let mut stacks = Stacks::from_single_stack(vec![0], Guard(0));
+        let step = |tag| {
+            super::super::keep_once::take_work();
+            stacks = limited(|| read_tag(&stacks, tag));
+            assert!(!stacks.is_empty());
+            super::super::keep_once::take_work()
+        };
+        text.map(step).max().unwrap()
+    }
+
+    /// Every step may read an open tag as closed or not, so the stacks are all
+    /// that leave some of them out. They must not cost more in a longer text.
+    #[test]
+    fn tags_that_may_stay_open_take_as_long_in_a_long_text() {
+        let mut seed = 7u64;
+        let mut random = move |below: u32| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((seed >> 33) % u64::from(below)) as u32
+        };
+        for guards in 0..40 {
+            let mut stacks = Stacks::from_single_stack(vec![0], Guard(guards));
+            let mut alone = std::collections::BTreeSet::from([vec![0]]);
+            for _ in 0..12 {
+                let tag = if random(3) == 0 { 11 + random(3) } else { 1 + random(3) };
+                stacks = read_tag(&stacks, tag);
+                alone = alone.iter().flat_map(|stack| read_tag_alone(stack, tag)).collect();
+                let all = listed(&stacks).into_iter().map(|(stack, _)| stack).collect();
+                assert_eq!(alone, all);
+                if alone.is_empty() {
+                    break;
+                }
+            }
+        }
+
+        let texts: [&dyn Fn(usize) -> u32; 6] = [
+            &|_| 1,
+            &|at| 1 + (at % 3) as u32,
+            &|at| [1, 2, 1, 11][at % 4],
+            &|at| [1, 3, 1, 11][at % 4],
+            &|at| if at < 2000 { 1 + (at % 2) as u32 } else { 11 },
+            &|at| if at < 2500 { 2 } else { [1, 1, 3, 11][at % 4] },
+        ];
+        for (number, text) in texts.iter().enumerate() {
+            let most = most_work((0..3000).map(text));
+            assert!(most < 250, "text {number}: {most} parts");
+        }
+
+        // A closing tag also closes up to eight later ones that stayed open.
+        let mut open = Vec::new();
+        let most = most_work((0..1500).map(|_| {
+            if open.is_empty() || random(5) > 1 {
+                open.push(1 + random(3));
+                return open[open.len() - 1];
+            }
+            let at = open.len() - 1 - random(open.len().min(9) as u32) as usize;
+            10 + open.drain(at..).next().unwrap()
+        }));
+        assert!(most < 1000, "random text: {most} parts");
     }
 
     /// Two children of one value are kept apart by their depth. When the

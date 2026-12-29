@@ -173,6 +173,7 @@ pub(super) fn segment_on<T: Clone + Eq + Hash>(values: Vec<T>, next: Arc<Lower<T
         values: SV::from_vec(values),
         next,
         rest: OnceLock::new(),
+        known: Known::default(),
     })))
 }
 
@@ -368,7 +369,7 @@ impl<T: Clone + Eq + Hash, A: Merge + Clone + Eq + Hash> KeepOnce<T, A> {
         let kept = node.cloned().unwrap_or_else(|| {
             let max_depth = below.iter().map(|(_, kid)| kid.max_depth() + 1).max().unwrap_or(0);
             let children = children_of(below.clone(), |kid| kid.max_depth());
-            Arc::new(Lower::General { children, empty, max_depth })
+            Arc::new(Lower::General { children, empty, max_depth, known: Known::default() })
         });
         known.push((kept.clone(), below));
         kept
@@ -605,13 +606,14 @@ mod tests {
     fn copies(length: u32, guard: impl Fn(u32) -> u32) -> Stacks {
         fn below(length: u32) -> Arc<Lower<u32>> {
             if length == 0 {
-                return Arc::new(Lower::General { children: CompactMap::new(), empty: true, max_depth: 0 });
+                let known = Known::default();
+                return Arc::new(Lower::General { children: CompactMap::new(), empty: true, max_depth: 0, known });
             }
             let mut children = Children::new();
             for value in [1, 2] {
                 children.insert(value, CompactOrdMap::unit(length - 1, below(length - 1)));
             }
-            Arc::new(Lower::General { children, empty: false, max_depth: length })
+            Arc::new(Lower::General { children, empty: false, max_depth: length, known: Known::default() })
         }
         let mut children = Children::new();
         for value in [1, 2] {
@@ -661,7 +663,7 @@ mod tests {
     #[test]
     fn long_runs_are_opened_only_where_they_differ() {
         let run = |values: &[u32], cuts: &[usize]| {
-            let end = Arc::new(Lower::General { children: Children::new(), empty: true, max_depth: 0 });
+            let end = Arc::new(Lower::General { children: Children::new(), empty: true, max_depth: 0, known: Known::default() });
             let (mut node, mut from) = (end, 0);
             for &cut in cuts.iter().chain([&values.len()]) {
                 node = segment_on(values[from..cut].to_vec(), node);

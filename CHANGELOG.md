@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Rules like `s = s "+" s | "a"` and `s = s s | "a"` no longer slow down with the length of the text. At 500 operators the slowest step falls from 33 ms to 2 µs with FastMasks, and from 64 to 2 µs with FastCompile.
+- Tags that may stay open, as in HTML, slow down long texts far less. In a text of 2,000 tags the slowest step falls from 17 to 0.03 ms with FastMasks, and from 5 to 0.9 ms with FastCompile.
+- JSON Schema: where two parts of an `anyOf` fit, such as `integer` and `number`, steps no longer slow down with the depth of the nesting. At 500 levels the slowest falls from 484 to 5 µs with FastMasks, and from 296 to 32 µs with FastCompile.
+
 ## 1.0.0
 
 ### API surface

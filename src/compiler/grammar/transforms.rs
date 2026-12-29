@@ -10,7 +10,7 @@ use crate::automata::regex::Expr;
 use crate::compiler::glr::analysis::{
     RuleCopy, eliminate_right_recursion, has_indirect_left_recursion, has_indirect_recursion,
     merge_identical_nonterminals, inline_null_productions, normalize_dynamic_glr_grammar,
-    normalize_grammar, with_right_recursion_in_order,
+    normalize_grammar, settle_operators, with_right_recursion_in_order,
 };
 use crate::grammar::flat::{GrammarDef, NonterminalID, Terminal};
 use crate::grammar::flat::{Rule, Symbol, TerminalID};
@@ -1252,6 +1252,8 @@ fn discard_reflexive_unit_rules(rules: &mut Vec<Rule>) {
 /// The caller is responsible for calling `build_tokenizer` on the result.
 pub(crate) fn prepare_grammar_transforms_only(mut grammar: GrammarDef) -> GrammarDef {
     prune_unproductive_rules(&mut grammar);
+    // The prepass splits long rules, which hides the operators.
+    settle_operators(&mut grammar.rules, grammar.start);
     if epsfree_prepass_enabled() {
         grammar = apply_epsfree_prepass(grammar);
     }
@@ -1283,6 +1285,7 @@ pub(crate) fn prepare_dynamic_grammar_transforms_only(grammar: GrammarDef) -> Gr
     let profiling = compile_profile_enabled();
     let mut normalized = grammar;
     prune_unproductive_rules(&mut normalized);
+    settle_operators(&mut normalized.rules, normalized.start);
     let rules_before = normalized.rules.len();
     let prune_started_at = profiling.then(Instant::now);
     normalized.rules = prune_unreachable_rules(&normalized.rules, normalized.start);
@@ -1342,6 +1345,7 @@ fn prepare_dynamic_glr_transforms_impl(mut grammar: GrammarDef, use_lr_normalize
 
     let started = profiling.then(Instant::now);
     let before = normalized.rules.len();
+    settle_operators(&mut normalized.rules, normalized.start);
     if use_lr_normalizer {
         normalize_dynamic_glr_grammar(&mut normalized.rules, normalized.start);
     } else {
@@ -1414,6 +1418,7 @@ fn prepare_dynamic_parser_after_terminal_domain_impl(
     use_lr_normalizer: bool,
 ) -> (GrammarDef, bool) {
     discard_reflexive_unit_rules(&mut normalized.rules);
+    settle_operators(&mut normalized.rules, normalized.start);
     if use_lr_normalizer {
         normalize_dynamic_glr_grammar(&mut normalized.rules, normalized.start);
     } else {
@@ -2032,6 +2037,36 @@ mod tests {
         with_epsfree_prepass_override(Some(false), || prepare_grammar_transforms_only(lists(100, 40)));
         budget::clear_template_build_budget_handle();
         assert_eq!(handle.limit(), 1_000_000_000);
+    }
+
+    #[test]
+    fn every_preparation_settles_operators() {
+        // s = s + s | a
+        let source = GrammarDef {
+            rules: vec![
+                Rule { lhs: 0, rhs: vec![nt(0), t(0), nt(0)] },
+                Rule { lhs: 0, rhs: vec![t(1)] },
+            ],
+            terminals: vec![
+                Terminal::Literal { id: 0, bytes: b"+".to_vec() },
+                Terminal::Literal { id: 1, bytes: b"a".to_vec() },
+            ],
+            ..GrammarDef::default()
+        };
+        let shared = prepare_dynamic_shared_terminal_domain(source.clone());
+        for prepared in [
+            prepare_grammar_transforms_only(source.clone()),
+            prepare_dynamic_grammar_transforms_only(source.clone()),
+            prepare_dynamic_glr_transforms_only(source.clone()),
+            prepare_dynamic_glr_transforms_only_lr(source),
+            prepare_dynamic_parser_after_terminal_domain(shared.clone()).0,
+            prepare_dynamic_parser_after_terminal_domain_lr(shared).0,
+        ] {
+            let long = || prepared.rules.iter().filter(|rule| rule.rhs.len() > 1);
+            let begins = |symbol| long().any(|rule| rule.rhs.first() == Some(&nt(symbol)));
+            let ends = |symbol| long().any(|rule| rule.rhs.last() == Some(&nt(symbol)));
+            assert!(!prepared.rules.iter().any(|rule| begins(rule.lhs) && ends(rule.lhs)), "{:?}", prepared.rules);
+        }
     }
 
     #[test]
