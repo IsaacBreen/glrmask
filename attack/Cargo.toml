@@ -1,0 +1,11 @@
+[package]
+name = "attack"
+version = "0.0.0"
+edition = "2024"
+
+[workspace]
+
+[dependencies]
+glrmask = { path = "../side" }
+glrmask-glr = { path = "../side/crates/glrmask-glr", features = ["internal-api"] }
+serde_json = "1"

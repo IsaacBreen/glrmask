@@ -6,6 +6,14 @@
 
 use std::cell::Cell;
 
+/// KNOBS="early=16,new=9": switches of this check.
+pub struct Knobs { pub early: usize, pub new: usize, pub each: usize, pub from: u32, pub tries: usize, pub count: usize, pub known: usize, pub pairs: usize, pub longnew: usize, pub step: usize }
+pub static KNOBS: std::sync::LazyLock<Knobs> = std::sync::LazyLock::new(|| {
+    let all = std::env::var("KNOBS").unwrap_or_default();
+    let get = |name: &str, or: usize| all.split(',').find_map(|k| k.strip_prefix(name)?.strip_prefix('=')?.parse().ok()).unwrap_or(or);
+    Knobs { early: get("early", 16), new: get("new", usize::MAX), each: get("each", 0), from: get("from", 0) as u32, tries: get("tries", 64), count: get("count", 0), known: get("known", 1), pairs: get("pairs", 0), longnew: get("longnew", usize::MAX), step: get("step", usize::MAX) }
+});
+
 /// No limit.
 const NONE: usize = usize::MAX;
 
@@ -13,6 +21,20 @@ thread_local! {
     /// What joins and comparisons may still take. With 0 left, the step is given up.
     static LEFT: Cell<usize> = const { Cell::new(NONE) };
 }
+
+/// Of this thread: short joins, their steps, long joins, their steps, very long ones, the nodes they touch, early joins taken, new parts of early joins, tries, tries given up.
+pub const STATS: [&str; 10] = ["short", "steps", "long", "steps", "once", "nodes", "early", "new", "tries", "failed"];
+thread_local! { static COUNTS: Cell<[u64; 10]> = const { Cell::new([0; 10]) }; }
+pub fn stat(at: usize, more: u64) { let mut all = COUNTS.get(); all[at] += more; COUNTS.set(all); }
+pub fn take_stats() -> [u64; 10] { COUNTS.replace([0; 10]) }
+
+thread_local! {
+    /// The parts that early joins may still add in this parser step.
+    static NEW_LEFT: Cell<usize> = const { Cell::new(NONE) };
+}
+pub fn begin_step() { NEW_LEFT.set(KNOBS.step); }
+pub(super) fn new_left() -> usize { NEW_LEFT.get() }
+pub(super) fn add_new(parts: usize) { let left = NEW_LEFT.get(); if left != NONE { NEW_LEFT.set(left.saturating_sub(parts)); } }
 
 /// The result of `step`, unless its joins and comparisons take more than `steps`
 /// steps together. From there on a join returns one of its parts and nothing is
@@ -27,7 +49,9 @@ pub fn within<R>(steps: usize, step: impl FnOnce() -> R) -> Option<R> {
     let _reset = Reset;
     LEFT.set(steps);
     let result = step();
+    stat(8, 1);
     if given_up() {
+        stat(9, 1);
         #[cfg(any(test, feature = "count-work"))]
         GIVEN_UP.set(GIVEN_UP.get() + 1);
         return None;
@@ -56,7 +80,7 @@ pub(super) fn at_most(most: usize) -> usize {
 }
 
 /// To call after each join or comparison.
-pub(super) fn spend(steps: usize) {
+pub fn spend(steps: usize) {
     let left = LEFT.get();
     if left != NONE {
         LEFT.set(left.saturating_sub(steps));

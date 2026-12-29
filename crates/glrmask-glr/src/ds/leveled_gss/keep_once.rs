@@ -245,7 +245,7 @@ impl<T: Clone + Eq + Hash, A: Merge + Clone + Eq + Hash> KeepOnce<T, A> {
                 todo.pop();
                 continue;
             }
-            count_work();
+            count_work(); super::budget::stat(5, 1);
             let kept = if let Some((values, next)) = values_and_next(&node) {
                 let Some(below) = self.lower.get(&lower_node_id(next)).cloned() else {
                     todo.push(next.clone());
@@ -384,7 +384,7 @@ impl<T: Clone + Eq + Hash, A: Merge + Clone + Eq + Hash> KeepOnce<T, A> {
         if let Some(joined) = self.joined_lower.get(&pair) {
             return joined.clone();
         }
-        count_work();
+        count_work(); super::budget::stat(5, 1);
         let shared = if fits(a.max_depth().saturating_sub(1), b.max_depth().saturating_sub(1)) { shared_top(a, b) } else { Vec::new() };
         let joined = if shared.is_empty() {
             let mut below = self.links(a);
@@ -407,7 +407,7 @@ impl<T: Clone + Eq + Hash, A: Merge + Clone + Eq + Hash> KeepOnce<T, A> {
         if let Some(kept) = self.upper.get(&address) {
             return kept.clone();
         }
-        count_work();
+        count_work(); super::budget::stat(5, 1);
         let kept = match &**node {
             Upper::Interface(interface) => {
                 let inner = self.lower(&interface.inner);
@@ -501,7 +501,7 @@ impl<T: Clone + Eq + Hash, A: Merge + Clone + Eq + Hash> KeepOnce<T, A> {
         if let Some(joined) = self.joined_upper.get(&pair) {
             return joined.clone();
         }
-        count_work();
+        count_work(); super::budget::stat(5, 1);
         let joined = match (&**a, &**b) {
             (Upper::Interface(a), Upper::Interface(b)) => self.join_interfaces(a, b),
             _ => self.join_branches(a, b),

@@ -18,7 +18,7 @@
 //! what it finds, see `known`. One is careful where a value had several children,
 //! where a part knows something already, and where it is long.
 
-use super::budget::{at_most, give_up, spend};
+use super::budget::{stat, KNOBS, add_new, new_left, at_most, give_up, spend};
 use super::keep_once::{KeepOnce, count_work, segment_on};
 use super::known::{known_join, knows, write_down};
 use super::*;
@@ -26,6 +26,7 @@ use super::*;
 /// The steps in which the children of one value are joined as soon as there are
 /// two. Where every step does this, the next one knows most of it already. Where
 /// it starts late, there is a lot to catch up on.
+#[allow(dead_code)]
 const EARLY: usize = 16;
 
 /// The steps of a short walk.
@@ -50,7 +51,7 @@ where
     match merge_unless_very_long(a, b) {
         Some(joined) => joined,
         None if give_up() => a.clone(),
-        None => KeepOnce::<T, ()>::default().merge_lower(a, b),
+        None => { stat(4, 1); KeepOnce::<T, ()>::default().merge_lower(a, b) }
     }
 }
 
@@ -61,28 +62,33 @@ where
 {
     let mut joins = LowerJoins::default();
     let joined = joins.join(a, b);
+    stat(0, 1); stat(1, joins.steps as u64);
     spend(1 + joins.steps);
     if !joins.stopped {
         return Some(joined);
     }
     let mut joins = LowerJoins::long();
     let joined = joins.join(a, b);
+    stat(2, 1); stat(3, joins.steps as u64);
     spend(1 + joins.steps);
     (!joins.stopped).then_some(joined)
 }
 
 /// Leaves one child of several, if that takes only a few steps.
 pub(super) fn join_early<T: Clone + Eq + Hash>(kids: &mut CompactOrdMap<Arc<Lower<T>>>) -> bool {
-    if kids.len() < 2 {
+    if kids.len() < 2 || new_left() == 0 || KNOBS.early == 0 || kids.keys().all(|&depth| depth < KNOBS.from) {
         return false;
     }
-    let mut joins = LowerJoins { limit: EARLY, careful: true, ..Default::default() };
+    let mut joins = LowerJoins { limit: if KNOBS.count > 0 { at_most(KNOBS.early) } else { KNOBS.early }, careful: true, ..Default::default() };
     let one = kids.values().cloned().reduce(|a, b| joins.join(&a, &b)).expect("several children");
     spend(1 + joins.steps);
-    if !joins.stopped {
+    let take = !joins.stopped && joins.made <= KNOBS.new;
+    if take {
+        add_new(joins.made);
+        stat(6, 1); stat(7, joins.made as u64);
         *kids = CompactOrdMap::unit(one.max_depth(), one);
     }
-    !joins.stopped
+    take
 }
 
 /// Gives each value of a part with what is below it, in one part.
@@ -108,7 +114,7 @@ pub(super) fn for_each_below<T: Clone + Eq + Hash>(
             if give_up() {
                 return children.get(value).and_then(|kids| kids.values().next()).expect("a value has a child").clone();
             }
-            let rebuilt = rebuilt.get_or_insert_with(|| KeepOnce::<T, ()>::default().keep(node));
+            let rebuilt = rebuilt.get_or_insert_with(|| { stat(4, 1); KeepOnce::<T, ()>::default().keep(node) });
             match &**rebuilt {
                 Lower::Segment(_) => rebuilt.segment_rest_arc(),
                 Lower::General { children, .. } => {
@@ -129,6 +135,7 @@ where
 {
     let mut joins = UpperJoins::default();
     let joined = joins.join(a, b);
+    stat(0, 1); stat(1, joins.lower.steps as u64);
     spend(1 + joins.lower.steps);
     if !joins.lower.stopped {
         return joined;
@@ -136,6 +143,7 @@ where
     let lower = LowerJoins::long();
     let mut joins = UpperJoins { done: FxHashMap::default(), lower };
     let joined = joins.join(a, b);
+    stat(2, 1); stat(3, joins.lower.steps as u64);
     spend(1 + joins.lower.steps);
     if !joins.lower.stopped {
         return joined;
@@ -143,6 +151,7 @@ where
     if give_up() {
         return a.clone();
     }
+    stat(4, 1);
     KeepOnce::default().merge_upper(a, b)
 }
 
@@ -241,6 +250,7 @@ fn same_nodes<T: Clone + Eq + Hash, N>(
 
 struct LowerJoins<T: Clone + Eq + Hash> {
     steps: usize,
+    made: usize,
     limit: usize,
     /// A walk that took too many steps. Its result means nothing.
     stopped: bool,
@@ -259,6 +269,7 @@ impl<T: Clone + Eq + Hash> Default for LowerJoins<T> {
     fn default() -> Self {
         Self {
             steps: 0,
+            made: 0,
             limit: at_most(FEW),
             stopped: false,
             careful: false,
@@ -371,7 +382,17 @@ impl<T: Clone + Eq + Hash> LowerJoins<T> {
         let empty = a.empty() || b.empty();
         if self.careful {
             join_known(&mut children);
-            one_each(&mut children, |node| node.max_depth(), |a, b| self.join(a, b));
+            if self.long || KNOBS.each == 0 || KNOBS.each == 2 && new_left() > 0 {
+                let before = self.made;
+                one_each(&mut children, |node| node.max_depth(), |a, b| self.join(a, b));
+                if KNOBS.each == 2 && !self.long { add_new(self.made - before); }
+            } else if KNOBS.each == 1 {
+                let several = children.iter().filter(|(_, kids)| kids.len() > 1);
+                let several: Vec<T> = several.map(|(value, _)| value.clone()).collect();
+                for value in several {
+                    join_early(children.get_mut(&value).expect("a value just seen"));
+                }
+            }
         } else {
             let several = children.iter().filter(|(_, kids)| kids.len() > 1);
             let several: Vec<T> = several.map(|(value, _)| value.clone()).collect();
@@ -389,6 +410,7 @@ impl<T: Clone + Eq + Hash> LowerJoins<T> {
                 }
             }
         }
+        self.made += 1;
         new_lower(children, empty)
     }
 

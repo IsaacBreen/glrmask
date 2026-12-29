@@ -207,6 +207,7 @@ impl Visited {
 
 pub(crate) fn advance_with_prepared_template(template: &CommitTemplateDfas, stack: ParserGSS,
     prepared: Option<&FastCommitTemplateDfas>) -> ParserGSS {
+    crate::ds::leveled_gss::begin_step();
     let sparse_input = stack.single_interface_lower_id().is_some();
     let seeded = prepared.and_then(|index| index.input_cursor.as_ref())
         .and_then(|cursor| cursor.apply(template, &stack));

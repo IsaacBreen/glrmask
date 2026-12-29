@@ -14,7 +14,7 @@ mod known;
 mod place;
 mod prefix_projection;
 
-pub use budget::{give_up, given_up, within};
+pub use budget::{KNOBS, STATS, begin_step, stat, take_stats, give_up, given_up, spend, within};
 pub use fold::{Nodes, StackFold, StackSource};
 pub use place::{Place, PlaceId};
 #[cfg(feature = "count-work")]
