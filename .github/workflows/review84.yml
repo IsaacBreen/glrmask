@@ -1,0 +1,59 @@
+name: Review of 84
+# Masks of two commits (probe/sides: main, then new) for the schemas with $ref. Nothing is published.
+on:
+  push:
+    branches: ["check/review-84*"]
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      matrix:
+        side: [main, new]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v6
+      - id: which
+        run: echo "commit=$(sed -n '${{ matrix.side == 'main' && 1 || 2 }}p' probe/sides)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ steps.which.outputs.commit }}
+          path: side
+      - run: cp side/Cargo.lock probe/Cargo.lock && cd probe && cargo build --release && mkdir ../out && cp target/release/compare target/release/chain ../out/ && md5sum ../out/*
+      - uses: actions/upload-artifact@v6
+        with:
+          name: ${{ matrix.side }}
+          path: out
+  chains:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v7
+      - run: chmod +x main/* new/*; python probe/chains.py
+  masks:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v7
+      - run: |
+          chmod +x main/* new/*; md5sum main/compare new/compare
+          pip install -q "tokenizers==0.22.1"
+          git clone -q --depth 1 https://github.com/guidance-ai/jsonschemabench bench
+          curl -sSfL -o tokenizer.json https://huggingface.co/unsloth/Meta-Llama-3.1-8B-Instruct/resolve/main/tokenizer.json
+          python probe/prepare.py bench/maskbench/data tokenizer.json - - ${{ matrix.shard }} 12 0
+          python probe/run.py 1
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: result-${{ matrix.shard }}
+          path: result
+          retention-days: 14
