@@ -679,6 +679,10 @@ path = "tests/token_id_limit.rs"
 name = "seed3229_token_commit_stall"
 path = "tests/seed3229_token_commit_stall.rs"
 
+[[test]]
+name = "long_operator_runs"
+path = "tests/long_operator_runs.rs"
+
 [[example]]
 name = "frontier_capacity_bench"
 path = "examples/dev/frontier_capacity_bench.rs"

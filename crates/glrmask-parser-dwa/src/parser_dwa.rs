@@ -1,6 +1,8 @@
 #[path = "finite_read_support.rs"]
 mod finite_read_support;
 pub use finite_read_support::FiniteParserReadSupport;
+#[path = "terminal_pieces.rs"]
+mod terminal_pieces;
 
 use std::collections::{hash_map::Entry, BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
@@ -8480,6 +8482,7 @@ fn build_parser_nwa_from_terminal_dwa(
     grammar: &AnalyzedGrammar,
     templates: &Templates,
     table: &GLRTable,
+    in_pieces: bool,
 ) -> Option<(NWA, ParserNwaBuildProfile)> {
     build_parser_nwa_from_terminal_dwa_for_terminal_count(
         terminal_dwa,
@@ -8489,6 +8492,7 @@ fn build_parser_nwa_from_terminal_dwa(
         false,
         None,
         true,
+        in_pieces,
     )
 }
 
@@ -8500,6 +8504,9 @@ fn build_parser_nwa_from_terminal_dwa_for_terminal_count(
     preserve_bundle_nondeterminism: bool,
     prebuilt_bundle_cache: Option<&PrebuiltParserBundleCache>,
     allow_parallel: bool,
+    // Solve a deep terminal automaton from its end. Parts of the result then
+    // have no pushes left. Needs the table.
+    in_pieces: bool,
 ) -> Option<(NWA, ParserNwaBuildProfile)> {
     let total_started_at = Instant::now();
     let state_prep_started_at = Instant::now();
@@ -8842,6 +8849,51 @@ fn build_parser_nwa_from_terminal_dwa_for_terminal_count(
         }
     }
     let bundle_prebuild_ms = elapsed_ms(bundle_prebuild_started_at);
+
+    if in_pieces
+        && !preserve_bundle_nondeterminism
+        && hybrid_nondeterministic_min_terminals.is_none()
+        && glrmask_invariant::env::var_os("GLRMASK_DISABLE_TERMINAL_PIECES").is_none()
+        && let Some(table) = table
+        && let Some(pieces) = terminal_pieces::plan(&summaries, &productive)
+    {
+        let pieces_started_at = Instant::now();
+        let mut composer = terminal_pieces::PieceComposer::new(
+            &summaries,
+            &productive,
+            templates,
+            table,
+            built_bundle_cache,
+        );
+        for entries in &pieces {
+            composer.solve(entries);
+        }
+        let solve_ms = elapsed_ms(pieces_started_at);
+        let arena = composer.compose(&productive_start_states);
+        if compile_profile_enabled() {
+            eprintln!(
+                "[glrmask/profile][terminal_pieces] terminal_states={} pieces={} solved={} solved_states={} nwa_states={} solve_ms={solve_ms:.3} total_ms={:.3}",
+                states.len(),
+                pieces.len(),
+                pieces.iter().map(Vec::len).sum::<usize>(),
+                composer.solved_states(),
+                arena.states().len(),
+                elapsed_ms(pieces_started_at),
+            );
+        }
+        let bundles = composer.into_bundles();
+        if allow_parallel {
+            bundles.into_par_iter().with_max_len(1).for_each(drop);
+        }
+        return Some((
+            arena,
+            ParserNwaBuildProfile {
+                state_prep_ms,
+                compose_state_ms: elapsed_ms(graph_started_at),
+                parser_nwa_build_ms: elapsed_ms(total_started_at),
+            },
+        ));
+    }
 
     let branch_walk_started_at = Instant::now();
     let parallel_fragment_assembly = glrmask_invariant::env::var_os(
@@ -9200,7 +9252,7 @@ pub fn build_parser_nwa_from_terminal_dwa_with_precomputed_templates(
     templates: &Templates,
     table: &GLRTable,
 ) -> Option<NWA> {
-    build_parser_nwa_from_terminal_dwa(terminal_dwa, grammar, templates, table)
+    build_parser_nwa_from_terminal_dwa(terminal_dwa, grammar, templates, table, false)
         .map(|(nwa, _)| nwa)
 }
 
@@ -9223,6 +9275,7 @@ pub fn build_parser_nwa_from_terminal_dwa_with_precomputed_templates_for_termina
         false,
         None,
         true,
+        false,
     )
     .map(|(nwa, _)| nwa)
 }
@@ -9246,6 +9299,7 @@ pub fn build_parser_nwa_from_terminal_dwa_with_precomputed_templates_for_termina
         preserve_bundle_nondeterminism,
         None,
         true,
+        false,
     )
     .map(|(nwa, _)| nwa)
 }
@@ -9263,6 +9317,7 @@ pub fn build_parser_nwa_from_terminal_dwa_with_precomputed_templates_for_termina
         None,
         false,
         Some(prebuilt_bundle_cache),
+        false,
         false,
     )
     .map(|(nwa, _)| nwa)
@@ -9282,6 +9337,7 @@ pub fn build_parser_nwa_from_terminal_dwa_with_precomputed_templates_for_termina
         true,
         None,
         true,
+        false,
     )
     .map(|(nwa, _)| nwa)
 }
@@ -11057,7 +11113,7 @@ pub fn build_parser_dwa_from_terminal_dwa_with_precomputed_templates(
     } else {
         (0, 0)
     };
-    let Some((mut parser_nwa, parser_nwa_profile)) = build_parser_nwa_from_terminal_dwa(terminal_dwa, grammar, templates, table) else {
+    let Some((mut parser_nwa, parser_nwa_profile)) = build_parser_nwa_from_terminal_dwa(terminal_dwa, grammar, templates, table, true) else {
         if profiling_enabled {
             eprintln!(
                 "[glrmask/profile][parser_dwa_detail] terminal_dwa_states={} terminal_dwa_transitions={} terminal_dwa_interned_ranges={} parser_nwa_built=false pre_minimize_states=0 pre_minimize_transitions=0 post_minimize_states=0 post_minimize_transitions=0 minimize_skipped={} state_prep_ms=0.000 compose_state_ms=0.000 parser_nwa_build_ms=0.000 resolve_negative_ms=0.000 support_determinize_ms=0.000 possible_outgoing_ms=0.000 default_opt_ms=0.000 subtract_final_ms=0.000 fallback_determinize_ms=0.000 minimize_ms=0.000 total_ms={:.3}",
@@ -11728,6 +11784,7 @@ mod tests {
             &grammar,
             &templates,
             &table,
+            false,
         )
         .expect("generic parser NWA should build for direct templates");
         resolve_negative_codes_in_nwa(&mut generic_nwa, false);

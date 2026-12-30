@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- FastMasks: large grammars need less memory when the vocabulary has tokens that are long runs of operators, such as a line of dashes.
+
 ## 1.0.0
 
 ### API surface
