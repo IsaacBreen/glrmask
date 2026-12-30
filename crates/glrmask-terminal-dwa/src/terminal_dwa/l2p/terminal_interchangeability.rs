@@ -843,6 +843,19 @@ impl RestrictedTopology {
         representative_for_class: Arc<[u32]>,
     ) -> (usize, Arc<[u32]>, Arc<[u32]>) {
         if self.state_for_raw.is_none() {
+            // The dead state is one past the last scanner state. If it has a
+            // class of its own, no scanner state is ever in it, but a map that
+            // is applied after this one can only look up scanner states.
+            let is_scanner_state = |state: u32| (state as usize) < self.real_state_count;
+            let representative_for_class =
+                if representative_for_class.iter().all(|&state| is_scanner_state(state)) {
+                    representative_for_class
+                } else {
+                    representative_for_class
+                        .iter()
+                        .map(|&state| if is_scanner_state(state) { state } else { 0 })
+                        .collect()
+                };
             return (self.real_state_count, class_for_state, representative_for_class);
         }
         let state_for_raw = self
@@ -12795,6 +12808,49 @@ mod tests {
             Arc::from([0, 1]),
         );
         assert_eq!(representatives.as_ref(), &[0, 0]);
+    }
+
+    /// The dead state, number 2, has a class of its own here.
+    #[test]
+    fn a_map_with_a_dead_class_can_be_followed_by_another_map() {
+        let topology = RestrictedTopology {
+            bytes: Vec::new(),
+            edge_offsets: vec![0, 0, 0, 0],
+            edges: Vec::new(),
+            reverse_predecessors: Arc::from([Vec::new(), Vec::new()]),
+            observed_destinations: Arc::from([false, false, false]),
+            raw_state_count: 2,
+            raw_representative_by_state: None,
+            transport_representative_by_state: None,
+            state_for_raw: None,
+            nfa_output_rows: None,
+            nfa_configurations: None,
+            nfa_configurations_use_raw_states: false,
+            real_state_count: 2,
+            initial_state: 0,
+            max_outdegree: 0,
+        };
+        let first = topology
+            .scanner_map_from_internal_quotient(
+                Arc::from([0, 1, 2]),
+                Arc::from([0, 1, 2]),
+                Box::default(),
+            )
+            .expect("every class of a scanner state has a representative");
+        let second = TransportScannerStateMap::Explicit(vec![1, 0].into());
+        let both = TransportScannerStateMap::compose(Arc::new(second), Arc::new(first));
+        let ordinary = ManyToOneIdMap::from_original_to_internal_with_representatives(
+            vec![0, 1],
+            2,
+            vec![0, 1],
+        );
+        let modes = vec![
+            TerminalNwaTransportMode::ordinary(2),
+            TerminalNwaTransportMode::member(both.as_ref().clone(), 0, 1),
+        ];
+
+        let quotient = transport_coordinate_quotient(&ordinary, &modes);
+        assert_ne!(quotient.original_to_internal[0], quotient.original_to_internal[1]);
     }
 
     #[test]
