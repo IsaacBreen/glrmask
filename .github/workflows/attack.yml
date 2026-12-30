@@ -1,0 +1,35 @@
+name: Check a review
+on:
+  push:
+    branches: ["check/review-81l"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  ends:
+    strategy:
+      fail-fast: false
+      matrix: { seed: [1831, 2035, 1944, 1857, 1907, 1760] }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/download-artifact@v7
+        with: { run-id: 52459132926, name: main, path: main, github-token: "${{ github.token }}" }
+      - uses: actions/download-artifact@v7
+        with: { run-id: 52459132926, name: new, path: old, github-token: "${{ github.token }}" }
+      - uses: actions/download-artifact@v7
+        with: { run-id: 52664452091, name: step2, path: step2, github-token: "${{ github.token }}" }
+      - uses: actions/download-artifact@v7
+        with: { run-id: 52664452091, name: now, path: now, github-token: "${{ github.token }}" }
+      - uses: actions/download-artifact@v7
+        with: { run-id: 52664452091, name: add0, path: add0, github-token: "${{ github.token }}" }
+      - uses: actions/download-artifact@v7
+        with: { run-id: 52670726847, name: try1024, path: try1024, github-token: "${{ github.token }}" }
+      - run: |
+          set +e; chmod +x */attack; export RAYON_NUM_THREADS=1; ulimit -v 14000000; x=${{ matrix.seed }}
+          for k in 1 2; do for s in main old step2 now try1024 add0; do
+            rm -f out.jsonl; c=0; a=$(date +%s.%N); timeout 60 ./$s/attack fuzz static $x $((x + 1)) out.jsonl > /dev/null 2> err.txt || c=$?
+            echo "F $k $s $x wall $(echo "$(date +%s.%N) - $a" | bc | cut -c1-6) s, exit $c, $(python3 -c "
+          import json
+          for l in open('out.jsonl'): d = json.loads(l); print('steps', len(d['ns']), 'total %.0f ms max %.0f ms build %.0f ms' % (sum(d['ns']) / 1e6, max(d['ns']) / 1e6, d['build_ms']))" 2>/dev/null) $(head -c 100 err.txt)"
+          done; done
