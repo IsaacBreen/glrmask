@@ -1,0 +1,111 @@
+name: Review 81 again
+on:
+  push:
+    branches: ["check/review-81i"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        side: [now, add0, add64, addmax, asked2]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/checkout@v6
+        with: { ref: a646bf7a0ac0752d7953ffb2aa33358294af3a53, path: side }
+      - run: |
+          cd side
+          B=crates/glrmask-glr/src/ds/leveled_gss/budget.rs; J=crates/glrmask-glr/src/ds/leveled_gss/join.rs
+          added() { sed -i "s/^const ADDED: usize = 16;/const ADDED: usize = $1;/" $B; grep -c "ADDED: usize = $1;" $B; }
+          case ${{ matrix.side }} in
+            add0) added 0 ;;
+            add64) added 64 ;;
+            addmax) added 1000000000 ;;
+            asked2) sed -i "s/^const ASKED: usize = 8;/const ASKED: usize = 2;/" $J; grep -c "ASKED: usize = 2;" $J ;;
+          esac
+          git diff --stat HEAD
+      - run: cp side/Cargo.lock attack/Cargo.lock && cd attack && cargo build --release && mkdir ../out && cp target/release/attack ../out/ && md5sum ../out/attack
+      - uses: actions/upload-artifact@v6
+        with: { name: "${{ matrix.side }}", path: out }
+  trace:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [static, dynamic]
+        part: [1, 2]
+    name: "trace ${{ matrix.mode }} ${{ matrix.part }}"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v7
+        with: { path: . }
+      - uses: actions/download-artifact@v7
+        with: { run-id: 52459132926, name: main, path: main, github-token: "${{ github.token }}" }
+      - uses: actions/download-artifact@v7
+        with: { run-id: 52459132926, name: new, path: old, github-token: "${{ github.token }}" }
+      - run: |
+          chmod +x */attack; export RAYON_NUM_THREADS=1; ulimit -v 14000000
+          [ ${{ matrix.part }} = 1 ] && S="749 84 244 231 312 691 1451 1137 1470" || S="1064 1112 280 743 279 483 619 365 605"
+          for k in 1 2 3; do for s in $S; do for side in main old now add0 add64 addmax asked2; do echo "T $k $side $(timeout 45 ./$side/attack trace ${{ matrix.mode }} $s 2>&1 | head -1 | cut -c1-130 || true)"; done; done; done
+  long:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        side: [main, old, now, add0, add64]
+        mode: [static, dynamic]
+    name: "long ${{ matrix.side }} ${{ matrix.mode }}"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 28
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v7
+        with: { path: . }
+      - uses: actions/download-artifact@v7
+        with: { run-id: 52459132926, name: main, path: main, github-token: "${{ github.token }}" }
+      - uses: actions/download-artifact@v7
+        with: { run-id: 52459132926, name: new, path: old, github-token: "${{ github.token }}" }
+      - run: chmod +x */attack; export RAYON_NUM_THREADS=1; timeout 1400 ./${{ matrix.side }}/attack long ${{ matrix.mode }} || true
+  fuzz:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [static, dynamic]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+    name: "fuzz ${{ matrix.mode }} ${{ matrix.shard }}"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v7
+        with: { name: now, path: now }
+      - uses: actions/download-artifact@v7
+        with: { run-id: 52459132926, name: main, path: main, github-token: "${{ github.token }}" }
+      - uses: actions/download-artifact@v7
+        with: { run-id: 52459132926, name: new, path: old, github-token: "${{ github.token }}" }
+      - run: |
+          chmod +x */attack; mkdir result; M=${{ matrix.mode }}
+          for part in 0 1 2 3; do from=$(( 1600 + ${{ matrix.shard }} * 100 + part * 25 )); for s in main now old; do timeout 700 python3 attack/drive.py $s $M $from $((from + 25)) result/$M-$s-0.jsonl; done; done
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with: { name: "result-${{ matrix.mode }}-${{ matrix.shard }}", path: result, retention-days: 14 }
+  expected:
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+      - run: mkdir result; python3 attack/oracle.py $(( 1600 + ${{ matrix.shard }} * 100 )) $(( 1700 + ${{ matrix.shard }} * 100 )) 15 result/oracle-${{ matrix.shard }}.jsonl; wc -l result/*
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with: { name: "oracle-${{ matrix.shard }}", path: result, retention-days: 14 }
