@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Lark: several `%ignore` lines become one ignored terminal where the masks stay the same, as with spaces and comments. FastMasks builds such grammars faster and with less memory.
+
 ## 1.0.0
 
 ### API surface
