@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-24.04]
+        os: [windows-latest, macos-14]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     defaults:
@@ -34,3 +34,16 @@ jobs:
         with:
           name: wheel-${{ matrix.os }}
           path: wheel/*.whl
+  runs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+      - run: echo "commit=$(head -1 probe/side)" >> "$GITHUB_OUTPUT"
+        id: which
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ steps.which.outputs.commit }}
+          path: side
+      - run: cargo test --release --test long_operator_runs --no-fail-fast -- --nocapture
+        working-directory: side
