@@ -1,0 +1,31 @@
+name: Review 83 memory
+on:
+  push:
+    branches: ["check/review-83h"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  after:
+    strategy:
+      fail-fast: false
+      matrix: { side: [main free, new free, new limits, new arenas] }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with: { python-version: "3.12" }
+      - uses: actions/download-artifact@v7
+        with: { run-id: 52197840295, name: wheel-manylinux-x86_64, path: main, github-token: "${{ github.token }}" }
+      - uses: actions/download-artifact@v7
+        with: { run-id: 52537401062, name: wheel-manylinux-x86_64, path: new, github-token: "${{ github.token }}" }
+      - run: |
+          pip install -q numpy; for s in main new; do pip install -q --no-deps --target at-$s $s/*.whl; done
+          cp attack83/*.py . && curl -sfL -o vocab.json https://huggingface.co/openai-community/gpt2/resolve/main/vocab.json
+          case "${{ matrix.side }}" in
+            "main free") FREE=1 PYTHONPATH=at-main python r83h.py after 1 300 ;;
+            "new free") FREE=1 PYTHONPATH=at-new python r83h.py after 1 300 ;;
+            "new limits") PYTHONPATH=at-new python r83h.py after 1 300 ;;
+            "new arenas") MALLOC_ARENA_MAX=2 PYTHONPATH=at-new python r83h.py after 1 300 ;;
+          esac
