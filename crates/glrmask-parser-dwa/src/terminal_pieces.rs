@@ -26,6 +26,7 @@
 
 use std::collections::VecDeque;
 use std::sync::Arc;
+use std::time::Instant;
 
 use rustc_hash::FxHashMap;
 
@@ -34,7 +35,7 @@ use super::{
     subtract_final_weights_from_outgoing_dwa_impl, StateSummaries,
 };
 use crate::automata::weighted::dwa::DWA;
-use crate::automata::weighted::minimize::minimize_owned;
+use crate::automata::weighted::minimize::{minimize_owned, reverse_hashcons_owned};
 use crate::automata::weighted::nwa::{NwaBody, NWA};
 use crate::compiler::glr::table::{GLRTable, GlrTableConstruction};
 use crate::compiler::stages::resolve_negatives::resolve_negative_codes_in_nwa;
@@ -42,6 +43,14 @@ use crate::compiler::stages::templates::Templates;
 use crate::ds::weight::Weight;
 
 const LEVELS_IN_A_PIECE: u32 = 4;
+
+/// Trial only: `GLRMASK_PIECE_LEVELS`.
+fn levels_in_a_piece() -> u32 {
+    glrmask_invariant::env::var("GLRMASK_PIECE_LEVELS")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(LEVELS_IN_A_PIECE)
+}
 
 /// A terminal automaton with fewer levels stays in one piece.
 const MIN_LEVELS: u32 = 3 * LEVELS_IN_A_PIECE;
@@ -56,7 +65,8 @@ pub(super) fn plan(summaries: &StateSummaries, productive: &[bool]) -> Option<Ve
     if state_ids.iter().map(|&state_id| levels[state_id as usize]).max()? < MIN_LEVELS {
         return None;
     }
-    let piece = |state_id: u32| levels[state_id as usize] / LEVELS_IN_A_PIECE;
+    let size = levels_in_a_piece();
+    let piece = |state_id: u32| levels[state_id as usize] / size;
     let mut entries = Vec::new();
     for state_id in state_ids {
         for (target, _) in live_targets(summaries, productive, state_id) {
@@ -188,7 +198,11 @@ impl<'a> PieceComposer<'a> {
     }
 
     fn solve_together(&mut self, entries: &[u32]) {
+        let cut_cheaply = glrmask_invariant::env::var_os("GLRMASK_PIECES_CUT_HASHCONS").is_some();
+        let mut times = vec![Instant::now()];
         let mut nwa = self.compose(entries);
+        let composed = nwa.states().len();
+        times.push(Instant::now());
         resolve_negative_codes_in_nwa(
             &mut nwa,
             self.table.construction == GlrTableConstruction::ExperimentalCoreMerged,
@@ -200,17 +214,44 @@ impl<'a> PieceComposer<'a> {
             nwa.add_transition(start, number as i32, entry_start, Weight::all());
         }
         nwa.set_start_states(vec![start]);
+        times.push(Instant::now());
 
         let mut shared = determinize_with_supports(&nwa, Some(self.table.num_states)).dwa;
+        times.push(Instant::now());
         subtract_final_weights_from_outgoing_dwa_impl(&mut shared, false);
+        times.push(Instant::now());
+        let determinized = shared.states().len();
         let shared = minimize_owned(shared);
+        times.push(Instant::now());
+        let (mut cut_ms, mut cut_minimize_ms, mut cut_states, mut kept_states) = (0.0, 0.0, 0, 0);
         let numbers = &shared.states()[shared.start_state() as usize].transitions;
         for (number, &entry) in entries.iter().enumerate() {
             let solved = match numbers.get(&(number as i32)) {
-                Some((first, tokens)) => dwa_to_nwa(&minimize_owned(cut(&shared, *first, tokens))),
+                Some((first, tokens)) => {
+                    let started = Instant::now();
+                    let part = cut(&shared, *first, tokens);
+                    cut_ms += started.elapsed().as_secs_f64() * 1000.0;
+                    cut_states += part.states().len();
+                    let started = Instant::now();
+                    let part = if cut_cheaply { reverse_hashcons_owned(part) } else { minimize_owned(part) };
+                    cut_minimize_ms += started.elapsed().as_secs_f64() * 1000.0;
+                    kept_states += part.states().len();
+                    dwa_to_nwa(&part)
+                }
                 None => NWA::new(0, 0),
             };
             self.solved.insert(entry, solved);
+        }
+        times.push(Instant::now());
+        if super::compile_profile_enabled() {
+            let ms = times
+                .windows(2)
+                .map(|pair| (pair[1] - pair[0]).as_secs_f64() * 1000.0)
+                .collect::<Vec<_>>();
+            eprintln!(
+                "[glrmask/profile][piece] entries={} composed={composed} determinized={determinized} shared={} cut_states={cut_states} kept_states={kept_states} compose={:.1} resolve={:.1} determinize={:.1} subtract={:.1} minimize={:.1} parts={:.1} cut={cut_ms:.1} cut_minimize={cut_minimize_ms:.1}",
+                entries.len(), shared.states().len(), ms[0], ms[1], ms[2], ms[3], ms[4], ms[5],
+            );
         }
     }
 
