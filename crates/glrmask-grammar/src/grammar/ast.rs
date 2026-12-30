@@ -257,10 +257,9 @@ fn expr_finishes(expr: &GrammarExpr, finishing: &HashSet<&str>, defined: &HashSe
         GrammarExpr::Intersect { expr, intersect } => finishes(expr) && finishes(intersect),
         GrammarExpr::Quantified(inner, quantifier) => optional(quantifier) || finishes(inner),
         GrammarExpr::SeparatedSequence { items, allow_empty, .. } => {
-            *allow_empty
-                || items.iter().all(|(item, quantifier)| {
-                    quantifier.as_ref().is_some_and(optional) || finishes(item)
-                })
+            // Even `~` has an empty list only where every item can be empty.
+            items.iter().all(|(item, quantifier)| quantifier.as_ref().is_some_and(optional) || finishes(item))
+                && (*allow_empty || items.iter().any(|(item, _)| finishes(item)))
         }
         GrammarExpr::ExprNFA(_)
         | GrammarExpr::Epsilon
