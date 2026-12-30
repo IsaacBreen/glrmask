@@ -45,6 +45,9 @@ use crate::ds::weight::{ScopedWeightOpCache, Weight};
 
 const LEVELS_IN_A_PIECE: u32 = 6;
 
+/// A state with fewer levels is copied where it is used. Solving it saves nothing.
+const MIN_ENTRY_LEVELS: u32 = 2;
+
 /// A terminal automaton with fewer levels stays in one piece.
 const MIN_LEVELS: u32 = 2 * LEVELS_IN_A_PIECE;
 
@@ -62,8 +65,7 @@ pub(super) fn plan(summaries: &StateSummaries, productive: &[bool]) -> Option<Ve
     let mut entries = Vec::new();
     for state_id in state_ids {
         for (target, _) in live_targets(summaries, productive, state_id) {
-            // The lowest piece is short, so it can be copied where it is used.
-            if piece(target) > 0 && piece(target) < piece(state_id) {
+            if levels[target as usize] >= MIN_ENTRY_LEVELS && piece(target) < piece(state_id) {
                 entries.push(target);
             }
         }
