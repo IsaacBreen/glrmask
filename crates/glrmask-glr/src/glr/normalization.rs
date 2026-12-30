@@ -16,7 +16,9 @@ use rustc_hash::FxHashSet;
 
 use crate::grammar::flat::{NonterminalID, Rule, Symbol};
 
-use glrmask_invariant::__private::charge_template_build_budget;
+use glrmask_invariant::__private::{
+    charge_template_build_budget, template_build_uses_small_table,
+};
 
 use super::left_corner_closure::{Room, TooLarge, repair_within};
 use super::normalization_reference as reference;
@@ -1154,11 +1156,16 @@ pub fn eliminate_right_recursion(
 pub fn has_indirect_recursion(rules: &[Rule]) -> bool {
     let view = View::plain(rules);
     let nullable = Nullable::compute(view);
-    [Boundary::Left, Boundary::Right].into_iter()
-        .any(|boundary| BoundaryGraph::build(view, &nullable, boundary).has_indirect_cycle())
+    let cycle = |boundary| BoundaryGraph::build(view, &nullable, boundary).has_indirect_cycle();
+    (!template_build_uses_small_table() && cycle(Boundary::Left)) || cycle(Boundary::Right)
 }
 
+/// Never with the small table. Without empty rules, only right recursion makes a
+/// chain of reductions endless, and rules without this recursion can be 60 times as many.
 pub fn has_indirect_left_recursion(rules: &[Rule]) -> bool {
+    if template_build_uses_small_table() {
+        return false;
+    }
     let view = View::plain(rules);
     let nullable = Nullable::compute(view);
     BoundaryGraph::build(view, &nullable, Boundary::Left).has_indirect_cycle()
@@ -1253,6 +1260,9 @@ fn eliminate_hidden_left_recursion(
     nullable: &Nullable,
     room: &mut Room,
 ) -> Result<bool, TooLarge> {
+    if template_build_uses_small_table() {
+        return Ok(false);
+    }
     let mut changed = false;
     let mut refreshed_nullable = None;
 
