@@ -31,7 +31,7 @@ use std::time::Instant;
 use rustc_hash::FxHashMap;
 
 use super::{
-    append_branch_fragment, determinize_with_supports, dwa_to_nwa,
+    append_branch_fragment, append_bundle_redirecting_finals, determinize_with_supports, dwa_to_nwa,
     subtract_final_weights_from_outgoing_dwa_impl, StateSummaries,
 };
 use crate::automata::weighted::dwa::DWA;
@@ -166,6 +166,8 @@ pub(super) struct PieceComposer<'a> {
     /// The template automata of the bundles, built when they are first used.
     bundles: Vec<Option<Arc<NWA>>>,
     solved: FxHashMap<u32, NWA>,
+    /// Trial only: the bundles with the weight left out, by their terminals.
+    shapes: FxHashMap<Vec<u32>, Arc<NWA>>,
 }
 
 impl<'a> PieceComposer<'a> {
@@ -176,7 +178,7 @@ impl<'a> PieceComposer<'a> {
         table: &'a GLRTable,
         bundles: Vec<Option<Arc<NWA>>>,
     ) -> Self {
-        Self { summaries, productive, templates, table, bundles, solved: FxHashMap::default() }
+        Self { summaries, productive, templates, table, bundles, solved: FxHashMap::default(), shapes: FxHashMap::default() }
     }
 
     /// The number of states of all solved automata together.
@@ -283,6 +285,11 @@ impl<'a> PieceComposer<'a> {
         let mut continuations = FxHashMap::<u32, u32>::default();
         let mut open = Vec::new();
         let mut fragments = FxHashMap::<(usize, u32), NwaBody>::default();
+        let share = glrmask_invariant::env::var_os("GLRMASK_SHARE_TEMPLATES").is_some();
+        let mut shared_fragments = FxHashMap::<(Vec<u32>, u32), NwaBody>::default();
+        let mut copies = rustc_hash::FxHashSet::<(usize, u32)>::default();
+        let mut shapes = rustc_hash::FxHashSet::<(Vec<u32>, u32)>::default();
+        let mut counts = [0usize; 5];
         let starts: Vec<u32> = roots
             .iter()
             .map(|&root| continuation(root, &mut arena, &mut continuations, &mut open))
@@ -316,28 +323,80 @@ impl<'a> PieceComposer<'a> {
                 {
                     continue;
                 }
-                let key = (branch.bundle_id, branch.target);
-                if !fragments.contains_key(&key) {
-                    let to =
-                        continuation(branch.target, &mut arena, &mut continuations, &mut open);
-                    let Some(body) = append_branch_fragment(
-                        &mut arena,
-                        summaries,
-                        self.templates,
-                        &mut self.bundles,
-                        branch.bundle_id,
-                        to,
-                        false,
-                        None,
-                    ) else {
-                        continue;
-                    };
-                    fragments.insert(key, body);
+                let bundle = &summaries.unique_bundles[branch.bundle_id];
+                let mut weights = bundle.values();
+                let same = weights.next().filter(|first| {
+                    weights.all(|weight| weight.ptr_key() == first.ptr_key())
+                });
+                let shape = same.map(|_| bundle.keys().copied().collect::<Vec<_>>());
+                let before = arena.states().len();
+                let known_copy = !copies.insert((branch.bundle_id, branch.target));
+                let known_shape = shape
+                    .as_ref()
+                    .is_some_and(|shape| !shapes.insert((shape.clone(), branch.target)));
+                let (entry_weight, body) = match (share, same, shape) {
+                    (true, Some(weight), Some(shape)) => {
+                        let key = (shape, branch.target);
+                        if !shared_fragments.contains_key(&key) {
+                            let to = continuation(
+                                branch.target, &mut arena, &mut continuations, &mut open,
+                            );
+                            let all = key.0.iter().map(|&t| (t, Weight::all())).collect();
+                            let templates = self.templates;
+                            let built = self
+                                .shapes
+                                .entry(key.0.clone())
+                                .or_insert_with(|| Arc::new(templates.build_bundle(&all)));
+                            let body = append_bundle_redirecting_finals(&mut arena, built, to);
+                            shared_fragments.insert(key.clone(), body);
+                        }
+                        (weight.clone(), &shared_fragments[&key])
+                    }
+                    _ => {
+                        let key = (branch.bundle_id, branch.target);
+                        if !fragments.contains_key(&key) {
+                            let to = continuation(
+                                branch.target, &mut arena, &mut continuations, &mut open,
+                            );
+                            let Some(body) = append_branch_fragment(
+                                &mut arena,
+                                summaries,
+                                self.templates,
+                                &mut self.bundles,
+                                branch.bundle_id,
+                                to,
+                                false,
+                                None,
+                            ) else {
+                                continue;
+                            };
+                            fragments.insert(key, body);
+                        }
+                        (Weight::all(), &fragments[&key])
+                    }
+                };
+                let added = arena.states().len() - before;
+                if !known_copy {
+                    counts[0] += 1;
+                    counts[1] += added;
+                    if same.is_some() {
+                        counts[2] += 1;
+                        if known_shape {
+                            counts[3] += 1;
+                            counts[4] += added;
+                        }
+                    }
                 }
-                for &start in &fragments[&key].start_states {
-                    arena.add_epsilon(from, start, Weight::all());
+                for &start in &body.start_states {
+                    arena.add_epsilon(from, start, entry_weight.clone());
                 }
             }
+        }
+        if super::compile_profile_enabled() {
+            eprintln!(
+                "[glrmask/profile][piece_copies] share={share} copies={} copied_states={} one_weight={} known_shape={} known_shape_states={}",
+                counts[0], counts[1], counts[2], counts[3], counts[4],
+            );
         }
         arena.set_start_states(starts);
         arena
