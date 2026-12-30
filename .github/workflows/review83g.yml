@@ -1,0 +1,26 @@
+name: Review 83 bursts
+on:
+  push:
+    branches: ["check/review-83g"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  burst:
+    strategy:
+      fail-fast: false
+      matrix: { copy: [1, 2] }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with: { python-version: "3.12" }
+      - uses: actions/download-artifact@v7
+        with: { run-id: 52197840295, name: wheel-manylinux-x86_64, path: main, github-token: "${{ github.token }}" }
+      - uses: actions/download-artifact@v7
+        with: { run-id: 52537401062, name: wheel-manylinux-x86_64, path: new, github-token: "${{ github.token }}" }
+      - run: |
+          pip install -q numpy; for s in main new; do pip install -q --no-deps --target at-$s $s/*.whl; done
+          cp attack83/*.py . && curl -sfL -o vocab.json https://huggingface.co/openai-community/gpt2/resolve/main/vocab.json
+          for k in 1 2; do for s in main new; do echo "SIDE $s $k"; PYTHONPATH=at-$s timeout 600 python again.py burst; done; done
