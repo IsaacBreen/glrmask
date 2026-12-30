@@ -223,6 +223,10 @@ required-features = ["internal-api"]
 
 # Public API suites.
 [[test]]
+name = "one_byte_more"
+path = "tests/regressions/tokenizer/one_byte_more.rs"
+
+[[test]]
 name = "lark_compatibility"
 path = "tests/lark_compatibility.rs"
 required-features = ["internal-api"]
