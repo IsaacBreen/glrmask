@@ -69,6 +69,20 @@ fn a_start_rule_that_can_never_finish_fails() {
     }
 }
 
+#[test]
+fn a_rule_that_needs_itself_in_a_list_can_never_finish() {
+    let error = |body: &str| {
+        let source = format!("start s\nnt s = \"b\" | x\nnt x = \"a\" ({body})\n");
+        Grammar::from_glrm(&source).unwrap().compile_with(&byte_vocab(), CompileOptions::default()).err().map(|error| error.to_string())
+    };
+    for body in ["\"c\" ~ (x)", "\"c\" ~ (\"b\" x)", "\"c\" ~ (x x*)", "\"c\" ~ (\"b\"{1,2} x{1,2})", "\"c\" ~+ (x)", "\"c\" ~+ (x*)", "\"c\" ~+ (x? x*)"] {
+        assert!(error(body).is_some_and(|error| error.contains("rule `x` can never finish")), "{body}: {:?}", error(body));
+    }
+    for body in ["\"c\" ~ (x*)", "\"c\" ~ (x? x*)", "\"c\" ~ (\"b\" x*)", "\"c\" ~ (x? \"b\")", "\"c\" ~+ (x* \"b\"?)"] {
+        assert_eq!(error(body), None, "{body}");
+    }
+}
+
 fn assert_accepts_nothing(constraint: &Constraint, what: &str) {
     let state = constraint.start();
     assert!(state.mask().iter().all(|&word| word == 0), "{what}: mask not empty");
