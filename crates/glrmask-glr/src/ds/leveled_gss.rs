@@ -1185,6 +1185,61 @@ fn truncate_lower<T: Clone + Eq + Hash>(
     res
 }
 
+/// Addresses of the nodes that a walk has seen.
+enum VisitedPtrs {
+    Small(SmallVec<[usize; 32]>),
+    Large(HashSet<usize>),
+}
+
+impl VisitedPtrs {
+    fn new() -> Self {
+        Self::Small(SmallVec::new())
+    }
+
+    /// Whether `ptr` is new.
+    fn insert(&mut self, ptr: usize) -> bool {
+        match self {
+            Self::Small(seen) => {
+                if seen.contains(&ptr) {
+                    return false;
+                }
+                if seen.len() < seen.inline_size() {
+                    seen.push(ptr);
+                    return true;
+                }
+                let mut upgraded: HashSet<usize> = seen.iter().copied().collect();
+                upgraded.insert(ptr);
+                *self = Self::Large(upgraded);
+                true
+            }
+            Self::Large(seen) => seen.insert(ptr),
+        }
+    }
+}
+
+/// Calls `f` with the accumulators of every node once, until it returns false. Returns whether it never did.
+fn walk_accs<T: Clone + Eq + Hash, A: Merge + Clone + Eq + Hash>(
+    node: &Arc<Upper<T, A>>,
+    visited: &mut VisitedPtrs,
+    f: &mut impl FnMut(&A) -> bool,
+) -> bool {
+    // A node with one owner is reached only once.
+    if Arc::strong_count(node) > 1 && !visited.insert(Arc::as_ptr(node) as usize) {
+        return true;
+    }
+    match &**node {
+        Upper::Interface(interface) => f(&interface.acc),
+        Upper::Branch(branch) => {
+            branch.empty.as_ref().is_none_or(&mut *f)
+                && branch
+                    .children
+                    .values()
+                    .flat_map(|kids| kids.values())
+                    .all(|child| walk_accs(child, visited, f))
+        }
+    }
+}
+
 fn truncate_upper<T, A>(
     node: &Arc<Upper<T, A>>,
     current_depth: isize,
@@ -6366,71 +6421,12 @@ impl<T: Clone + Eq + Hash, A: Merge + Clone + Eq + Hash> LeveledGSS<T, A> {
         Some(reduced)
     }
 
-    /// Visit each accumulator in the GSS without collecting or merging.
-    /// Uses pointer-based visited set to avoid hashing accumulators.
+    /// Calls `f` with every accumulator, once per node.
     pub fn for_each_acc(&self, mut f: impl FnMut(&A)) {
-        const INLINE_VISITED_PTRS: usize = 32;
-
-        enum VisitedPtrs {
-            Small(SmallVec<[usize; INLINE_VISITED_PTRS]>),
-            Large(HashSet<usize>),
-        }
-
-        impl VisitedPtrs {
-            fn new() -> Self {
-                Self::Small(SmallVec::new())
-            }
-
-            fn insert(&mut self, ptr: usize) -> bool {
-                match self {
-                    Self::Small(seen) => {
-                        if seen.contains(&ptr) {
-                            return false;
-                        }
-                        if seen.len() < INLINE_VISITED_PTRS {
-                            seen.push(ptr);
-                            return true;
-                        }
-                        let mut upgraded = HashSet::with_capacity(seen.len() * 2);
-                        for &existing in seen.iter() {
-                            upgraded.insert(existing);
-                        }
-                        let inserted = upgraded.insert(ptr);
-                        *self = Self::Large(upgraded);
-                        inserted
-                    }
-                    Self::Large(seen) => seen.insert(ptr),
-                }
-            }
-        }
-
-        fn walk<T: Clone + Eq + Hash, A: Merge + Clone + Eq + Hash>(
-            node: &Arc<Upper<T, A>>,
-            visited: &mut VisitedPtrs,
-            f: &mut impl FnMut(&A),
-        ) {
-            let ptr = Arc::as_ptr(node) as usize;
-            if !visited.insert(ptr) {
-                return;
-            }
-            match &**node {
-                Upper::Branch(b) => {
-                    if let Some(acc) = &b.empty {
-                        f(acc);
-                    }
-                    for kids in b.children.values() {
-                        for child in kids.values() {
-                            walk(child, visited, f);
-                        }
-                    }
-                }
-                Upper::Interface(i) => {
-                    f(&i.acc);
-                }
-            }
-        }
-        let mut visited = VisitedPtrs::new();
-        walk(&self.inner, &mut visited, &mut f);
+        walk_accs(&self.inner, &mut VisitedPtrs::new(), &mut |acc| {
+            f(acc);
+            true
+        });
     }
 
     pub fn uniform_accumulator(&self) -> Option<A> {
@@ -6455,33 +6451,13 @@ impl<T: Clone + Eq + Hash, A: Merge + Clone + Eq + Hash> LeveledGSS<T, A> {
         })
     }
 
-    /// Returns true if all accumulators in the upper tree satisfy the predicate.
-    /// Short-circuits on the first accumulator that doesn't.
-    /// For a single Interface node (common case), this is O(1).
+    /// Whether every accumulator satisfies `pred`. Stops at the first that doesn't.
     pub fn all_accs_satisfy(&self, pred: impl Fn(&A) -> bool) -> bool {
-        fn check<T: Clone + Eq + Hash, A: Merge + Clone + Eq + Hash>(
-            node: &Arc<Upper<T, A>>,
-            pred: &impl Fn(&A) -> bool,
-        ) -> bool {
-            match &**node {
-                Upper::Interface(iface) => pred(&iface.acc),
-                Upper::Branch(b) => {
-                    if let Some(acc) = &b.empty
-                        && !pred(acc) {
-                            return false;
-                        }
-                    for kids in b.children.values() {
-                        for child in kids.values() {
-                            if !check(child, pred) {
-                                return false;
-                            }
-                        }
-                    }
-                    true
-                }
-            }
+        // Most graphs are a single node.
+        if let Upper::Interface(interface) = &*self.inner {
+            return pred(&interface.acc);
         }
-        check(&self.inner, &pred)
+        walk_accs(&self.inner, &mut VisitedPtrs::new(), &mut |acc| pred(acc))
     }
 
     pub fn truncate(&self, max_len: isize) -> Self {
@@ -8261,6 +8237,39 @@ mod tests {
         });
         assert!(!admitted, "all concrete paths are shorter than 26 symbols");
         assert!(calls < 200, "visited {calls} symbols despite compact shared DAG");
+    }
+
+    #[test]
+    fn accumulators_are_checked_once_per_node() {
+        #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+        struct Acc(u32);
+        impl Merge for Acc {
+            fn merge(&self, other: &Self) -> Self {
+                Acc(self.0.max(other.0))
+            }
+        }
+
+        // Two accumulators below 24 levels with two ways each: 2^25 paths, but few nodes.
+        let mut gss = LeveledGSS::from_stacks(&[(vec![1u32], Acc(1)), (vec![2], Acc(2))]);
+        for _ in 0..24 {
+            gss = gss.push(0).merge(&gss.push(1));
+        }
+        assert_eq!(gss.path_count_at_most(1_000_000), 1_000_000);
+        let checked = |limit: u32| {
+            let calls = std::cell::Cell::new(0);
+            let all = gss.all_accs_satisfy(|acc| {
+                calls.set(calls.get() + 1);
+                assert!(calls.get() < 200, "a walk over every path");
+                acc.0 <= limit
+            });
+            (all, calls.get())
+        };
+        assert_eq!(checked(2), (true, 2));
+        assert!(!checked(1).0);
+        let mut seen = Vec::new();
+        gss.for_each_acc(|acc| seen.push(acc.0));
+        seen.sort();
+        assert_eq!(seen, [1, 2]);
     }
 
     #[test]
