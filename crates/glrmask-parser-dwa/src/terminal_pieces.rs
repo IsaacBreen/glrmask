@@ -24,7 +24,7 @@
 //! keep every word of labels. Subtracting the final weights only takes away
 //! tokens that are accepted already.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -40,9 +40,9 @@ use crate::automata::weighted::nwa::{NwaBody, NWA};
 use crate::compiler::glr::table::{GLRTable, GlrTableConstruction};
 use crate::compiler::stages::resolve_negatives::resolve_negative_codes_in_nwa;
 use crate::compiler::stages::templates::Templates;
-use crate::ds::weight::Weight;
+use crate::ds::weight::{ScopedWeightOpCache, Weight};
 
-const LEVELS_IN_A_PIECE: u32 = 4;
+const LEVELS_IN_A_PIECE: u32 = 6;
 
 /// Trial only: `GLRMASK_PIECE_LEVELS`.
 fn levels_in_a_piece() -> u32 {
@@ -53,7 +53,7 @@ fn levels_in_a_piece() -> u32 {
 }
 
 /// A terminal automaton with fewer levels stays in one piece.
-const MIN_LEVELS: u32 = 3 * LEVELS_IN_A_PIECE;
+const MIN_LEVELS: u32 = 2 * LEVELS_IN_A_PIECE;
 
 /// The entries of each piece, lowest piece first, or `None` if the terminal
 /// automaton stays in one piece.
@@ -198,7 +198,10 @@ impl<'a> PieceComposer<'a> {
     }
 
     fn solve_together(&mut self, entries: &[u32]) {
-        let cut_cheaply = glrmask_invariant::env::var_os("GLRMASK_PIECES_CUT_HASHCONS").is_some();
+        let is_set = |name: &str| glrmask_invariant::env::var_os(name).is_some();
+        let hashcons_only = is_set("GLRMASK_PIECES_SHARED_HASHCONS");
+        let hashcons_first = is_set("GLRMASK_PIECES_HASHCONS_FIRST");
+        let minimize_cut = is_set("GLRMASK_PIECES_CUT_MINIMIZE");
         let mut times = vec![Instant::now()];
         let mut nwa = self.compose(entries);
         let composed = nwa.states().len();
@@ -221,19 +224,23 @@ impl<'a> PieceComposer<'a> {
         subtract_final_weights_from_outgoing_dwa_impl(&mut shared, false);
         times.push(Instant::now());
         let determinized = shared.states().len();
-        let shared = minimize_owned(shared);
+        let shared = if hashcons_only || hashcons_first { reverse_hashcons_owned(shared) } else { shared };
+        let hashconsed = shared.states().len();
+        let shared = if hashcons_only { shared } else { minimize_owned(shared) };
+        let order = topological_order(&shared);
         times.push(Instant::now());
+        let mut weight_ops = ScopedWeightOpCache::default();
         let (mut cut_ms, mut cut_minimize_ms, mut cut_states, mut kept_states) = (0.0, 0.0, 0, 0);
         let numbers = &shared.states()[shared.start_state() as usize].transitions;
         for (number, &entry) in entries.iter().enumerate() {
             let solved = match numbers.get(&(number as i32)) {
                 Some((first, tokens)) => {
                     let started = Instant::now();
-                    let part = cut(&shared, *first, tokens);
+                    let part = cut(&shared, order.as_ref(), *first, tokens, &mut weight_ops);
                     cut_ms += started.elapsed().as_secs_f64() * 1000.0;
                     cut_states += part.states().len();
                     let started = Instant::now();
-                    let part = if cut_cheaply { reverse_hashcons_owned(part) } else { minimize_owned(part) };
+                    let part = if minimize_cut { minimize_owned(part) } else { reverse_hashcons_owned(part) };
                     cut_minimize_ms += started.elapsed().as_secs_f64() * 1000.0;
                     kept_states += part.states().len();
                     dwa_to_nwa(&part)
@@ -249,7 +256,7 @@ impl<'a> PieceComposer<'a> {
                 .map(|pair| (pair[1] - pair[0]).as_secs_f64() * 1000.0)
                 .collect::<Vec<_>>();
             eprintln!(
-                "[glrmask/profile][piece] entries={} composed={composed} determinized={determinized} shared={} cut_states={cut_states} kept_states={kept_states} compose={:.1} resolve={:.1} determinize={:.1} subtract={:.1} minimize={:.1} parts={:.1} cut={cut_ms:.1} cut_minimize={cut_minimize_ms:.1}",
+                "[glrmask/profile][piece] entries={} composed={composed} determinized={determinized} hashconsed={hashconsed} shared={} cut_states={cut_states} kept_states={kept_states} compose={:.1} resolve={:.1} determinize={:.1} subtract={:.1} minimize={:.1} parts={:.1} cut={cut_ms:.1} cut_minimize={cut_minimize_ms:.1}",
                 entries.len(), shared.states().len(), ms[0], ms[1], ms[2], ms[3], ms[4], ms[5],
             );
         }
@@ -337,50 +344,91 @@ impl<'a> PieceComposer<'a> {
     }
 }
 
-/// The part of `shared` from `first` on that `tokens` can reach.
-fn cut(shared: &DWA, first: u32, tokens: &Weight) -> DWA {
-    let mut reached = FxHashMap::<u32, Weight>::default();
-    reached.insert(first, tokens.clone());
-    let mut open = VecDeque::from([first]);
+/// The place of every state in an order where edges only lead forward, and the
+/// states in that order.
+struct Order {
+    places: Vec<u32>,
+    states: Vec<u32>,
+}
+
+/// `None` if the automaton has a cycle.
+fn topological_order(shared: &DWA) -> Option<Order> {
+    let mut incoming = vec![0u32; shared.states().len()];
+    for state in shared.states() {
+        for (target, _) in state.transitions.values() {
+            incoming[*target as usize] += 1;
+        }
+    }
+    let mut open = (0..incoming.len() as u32)
+        .filter(|&state_id| incoming[state_id as usize] == 0)
+        .collect::<VecDeque<_>>();
+    let mut places = vec![0; incoming.len()];
+    let mut states = Vec::with_capacity(incoming.len());
     while let Some(state_id) = open.pop_front() {
-        let tokens = reached[&state_id].clone();
-        for (target, weight) in shared.states()[state_id as usize].transitions.values() {
-            let arriving = tokens.intersection(weight);
-            if arriving.is_empty() {
-                continue;
-            }
-            let known = reached.entry(*target).or_insert_with(Weight::empty);
-            let all = known.union(&arriving);
-            if all != *known {
-                *known = all;
+        places[state_id as usize] = states.len() as u32;
+        states.push(state_id);
+        for (target, _) in shared.states()[state_id as usize].transitions.values() {
+            incoming[*target as usize] -= 1;
+            if incoming[*target as usize] == 0 {
                 open.push_back(*target);
             }
         }
     }
+    (states.len() == places.len()).then_some(Order { places, states })
+}
 
-    let mut state_ids = reached.keys().copied().filter(|&state_id| state_id != first).collect::<Vec<_>>();
-    state_ids.sort_unstable();
+/// The part of `shared` from `first` on that `tokens` can reach.
+fn cut(
+    shared: &DWA,
+    order: Option<&Order>,
+    first: u32,
+    tokens: &Weight,
+    weight_ops: &mut ScopedWeightOpCache,
+) -> DWA {
+    let Some(order) = order else {
+        // Tokens that the first state doesn't let through reach nothing.
+        let mut whole = shared.clone();
+        whole.set_start_state(first);
+        let state = &mut whole.states_mut()[first as usize];
+        state.final_weight = state.final_weight.as_ref().map(|weight| weight.intersection(tokens));
+        let transitions = state
+            .transitions
+            .iter()
+            .map(|(&label, (target, weight))| (label, (*target, weight.intersection(tokens))))
+            .filter(|(_, (_, weight))| !weight.is_empty())
+            .collect();
+        state.transitions = transitions;
+        return whole;
+    };
     let mut part = DWA::new(0, 0);
-    let mut numbers = FxHashMap::<u32, u32>::default();
-    numbers.insert(first, part.start_state());
-    for &state_id in &state_ids {
-        numbers.insert(state_id, part.add_state());
-    }
-    state_ids.push(first);
-    for state_id in state_ids {
-        let (from, tokens) = (numbers[&state_id], &reached[&state_id]);
-        let state = &shared.states()[state_id as usize];
+    // The states that are reached and not done, by place: the number in `part`
+    // and the tokens on each edge into the state.
+    let mut open = BTreeMap::from([(
+        order.places[first as usize],
+        (part.start_state(), vec![tokens.clone()]),
+    )]);
+    while let Some((place, (from, arriving))) = open.pop_first() {
+        let tokens = match arriving.as_slice() {
+            [tokens] => tokens.clone(),
+            all => weight_ops.union_all(all),
+        };
+        let state = &shared.states()[order.states[place as usize] as usize];
         if let Some(final_weight) = &state.final_weight {
-            let final_weight = tokens.intersection(final_weight);
+            let final_weight = weight_ops.intersection(&tokens, final_weight);
             if !final_weight.is_empty() {
                 part.set_final_weight(from, final_weight);
             }
         }
         for (&label, (target, weight)) in &state.transitions {
-            let weight = tokens.intersection(weight);
-            if !weight.is_empty() {
-                part.add_transition(from, label, numbers[target], weight);
+            let weight = weight_ops.intersection(&tokens, weight);
+            if weight.is_empty() {
+                continue;
             }
+            let (to, arriving) = open
+                .entry(order.places[*target as usize])
+                .or_insert_with(|| (part.add_state(), Vec::new()));
+            arriving.push(weight.clone());
+            part.add_transition(from, label, *to, weight);
         }
     }
     part
