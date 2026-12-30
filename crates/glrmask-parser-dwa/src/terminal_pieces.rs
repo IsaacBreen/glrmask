@@ -10,8 +10,9 @@
 //! to an end. Every `LEVELS_IN_A_PIECE` levels make a piece. Each state where a
 //! path enters a lower piece is an entry of that piece. The lowest piece is
 //! solved first: the NWA from its entries on is composed, its pushes are
-//! cancelled, and it is determinized and minimized. The pieces above then link
-//! to the small NWA of each entry.
+//! cancelled, and it is determinized. Then only states that are exactly equal are
+//! joined, because a full minimization takes longer here than it saves later. The
+//! pieces above then link to the small NWA of each entry.
 //!
 //! The entries of a piece share most of their states, so they are solved in one
 //! automaton that reads the number of an entry first, as if it were a label.
@@ -20,11 +21,12 @@
 //!
 //! The language stays the same. An NWA whose pushes are cancelled reads the same
 //! stacks for the same tokens as before, whatever is composed in front of it.
-//! Determinizing and minimizing treat DEFAULT as an ordinary label here, so they
+//! Determinizing and joining treat DEFAULT as an ordinary label here, so they
 //! keep every word of labels. Subtracting the final weights only takes away
 //! tokens that are accepted already.
 
-use std::collections::VecDeque;
+use std::collections::hash_map::Entry;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
 use rustc_hash::FxHashMap;
@@ -34,17 +36,17 @@ use super::{
     subtract_final_weights_from_outgoing_dwa_impl, StateSummaries,
 };
 use crate::automata::weighted::dwa::DWA;
-use crate::automata::weighted::minimize::minimize_owned;
+use crate::automata::weighted::minimize::reverse_hashcons_owned;
 use crate::automata::weighted::nwa::{NwaBody, NWA};
 use crate::compiler::glr::table::{GLRTable, GlrTableConstruction};
 use crate::compiler::stages::resolve_negatives::resolve_negative_codes_in_nwa;
 use crate::compiler::stages::templates::Templates;
-use crate::ds::weight::Weight;
+use crate::ds::weight::{ScopedWeightOpCache, Weight};
 
-const LEVELS_IN_A_PIECE: u32 = 4;
+const LEVELS_IN_A_PIECE: u32 = 6;
 
 /// A terminal automaton with fewer levels stays in one piece.
-const MIN_LEVELS: u32 = 3 * LEVELS_IN_A_PIECE;
+const MIN_LEVELS: u32 = 2 * LEVELS_IN_A_PIECE;
 
 /// The entries of each piece, lowest piece first, or `None` if the terminal
 /// automaton stays in one piece.
@@ -203,11 +205,16 @@ impl<'a> PieceComposer<'a> {
 
         let mut shared = determinize_with_supports(&nwa, Some(self.table.num_states)).dwa;
         subtract_final_weights_from_outgoing_dwa_impl(&mut shared, false);
-        let shared = minimize_owned(shared);
+        let shared = reverse_hashcons_owned(shared);
+        let order = topological_order(&shared);
+        let mut weight_ops = ScopedWeightOpCache::default();
         let numbers = &shared.states()[shared.start_state() as usize].transitions;
         for (number, &entry) in entries.iter().enumerate() {
             let solved = match numbers.get(&(number as i32)) {
-                Some((first, tokens)) => dwa_to_nwa(&minimize_owned(cut(&shared, *first, tokens))),
+                Some((first, tokens)) => {
+                    let part = cut(&shared, order.as_ref(), *first, tokens, &mut weight_ops);
+                    dwa_to_nwa(&reverse_hashcons_owned(part))
+                }
                 None => NWA::new(0, 0),
             };
             self.solved.insert(entry, solved);
@@ -268,25 +275,27 @@ impl<'a> PieceComposer<'a> {
                 {
                     continue;
                 }
-                let key = (branch.bundle_id, branch.target);
-                if !fragments.contains_key(&key) {
-                    let to =
-                        continuation(branch.target, &mut arena, &mut continuations, &mut open);
-                    let Some(body) = append_branch_fragment(
-                        &mut arena,
-                        summaries,
-                        self.templates,
-                        &mut self.bundles,
-                        branch.bundle_id,
-                        to,
-                        false,
-                        None,
-                    ) else {
-                        continue;
-                    };
-                    fragments.insert(key, body);
-                }
-                for &start in &fragments[&key].start_states {
+                let body = match fragments.entry((branch.bundle_id, branch.target)) {
+                    Entry::Occupied(known) => known.into_mut(),
+                    Entry::Vacant(new) => {
+                        let to =
+                            continuation(branch.target, &mut arena, &mut continuations, &mut open);
+                        let Some(body) = append_branch_fragment(
+                            &mut arena,
+                            summaries,
+                            self.templates,
+                            &mut self.bundles,
+                            branch.bundle_id,
+                            to,
+                            false,
+                            None,
+                        ) else {
+                            continue;
+                        };
+                        new.insert(body)
+                    }
+                };
+                for &start in &body.start_states {
                     arena.add_epsilon(from, start, Weight::all());
                 }
             }
@@ -296,50 +305,91 @@ impl<'a> PieceComposer<'a> {
     }
 }
 
-/// The part of `shared` from `first` on that `tokens` can reach.
-fn cut(shared: &DWA, first: u32, tokens: &Weight) -> DWA {
-    let mut reached = FxHashMap::<u32, Weight>::default();
-    reached.insert(first, tokens.clone());
-    let mut open = VecDeque::from([first]);
+/// The place of every state in an order where edges only lead forward, and the
+/// states in that order.
+struct Order {
+    places: Vec<u32>,
+    states: Vec<u32>,
+}
+
+/// `None` if the automaton has a cycle.
+fn topological_order(shared: &DWA) -> Option<Order> {
+    let mut incoming = vec![0u32; shared.states().len()];
+    for state in shared.states() {
+        for (target, _) in state.transitions.values() {
+            incoming[*target as usize] += 1;
+        }
+    }
+    let mut open = (0..incoming.len() as u32)
+        .filter(|&state_id| incoming[state_id as usize] == 0)
+        .collect::<VecDeque<_>>();
+    let mut places = vec![0; incoming.len()];
+    let mut states = Vec::with_capacity(incoming.len());
     while let Some(state_id) = open.pop_front() {
-        let tokens = reached[&state_id].clone();
-        for (target, weight) in shared.states()[state_id as usize].transitions.values() {
-            let arriving = tokens.intersection(weight);
-            if arriving.is_empty() {
-                continue;
-            }
-            let known = reached.entry(*target).or_insert_with(Weight::empty);
-            let all = known.union(&arriving);
-            if all != *known {
-                *known = all;
+        places[state_id as usize] = states.len() as u32;
+        states.push(state_id);
+        for (target, _) in shared.states()[state_id as usize].transitions.values() {
+            incoming[*target as usize] -= 1;
+            if incoming[*target as usize] == 0 {
                 open.push_back(*target);
             }
         }
     }
+    (states.len() == places.len()).then_some(Order { places, states })
+}
 
-    let mut state_ids = reached.keys().copied().filter(|&state_id| state_id != first).collect::<Vec<_>>();
-    state_ids.sort_unstable();
+/// The part of `shared` from `first` on that `tokens` can reach.
+fn cut(
+    shared: &DWA,
+    order: Option<&Order>,
+    first: u32,
+    tokens: &Weight,
+    weight_ops: &mut ScopedWeightOpCache,
+) -> DWA {
+    let Some(order) = order else {
+        // Tokens that the first state doesn't let through reach nothing.
+        let mut whole = shared.clone();
+        whole.set_start_state(first);
+        let state = &mut whole.states_mut()[first as usize];
+        state.final_weight = state.final_weight.as_ref().map(|weight| weight.intersection(tokens));
+        let transitions = state
+            .transitions
+            .iter()
+            .map(|(&label, (target, weight))| (label, (*target, weight.intersection(tokens))))
+            .filter(|(_, (_, weight))| !weight.is_empty())
+            .collect();
+        state.transitions = transitions;
+        return whole;
+    };
     let mut part = DWA::new(0, 0);
-    let mut numbers = FxHashMap::<u32, u32>::default();
-    numbers.insert(first, part.start_state());
-    for &state_id in &state_ids {
-        numbers.insert(state_id, part.add_state());
-    }
-    state_ids.push(first);
-    for state_id in state_ids {
-        let (from, tokens) = (numbers[&state_id], &reached[&state_id]);
-        let state = &shared.states()[state_id as usize];
+    // The states that are reached and not done, by place: the number in `part`
+    // and the tokens on each edge into the state.
+    let mut open = BTreeMap::from([(
+        order.places[first as usize],
+        (part.start_state(), vec![tokens.clone()]),
+    )]);
+    while let Some((place, (from, arriving))) = open.pop_first() {
+        let tokens = match arriving.as_slice() {
+            [tokens] => tokens.clone(),
+            all => weight_ops.union_all(all),
+        };
+        let state = &shared.states()[order.states[place as usize] as usize];
         if let Some(final_weight) = &state.final_weight {
-            let final_weight = tokens.intersection(final_weight);
+            let final_weight = weight_ops.intersection(&tokens, final_weight);
             if !final_weight.is_empty() {
                 part.set_final_weight(from, final_weight);
             }
         }
         for (&label, (target, weight)) in &state.transitions {
-            let weight = tokens.intersection(weight);
-            if !weight.is_empty() {
-                part.add_transition(from, label, numbers[target], weight);
+            let weight = weight_ops.intersection(&tokens, weight);
+            if weight.is_empty() {
+                continue;
             }
+            let (to, arriving) = open
+                .entry(order.places[*target as usize])
+                .or_insert_with(|| (part.add_state(), Vec::new()));
+            arriving.push(weight.clone());
+            part.add_transition(from, label, *to, weight);
         }
     }
     part
