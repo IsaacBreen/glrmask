@@ -7076,6 +7076,14 @@ fn determinize_parser_dwa_with_fallbacks_and_classes_publication(
 
     let mut intersection_cache = ScopedWeightOpCache::default();
     let mut key_buf: Vec<(u32, usize)> = Vec::new();
+    // Trial only: `{(q_i, w_i)}` behind an edge with `E = union(w_i)` is the
+    // same as `{(q_i, w_i union !E)}`, so sets that differ outside E meet.
+    let normalize_subsets = pop_classes.is_none()
+        && normalize_singletons
+        && glrmask_invariant::env::var_os("GLRMASK_FALLBACK_NORMALIZE_SUBSETS").is_some();
+    let mut raw_subsets: FxHashMap<Vec<(u32, usize)>, (u32, Weight)> = FxHashMap::default();
+    let mut raw_subset_count = 0usize;
+    let mut joined_subset_count = 0usize;
     let mut final_contributions: Vec<Weight> = Vec::new();
     let mut detail =
         ParserDwaDeterminizeDetail::enabled().then(ParserDwaDeterminizeDetail::default);
@@ -7599,6 +7607,41 @@ fn determinize_parser_dwa_with_fallbacks_and_classes_publication(
             debug_assert!(contribs.iter().all(|(_, weight)| !weight.is_empty()));
             contribs.sort_unstable_by_key(|(state_id, _)| *state_id);
 
+            if normalize_subsets && contribs.len() > 1 {
+                key_buf.clear();
+                key_buf.extend(contribs.iter().map(|(sid, w)| (*sid, w.ptr_key())));
+                if let Some((to_state, edge_weight)) = raw_subsets.get(&key_buf) {
+                    emit_transition(&mut result, &mut row_edges, from_state, label, *to_state, edge_weight.clone());
+                    return Ok(());
+                }
+                raw_subset_count += 1;
+                pins.pin(contribs.iter().map(|(_, weight)| weight));
+                let raw_key = key_buf.clone();
+                let edge_weight = Weight::union_all(contribs.iter().map(|(_, weight)| weight));
+                if edge_weight.is_empty() { return Ok(()); }
+                let outside = edge_weight.complement();
+                if !outside.is_empty() {
+                    for (_, weight) in contribs.iter_mut() {
+                        *weight = weight.union(&outside);
+                    }
+                }
+                key_buf.clear();
+                key_buf.extend(contribs.iter().map(|(sid, w)| (*sid, w.ptr_key())));
+                let to_state = if let Some(existing) = subset_map.get(&key_buf).copied() {
+                    joined_subset_count += 1;
+                    existing
+                } else {
+                    let new_state = result.add_state();
+                    pins.pin(contribs.iter().map(|(_, weight)| weight));
+                    subset_map.insert(key_buf.clone(), new_state);
+                    worklist.push_back((new_state, contribs.into_iter().collect()));
+                    new_state
+                };
+                raw_subsets.insert(raw_key, (to_state, edge_weight.clone()));
+                emit_transition(&mut result, &mut row_edges, from_state, label, to_state, edge_weight);
+                return Ok(());
+            }
+
             let edge_weight = Weight::union_all(contribs.iter().map(|(_, weight)| weight));
             if edge_weight.is_empty() { return Ok(()); }
 
@@ -7757,7 +7800,7 @@ fn determinize_parser_dwa_with_fallbacks_and_classes_publication(
 
     if let Some(started) = fallback_started {
         eprintln!(
-            "[glrmask/profile][fallback_fast] input_states={} output_states={} parallel_waves={} parallel_rows={} total_ms={:.3}",
+            "[glrmask/profile][fallback_fast] raw_subsets={raw_subset_count} joined_subsets={joined_subset_count} input_states={} output_states={} parallel_waves={} parallel_rows={} total_ms={:.3}",
             dwa.states().len(),
             result.states().len(),
             fallback_parallel_waves,
