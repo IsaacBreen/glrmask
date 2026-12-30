@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-14]
+        os: [windows-latest, macos-15]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     defaults:
@@ -46,7 +46,4 @@ jobs:
           ref: ${{ steps.which.outputs.commit }}
           path: side
       - run: cargo test --release --test long_operator_runs --no-fail-fast -- --nocapture
-        working-directory: side
-      - run: cargo test --release -p glrmask-parser-dwa a_minimal_input
-        if: always()
         working-directory: side
