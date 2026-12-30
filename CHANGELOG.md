@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- FastMasks: a grammar whose LR(1) table passes the build limit gets the smaller LALR table, the kind the dynamic parser uses. It ended with "glr_table_lr1 build budget exhausted" before. Grammars within the limit keep their table.
+
 ## 1.0.0
 
 ### API surface

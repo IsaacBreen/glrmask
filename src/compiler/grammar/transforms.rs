@@ -2,7 +2,9 @@
 use crate::test_modes::MaskMode;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use glrmask_invariant::Instant;
-use glrmask_invariant::__private::leave_template_build_budget;
+use glrmask_invariant::__private::{
+    leave_template_build_budget, template_build_uses_small_table,
+};
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -1631,7 +1633,8 @@ fn prepare_grammar_transforms_impl(
         let stuck = has_indirect_recursion(&new_rules);
         let to_retry = MAX_SYMBOLS_TO_RETRY.max(4 * own_symbols);
         let to_keep = to_retry.max(MAX_TIMES_THE_SYMBOLS * symbols(&new_rules));
-        if stuck || in_order.used {
+        // The small table is for the rules with the fewest symbols.
+        if stuck || (in_order.used && !template_build_uses_small_table()) {
             let names = normalized.nonterminal_names.range(..nonterminals);
             let mut without = GrammarDef {
                 rules: given.rules(),
@@ -1762,10 +1765,16 @@ fn shorten_rules(normalized: &mut GrammarDef, profiling: bool) {
         }
     }
 
+    // Every split of a rule adds a nonterminal, and templates with LALR states can
+    // have three times the transitions then.
     let max_reduction_len = crate::env::var("GLRMASK_MAX_RUNTIME_REDUCTION_LEN")
         .ok()
         .and_then(|v| v.parse().ok())
-        .unwrap_or(MAX_RUNTIME_REDUCTION_LEN);
+        .unwrap_or(if template_build_uses_small_table() {
+            usize::MAX
+        } else {
+            MAX_RUNTIME_REDUCTION_LEN
+        });
 
     let bound_rules_before = normalized.rules.len();
     let bound_started_at = profiling.then(Instant::now);

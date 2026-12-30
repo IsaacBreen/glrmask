@@ -8475,6 +8475,9 @@ fn append_branch_fragment(
     ))
 }
 
+/// A joined transition takes about 400 bytes, much more than other units of work.
+const WORK_PER_JOINED_TRANSITION: u64 = 5;
+
 fn build_parser_nwa_from_terminal_dwa(
     terminal_dwa: &TerminalAutomaton,
     grammar: &AnalyzedGrammar,
@@ -8635,6 +8638,18 @@ fn build_parser_nwa_from_terminal_dwa_for_terminal_count(
         return None;
     }
 
+    // A build with the smaller table can have templates of a hundred thousand
+    // transitions. Joining them takes the memory, so there it counts as work.
+    let counted = glrmask_invariant::__private::template_build_uses_small_table();
+    let charge_joined = |joined: &NWA| {
+        if counted {
+            glrmask_invariant::__private::charge_template_build_budget(
+                "parser_dwa_join",
+                WORK_PER_JOINED_TRANSITION * joined.num_transitions() as u64,
+            );
+        }
+    };
+
     let graph_started_at = Instant::now();
     let mut arena = NWA::new(0, 0);
     let mut continuation_states = vec![u32::MAX; states.len()];
@@ -8783,6 +8798,7 @@ fn build_parser_nwa_from_terminal_dwa_for_terminal_count(
                 Some(cache) => templates.build_bundle_cached(bundle, cache),
                 None => templates.build_bundle(bundle),
             });
+            charge_joined(&built);
             let ms = elapsed_ms(started);
             (Some(built), ms)
         };
@@ -9102,6 +9118,15 @@ fn build_parser_nwa_from_terminal_dwa_for_terminal_count(
                 ) else {
                     continue;
                 };
+                if let Some(bundle) = built_bundle_cache[branch.bundle_id].as_deref() {
+                    charge_joined(bundle);
+                } else {
+                    for terminal in summaries.unique_bundles[branch.bundle_id].keys() {
+                        if let Some(template) = templates.by_terminal_nwa.get(terminal) {
+                            charge_joined(template);
+                        }
+                    }
+                }
                 compose_detail.fragment_build_ms += elapsed_ms(fragment_build_started_at);
                 branch_fragment_memo.insert(fragment_key, body.clone());
                 body

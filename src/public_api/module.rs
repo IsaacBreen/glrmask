@@ -718,17 +718,19 @@ impl Module {
         self.check_finishable(vocab)?;
         with_deep_stack(|| {
             let run = |opts: &CompileOptions| -> Result<Module> {
-                let mut candidate = self.clone();
                 // Preserve the existing internal benchmark path. Public
                 // preparation has the same bounded attempt as final compile.
                 if opts.soft() && !opts.engine()?.is_token_trie() {
-                    let budget = crate::compiler::build_budget::BuildBudgetScope::enter();
-                    budget.install(|| crate::error::catch_template_attempt(|| {
-                        candidate.precompile_on_stack(vocab, opts, true)
-                    }))?;
-                } else {
-                    candidate.precompile_on_stack(vocab, opts, true)?;
+                    return crate::compiler::build_budget::with_small_table_if_needed(|budget| {
+                        let mut candidate = self.clone();
+                        budget.install(|| crate::error::catch_template_attempt(|| {
+                            candidate.precompile_on_stack(vocab, opts, true)
+                        }))?;
+                        Ok(candidate)
+                    });
                 }
+                let mut candidate = self.clone();
+                candidate.precompile_on_stack(vocab, opts, true)?;
                 Ok(candidate)
             };
             let result = run(&options).map_err(|error| options.hint(error))?;
@@ -1155,9 +1157,8 @@ impl Module {
                     }
                 }
             }
-            let build = || {
+            let build = |budget: &crate::compiler::build_budget::BuildBudgetScope| {
                 let mut prepared = self.clone();
-                let budget = crate::compiler::build_budget::BuildBudgetScope::enter();
                 let end_tokens = end_tokens.to_vec();
                 let compile_options = options.clone();
                 budget.install(move || {
@@ -1173,7 +1174,7 @@ impl Module {
                     })
                 })
             };
-            let attempt = build();
+            let attempt = crate::compiler::build_budget::with_small_table_if_needed(build);
             match attempt {
                 Ok(constraint) => Ok(constraint),
                 Err(error) if options.can_fallback(&error) => {

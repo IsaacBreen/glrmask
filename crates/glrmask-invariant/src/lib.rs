@@ -90,6 +90,8 @@ fn catch_internal_invariant_message<T>(f: impl FnOnce() -> T) -> Result<T, Strin
 pub struct TemplateBuildBudget {
     units: std::sync::atomic::AtomicU64,
     limit: std::sync::atomic::AtomicU64,
+    lr1_table_too_large: std::sync::atomic::AtomicBool,
+    small_table: std::sync::atomic::AtomicBool,
 }
 
 impl TemplateBuildBudget {
@@ -97,6 +99,8 @@ impl TemplateBuildBudget {
         std::sync::Arc::new(Self {
             units: std::sync::atomic::AtomicU64::new(0),
             limit: std::sync::atomic::AtomicU64::new(limit),
+            lr1_table_too_large: std::sync::atomic::AtomicBool::new(false),
+            small_table: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
@@ -104,6 +108,19 @@ impl TemplateBuildBudget {
     pub fn restart(&self, limit: u64) {
         self.units.store(0, std::sync::atomic::Ordering::Relaxed);
         self.limit.store(limit, std::sync::atomic::Ordering::Relaxed);
+        self.lr1_table_too_large.store(false, std::sync::atomic::Ordering::Relaxed);
+        self.small_table.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Whether the LR(1) table passed the limit. The error can name another stage,
+    /// because stages that run at the same time share the budget.
+    pub fn lr1_table_too_large(&self) -> bool {
+        self.lr1_table_too_large.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Makes this build use the LALR table, because the LR(1) table is too large.
+    pub fn use_small_table(&self) {
+        self.small_table.store(true, std::sync::atomic::Ordering::Relaxed);
     }
 
     pub fn units(&self) -> u64 {
@@ -125,6 +142,9 @@ impl TemplateBuildBudget {
             .fetch_add(units, std::sync::atomic::Ordering::Relaxed)
             .saturating_add(units);
         if total > self.limit() {
+            if stage == "glr_table_lr1" {
+                self.lr1_table_too_large.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
             fail_compilation_resource_limit(format!("{stage} build budget exhausted"));
         }
     }
@@ -185,6 +205,16 @@ pub fn leave_template_build_budget(units: u64) {
     });
 }
 
+/// Whether the current build has to use the LALR table.
+pub fn template_build_uses_small_table() -> bool {
+    TEMPLATE_BUILD_BUDGET_HANDLE.with(|slot| {
+        let budget = slot.borrow();
+        budget.as_ref().is_some_and(|budget| {
+            budget.small_table.load(std::sync::atomic::Ordering::Relaxed)
+        })
+    })
+}
+
 // Expected resource exhaustion is distinct from an internal invariant failure.
 // This payload crosses the existing compiler unwind boundary without catching
 // unrelated application panics or returning a partial artifact.
@@ -234,6 +264,10 @@ pub mod __private {
 
     pub fn leave_template_build_budget(units: u64) {
         super::leave_template_build_budget(units)
+    }
+
+    pub fn template_build_uses_small_table() -> bool {
+        super::template_build_uses_small_table()
     }
 
     pub fn set_template_build_budget_handle(handle: std::sync::Arc<super::TemplateBuildBudget>) {

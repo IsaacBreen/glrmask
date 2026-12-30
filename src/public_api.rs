@@ -929,8 +929,7 @@ impl Grammar {
         }
         if options.parser_backend == ParserBackend::TemplateDfa
             && engine == Engine::MergedTokenTrie && self.bindings.is_empty() {
-                return self.finish_template_attempt(vocab, &options, || {
-                    let budget = crate::compiler::build_budget::BuildBudgetScope::enter();
+                return self.finish_template_attempt(vocab, &options, |budget| {
                     // A partial template build must not leave prepared caches on
                     // the source reused by the rescue attempt.
                     let attempt_grammar = self.clone();
@@ -959,8 +958,7 @@ impl Grammar {
                 });
             }
         if !self.bindings.is_empty() {
-            return self.finish_template_attempt(vocab, &options, || {
-                let budget = crate::compiler::build_budget::BuildBudgetScope::enter();
+            return self.finish_template_attempt(vocab, &options, |budget| {
                 let attempt_grammar = self.clone();
                 let attempt_options = options.clone();
                 budget.install(move || {
@@ -970,8 +968,7 @@ impl Grammar {
                 })
             });
         }
-        self.finish_template_attempt(vocab, &options, || {
-            let budget = crate::compiler::build_budget::BuildBudgetScope::enter();
+        self.finish_template_attempt(vocab, &options, |budget| {
             let attempt_grammar = self.clone();
             let attempt_options = options.clone();
             budget.install(move || {
@@ -1020,7 +1017,7 @@ impl Grammar {
         attempt: F,
     ) -> Result<RuntimeConstraint>
     where
-        F: FnOnce() -> Result<RuntimeConstraint>,
+        F: Fn(&crate::compiler::build_budget::BuildBudgetScope) -> Result<RuntimeConstraint>,
     {
         use crate::compiler::terminal_ended_rescue::{
             report_route, RescueExperiment, RescueOutcome, Route,
@@ -1052,7 +1049,7 @@ impl Grammar {
                     }
                 }
             }
-            match attempt() {
+            match crate::compiler::build_budget::with_small_table_if_needed(attempt) {
                 Ok(constraint) => Ok(constraint),
                 Err(error) if error.is_strategy_decline() => {
                     // Opt-in experiment: give the original source one

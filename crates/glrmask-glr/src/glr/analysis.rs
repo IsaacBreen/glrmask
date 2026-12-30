@@ -6,7 +6,9 @@ use rustc_hash::FxHashSet;
 
 use crate::ds::bitset::BitSet;
 use crate::grammar::flat::{GrammarDef, NonterminalID, Rule, Symbol, Terminal, TerminalID};
-use glrmask_invariant::__private::charge_template_build_budget as charge_build_budget;
+use glrmask_invariant::__private::{
+    charge_template_build_budget as charge_build_budget, template_build_uses_small_table,
+};
 
 pub const EOF: TerminalID = u32::MAX;
 
@@ -368,7 +370,8 @@ impl AnalyzedGrammar {
             build_left_reachability_graph(&self.rules, &self.nullable),
             &reachable,
         );
-        if let Some(cycle) = find_indirect_lr_cycle(&lr_graph)
+        if !template_build_uses_small_table()
+            && let Some(cycle) = find_indirect_lr_cycle(&lr_graph)
             && cycle.len() >= 2 {
                 violations.push(format!(
                     "indirect left-recursive cycle detected: {:?}. \
