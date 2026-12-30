@@ -10,7 +10,7 @@ use crate::{GlrMaskError,SourceSpan};
 use crate::automata::lexer::regex::checked_pattern;
 use crate::automata::lexer::{
     DFA as LexerDfa,
-    compile::compile_expression_labeled_nfa,
+    compile::{build_regex, compile_expression_labeled_nfa},
     regex::decode_unicode_escape,
 };
 use crate::grammar::ast::resolve_terminal_subexpressions;
@@ -515,6 +515,33 @@ fn synthesize_lark_ignore_rules(rules:&mut Vec<NamedRule>,expressions:Vec<Gramma
         names.push(name);
     }
     names
+}
+
+/// Makes one terminal of the ignored ones, because several multiply the parser's states.
+/// Keeps them if a match of one can start a longer match of another.
+fn merge_ignored_terminals(
+    grammar: &mut NamedGrammar,
+    additional_ignores: &mut Vec<String>,
+) -> Result<(), GlrMaskError> {
+    let Some(first) = grammar.ignore.clone().filter(|_| !additional_ignores.is_empty()) else {
+        return Ok(());
+    };
+    let is_ignored = |rule: &NamedRule| rule.name == first || additional_ignores.contains(&rule.name);
+    let ignored = grammar.rules.iter().filter(|rule| is_ignored(rule)).map(|rule| rule.expr.clone());
+    let ignored = ignored.collect::<Vec<_>>();
+    // With `%ignore "a"` and `%ignore "ab"`, "ab" can still be an ignored "a" and a "b".
+    // One terminal would only take the longest match.
+    if build_regex(&resolve_terminal_subexpressions(grammar, &ignored)?).matches_start_each_other() {
+        return Ok(());
+    }
+    grammar.rules.retain(|rule| !additional_ignores.contains(&rule.name));
+    for rule in &mut grammar.rules {
+        if rule.name == first {
+            rule.expr = GrammarExpr::Choice(ignored.clone());
+        }
+    }
+    additional_ignores.clear();
+    Ok(())
 }
 
 const MIN_LARK_TERMINAL_GRAPH_RULES: usize = 32;

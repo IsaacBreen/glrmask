@@ -50,8 +50,9 @@ pub fn parse_lark_document(input:&str)->Result<LarkDocument,GlrMaskError> {
     let externs=parser.events.iter().map(|(name,_)|name.clone())
         .chain(parser.schemas.iter().map(|(name,_)|name.clone()))
         .chain(parser.imports.iter().map(|name|format!("@{name}"))).collect::<HashSet<_>>();
-    let additional_ignores=parser.ignored.iter().skip(1).cloned().collect::<Vec<_>>();
-    let grammar=normalize_lark_named_with_externals(grammar,&externs,&additional_ignores)?;
+    let mut additional_ignores=parser.ignored.iter().skip(1).cloned().collect::<Vec<_>>();
+    let mut grammar=normalize_lark_named_with_externals(grammar,&externs,&additional_ignores)?;
+    if externs.is_empty(){merge_ignored_terminals(&mut grammar,&mut additional_ignores)?;}
     Ok(LarkDocument{grammar,additional_ignores,imports:parser.imports,events:parser.events,schemas:parser.schemas,externs:parser.externs,source_spans:parser.source_spans})
 }
 
@@ -120,6 +121,17 @@ mod tests {
         assert_eq!(doc.events.len(),1);assert_eq!(doc.schemas.len(),1);
         assert!(doc.imports.contains("payload"));
         assert_eq!(&source[doc.schemas[0].1.clone()],r#"{"type":"string","description":"}"}"#);
+    }
+    #[test]
+    fn ignored_terminals_merge_unless_one_starts_another() {
+        for (ignored,left) in [
+            (&["/[ \\n]+/","/\\/\\/[^\\n]*/","/\\/\\*[^*]*\\*\\//"][..],0),
+            (&["\"a\"","\"ab\""],1),(&["\"ab\"","\"a\""],1),(&["\"a\"","/b*/"],1),
+        ] {
+            let lines=ignored.iter().map(|text|format!("%ignore {text}\n")).collect::<String>();
+            let doc=parse_lark_document(&format!("{lines}start: \"x\"")).unwrap();
+            assert_eq!(doc.additional_ignores.len(),left,"{lines}");
+        }
     }
     #[test]
     fn invalid_event_atoms_and_contexts_fail_closed() {
