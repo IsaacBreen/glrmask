@@ -5482,6 +5482,15 @@ impl Regex {
         }
     }
 
+    /// Whether a match of one expression can start a longer match of another.
+    pub fn matches_start_each_other(&self) -> bool {
+        (0..self.dfa.num_states() as u32).any(|state| {
+            let ended = self.dfa.finalizers(state);
+            let open = self.dfa.possible_future_group_ids(state);
+            ended.iter().any(|one| open.iter().any(|other| one != other))
+        })
+    }
+
     pub fn num_states(&self) -> usize {
         self.dfa.num_states()
     }

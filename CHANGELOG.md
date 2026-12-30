@@ -3,6 +3,7 @@
 ## Unreleased
 
 - FastMasks: a grammar whose LR(1) table passes the build limit gets the smaller LALR table, the kind the dynamic parser uses. It ended with "glr_table_lr1 build budget exhausted" before. Grammars within the limit keep their table.
+- Lark: several `%ignore` lines become one ignored terminal where the masks stay the same, as with spaces and comments. FastMasks builds such grammars faster and with less memory.
 
 ## 1.0.0
 

@@ -137,6 +137,41 @@ fn ignored_terminals_remain_distinct_under_maximal_munch() {
     assert!(Grammar::from_lark("%ignore \"a\"\n%ignore /b*/\nstart: \"b\"").unwrap().compile(&v).is_err());
 }
 
+/// Lark's ignored terminals become one here, those of GLRM stay two or three.
+#[test]
+fn merged_ignored_terminals_keep_the_masks() {
+    let merged = lark(
+        "start: \"let\" NAME \"=\" NAME\nNAME: /[a-z]+/\nNOTE: /\\/\\*[^*]*\\*\\//\n\
+         LINE: /\\/\\/[^\\n]*/\n%ignore /[ \\n]+/\n%ignore LINE\n%ignore NOTE\n",
+    );
+    let separate = Grammar::from_glrm(
+        "start start\nnt start = \"let\" NAME \"=\" NAME\nt NAME = /[a-z]+/\n\
+         t NOTE = /\\/\\*[^*]*\\*\\//\nt LINE = /\\/\\/[^\\n]*/\nt GAP = /[ \\n]+/\n\
+         ignore GAP\nignore LINE\nignore NOTE\n",
+    ).unwrap();
+    let several = [" /", "//", "*/", " // a\n", "/* let */ ", "let a", "= b"];
+    let v = Vocab::new((0u32..).zip(
+        (0..=127u8).map(|byte| vec![byte]).chain(several.map(|text| text.as_bytes().to_vec())),
+    )).unwrap();
+    let texts = ["let a=b", "/* n */let a = b", "// n\nlet /* n */ a//=\n\n = /**/ b // n", "/ let a = b", "let a /* = b"];
+    for mode in MODES {
+        let compile = |grammar: &Grammar| grammar.compile_with_build_options(&v, mode.build_options()).unwrap();
+        let (merged, separate) = (compile(&merged), compile(&separate));
+        for text in texts {
+            let (mut one, mut other) = (merged.start(), separate.start());
+            for byte in text.bytes() {
+                assert_eq!(one.mask(), other.mask(), "{text} {mode:?}");
+                let taken = one.commit_token(u32::from(byte));
+                assert_eq!(taken, other.commit_token(u32::from(byte)), "{text} {mode:?}");
+                if !taken {
+                    break;
+                }
+            }
+            assert_eq!(one.is_accepting(), other.is_accepting(), "{text} {mode:?}");
+        }
+    }
+}
+
 // The example under "Externs" in docs/lark-dialect.md, and the same grammar in GLRM.
 const CALL: &str = r#"start: <|begin_call|> "<" @payload ">""#;
 const GLRM_CALL: &str = r#"
