@@ -848,7 +848,7 @@ impl<'a> Lowerer<'a> {
         if siblings.has_value_assertions_without_combinators() {
             branches.push(Schema::assertions("<allOf-siblings>", siblings));
         }
-        branches = self.inline_all_of_refs(&branches)?;
+        branches = self.inline_parts_of_all_of(&branches)?;
         if branches.iter().any(|branch| matches!(branch.kind, SchemaKind::Never)) {
             return Ok(never());
         }
@@ -899,14 +899,14 @@ impl<'a> Lowerer<'a> {
             }
         }
         branches = flatten_pure_all_of_branches(branches);
-        branches = self.inline_all_of_refs(&branches)?;
+        branches = self.inline_parts_of_all_of(&branches)?;
         if branches.iter().any(|branch| matches!(branch.kind, SchemaKind::Never)) {
             return Ok(never());
         }
         branches.retain(|branch| !matches!(branch.kind, SchemaKind::Any));
         validate_object_all_of_merge_bounds(&branches)?;
         branches = collapse_pure_single_choice_branches(branches);
-        branches = self.inline_all_of_refs(&branches)?;
+        branches = self.inline_parts_of_all_of(&branches)?;
         if branches.iter().any(|branch| matches!(branch.kind, SchemaKind::Never)) {
             return Ok(never());
         }
@@ -1103,6 +1103,17 @@ impl<'a> Lowerer<'a> {
         Ok(None)
     }
 
+    /// The parts of an `allOf` with the targets of its references in their place.
+    fn inline_parts_of_all_of(&self, parts: &[Schema]) -> ImportResult<Vec<Schema>> {
+        let mut parts = self.inline_all_of_refs(parts)?;
+        let mut seen = SeenParts::default();
+        let new = parts.iter().map(|part| seen.is_new(part)).collect::<Vec<_>>();
+        let mut new = new.into_iter();
+        parts.retain(|_| new.next().unwrap_or(true));
+        Ok(parts)
+    }
+
+    /// The branches of any combinator, each with the references of its own `allOf` resolved.
     fn inline_all_of_refs(&self, branches: &[Schema]) -> ImportResult<Vec<Schema>> {
         branches
             .iter()
@@ -1202,10 +1213,21 @@ impl<'a> Lowerer<'a> {
         }
     }
 
+    /// Reads each target once, however many ways lead to it.
     fn inline_all_of_ref_target(&self, pointer: &str, fallback: &Schema) -> ImportResult<Schema> {
         let normalized = normalize_local_ref(pointer)?;
+        let known = || self.all_of_ref_targets.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(schema) = known().get(&normalized) {
+            return Ok(schema.clone());
+        }
+        let schema = self.read_all_of_ref_target(pointer, &normalized, fallback)?;
+        known().insert(normalized, schema.clone());
+        Ok(schema)
+    }
+
+    fn read_all_of_ref_target(&self, pointer: &str, normalized: &str, fallback: &Schema) -> ImportResult<Schema> {
         let target = self.resolve_ref_target(pointer)?;
-        if self.schema_transitively_refs_pointer(target, &normalized, &mut BTreeSet::new())? {
+        if self.schema_transitively_refs_pointer(target, normalized, &mut BTreeSet::new())? {
             if let Some(rewritten) = self.try_rewrite_all_of_object_choice_target(target)? {
                 Ok(rewritten)
             } else {
@@ -1260,7 +1282,7 @@ impl<'a> Lowerer<'a> {
             branches.push(Schema::assertions("<allOf-siblings>", siblings));
         }
 
-        branches = self.inline_all_of_refs(&branches)?;
+        branches = self.inline_parts_of_all_of(&branches)?;
         branches = flatten_pure_all_of_branches(branches);
         branches = collapse_pure_single_choice_branches(branches);
 
@@ -2244,20 +2266,54 @@ fn drop_vacuous_untyped_family_branches(branches: Vec<Schema>) -> Option<Vec<Sch
     )
 }
 
+/// The parts of nested `allOf`s in one list, each part once.
 fn flatten_pure_all_of_branches(branches: Vec<Schema>) -> Vec<Schema> {
-    let mut out = Vec::new();
-    for branch in branches {
-        match &branch.kind {
-            SchemaKind::Assertions(assertions)
-                if !assertions.all_of.is_empty()
-                    && !assertions.has_value_assertions_without_combinators() =>
-            {
-                out.extend(flatten_pure_all_of_branches(assertions.all_of.clone()));
+    fn flatten(branches: &[Schema], seen: &mut SeenParts, out: &mut Vec<Schema>) {
+        for branch in branches {
+            if !seen.is_new(branch) {
+                continue;
             }
-            _ => out.push(branch),
+            match &branch.kind {
+                SchemaKind::Assertions(assertions)
+                    if !assertions.all_of.is_empty()
+                        && !assertions.has_value_assertions_without_combinators() =>
+                {
+                    flatten(&assertions.all_of, seen, out);
+                }
+                _ => out.push(branch.clone()),
+            }
         }
     }
+    let mut out = Vec::new();
+    flatten(&branches, &mut SeenParts::default(), &mut out);
     out
+}
+
+fn is_same_part(left: &Schema, right: &Schema) -> bool {
+    match (&left.kind, &right.kind) {
+        (SchemaKind::Ref(left), SchemaKind::Ref(right)) => left == right,
+        (SchemaKind::Assertions(left), SchemaKind::Assertions(right)) => Arc::ptr_eq(left, right),
+        _ => false,
+    }
+}
+
+/// The parts of an `allOf` so far. A part that comes back asks for nothing new.
+#[derive(Default)]
+struct SeenParts {
+    nodes: BTreeSet<usize>,
+    references: BTreeSet<String>,
+}
+
+impl SeenParts {
+    /// Only the same reference or the very same node counts as the same part. The caller keeps
+    /// the nodes alive, so an address stands for one node.
+    fn is_new(&mut self, part: &Schema) -> bool {
+        match &part.kind {
+            SchemaKind::Any | SchemaKind::Never => true,
+            SchemaKind::Ref(pointer) => self.references.insert(pointer.clone()),
+            SchemaKind::Assertions(assertions) => self.nodes.insert(Arc::as_ptr(assertions) as usize),
+        }
+    }
 }
 
 fn collapse_pure_single_choice_branches(branches: Vec<Schema>) -> Vec<Schema> {
@@ -4067,7 +4123,10 @@ pub fn merge_two_objects(left: &ObjectSchema, right: &ObjectSchema) -> ObjectSch
 }
 
 fn merge_property_schemas(left: Schema, right: Schema) -> Schema {
-    if is_vacuous_json_value_schema(&left) || is_vacuous_object_schema(&left) {
+    if is_same_part(&left, &right) {
+        // Two parents have it from the same ancestor.
+        left
+    } else if is_vacuous_json_value_schema(&left) || is_vacuous_object_schema(&left) {
         right
     } else if is_vacuous_json_value_schema(&right) || is_vacuous_object_schema(&right) {
         left
