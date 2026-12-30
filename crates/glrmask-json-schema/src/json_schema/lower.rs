@@ -333,6 +333,8 @@ pub struct Lowerer<'a> {
     pub shared_pattern_overlap_literal_rules: BTreeMap<String, String>,
     pub shared_pattern_appearance_rules: BTreeMap<(String, Vec<String>), String>,
     pub property_pattern_regex_cache: Arc<Mutex<HashMap<String, Result<Regex, String>>>>,
+    /// What stands for a reference among the parts of an `allOf`, for each pointer.
+    pub(super) all_of_ref_targets: Arc<Mutex<FxHashMap<String, Schema>>>,
     pub(crate) pattern_key_colon_regex_cache: Arc<Mutex<HashMap<String, Result<super::string::PatternKeyColonLowered, String>>>>,
     json_name_provenance: Option<Arc<Mutex<JsonNameProvenanceBuilder>>>,
     pub fixed_object_profile: Option<FixedObjectLowerProfile>,
@@ -536,6 +538,7 @@ impl<'a> Lowerer<'a> {
             shared_pattern_overlap_literal_rules: BTreeMap::new(),
             shared_pattern_appearance_rules: BTreeMap::new(),
             property_pattern_regex_cache: Arc::new(Mutex::new(HashMap::new())),
+            all_of_ref_targets: Arc::default(),
             pattern_key_colon_regex_cache: Arc::new(Mutex::new(HashMap::new())),
             json_name_provenance: collect_name_provenance
                 .then(|| Arc::new(Mutex::new(JsonNameProvenanceBuilder::default()))),
@@ -591,6 +594,7 @@ impl<'a> Lowerer<'a> {
             shared_pattern_overlap_literal_rules: BTreeMap::new(),
             shared_pattern_appearance_rules: BTreeMap::new(),
             property_pattern_regex_cache: Arc::clone(&self.property_pattern_regex_cache),
+            all_of_ref_targets: Arc::clone(&self.all_of_ref_targets),
             pattern_key_colon_regex_cache: Arc::clone(&self.pattern_key_colon_regex_cache),
             json_name_provenance: self.json_name_provenance.clone(),
             fixed_object_profile: None,

@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Reading an `allOf` takes each referenced definition once. Chains of definitions that extend each other doubled the time with every level.
+- A part that appears twice in an `allOf` counts once.
+
 ## 1.0.0
 
 ### API surface
