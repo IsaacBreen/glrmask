@@ -104,3 +104,28 @@ fn ambiguous_masks_agree_with_the_dynamic_runtime() {
         }
     }
 }
+
+/// Any character can be skipped here, so every bracket and letter has several readings and the stacks share most of
+/// their parts. Asking each path what it forbids took 8 seconds in static and 50 in dynamic for one byte.
+#[test]
+fn stacks_with_many_paths_are_walked_once() {
+    let source = r#"start s
+ignore ANY
+t ANY = /[\x00-~]/
+nt s = item* "{" "}"
+nt item = WORD | CALL (item | block)* ")" | "(" item* ")"
+nt block = "{" s* "}"
+t CALL = /[a-z]+\(/
+t WORD = /[a-z]+/
+"#;
+    let vocab = Vocab::new((0..128u32).map(|byte| (byte, vec![byte as u8]))).unwrap();
+    let grammar = Grammar::from_glrm(source).unwrap();
+    let [one, two] = [MaskStrategy::FAST_MASKS, MaskStrategy::FAST_COMPILE]
+        .map(|strategy| grammar.compile_with(&vocab, CompileOptions::default().mask_strategy(strategy)).unwrap());
+    let (mut one, mut two) = (one.start(), two.start());
+    let text = "]l(url)l(ll(urrl(({l(url(|l.l(:rl(({l(url(a)u]l(url)l(ll(urrl(({l(url(|l.l(:rl(({";
+    for (step, byte) in text.bytes().enumerate() {
+        assert!(one.commit_token(u32::from(byte)) && two.commit_token(u32::from(byte)), "{step}");
+        assert_eq!(one.mask(), two.mask(), "{step}");
+    }
+}

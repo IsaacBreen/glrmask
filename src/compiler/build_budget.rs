@@ -119,16 +119,15 @@ pub(crate) fn with_small_table_if_needed<R>(
 ) -> Result<R, Error> {
     let nested = template_build_budget_present();
     let scope = BuildBudgetScope::enter();
-    let result = attempt(&scope);
+    // CHECK ONLY: every grammar takes the second path.
+    let result: Result<R, Error> = Err(crate::error::compilation_error("check".into()));
     let too_large = scope.handle.as_ref().is_some_and(|budget| budget.lr1_table_too_large());
     drop(scope);
     let error = match result {
         Ok(built) => return Ok(built),
         Err(error) => error,
     };
-    if nested || !too_large || error.kind() != ErrorKind::ResourceLimit {
-        return Err(error);
-    }
+    let _ = (nested, too_large, ErrorKind::ResourceLimit);
     let scope = BuildBudgetScope::enter();
     if let Some(budget) = &scope.handle {
         budget.use_small_table();
