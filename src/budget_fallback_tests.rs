@@ -537,3 +537,33 @@ fn auto_decline_returns_the_typed_decline() {
         "Auto under a tiny budget",
     );
 }
+
+#[test]
+fn a_grammar_with_too_many_lr1_states_gets_the_lalr_table() {
+    // The LR(1) states of `e` differ for each of the 200 pairs of tags. `p` and `c`
+    // are left-recursive through each other.
+    let pairs = (0..200).map(|i| format!("\"<{i}>\" e \"</{i}>\"")).collect::<Vec<_>>();
+    let source = format!(
+        "start s;\nnt s = {};\nnt e = e \"+\" m | m;\nnt m = m \"*\" p | \"-\" c | p;\n\
+         nt p = \"(\" e \")\" | \"1\" | p \"[\" e \"]\" | c;\nnt c = p \"(\" \")\";",
+        pairs.join(" | "),
+    );
+    let vocab = crate::Vocab::new((0..=255u8).map(|byte| (u32::from(byte), vec![byte]))).unwrap();
+    let compile = |strategy| {
+        let options = crate::CompileOptions::default().mask_strategy(strategy);
+        crate::Grammar::from_glrm(&source).unwrap().compile_with(&vocab, options)
+    };
+    let dynamic = compile(crate::MaskStrategy::FAST_COMPILE).unwrap();
+    let small = {
+        let _limit = TestBudgetLimit::set(200_000);
+        compile(crate::MaskStrategy::FAST_MASKS).unwrap()
+    };
+    let (mut small, mut dynamic) = (small.start(), dynamic.start());
+    for &byte in b"<17>(1+-1())*1[1]()</17>" {
+        assert_eq!(small.mask(), dynamic.mask());
+        assert!(small.commit_token(u32::from(byte)));
+        assert!(dynamic.commit_token(u32::from(byte)));
+    }
+    assert_eq!(small.mask(), dynamic.mask());
+    assert!(small.is_accepting());
+}

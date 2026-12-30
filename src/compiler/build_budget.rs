@@ -25,6 +25,8 @@ use glrmask_invariant::__private::{
 };
 use glrmask_invariant::TemplateBuildBudget;
 
+use crate::error::{Error, ErrorKind};
+
 pub(crate) const DEFAULT_LIMIT: u64 = glrmask_invariant::DEFAULT_TEMPLATE_BUILD_BUDGET;
 
 thread_local! {
@@ -108,6 +110,30 @@ impl BuildThreads {
             *idle = Some(self);
         }
     }
+}
+
+/// Runs a template attempt. If its LR(1) table passes the limit, a second attempt
+/// uses the LALR table. If that one fails too, the first error is returned.
+pub(crate) fn with_small_table_if_needed<R>(
+    attempt: impl Fn(&BuildBudgetScope) -> Result<R, Error>,
+) -> Result<R, Error> {
+    let nested = template_build_budget_present();
+    let scope = BuildBudgetScope::enter();
+    let result = attempt(&scope);
+    let too_large = scope.handle.as_ref().is_some_and(|budget| budget.lr1_table_too_large());
+    drop(scope);
+    let error = match result {
+        Ok(built) => return Ok(built),
+        Err(error) => error,
+    };
+    if nested || !too_large || error.kind() != ErrorKind::ResourceLimit {
+        return Err(error);
+    }
+    let scope = BuildBudgetScope::enter();
+    if let Some(budget) = &scope.handle {
+        budget.use_small_table();
+    }
+    attempt(&scope).map_err(|_| error)
 }
 
 /// Owns one top-level template attempt's budget and the pool that runs it.

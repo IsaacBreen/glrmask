@@ -3,7 +3,10 @@ use super::row::SparseRow;
 use std::sync::Arc;
 
 use crate::ds::bitset::BitSet;
-use glrmask_invariant::__private::charge_template_build_budget as charge_build_budget;
+use glrmask_invariant::__private::{
+    charge_template_build_budget as charge_build_budget, leave_template_build_budget,
+    template_build_uses_small_table,
+};
 use rayon::prelude::*;
 use rustc_hash::FxHasher;
 use std::hash::{Hash, Hasher};
@@ -63,6 +66,9 @@ fn is_large_left_linear_grammar(grammar: &AnalyzedGrammar) -> bool {
     left_recursive_rules >= MIN_RULES / 2
 }
 
+/// The work left once the LALR table replaces an LR(1) table that is too large.
+const WORK_WITH_SMALL_TABLE: u64 = 200_000_000;
+
 fn selected_glr_table_construction(
     grammar: &AnalyzedGrammar,
     default: GlrTableConstruction,
@@ -71,6 +77,11 @@ fn selected_glr_table_construction(
     const LEGACY_LALR_MAX_TERMINALS: u32 = 512;
     if let Some(explicit) = glr_table_construction_override() {
         return explicit;
+    }
+    if template_build_uses_small_table() {
+        // The automata made from this table can still explode.
+        leave_template_build_budget(WORK_WITH_SMALL_TABLE);
+        return GlrTableConstruction::Lalr;
     }
     if default == GlrTableConstruction::LegacyRowBisim
         && grammar.rules.len() >= LEGACY_LALR_RULE_THRESHOLD
