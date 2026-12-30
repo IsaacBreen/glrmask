@@ -1851,15 +1851,12 @@ fn try_analyze_equivalences_with_raw_quotient(
         (representatives, exact_rep_confirmation_used)
     };
 
-    // For vocab-only compilation the final tokenizer-state quotient is dead
-    // output: callers retain only `vocab_tokens`.  The exact token quotient on
-    // the restricted-observation pre-state quotient is already sufficient, and
-    // state/vocab refinement commute.  Therefore always take vocabulary-first
-    // order here and return before the final state refinement.  Full terminal
-    // builds keep the historical selector because they consume both quotients.
+    // Token and state refinement commute, so the order only decides the time.
+    // Joining the tokens first leaves hundreds of them for the comparison of the
+    // states instead of tens of thousands.
     let vocab_first = !matches!(partition_label, "p7" | "p8")
         && dedup.representative_token_bytes.len() >= 512
-        && pre_reduced_states.len() >= 256;
+        && pre_reduced_states.len() >= 64;
     if glrmask_invariant::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some() {
         eprintln!(
             "[glrmask/profile][raw_quotient_equivalence_order] partition={} dedup_tokens={} pre_states={} vocab_first={}",
