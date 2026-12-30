@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `from_json_schema` reads long chains of nested `$ref` on a small stack. They could overflow it and end the process. More than 10,000 nested references are a `resource_limit` error. Very long chains through `allOf` and `anyOf` can still overflow the stack.
+
 ## 1.0.0
 
 ### API surface
