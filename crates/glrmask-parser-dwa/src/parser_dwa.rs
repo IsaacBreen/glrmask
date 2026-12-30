@@ -8855,7 +8855,7 @@ fn build_parser_nwa_from_terminal_dwa_for_terminal_count(
         && hybrid_nondeterministic_min_terminals.is_none()
         && glrmask_invariant::env::var_os("GLRMASK_DISABLE_TERMINAL_PIECES").is_none()
         && let Some(table) = table
-        && let Some(entries) = terminal_pieces::plan(&summaries, &productive)
+        && let Some(pieces) = terminal_pieces::plan(&summaries, &productive)
     {
         let pieces_started_at = Instant::now();
         let mut composer = terminal_pieces::PieceComposer::new(
@@ -8865,16 +8865,17 @@ fn build_parser_nwa_from_terminal_dwa_for_terminal_count(
             table,
             built_bundle_cache,
         );
-        for &entry in &entries {
-            composer.solve(entry);
+        for entries in &pieces {
+            composer.solve(entries);
         }
         let solve_ms = elapsed_ms(pieces_started_at);
         let arena = composer.compose(&productive_start_states);
         if compile_profile_enabled() {
             eprintln!(
-                "[glrmask/profile][terminal_pieces] terminal_states={} solved={} solved_states={} nwa_states={} solve_ms={solve_ms:.3} total_ms={:.3}",
+                "[glrmask/profile][terminal_pieces] terminal_states={} pieces={} solved={} solved_states={} nwa_states={} solve_ms={solve_ms:.3} total_ms={:.3}",
                 states.len(),
-                entries.len(),
+                pieces.len(),
+                pieces.iter().map(Vec::len).sum::<usize>(),
                 composer.solved_states(),
                 arena.states().len(),
                 elapsed_ms(pieces_started_at),

@@ -8,9 +8,15 @@
 //!
 //! The level of a terminal state is the number of terminals on its longest path
 //! to an end. Every `LEVELS_IN_A_PIECE` levels make a piece. Each state where a
-//! path enters a lower piece is solved once, lowest first: the NWA from it on is
-//! composed, its pushes are cancelled, and it is determinized and minimized. The
-//! pieces above then link to this small NWA.
+//! path enters a lower piece is an entry of that piece. The lowest piece is
+//! solved first: the NWA from its entries on is composed, its pushes are
+//! cancelled, and it is determinized and minimized. The pieces above then link
+//! to the small NWA of each entry.
+//!
+//! The entries of a piece share most of their states, so they are solved in one
+//! automaton that reads the number of an entry first, as if it were a label.
+//! Each entry then gets its own part, with only the tokens that can reach it.
+//! Wider weights would multiply the states of the whole parser automaton.
 //!
 //! The language stays the same. An NWA whose pushes are cancelled reads the same
 //! stacks for the same tokens as before, whatever is composed in front of it.
@@ -18,6 +24,7 @@
 //! keep every word of labels. Subtracting the final weights only takes away
 //! tokens that are accepted already.
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 
 use rustc_hash::FxHashMap;
@@ -26,6 +33,7 @@ use super::{
     append_branch_fragment, determinize_with_supports, dwa_to_nwa,
     subtract_final_weights_from_outgoing_dwa_impl, StateSummaries,
 };
+use crate::automata::weighted::dwa::DWA;
 use crate::automata::weighted::minimize::minimize_owned;
 use crate::automata::weighted::nwa::{NwaBody, NWA};
 use crate::compiler::glr::table::{GLRTable, GlrTableConstruction};
@@ -38,9 +46,9 @@ const LEVELS_IN_A_PIECE: u32 = 4;
 /// A terminal automaton with fewer levels stays in one piece.
 const MIN_LEVELS: u32 = 3 * LEVELS_IN_A_PIECE;
 
-/// The states to solve, lowest first, or `None` if the terminal automaton
-/// stays in one piece.
-pub(super) fn plan(summaries: &StateSummaries, productive: &[bool]) -> Option<Vec<u32>> {
+/// The entries of each piece, lowest piece first, or `None` if the terminal
+/// automaton stays in one piece.
+pub(super) fn plan(summaries: &StateSummaries, productive: &[bool]) -> Option<Vec<Vec<u32>>> {
     let levels = levels(summaries, productive)?;
     let state_ids = (0..levels.len() as u32)
         .filter(|&state_id| productive[state_id as usize])
@@ -58,9 +66,13 @@ pub(super) fn plan(summaries: &StateSummaries, productive: &[bool]) -> Option<Ve
             }
         }
     }
-    entries.sort_unstable_by_key(|&state_id| (levels[state_id as usize], state_id));
+    entries.sort_unstable_by_key(|&state_id| (piece(state_id), state_id));
     entries.dedup();
-    (!entries.is_empty()).then_some(entries)
+    let pieces = entries
+        .chunk_by(|&left, &right| piece(left) == piece(right))
+        .map(<[u32]>::to_vec)
+        .collect::<Vec<_>>();
+    (!pieces.is_empty()).then_some(pieces)
 }
 
 /// The targets of a state from which an end can be reached, each with the
@@ -167,16 +179,39 @@ impl<'a> PieceComposer<'a> {
         self.bundles
     }
 
-    /// Solve a state. The states of `plan` that it leads to are already solved.
-    pub(super) fn solve(&mut self, entry: u32) {
-        let mut nwa = self.compose(&[entry]);
+    /// Solve the entries of a piece. The pieces below it are already solved.
+    pub(super) fn solve(&mut self, entries: &[u32]) {
+        // The number of an entry has to be a label that a stack can have.
+        for entries in entries.chunks(self.table.num_states.max(1) as usize) {
+            self.solve_together(entries);
+        }
+    }
+
+    fn solve_together(&mut self, entries: &[u32]) {
+        let mut nwa = self.compose(entries);
         resolve_negative_codes_in_nwa(
             &mut nwa,
             self.table.construction == GlrTableConstruction::ExperimentalCoreMerged,
         );
-        let mut dwa = determinize_with_supports(&nwa, Some(self.table.num_states)).dwa;
-        subtract_final_weights_from_outgoing_dwa_impl(&mut dwa, false);
-        self.solved.insert(entry, dwa_to_nwa(&minimize_owned(dwa)));
+        let entry_starts = nwa.start_states().to_vec();
+        assert_eq!(entry_starts.len(), entries.len(), "every entry has a start state");
+        let start = nwa.add_state();
+        for (number, entry_start) in entry_starts.into_iter().enumerate() {
+            nwa.add_transition(start, number as i32, entry_start, Weight::all());
+        }
+        nwa.set_start_states(vec![start]);
+
+        let mut shared = determinize_with_supports(&nwa, Some(self.table.num_states)).dwa;
+        subtract_final_weights_from_outgoing_dwa_impl(&mut shared, false);
+        let shared = minimize_owned(shared);
+        let numbers = &shared.states()[shared.start_state() as usize].transitions;
+        for (number, &entry) in entries.iter().enumerate() {
+            let solved = match numbers.get(&(number as i32)) {
+                Some((first, tokens)) => dwa_to_nwa(&minimize_owned(cut(&shared, *first, tokens))),
+                None => NWA::new(0, 0),
+            };
+            self.solved.insert(entry, solved);
+        }
     }
 
     /// The parser NWA from `roots` on, down to the solved states.
@@ -259,4 +294,53 @@ impl<'a> PieceComposer<'a> {
         arena.set_start_states(starts);
         arena
     }
+}
+
+/// The part of `shared` from `first` on that `tokens` can reach.
+fn cut(shared: &DWA, first: u32, tokens: &Weight) -> DWA {
+    let mut reached = FxHashMap::<u32, Weight>::default();
+    reached.insert(first, tokens.clone());
+    let mut open = VecDeque::from([first]);
+    while let Some(state_id) = open.pop_front() {
+        let tokens = reached[&state_id].clone();
+        for (target, weight) in shared.states()[state_id as usize].transitions.values() {
+            let arriving = tokens.intersection(weight);
+            if arriving.is_empty() {
+                continue;
+            }
+            let known = reached.entry(*target).or_insert_with(Weight::empty);
+            let all = known.union(&arriving);
+            if all != *known {
+                *known = all;
+                open.push_back(*target);
+            }
+        }
+    }
+
+    let mut state_ids = reached.keys().copied().filter(|&state_id| state_id != first).collect::<Vec<_>>();
+    state_ids.sort_unstable();
+    let mut part = DWA::new(0, 0);
+    let mut numbers = FxHashMap::<u32, u32>::default();
+    numbers.insert(first, part.start_state());
+    for &state_id in &state_ids {
+        numbers.insert(state_id, part.add_state());
+    }
+    state_ids.push(first);
+    for state_id in state_ids {
+        let (from, tokens) = (numbers[&state_id], &reached[&state_id]);
+        let state = &shared.states()[state_id as usize];
+        if let Some(final_weight) = &state.final_weight {
+            let final_weight = tokens.intersection(final_weight);
+            if !final_weight.is_empty() {
+                part.set_final_weight(from, final_weight);
+            }
+        }
+        for (&label, (target, weight)) in &state.transitions {
+            let weight = tokens.intersection(weight);
+            if !weight.is_empty() {
+                part.add_transition(from, label, numbers[target], weight);
+            }
+        }
+    }
+    part
 }
