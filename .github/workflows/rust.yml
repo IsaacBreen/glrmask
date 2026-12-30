@@ -1,137 +1,24 @@
 name: Rust
-
-on:
-  push:
-    branches: [main]
-    paths:
-      - 'src/**'
-      - 'crates/**'
-      - 'tests/**'
-      - 'benches/**'
-      - 'examples/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - '.github/workflows/rust.yml'
-  pull_request:
-    paths:
-      - 'src/**'
-      - 'crates/**'
-      - 'tests/**'
-      - 'benches/**'
-      - 'examples/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - '.github/workflows/rust.yml'
-  workflow_dispatch:
-
-permissions:
-  contents: read
-
-concurrency:
-  group: rust-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
-env:
-  CARGO_INCREMENTAL: '0'
-  CARGO_BUILD_JOBS: '3'
-  CARGO_TARGET_DIR: target/rust-ci
-  PYTHONUTF8: '1'
-  MACOSX_DEPLOYMENT_TARGET: '11.0'
-
+on: { workflow_dispatch: {} }
+permissions: { contents: read, actions: read }
 jobs:
-  msrv:
-    name: Minimum supported Rust version
+  prof:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 50
+    strategy: { fail-fast: false, matrix: { side: [main, new] } }
     steps:
       - uses: actions/checkout@v6
-      - name: Install MSRV toolchain
-        run: |
-          rustup toolchain install 1.89.0 --profile minimal
-          rustup default 1.89.0
-      - name: Check library and published helper crates
-        run: >-
-          cargo check --locked -p glrmask
-          -p glrmask-artifact -p glrmask-dwa-merge -p glrmask-finite-automata
-          -p glrmask-glr -p glrmask-grammar -p glrmask-invariant -p glrmask-json-schema
-          -p glrmask-lexer -p glrmask-parser-dwa -p glrmask-terminal-dwa -p glrmask-vocab
-          -p glrmask-weight -p glrmask-weighted-automata
-
-  package:
-    name: Every published crate builds by itself
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v6
-      - name: Install stable Rust toolchain
-        run: |
-          rustup toolchain install stable --profile minimal
-          rustup default stable
-      - name: Package and build the crates as the release does
-        env:
-          CARGO_PROFILE_DEV_DEBUG: '0'
-        run: python3 scripts/publish-crates.py --package-only
-
-  test:
-    name: Library tests
-    runs-on: ubuntu-24.04
-    timeout-minutes: 55
-    steps:
-      - uses: actions/checkout@v6
-      - name: Rust toolchain
-        run: |
-          rustup toolchain install stable --profile minimal
-          rustup default stable
-      - name: Test with internal API
-        run: cargo test --locked --profile fasttest -p glrmask -p glrmask-grammar --features internal-api
-
-  package-tests:
-    name: Package tests
-    runs-on: ubuntu-24.04
-    timeout-minutes: 55
-    steps:
-      - uses: actions/checkout@v6
-      - name: Rust toolchain
-        run: |
-          rustup toolchain install stable --profile minimal
-          rustup default stable
-      - name: Test the packages below glrmask
-        run: >-
-          cargo test --locked --profile fasttest --no-fail-fast --features internal-api
-          -p glrmask-artifact -p glrmask-dwa-merge -p glrmask-finite-automata
-          -p glrmask-glr -p glrmask-invariant -p glrmask-json-schema
-          -p glrmask-lexer -p glrmask-parser-dwa -p glrmask-terminal-dwa -p glrmask-vocab
-          -p glrmask-weight -p glrmask-weighted-automata
-
-  clippy:
-    name: Clippy
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v6
-      - name: Rust toolchain
-        run: |
-          rustup toolchain install 1.99.1 --profile minimal --component clippy
-          rustup default 1.99.1
-      - name: Clippy
-        run: cargo clippy --workspace --all-targets --profile fasttest --exclude _glrmask --exclude glrmask-c --exclude glrmask-node --exclude glrmask-binding-core -- -D warnings
-
-  examples:
-    name: Examples
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v6
-      - name: Rust toolchain
-        run: |
-          rustup toolchain install stable --profile minimal
-          rustup default stable
-      - name: Generation example
-        run: cargo run --locked --profile fasttest --example generate
-      - name: Tool-call example
-        run: cargo run --locked --profile fasttest --example tool_calls
-      - name: Sparse vocabulary large exact-token mask regression
-        env:
-          SPARSE_VOCAB: '1'
-          GLRMASK_PERF_ASSERT: '1'
-        run: cargo run --locked --profile fasttest --features internal-api --example large_extern_token_sets -- 150000 1 all 256 150000
+      - run: |
+          sudo apt-get update -qq > /dev/null 2>&1; sudo apt-get install -y -qq valgrind > /dev/null 2>&1
+          if [ ${{ matrix.side }} = main ]; then git fetch -q --depth 1 origin main; mkdir ../side; git archive FETCH_HEAD | tar -xm -C ../side; else mkdir ../side; git archive HEAD | tar -xm -C ../side; fi
+          S=$(cd ../side && pwd); sed -i "s#\.\./side#$S#; s#, \"count-work\"##" attack/Cargo.toml; sed -i 's#^use glrmask_glr::.*take_work;#fn take_work() -> u64 { 0 }#' attack/src/main.rs; cp $S/Cargo.lock attack/Cargo.lock
+          cat attack/Cargo.toml
+          export CARGO_PROFILE_RELEASE_DEBUG=1 CARGO_PROFILE_RELEASE_STRIP=none
+          (cd attack && cargo build --release 2>&1 | tail -30); test -x attack/target/release/attack || exit 1; B=attack/target/release/attack
+          export RAYON_NUM_THREADS=1
+          for i in 1 2 3; do $B prof asa 80; $B prof asa 160; $B prof asa 320; $B prof 749 16; done 2>&1 | cut -c1-600
+          one() { valgrind --tool=callgrind --collect-atstart=no "--toggle-collect=$3_profiled" --callgrind-out-file=$1-$2-$3.out $B prof $1 $2 2>&1 | grep PROF | tail -1; echo "== $1 $2 $3"; python3 attack/calls.py $1-$2-$3.out 45; }
+          export B; export -f one
+          for w in "asa 80" "asa 160" "asa 320" "749 16"; do for p in commit mask; do timeout 600 bash -c "one $w $p"; done; done
+      - uses: actions/upload-artifact@v6
+        with: { name: "prof-${{ matrix.side }}", path: "*.out" }

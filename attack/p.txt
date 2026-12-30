@@ -1,0 +1,8 @@
+main:
+main2:
+now:early=16
+early0:early=0
+s8e2:step=8,each=2
+x16:each=3
+x16s8:each=3,step=8
+x16s8f32:each=3,step=8,from=32

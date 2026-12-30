@@ -1,0 +1,11 @@
+main:
+x16s8:each=3,step=8
+x16s8r0:each=3,step=8,rest=0
+x16s8r8:each=3,step=8,rest=8
+x16s4r0:each=3,step=4,rest=0
+x16s16r0:each=3,step=16,rest=0
+x32s16r0:each=3,extra=32,step=16,rest=0
+x16s32r0:each=3,step=32,rest=0
+s16e2r0:step=16,each=2,rest=0
+x16s16c:each=3,step=16,rest=0,count=1
+x16s16n4:each=3,step=16,rest=0,new=4
