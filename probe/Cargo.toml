@@ -1,0 +1,18 @@
+[package]
+name = "compare"
+version = "0.0.0"
+edition = "2024"
+
+[workspace]
+
+[[bin]]
+name = "compare"
+path = "src/main.rs"
+
+[[bin]]
+name = "chain"
+path = "src/bin_chain.rs"
+
+[dependencies]
+glrmask = { path = "../side" }
+serde_json = "1"
