@@ -229,6 +229,10 @@ name = "ambiguity_work"
 path = "tests/regressions/parser/ambiguity_work.rs"
 
 [[test]]
+name = "one_exception"
+path = "tests/regressions/parser/one_exception.rs"
+
+[[test]]
 name = "lark_compatibility"
 path = "tests/lark_compatibility.rs"
 required-features = ["internal-api"]
