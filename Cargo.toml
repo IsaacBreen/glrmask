@@ -415,6 +415,10 @@ name = "o35155_tokenizer_scaling"
 path = "tests/regressions/tokenizer/o35155_scaling.rs"
 
 [[test]]
+name = "one_byte_more"
+path = "tests/regressions/tokenizer/one_byte_more.rs"
+
+[[test]]
 name = "ignored_terminal"
 path = "tests/regressions/tokenizer/ignored_terminal.rs"
 
