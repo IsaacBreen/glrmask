@@ -1329,9 +1329,14 @@ impl Grammar {
         self.validate_exact_target(vocab)?;
         self.validate_ebnf(vocab)?;
         let named = self.resolve_dynamic_source(vocab, false)?;
-        let construction = match &self.source {
-            GrammarSource::JsonSchema(_) => crate::compiler::glr::table::GlrTableConstruction::Lalr,
-            _ => crate::compiler::glr::table::GlrTableConstruction::ExperimentalCoreMerged,
+        // Dynamic masking runs on the LR table itself, so every source gets the
+        // LALR table, which is built without the canonical LR(1) item sets.
+        let construction = if backend == crate::runtime::parser_backend::DynamicParserBackend::LrTable
+            || matches!(self.source, GrammarSource::JsonSchema(_))
+        {
+            crate::compiler::glr::table::GlrTableConstruction::Lalr
+        } else {
+            crate::compiler::glr::table::GlrTableConstruction::ExperimentalCoreMerged
         };
         let mut constraint = crate::import::compile_dynamic_named_single_with_backend(
             named,
