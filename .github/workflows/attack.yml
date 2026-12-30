@@ -1,0 +1,30 @@
+name: Check a review
+on:
+  push:
+    branches: ["check/review-81m"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  ends:
+    strategy:
+      fail-fast: false
+      matrix: { seed: [2035, 1907, 1760, 1857] }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/download-artifact@v7
+        with: { run-id: 52459132926, name: main, path: main, github-token: "${{ github.token }}" }
+      - uses: actions/download-artifact@v7
+        with: { run-id: 52459132926, name: new, path: old, github-token: "${{ github.token }}" }
+      - uses: actions/download-artifact@v7
+        with: { run-id: 52664452091, name: step2, path: step2, github-token: "${{ github.token }}" }
+      - uses: actions/download-artifact@v7
+        with: { run-id: 52664452091, name: now, path: now, github-token: "${{ github.token }}" }
+      - uses: actions/download-artifact@v7
+        with: { run-id: 52664452091, name: add0, path: add0, github-token: "${{ github.token }}" }
+      - uses: actions/download-artifact@v7
+        with: { run-id: 52670726847, name: try1024, path: try1024, github-token: "${{ github.token }}" }
+      - run: |
+          set +e; chmod +x */attack; export RAYON_NUM_THREADS=1; ulimit -v 14000000; x=${{ matrix.seed }}
+          for k in 1 2; do for s in main now step2 add0; do a=$(date +%s); L=$(timeout 110 ./$s/attack trace static $x 2>&1 | head -1 | cut -c1-150); echo "G $k $s $x wall $(( $(date +%s) - a )) s, $L"; done; done
