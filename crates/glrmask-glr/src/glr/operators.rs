@@ -226,24 +226,33 @@ fn rules_with_operators(
 }
 
 /// Whether a text of `symbol` can begin or end with another, other than by the
-/// rules in `own` that begin or end with `symbol` themselves.
+/// rules in `own` that begin or end with `symbol` themselves. Also whether what
+/// stands next to an operand there can, as in `s = s m "c" s | "a"` and `m = s`.
 fn leads_back(all: &mut Rules, own: &[Rule], symbol: NonterminalID) -> bool {
     all.nullable.get_or_insert_with(|| nullable_symbols(&all.places));
     let all = &*all;
     let nullable = all.nullable.as_ref().expect("just made");
     [false, true].into_iter().any(|at_end| {
-        let direct = |rule: &&Rule| if at_end { sides(rule, symbol).1 } else { sides(rule, symbol).0 };
-        let mut open: Vec<&Rule> = own.iter().filter(|rule| !direct(rule)).collect();
+        // Next to an operand counts what stands there, up to the other operand.
+        let mut open: Vec<&[Symbol]> = Vec::new();
+        for rule in own {
+            let (begins, ends) = sides(rule, symbol);
+            open.push(if (at_end && ends) || (!at_end && begins) {
+                &rule.rhs[usize::from(begins)..rule.rhs.len() - usize::from(ends)]
+            } else {
+                &rule.rhs[..]
+            });
+        }
         let mut met = FxHashSet::default();
-        while let Some(rule) = open.pop() {
-            let mut rhs = rule.rhs.iter();
-            let mut next = || if at_end { rhs.next_back() } else { rhs.next() };
+        while let Some(part) = open.pop() {
+            let mut part = part.iter();
+            let mut next = || if at_end { part.next_back() } else { part.next() };
             while let Some(&Symbol::Nonterminal(at)) = next() {
                 if at == symbol {
                     return true;
                 }
                 if met.insert(at) {
-                    open.extend(all.rules_of(at));
+                    open.extend(all.rules_of(at).map(|rule| &rule.rhs[..]));
                 }
                 if !nullable.contains(&at) {
                     break;
