@@ -1859,7 +1859,11 @@ fn try_analyze_equivalences_with_raw_quotient(
     // builds keep the historical selector because they consume both quotients.
     let vocab_first = !matches!(partition_label, "p7" | "p8")
         && dedup.representative_token_bytes.len() >= 512
-        && pre_reduced_states.len() >= 256;
+        && pre_reduced_states.len()
+            >= glrmask_invariant::env::var("GLRMASK_TOKENS_FIRST_STATES")
+                .ok()
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(64);
     if glrmask_invariant::env::var_os("GLRMASK_PROFILE_L2P_TIMING").is_some() {
         eprintln!(
             "[glrmask/profile][raw_quotient_equivalence_order] partition={} dedup_tokens={} pre_states={} vocab_first={}",
