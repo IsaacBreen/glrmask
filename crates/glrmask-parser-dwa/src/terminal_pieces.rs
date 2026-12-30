@@ -67,11 +67,16 @@ pub(super) fn plan(summaries: &StateSummaries, productive: &[bool]) -> Option<Ve
     }
     let size = levels_in_a_piece();
     let piece = |state_id: u32| levels[state_id as usize] / size;
+    // Trial only: entries of the lowest piece from this level on are solved too.
+    let lowest = glrmask_invariant::env::var("GLRMASK_PIECES_LOWEST_FROM")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(size);
     let mut entries = Vec::new();
     for state_id in state_ids {
         for (target, _) in live_targets(summaries, productive, state_id) {
             // The lowest piece is short, so it can be copied where it is used.
-            if piece(target) > 0 && piece(target) < piece(state_id) {
+            if levels[target as usize] >= lowest && piece(target) < piece(state_id) {
                 entries.push(target);
             }
         }
