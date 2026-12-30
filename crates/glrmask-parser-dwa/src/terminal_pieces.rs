@@ -199,7 +199,7 @@ impl<'a> PieceComposer<'a> {
 
     fn solve_together(&mut self, entries: &[u32]) {
         let is_set = |name: &str| glrmask_invariant::env::var_os(name).is_some();
-        let hashcons_only = is_set("GLRMASK_PIECES_SHARED_HASHCONS");
+        let hashcons_only = !is_set("GLRMASK_PIECES_SHARED_MINIMIZE");
         let hashcons_first = is_set("GLRMASK_PIECES_HASHCONS_FIRST");
         let minimize_cut = is_set("GLRMASK_PIECES_CUT_MINIMIZE");
         let mut times = vec![Instant::now()];

@@ -2166,6 +2166,8 @@ fn determinize_with_supports_mode(
     // Deferred final weight computation: store subset entries for each DWA state
     // and compute final weights in parallel after the main loop.
     let mut deferred_final_entries: Vec<(u32, DeferredFinalEntries)> = Vec::new();
+    let subtract_while_scanning =
+        glrmask_invariant::env::var_os("GLRMASK_SUBTRACT_WHILE_SCANNING").is_some();
 
     // The expensive support determinization is a graph fixed point only at the
     // target-subset interning boundary. Expanding already-interned states is
@@ -2471,6 +2473,28 @@ fn determinize_with_supports_mode(
             .filter(|(nwa_state_id, _)| nwa.states()[*nwa_state_id as usize].final_weight.is_some())
             .map(|(id, w)| (*id, w.clone()))
             .collect();
+        // A token the state already allows needs no further look at the stack.
+        let subset_entries = if subtract_while_scanning
+            && prescanned_labels.is_none()
+            && !has_finals.is_empty()
+        {
+            let mut allowed = Weight::empty();
+            for (nwa_state_id, path_weight) in &has_finals {
+                if let Some(state_final) = &nwa.states()[*nwa_state_id as usize].final_weight {
+                    let part = intersection_cache.intersection(path_weight, state_final);
+                    allowed = intersection_cache.union(&allowed, &part);
+                }
+            }
+            let rest = subset_entries
+                .iter()
+                .map(|(id, weight)| (*id, intersection_cache.difference(weight, &allowed)))
+                .filter(|(_, weight)| !weight.is_empty())
+                .collect::<Vec<_>>();
+            pins.pin(rest.iter().map(|(_, weight)| weight));
+            rest
+        } else {
+            subset_entries
+        };
         if !has_finals.is_empty() {
             deferred_final_entries.push((from_state, has_finals));
         }
