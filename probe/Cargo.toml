@@ -1,0 +1,14 @@
+[package]
+name = "langs"
+version = "0.0.0"
+edition = "2024"
+
+[workspace]
+
+[[bin]]
+name = "langs"
+path = "src/main.rs"
+
+[dependencies]
+glrmask = { path = "../side" }
+serde_json = "1"

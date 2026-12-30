@@ -1,0 +1,21 @@
+name: Language builds
+# How large languages build. Nothing is published.
+on:
+  push:
+    branches: ["check/langs-*"]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v6
+      - run: echo "commit=$(head -1 probe/side)" >> "$GITHUB_OUTPUT"
+        id: which
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ steps.which.outputs.commit }}
+          path: side
+      - run: cp side/Cargo.lock probe/Cargo.lock && cd probe && cargo build --release && cp target/release/langs ..
+      - run: bash probe/run.sh
