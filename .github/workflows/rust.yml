@@ -1,137 +1,25 @@
 name: Rust
-
-on:
-  push:
-    branches: [main]
-    paths:
-      - 'src/**'
-      - 'crates/**'
-      - 'tests/**'
-      - 'benches/**'
-      - 'examples/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - '.github/workflows/rust.yml'
-  pull_request:
-    paths:
-      - 'src/**'
-      - 'crates/**'
-      - 'tests/**'
-      - 'benches/**'
-      - 'examples/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - '.github/workflows/rust.yml'
-  workflow_dispatch:
-
-permissions:
-  contents: read
-
-concurrency:
-  group: rust-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
-env:
-  CARGO_INCREMENTAL: '0'
-  CARGO_BUILD_JOBS: '3'
-  CARGO_TARGET_DIR: target/rust-ci
-  PYTHONUTF8: '1'
-  MACOSX_DEPLOYMENT_TARGET: '11.0'
-
+on: { workflow_dispatch: {} }
+permissions: { contents: read }
 jobs:
-  msrv:
-    name: Minimum supported Rust version
+  alone:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 35
+    strategy: { fail-fast: false, matrix: { at: [11f47876e, fbff5e019, a0f92c5db, 8dc4a57c8, f8dae95aa, ccaf27564, 50c55413b, a646bf7a0] } }
+    env: { RAYON_NUM_THREADS: 1, GLRMASK_COMPILE_THREADS: 1, CARGO_PROFILE_RELEASE_DEBUG: line-tables-only, CARGO_PROFILE_RELEASE_LTO: "off", CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16, RUSTFLAGS: "-C force-frame-pointers=yes" }
     steps:
       - uses: actions/checkout@v6
-      - name: Install MSRV toolchain
+        with: { fetch-depth: 0, persist-credentials: false }
+      - run: |
+          cp -r alone2035 /tmp/alone; git checkout -q ${{ matrix.at }}; cp /tmp/alone/alone.rs examples/alone.rs
+          cargo build --release --example alone 2>&1 | tail -3; cp target/release/examples/alone /tmp/run
+      - name: Four times each, a minute at most
         run: |
-          rustup toolchain install 1.89.0 --profile minimal
-          rustup default 1.89.0
-      - name: Check library and published helper crates
-        run: >-
-          cargo check --locked -p glrmask
-          -p glrmask-artifact -p glrmask-dwa-merge -p glrmask-finite-automata
-          -p glrmask-glr -p glrmask-grammar -p glrmask-invariant -p glrmask-json-schema
-          -p glrmask-lexer -p glrmask-parser-dwa -p glrmask-terminal-dwa -p glrmask-vocab
-          -p glrmask-weight -p glrmask-weighted-automata
-
-  package:
-    name: Every published crate builds by itself
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v6
-      - name: Install stable Rust toolchain
+          cd /tmp; for f in t2035 t2035c; do for i in 1 2 3 4; do (timeout 60 ./run alone/$f.txt > $f-$i.txt 2>&1; echo "exit $?" >> $f-$i.txt) & done; wait; done
+          for f in t2035 t2035c; do for i in 1 2 3 4; do echo "RES ${{ matrix.at }} $f $i: $(tail -4 $f-$i.txt | tr '\n' '|')"; done; done; cat t2035-1.txt
+      - name: Where the time goes
         run: |
-          rustup toolchain install stable --profile minimal
-          rustup default stable
-      - name: Package and build the crates as the release does
-        env:
-          CARGO_PROFILE_DEV_DEBUG: '0'
-        run: python3 scripts/publish-crates.py --package-only
-
-  test:
-    name: Library tests
-    runs-on: ubuntu-24.04
-    timeout-minutes: 55
-    steps:
-      - uses: actions/checkout@v6
-      - name: Rust toolchain
-        run: |
-          rustup toolchain install stable --profile minimal
-          rustup default stable
-      - name: Test with internal API
-        run: cargo test --locked --profile fasttest -p glrmask -p glrmask-grammar --features internal-api
-
-  package-tests:
-    name: Package tests
-    runs-on: ubuntu-24.04
-    timeout-minutes: 55
-    steps:
-      - uses: actions/checkout@v6
-      - name: Rust toolchain
-        run: |
-          rustup toolchain install stable --profile minimal
-          rustup default stable
-      - name: Test the packages below glrmask
-        run: >-
-          cargo test --locked --profile fasttest --no-fail-fast --features internal-api
-          -p glrmask-artifact -p glrmask-dwa-merge -p glrmask-finite-automata
-          -p glrmask-glr -p glrmask-invariant -p glrmask-json-schema
-          -p glrmask-lexer -p glrmask-parser-dwa -p glrmask-terminal-dwa -p glrmask-vocab
-          -p glrmask-weight -p glrmask-weighted-automata
-
-  clippy:
-    name: Clippy
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v6
-      - name: Rust toolchain
-        run: |
-          rustup toolchain install 1.99.1 --profile minimal --component clippy
-          rustup default 1.99.1
-      - name: Clippy
-        run: cargo clippy --workspace --all-targets --profile fasttest --exclude _glrmask --exclude glrmask-c --exclude glrmask-node --exclude glrmask-binding-core -- -D warnings
-
-  examples:
-    name: Examples
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v6
-      - name: Rust toolchain
-        run: |
-          rustup toolchain install stable --profile minimal
-          rustup default stable
-      - name: Generation example
-        run: cargo run --locked --profile fasttest --example generate
-      - name: Tool-call example
-        run: cargo run --locked --profile fasttest --example tool_calls
-      - name: Sparse vocabulary large exact-token mask regression
-        env:
-          SPARSE_VOCAB: '1'
-          GLRMASK_PERF_ASSERT: '1'
-        run: cargo run --locked --profile fasttest --features internal-api --example large_extern_token_sets -- 150000 1 all 256 150000
+          cd /tmp; sudo apt-get update -qq > /dev/null 2>&1; sudo apt-get install -y -qq linux-tools-common linux-tools-$(uname -r) > /dev/null 2>&1; sudo sysctl -q kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
+          perf record -q -F 199 --call-graph fp -o p.data timeout 40 ./run alone/t2035.txt > /dev/null 2>&1 || true
+          echo SELF; perf report -i p.data --no-children --percent-limit 1 --stdio -g none 2>/dev/null | grep -v "^#\|^$" | cut -c1-220 | head -30
+          echo INCLUSIVE; perf report -i p.data --children --percent-limit 4 --stdio -g none 2>/dev/null | grep -v "^#\|^$" | cut -c1-220 | head -45

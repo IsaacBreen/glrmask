@@ -1,0 +1,11 @@
+start n0
+ignore W
+t W = / /
+t T = /a+/
+t U = /[ab]b?/
+nt n0 = 'c' n1 n2 n1 | n0 n2 | n1 'c' | 'c' | T
+nt n1 = n0 | n0 | U
+nt n2 = n0 n0 n1 U | U | T
+nt n3 = n0 T | n2 n3 n2 | U 'ab' 'ab' n0 | n2 n1 n2 'ab' | U
+---
+[64, 34, 24, 14, 4, 47, 74, 38, 55, 13, 5, 87, 64, 61, 59, 20, 46, 7, 11, 42, 66, 53, 62]
