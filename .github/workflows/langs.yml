@@ -1,49 +1,33 @@
 name: Language builds
-# A wheel for trying large languages. Nothing is published.
+# Tests for two repairs. Nothing is published.
 on:
   push:
     branches: ["check/langs-*"]
 permissions:
   contents: read
 jobs:
-  build:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, macos-15]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@v6
-      - run: echo "commit=$(head -1 probe/side)" >> "$GITHUB_OUTPUT"
-        id: which
-      - uses: actions/checkout@v6
-        with:
-          ref: ${{ steps.which.outputs.commit }}
-          path: side
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.12"
-      - run: python probe/open.py side
-      - run: python -m pip install maturin==1.14.1
-      - run: python -m maturin build --release --manifest-path side/python/Cargo.toml --out wheel
-      - uses: actions/upload-artifact@v4
-        with:
-          name: wheel-${{ matrix.os }}
-          path: wheel/*.whl
   runs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v6
-      - run: echo "commit=$(head -1 probe/side)" >> "$GITHUB_OUTPUT"
-        id: which
+        with:
+          ref: 9d169460f5a8d72566ed37bab452ebfa22a928e0
+      - run: cargo test --release --test long_operator_runs --no-fail-fast -- --nocapture
+  dead:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ steps.which.outputs.commit }}
-          path: side
-      - run: cargo test --release --test long_operator_runs --no-fail-fast -- --nocapture
-        working-directory: side
+          ref: check/dead-class
+      - run: cargo test -p glrmask-terminal-dwa a_map_with_a_dead_class
+      - name: Without the change the test must fail
+        run: |
+          python - <<'P'
+          p = "crates/glrmask-terminal-dwa/src/terminal_dwa/l2p/terminal_interchangeability.rs"
+          s = open(p).read(); a = "if is_scanner_state(state) { state } else { 0 }"
+          assert s.count(a) == 1; open(p, "w").write(s.replace(a, "state"))
+          P
+          if cargo test -p glrmask-terminal-dwa a_map_with_a_dead_class > log.txt 2>&1; then echo "it passes without the change"; exit 1; fi
+          grep -E "panicked|index out of" -A1 log.txt
