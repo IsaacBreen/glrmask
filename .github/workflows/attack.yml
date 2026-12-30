@@ -1,0 +1,70 @@
+name: Review 81 again
+on:
+  push:
+    branches: ["check/review-81k"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        side: [try64, try256, try1024]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/checkout@v6
+        with: { ref: a646bf7a0ac0752d7953ffb2aa33358294af3a53, path: side }
+      - run: |
+          cd side
+          B=crates/glrmask-glr/src/ds/leveled_gss/budget.rs; J=crates/glrmask-glr/src/ds/leveled_gss/join.rs
+          added() { sed -i "s/^const ADDED: usize = 16;/const ADDED: usize = $1;/" $B; grep -c "ADDED: usize = $1;" $B; }
+          case ${{ matrix.side }} in
+            try64) sed -i "s/^const EARLY: usize = 16;/const EARLY: usize = 64;/" $J; grep -c "EARLY: usize = 64;" $J ;;
+            try256) sed -i "s/^const EARLY: usize = 16;/const EARLY: usize = 256;/" $J; grep -c "EARLY: usize = 256;" $J ;;
+            try1024) sed -i "s/^const EARLY: usize = 16;/const EARLY: usize = 1024;/" $J; grep -c "EARLY: usize = 1024;" $J ;;
+          esac
+          git diff --stat HEAD
+      - run: cp side/Cargo.lock attack/Cargo.lock && cd attack && cargo build --release && mkdir ../out && cp target/release/attack ../out/ && md5sum ../out/attack
+      - uses: actions/upload-artifact@v6
+        with: { name: "${{ matrix.side }}", path: out }
+  few:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix: { mode: [static, dynamic] }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/download-artifact@v7
+        with: { path: . }
+      - uses: actions/download-artifact@v7
+        with: { run-id: 52459132926, name: main, path: main, github-token: "${{ github.token }}" }
+      - uses: actions/download-artifact@v7
+        with: { run-id: 52664452091, name: now, path: now, github-token: "${{ github.token }}" }
+      - uses: actions/download-artifact@v7
+        with: { run-id: 52664452091, name: step2, path: step2, github-token: "${{ github.token }}" }
+      - run: |
+          chmod +x */attack; export RAYON_NUM_THREADS=1; ulimit -v 14000000
+          for k in 1 2 3 4 5; do for x in 749 84 244 312 691 1451 1137 1470 743; do for s in main step2 now try64 try256 try1024; do echo "T $k $s $x $(timeout 12 ./$s/attack trace ${{ matrix.mode }} $x 2>&1 | head -1 | cut -c1-130)"; done; done; done
+  long:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix: { mode: [static, dynamic] }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/download-artifact@v7
+        with: { path: . }
+      - uses: actions/download-artifact@v7
+        with: { run-id: 52459132926, name: main, path: main, github-token: "${{ github.token }}" }
+      - uses: actions/download-artifact@v7
+        with: { run-id: 52664452091, name: now, path: now, github-token: "${{ github.token }}" }
+      - uses: actions/download-artifact@v7
+        with: { run-id: 52664452091, name: step2, path: step2, github-token: "${{ github.token }}" }
+      - run: |
+          chmod +x */attack; export RAYON_NUM_THREADS=1; ulimit -v 14000000
+          for s in now try64 try256 try1024 step2; do echo "SIDE $s"; timeout 400 ./$s/attack long ${{ matrix.mode }} 2>&1 | grep -a "^long" | sed "s/ | live.*//" || true; done
