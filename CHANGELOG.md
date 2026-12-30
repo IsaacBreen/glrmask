@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- FastMasks: some grammars, such as ANTLR's GLSL, no longer end with "index out of bounds" with a large vocabulary.
+
 ## 1.0.0
 
 ### API surface
